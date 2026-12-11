@@ -1,6 +1,7 @@
 <h1 align="center">Token Monitor Rust</h1>
 
 <p align="center">
+  <a href="docs/WINDOWS_PORTABLE.md">Windows preview</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="docs/WINDOWS_PROTOTYPE.md">Windows prototype</a> ·
   <a href="docs/WINDOWS_HISTORY.md">Usage history</a> ·
@@ -17,6 +18,8 @@ I use Javis’s Token Monitor every day and built the Android companion to check
 The first Windows prototype shows today’s Codex and Claude Code usage from the tray. You can open a recent session to see its models and token breakdown. The comparison uses the same Tokscale build and synthetic source files as the released desktop baseline. [Windows prototype and measurements](docs/WINDOWS_PROTOTYPE.md)
 
 ## Project status
+
+The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract the ZIP and open `token-monitor-rust.exe`. [Windows preview setup](docs/WINDOWS_PORTABLE.md) · [Preview benchmark](docs/WINDOWS_PORTABLE_BENCHMARK.md)
 
 Windows now includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The roadmap tracks full desktop feature parity, compatibility with the existing Android app, and macOS and Linux support. [Usage history](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
 

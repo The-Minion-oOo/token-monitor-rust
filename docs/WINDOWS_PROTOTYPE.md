@@ -13,7 +13,7 @@ cargo build --release --locked
 
 Click the **Token Monitor Rust** tray icon to open or hide the usage window. The tray menu has **Open usage**, **Refresh**, and **Quit**. The window’s **Recent sessions** list shows up to 40 sessions for today. Click a row to expand its model and token breakdown.
 
-The app looks for Tokscale in the standard Windows installation of Token Monitor. To use a different copy, pass `--scanner` and its executable path. The prototype has its own scanner cache under `%LOCALAPPDATA%\TokenMonitorRust\tokscale`. It uses offline scans of local logs. [Pinned Tokscale build](https://github.com/Javis603/token-monitor/blob/v0.108.0/scripts/vendor/tokscale.json)
+The app looks for `tokscale.exe` beside its own executable first, then in the standard Windows installation of Token Monitor. To use a different copy, pass `--scanner` and its executable path. The prototype has its own scanner cache under `%LOCALAPPDATA%\TokenMonitorRust\tokscale`. It uses offline scans of local logs. [Windows preview](WINDOWS_PORTABLE.md) · [Pinned Tokscale build](https://github.com/Javis603/token-monitor/blob/v0.108.0/scripts/vendor/tokscale.json)
 
 ```powershell
 .\target\release\token-monitor-rust.exe --scanner 'C:\path\to\tokscale.exe'

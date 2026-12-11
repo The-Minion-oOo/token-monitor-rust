@@ -4,12 +4,11 @@ The Windows prototype can serve its usage totals to the existing Token Monitor A
 
 ## Try it on Windows
 
-Build the prototype and start it from PowerShell 7. Set a separate, strong Hub secret for this test. The prototype uses the Tokscale scanner bundled with the Windows desktop app by default. [Windows prototype setup](WINDOWS_PROTOTYPE.md)
+From the extracted Windows preview folder, start the app from PowerShell 7. Set a separate, strong Hub secret for this test. [Windows preview setup](WINDOWS_PORTABLE.md)
 
 ```powershell
-cargo build --release --locked
 $env:TOKEN_MONITOR_RUST_HUB_SECRET = Read-Host 'Hub secret' -MaskInput
-.\target\release\token-monitor-rust.exe --hub
+.\token-monitor-rust.exe --hub
 Remove-Item Env:TOKEN_MONITOR_RUST_HUB_SECRET
 ```
 

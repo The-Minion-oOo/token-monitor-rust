@@ -1,0 +1,56 @@
+name: Windows portable preview
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Windows x64 Rust
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add rust-docs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup toolchain install 1.98.0-x86_64-pc-windows-msvc --profile minimal --component rust-docs
+      - name: Test desktop
+        run: cargo test --locked
+      - name: Build portable ZIP
+        run: ./scripts/packaging/windows-portable.ps1
+      - name: Verify archive and scanner
+        shell: pwsh
+        run: |
+          $archive = Get-Item dist/*.zip
+          $checksum = (Get-Content -Raw "$archive.sha256").Trim()
+          $expected = (Get-FileHash $archive).Hash.ToLowerInvariant() + '  ' + $archive.Name
+          if ($checksum -cne $expected) { throw 'Archive checksum mismatch.' }
+          $extract = Join-Path $env:RUNNER_TEMP 'portable preview'
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          foreach ($file in 'token-monitor-rust.exe','tokscale.exe','README.md','THIRD-PARTY-NOTICES.txt','RUST-LIBRARY-NOTICES.html','licenses/Tokscale-LICENSE.txt') {
+            if ((Get-Item -LiteralPath (Join-Path $extract $file) -ErrorAction Stop).Length -eq 0) { throw "Empty $file" }
+          }
+          $scanner = Join-Path $extract 'tokscale.exe'
+          if ((Get-FileHash $scanner).Hash -ne '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37') {
+            throw 'Packaged scanner checksum mismatch.'
+          }
+          & $scanner --version
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged scanner failed.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-portable-preview
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
