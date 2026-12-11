@@ -1,0 +1,26 @@
+{
+  "previous_zip_sha256": "257bc04d6ba95ca87166bac41ad91b83bb9f0f9a55ba1eba6ccffcb9b1adcf5e",
+  "next_zip_sha256": "a476deb50ce547f5f9100a2824bcd26f615b7e5d8136ffed33666459f2fad2d0",
+  "previous_exe_sha256": "81bd8a30db0482f583911656b3ea6d761c76a52013558e72f47c7deaff60421e",
+  "next_exe_sha256": "b5ed2d791bfee745891a469a1654c1f26ada17350dae5d2e53189d578a93fbf1",
+  "previous_scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "next_scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "previous_preview_tokens": {
+    "today": 350,
+    "yesterday": 210,
+    "month": 560,
+    "last30": 560
+  },
+  "next_preview_tokens": {
+    "today": 560,
+    "yesterday": 210,
+    "month": 770,
+    "last30": 770
+  },
+  "clean_profile_control_tokens": {
+    "today": 560,
+    "yesterday": 0,
+    "month": 560,
+    "last30": 560
+  }
+}
