@@ -1,0 +1,116 @@
+[
+  {
+    "engine": "electron",
+    "sample_seconds": 12.831,
+    "cpu_percent_one_core": 0.73,
+    "median_private_mib": 442.48,
+    "samples": 201,
+    "initial_bytes": 14981,
+    "update_bytes": [
+      9881,
+      9763,
+      9731
+    ],
+    "reconnect_bytes": 15013,
+    "update_latency_ms": [
+      2298.6,
+      2278.0,
+      2293.8
+    ]
+  },
+  {
+    "engine": "rust",
+    "sample_seconds": 10.596,
+    "cpu_percent_one_core": 0.44,
+    "median_private_mib": 116.53,
+    "samples": 166,
+    "initial_bytes": 8676,
+    "update_bytes": [
+      2677,
+      2677,
+      2677
+    ],
+    "reconnect_bytes": 8681,
+    "update_latency_ms": [
+      1561.0,
+      1560.5,
+      1557.5
+    ]
+  },
+  {
+    "engine": "electron",
+    "sample_seconds": 12.834,
+    "cpu_percent_one_core": 1.22,
+    "median_private_mib": 442.67,
+    "samples": 200,
+    "initial_bytes": 14981,
+    "update_bytes": [
+      9881,
+      9763,
+      9676
+    ],
+    "reconnect_bytes": 15013,
+    "update_latency_ms": [
+      2292.0,
+      2296.2,
+      2291.1
+    ]
+  },
+  {
+    "engine": "rust",
+    "sample_seconds": 10.593,
+    "cpu_percent_one_core": 0.44,
+    "median_private_mib": 115.74,
+    "samples": 164,
+    "initial_bytes": 8676,
+    "update_bytes": [
+      2677,
+      2677,
+      2677
+    ],
+    "reconnect_bytes": 8681,
+    "update_latency_ms": [
+      1559.4,
+      1555.9,
+      1552.0
+    ]
+  },
+  {
+    "engine": "electron",
+    "sample_seconds": 12.86,
+    "cpu_percent_one_core": 0.97,
+    "median_private_mib": 443.98,
+    "samples": 195,
+    "initial_bytes": 14981,
+    "update_bytes": [
+      9881,
+      9763,
+      9731
+    ],
+    "reconnect_bytes": 15013,
+    "update_latency_ms": [
+      2281.9,
+      2301.4,
+      2265.9
+    ]
+  },
+  {
+    "engine": "rust",
+    "sample_seconds": 10.573,
+    "cpu_percent_one_core": 0.44,
+    "median_private_mib": 115.87,
+    "samples": 163,
+    "initial_bytes": 8676,
+    "update_bytes": [
+      2677,
+      2677,
+      2677
+    ],
+    "reconnect_bytes": 8681,
+    "update_latency_ms": [
+      1553.1,
+      1551.1,
+      1548.4
+    ]
+  }
+]
