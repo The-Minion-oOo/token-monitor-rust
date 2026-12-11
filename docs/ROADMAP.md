@@ -80,7 +80,7 @@ Run `cargo fmt --check`, Clippy, the fixture and protocol tests, and a debug bui
 
 ## Follow the project on GitHub
 
-Track milestones in issues and link the changes and benchmark results from each issue. Use GitHub Actions for checks and Windows builds, and Releases for installable builds when they are ready. Keep personal logs, credentials and raw traces local. Share synthetic fixtures and scrubbed benchmark summaries on GitHub. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
+Track milestones in issues and link the changes and benchmark results from each issue. Include a screenshot, diagram, or chart in issues and pull requests to show the change. Use GitHub Actions for checks and Windows builds, and Releases for installable builds when they are ready. Keep personal logs, credentials and raw traces local. Share synthetic fixtures and scrubbed benchmark summaries on GitHub. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
 
 ## First implementation milestone
 

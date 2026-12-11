@@ -1,0 +1,26 @@
+# Android Hub snapshot
+
+The Windows prototype can serve its usage totals to the existing Token Monitor Android app. The Hub is off by default and starts and stops with the Windows app. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
+
+## Try it on Windows
+
+Build the prototype and start it from PowerShell 7. Set a separate, strong Hub secret for this test. The prototype uses the Tokscale scanner bundled with the Windows desktop app by default. [Windows prototype setup](WINDOWS_PROTOTYPE.md)
+
+```powershell
+cargo build --release --locked
+$env:TOKEN_MONITOR_RUST_HUB_SECRET = Read-Host 'Hub secret' -MaskInput
+.\target\release\token-monitor-rust.exe --hub
+Remove-Item Env:TOKEN_MONITOR_RUST_HUB_SECRET
+```
+
+The default address is `http://127.0.0.1:17324`. A local Android emulator can reach it at `http://10.0.2.2:17324` through the Android app’s primary Wi-Fi address option.
+
+For a separate device, pass `--hub-bind` with an explicit private or Tailscale IPv4 address and port. Put that address and the same secret in a separate Android test pairing. Prefer Tailscale. Use the Wi-Fi option only on a trusted private network.
+
+## Data shared
+
+- One Windows device with Today, This Month when the local days are available, and daily usage from retained history.
+- Full live stats frames while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
+- The Hub shares aggregate token counts without local project names, session details, or raw logs. Cost is unpriced, subscriptions are empty, and All Time is unavailable.
+
+Android can check the Hub identity before pairing. All usage reads and the live stream require the bearer secret. This milestone serves read-only data from the Windows collector. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)

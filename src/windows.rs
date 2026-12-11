@@ -1,6 +1,7 @@
 use crate::history::History;
+use crate::hub::{self, Hub, HubSettings};
 use crate::usage::{Collector, Config, Session, Snapshot, Tool, Update};
-use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io::{self, BufRead, Write};
@@ -29,6 +30,7 @@ enum Action {
 struct Options {
     config: Config,
     benchmark: bool,
+    hub: Option<HubSettings>,
 }
 
 fn path_env(name: &str) -> Option<PathBuf> {
@@ -41,6 +43,8 @@ fn options() -> io::Result<Options> {
     let mut args = env::args_os().skip(1);
     let mut scanner = None;
     let mut benchmark = false;
+    let mut enable_hub = false;
+    let mut hub_address = None;
     while let Some(argument) = args.next() {
         match argument.to_str() {
             Some("--scanner") => {
@@ -52,6 +56,19 @@ fn options() -> io::Result<Options> {
                 })?));
             }
             Some("--benchmark") => benchmark = true,
+            Some("--hub") => enable_hub = true,
+            Some("--hub-bind") => {
+                hub_address = Some(
+                    args.next()
+                        .and_then(|address| address.into_string().ok())
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "--hub-bind needs an IPv4 address and port",
+                            )
+                        })?,
+                );
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -88,6 +105,26 @@ fn options() -> io::Result<Options> {
         std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
     let claude_home =
         std::path::absolute(path_env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")))?;
+    let hub = if enable_hub {
+        let secret = env::var(hub::SECRET_ENV).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Set {} to enable the Hub.", hub::SECRET_ENV),
+            )
+        })?;
+        Some(HubSettings::new(
+            hub_address.as_deref().unwrap_or(hub::DEFAULT_BIND),
+            secret,
+        )?)
+    } else {
+        if hub_address.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--hub-bind requires --hub",
+            ));
+        }
+        None
+    };
     Ok(Options {
         config: Config {
             scanner,
@@ -97,6 +134,7 @@ fn options() -> io::Result<Options> {
             claude_home,
         },
         benchmark,
+        hub,
     })
 }
 
@@ -351,6 +389,9 @@ fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
 struct TrayApp {
     _tray: TrayIcon,
     collector: Collector,
+    hub: Option<Hub>,
+    hub_observed_at: Option<DateTime<Utc>>,
+    hub_stale: bool,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
     snapshot_saved: bool,
@@ -386,10 +427,14 @@ impl TrayApp {
             listen_for_benchmark(sender, ctx.clone());
         }
         let wake = ctx.clone();
+        let hub = options.hub.map(Hub::start).transpose()?;
         let collector = Collector::start(options.config, move || wake.request_repaint());
         Ok(Self {
             _tray: tray,
             collector,
+            hub,
+            hub_observed_at: None,
+            hub_stale: false,
             actions,
             snapshot: None,
             snapshot_saved: false,
@@ -466,10 +511,17 @@ impl eframe::App for TrayApp {
             self.set_visible(ctx, false);
         }
         let mut updated = false;
+        let mut publish_hub = false;
         while let Ok(update) = self.collector.updates.try_recv() {
             updated = true;
             match update {
                 Update::Reset => {
+                    self.hub_observed_at = None;
+                    self.hub_stale = false;
+                    if let Some(hub) = &self.hub {
+                        hub.reset();
+                    }
+                    publish_hub = false;
                     self.snapshot = None;
                     self.snapshot_saved = false;
                     self.history = None;
@@ -481,6 +533,11 @@ impl eframe::App for TrayApp {
                     self.reported_history = None;
                 }
                 Update::Data(snapshot) => {
+                    if self.hub.is_some() {
+                        self.hub_observed_at = Some(Utc::now());
+                    }
+                    self.hub_stale = false;
+                    publish_hub = true;
                     self.snapshot = Some(snapshot);
                     self.snapshot_saved = false;
                     self.message = None;
@@ -491,12 +548,25 @@ impl eframe::App for TrayApp {
                     self.message = Some("Refreshing usage…");
                 }
                 Update::History(history) => {
+                    publish_hub = true;
                     self.history = Some(history);
                     self.history_error = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
-                Update::Error(message) => self.message = Some(message),
+                Update::Error(message) => {
+                    self.message = Some(message);
+                    if !self.hub_stale && self.hub_observed_at.is_some() {
+                        self.hub_stale = true;
+                        publish_hub = true;
+                    }
+                }
             }
+        }
+        if publish_hub
+            && let Some(hub) = &self.hub
+            && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
+        {
+            hub.publish(snapshot, observed, self.history.as_ref(), self.hub_stale);
         }
         while let Ok(action) = self.actions.try_recv() {
             match action {
@@ -555,6 +625,9 @@ impl eframe::App for TrayApp {
                     }
                 });
             });
+            if let Some(hub) = &self.hub {
+                ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(SECONDARY));
+            }
             ui.horizontal_wrapped(|ui| {
                 for period in [
                     Period::Today,

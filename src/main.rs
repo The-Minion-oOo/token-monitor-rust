@@ -3,6 +3,10 @@
 #[cfg(windows)]
 mod history;
 #[cfg(windows)]
+mod hub;
+#[cfg(windows)]
+mod hub_wire;
+#[cfg(windows)]
 mod usage;
 #[cfg(windows)]
 mod windows;
