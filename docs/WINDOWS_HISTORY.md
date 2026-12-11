@@ -8,6 +8,8 @@ Open **All Time** for lifetime Codex and Claude Code totals and the estimated US
 
 Use **Refresh prices** to download current pricing catalogs into the Rust profile. Usage scans stay offline. The report counts rows with missing, uncertain, or unmatched pricing as unpriced and leaves their USD amounts out of the subtotal. The scanner can return a partial estimate without identifying every uncovered token bucket, so the unpriced count covers the gaps the report can detect. [Windows comparison](WINDOWS_ALL_TIME.md)
 
+Scroll to **Usage by model** for each Codex and Claude Code model’s tokens, estimated USD, and unpriced tokens. Each tool lists its 128 highest-usage named models. Extra rows and identifiers that look like file paths are included in **Other models**, with their usage and cost kept in the total. [Model comparison](WINDOWS_MODEL_USAGE.md)
+
 ## Saved usage
 
 This Month starts on the first day of the local calendar month. Last 30 Days counts today and the preceding 29 days. The chart keeps a day with zero reported usage distinct from a day whose data is unavailable.

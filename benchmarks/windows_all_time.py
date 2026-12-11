@@ -51,7 +51,7 @@ def write_mixed_fixture(root):
     json_lines(claude / f'{session}.jsonl', [record])
 
 
-def run(engine, exe, scanner, root, scenario):
+def run(engine, exe, scanner, root, scenario, models=False):
     profile, env = roots_and_settings(root)
     expected = 560 if scenario == 'mixed' else 0
     if scenario == 'mixed':
@@ -101,6 +101,15 @@ def run(engine, exe, scanner, root, scenario):
         fields = ('totalTokens', 'clients', 'costUsd', 'clientCosts', 'unpricedTokens', 'clientUnpricedTokens')
         observed = {key: {f: periods[key][f] for f in fields if f in periods[key]}
                     for key in ('today', 'month', 'allTime') if key in periods}
+        if models:
+            model_fields = ('models', 'modelCosts', 'modelUnpricedTokens', 'clientModels',
+                            'clientModelCosts', 'clientModelUnpricedTokens')
+            observed['allTime'].update({key: periods['allTime'][key] for key in model_fields
+                                        if key in periods['allTime']})
+            if engine == 'rust':
+                for name, period in periods.items():
+                    if name != 'allTime' and any(key in period for key in model_fields):
+                        raise ValueError(f'Unexpected Rust model maps in {name}')
         return observed, fixture_digest.hexdigest()
     finally:
         if process.poll() is None:
@@ -142,11 +151,39 @@ def verify(periods, engine, scenario):
             raise ValueError(f'Rust All Time unpriced counts differ from fixture: {lifetime}')
 
 
+def verify_models(period, engine, scenario):
+    codex, claude, unknown = 'gpt-5.4', 'claude-sonnet-4-6', 'fixture-unknown-6172'
+    expected = {codex: 140, claude: 210, unknown: 210} if scenario == 'mixed' else {}
+    if period['models'] != expected:
+        raise ValueError(f'{engine} model token counts differ: {period["models"]}')
+    clients = {'codex': {codex: 140}, 'claude': {claude: 210, unknown: 210}} if expected else {}
+    actual_clients = {key: rows for key, rows in period['clientModels'].items() if rows}
+    if actual_clients != clients:
+        raise ValueError(f'{engine} per-client model counts differ: {actual_clients}')
+    costs = {codex: 0.00085, claude: 0.00135} if expected else {}
+    scopes = [(period['modelCosts'], costs)]
+    for client in clients.keys() | period['clientModelCosts'].keys():
+        scopes.append((period['clientModelCosts'].get(client, {}),
+                       {model: costs[model] for model in clients.get(client, {}) if model in costs}))
+    for actual, expected_costs in scopes:
+        if actual.keys() != expected_costs.keys() or any(
+                not math.isclose(actual[key], value, abs_tol=1e-12) for key, value in expected_costs.items()):
+            raise ValueError(f'{engine} model costs differ: {actual} vs {expected_costs}')
+    if engine == 'rust':
+        missing = {unknown: 210} if expected else {}
+        if period['modelUnpricedTokens'] != missing:
+            raise ValueError(f'Rust unpriced model count differs: {period["modelUnpricedTokens"]}')
+        by_client = {key: rows for key, rows in period['clientModelUnpricedTokens'].items() if rows}
+        if by_client != ({'claude': missing} if expected else {}):
+            raise ValueError(f'Rust per-client unpriced model counts differ: {by_client}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('rust', 'electron'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
     parser.add_argument('--scenario', choices=('mixed', 'empty'), default='mixed')
+    parser.add_argument('--models', action='store_true', help='Check All Time model and client/model rows')
     args = parser.parse_args()
     install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner = install / 'resources/app.asar.unpacked/node_modules/@tokscale/cli-win32-x64-msvc/bin/tokscale.exe'
@@ -154,8 +191,10 @@ def main():
         raise RuntimeError('Installed scanner differs from the pinned Windows baseline')
     exe = install / 'Token Monitor.exe' if args.engine == 'electron' else args.rust_exe.resolve()
     with tempfile.TemporaryDirectory(prefix='token-monitor-all-time-') as directory:
-        periods, fixture_sha = run(args.engine, exe, scanner, Path(directory), args.scenario)
+        periods, fixture_sha = run(args.engine, exe, scanner, Path(directory), args.scenario, args.models)
     verify(periods, args.engine, args.scenario)
+    if args.models:
+        verify_models(periods['allTime'], args.engine, args.scenario)
     result = {'engine': args.engine, 'scenario': args.scenario, 'date': datetime.now().date().isoformat(),
               'exeSha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
               'scannerSha256': SCANNER_SHA, 'fixtureSha256': fixture_sha, 'periods': periods}

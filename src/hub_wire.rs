@@ -1,7 +1,7 @@
 use crate::history::{DailyTotal, History};
-use crate::usage::{Lifetime, Snapshot, Tokens, Tool};
+use crate::usage::{Lifetime, LifetimeUsage, Snapshot, Tokens, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Clone)]
@@ -90,6 +90,80 @@ impl Breakdown {
     }
 }
 
+#[derive(Default)]
+struct ModelFields {
+    tokens: Map<String, Value>,
+    costs: Map<String, Value>,
+    unpriced: Map<String, Value>,
+    cache_reads: Map<String, Value>,
+    cache_writes: Map<String, Value>,
+    outputs: Map<String, Value>,
+}
+
+impl ModelFields {
+    fn insert(&mut self, model: &str, usage: &LifetimeUsage) {
+        let tokens = usage.tokens.total();
+        self.tokens.insert(model.into(), tokens.into());
+        if usage.unpriced_tokens < tokens || usage.cost_usd > 0.0 {
+            self.costs.insert(model.into(), json!(usage.cost_usd));
+        }
+        if usage.unpriced_tokens > 0 {
+            self.unpriced
+                .insert(model.into(), usage.unpriced_tokens.into());
+        }
+        self.cache_reads
+            .insert(model.into(), usage.tokens.cache_read.into());
+        self.cache_writes
+            .insert(model.into(), usage.tokens.cache_write.into());
+        self.outputs.insert(
+            model.into(),
+            (usage.tokens.output + usage.tokens.reasoning).into(),
+        );
+    }
+}
+
+fn add_model_fields(period: &mut Value, lifetime: &Lifetime) {
+    let mut totals = BTreeMap::<&str, LifetimeUsage>::new();
+    let mut client_models = Map::new();
+    let mut client_costs = Map::new();
+    let mut client_unpriced = Map::new();
+    for (tool, rows) in &lifetime.models {
+        let client = match tool {
+            Tool::Codex => "codex",
+            Tool::Claude => "claude",
+        };
+        let mut fields = ModelFields::default();
+        for (model, usage) in rows {
+            if totals.entry(model).or_default().add(*usage).is_err() {
+                return;
+            }
+            fields.insert(model, usage);
+        }
+        if !fields.tokens.is_empty() {
+            client_models.insert(client.into(), fields.tokens.into());
+        }
+        if !fields.costs.is_empty() {
+            client_costs.insert(client.into(), fields.costs.into());
+        }
+        if !fields.unpriced.is_empty() {
+            client_unpriced.insert(client.into(), fields.unpriced.into());
+        }
+    }
+    let mut fields = ModelFields::default();
+    for (model, usage) in totals {
+        fields.insert(model, &usage);
+    }
+    period["models"] = fields.tokens.into();
+    period["modelCosts"] = fields.costs.into();
+    period["modelUnpricedTokens"] = fields.unpriced.into();
+    period["modelCacheReads"] = fields.cache_reads.into();
+    period["modelCacheWrites"] = fields.cache_writes.into();
+    period["modelOutputs"] = fields.outputs.into();
+    period["clientModels"] = client_models.into();
+    period["clientModelCosts"] = client_costs.into();
+    period["clientModelUnpricedTokens"] = client_unpriced.into();
+}
+
 pub fn snapshot(
     snapshot: &Snapshot,
     history: Option<&History>,
@@ -134,6 +208,7 @@ pub fn snapshot(
             period["clientCosts"] = json!({ "codex": codex, "claude": claude });
             period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
             period["clientUnpricedTokens"] = clients(unpriced);
+            add_model_fields(&mut period, lifetime);
             periods["allTime"] = period;
         }
     }
@@ -187,7 +262,7 @@ pub fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{LifetimeUsage, Session};
+    use crate::usage::Session;
 
     fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&Lifetime>) -> Published {
         let day = "2026-12-03".parse().unwrap();
@@ -292,6 +367,7 @@ mod tests {
     fn lifetime_subtotal_and_coverage_are_published_to_android_without_history_inference() {
         let mut lifetime = Lifetime {
             day: "2026-12-03".parse().unwrap(),
+            models: BTreeMap::new(),
             tools: BTreeMap::from([
                 (
                     Tool::Codex,
@@ -339,5 +415,67 @@ mod tests {
         lifetime.tools.get_mut(&Tool::Codex).unwrap().tokens.input = 10;
         let wire = publish(&[], Some(&lifetime));
         assert!(wire.stats["periods"].get("allTime").is_none());
+    }
+
+    #[test]
+    fn model_costs_merge_across_tools_and_keep_unpriced_and_free_distinct() {
+        let usage = |tokens, cost_usd, unpriced_tokens| LifetimeUsage {
+            tokens: Tokens {
+                input: tokens,
+                ..Tokens::default()
+            },
+            cost_usd,
+            unpriced_tokens,
+        };
+        let mut lifetime = Lifetime {
+            day: "2026-12-03".parse().unwrap(),
+            tools: BTreeMap::new(),
+            models: BTreeMap::from([
+                (
+                    Tool::Codex,
+                    BTreeMap::from([
+                        ("shared".into(), usage(10, 0.25, 0)),
+                        ("free".into(), usage(5, 0.0, 0)),
+                    ]),
+                ),
+                (
+                    Tool::Claude,
+                    BTreeMap::from([
+                        ("shared".into(), usage(20, 0.0, 20)),
+                        ("unknown".into(), usage(4, 0.0, 4)),
+                    ]),
+                ),
+            ]),
+        };
+        for (tool, rows) in &lifetime.models {
+            let mut total = LifetimeUsage::default();
+            for usage in rows.values() {
+                total.add(*usage).unwrap();
+            }
+            lifetime.tools.insert(*tool, total);
+        }
+        let wire = publish(&[], Some(&lifetime));
+        let period = &wire.stats["periods"]["allTime"];
+        assert_eq!(period["models"], json!({"shared":30,"free":5,"unknown":4}));
+        assert_eq!(period["modelCosts"], json!({"shared":0.25,"free":0.0}));
+        assert_eq!(
+            period["modelUnpricedTokens"],
+            json!({"shared":20,"unknown":4})
+        );
+        assert_eq!(
+            period["clientModels"]["claude"],
+            json!({"shared":20,"unknown":4})
+        );
+        assert!(period["clientModelCosts"].get("claude").is_none());
+        assert_eq!(
+            period["clientModelCosts"]["codex"],
+            json!({"shared":0.25,"free":0.0})
+        );
+        assert_eq!(
+            period["clientModelUnpricedTokens"]["claude"],
+            json!({"shared":20,"unknown":4})
+        );
+        assert_eq!(wire.devices["devices"][0]["periods"]["allTime"], *period);
+        assert!(wire.stats["periods"]["today"].get("models").is_none());
     }
 }

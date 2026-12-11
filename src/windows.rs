@@ -1,6 +1,6 @@
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
-use crate::usage::{Collector, Config, Lifetime, Session, Snapshot, Tool, Update};
+use crate::usage::{Collector, Config, Lifetime, OTHER_MODELS, Session, Snapshot, Tool, Update};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -689,28 +689,41 @@ impl eframe::App for TrayApp {
             ui.add_space(6.0);
             let today = Local::now().date_naive();
             if self.period == Period::AllTime {
-                if let Some(lifetime) = self.lifetime.as_ref().filter(|lifetime| {
-                    self.snapshot.as_ref().is_some_and(|snapshot| {
-                        snapshot.day == today && lifetime.covers_today(snapshot)
-                    })
-                }) {
-                    show_lifetime(ui, lifetime);
-                } else {
-                    ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
-                }
-                ui.add_space(12.0);
-                if ui
-                    .add_enabled(!self.refreshing_prices, egui::Button::new("Refresh prices"))
-                    .on_hover_text("Download current pricing catalogs for local cost estimates.")
-                    .clicked()
-                {
-                    self.refreshing_prices = true;
-                    self.price_message = Some("Downloading pricing catalogs…");
-                    self.collector.refresh_prices();
-                }
-                if let Some(message) = self.price_message {
-                    ui.label(RichText::new(message).color(SECONDARY));
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let lifetime = self.lifetime.as_ref().filter(|lifetime| {
+                            self.snapshot.as_ref().is_some_and(|snapshot| {
+                                snapshot.day == today && lifetime.covers_today(snapshot)
+                            })
+                        });
+                        if let Some(lifetime) = lifetime {
+                            show_lifetime(ui, lifetime);
+                        } else {
+                            ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
+                        }
+                        ui.add_space(12.0);
+                        if ui
+                            .add_enabled(
+                                !self.refreshing_prices,
+                                egui::Button::new("Refresh prices"),
+                            )
+                            .on_hover_text(
+                                "Download current pricing catalogs for local cost estimates.",
+                            )
+                            .clicked()
+                        {
+                            self.refreshing_prices = true;
+                            self.price_message = Some("Downloading pricing catalogs…");
+                            self.collector.refresh_prices();
+                        }
+                        if let Some(message) = self.price_message {
+                            ui.label(RichText::new(message).color(SECONDARY));
+                        }
+                        if let Some(lifetime) = lifetime {
+                            show_models(ui, lifetime);
+                        }
+                    });
                 return;
             }
             if self.period != Period::Yesterday {
@@ -819,19 +832,60 @@ fn show_lifetime(ui: &mut Ui, lifetime: &Lifetime) {
     summary_card(ui, totals);
     ui.add_space(12.0);
     ui.heading("Estimated cost");
-    match cost {
-        0.0 if unpriced > 0 && unpriced == totals.iter().sum::<u128>() => {
-            ui.label("No pricing available");
-        }
-        cost if cost > 0.0 && cost < 0.01 => {
-            ui.label("Less than $0.01 USD");
-        }
-        cost => {
-            ui.label(format!("${cost:.2} USD"));
-        }
-    }
+    ui.label(cost_label(cost, totals.iter().sum(), unpriced));
     if unpriced > 0 {
         ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
+    }
+}
+
+fn cost_label(cost: f64, tokens: u128, unpriced: u128) -> String {
+    match cost {
+        0.0 if unpriced > 0 && unpriced == tokens => "No pricing available".into(),
+        cost if cost > 0.0 && cost < 0.000001 => "Less than $0.000001 USD".into(),
+        cost if cost > 0.0 && cost < 0.01 => {
+            let amount = format!("{cost:.6}");
+            format!("${} USD", amount.trim_end_matches('0'))
+        }
+        cost => format!("${cost:.2} USD"),
+    }
+}
+
+fn show_models(ui: &mut Ui, lifetime: &Lifetime) {
+    ui.add_space(16.0);
+    ui.heading("Usage by model");
+    if lifetime.models.values().all(|models| models.is_empty()) {
+        ui.label("No model usage recorded.");
+        return;
+    }
+    for (tool, models) in &lifetime.models {
+        if models.is_empty() {
+            continue;
+        }
+        ui.add_space(5.0);
+        ui.label(RichText::new(tool.name()).color(SECONDARY));
+        let mut rows: Vec<_> = models.iter().collect();
+        rows.sort_by(|(name_a, a), (name_b, b)| {
+            (name_a.as_str() == OTHER_MODELS)
+                .cmp(&(name_b.as_str() == OTHER_MODELS))
+                .then_with(|| b.tokens.total().cmp(&a.tokens.total()))
+                .then_with(|| name_a.cmp(name_b))
+        });
+        for (model, usage) in rows {
+            let tokens = usage.tokens.total();
+            let missing = usage.unpriced_tokens;
+            ui.label(RichText::new(model).strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} tokens", format_tokens(tokens)));
+                ui.label(cost_label(usage.cost_usd, tokens.into(), missing.into()));
+                if missing > 0 {
+                    ui.label(
+                        RichText::new(format!("{} unpriced tokens", format_tokens(missing)))
+                            .color(SECONDARY),
+                    );
+                }
+            });
+            ui.add_space(6.0);
+        }
     }
 }
 
