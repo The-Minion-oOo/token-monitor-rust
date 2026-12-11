@@ -1,6 +1,6 @@
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
-use crate::usage::{Collector, Config, Session, Snapshot, Tool, Update};
+use crate::usage::{Collector, Config, Lifetime, Session, Snapshot, Tool, Update};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -310,6 +310,7 @@ enum Period {
     Yesterday,
     Month,
     Last30,
+    AllTime,
 }
 
 impl Period {
@@ -319,11 +320,12 @@ impl Period {
             Self::Yesterday => "Yesterday",
             Self::Month => "This Month",
             Self::Last30 => "Last 30 Days",
+            Self::AllTime => "All Time",
         }
     }
 
-    fn dates(self, today: NaiveDate) -> (NaiveDate, NaiveDate) {
-        match self {
+    fn dates(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        Some(match self {
             Self::Today => (today, today),
             Self::Yesterday => {
                 let yesterday = today - Days::new(1);
@@ -331,7 +333,8 @@ impl Period {
             }
             Self::Month => (today.with_day(1).unwrap(), today),
             Self::Last30 => (today - Days::new(29), today),
-        }
+            Self::AllTime => return None,
+        })
     }
 }
 
@@ -369,7 +372,9 @@ fn chart_days(
     history: &History,
     snapshot: Option<&Snapshot>,
 ) -> Vec<ChartDay> {
-    let (first, last) = period.dates(today);
+    let Some((first, last)) = period.dates(today) else {
+        return Vec::new();
+    };
     first
         .iter_days()
         .take_while(|&date| date <= last)
@@ -406,6 +411,10 @@ struct TrayApp {
     snapshot_saved: bool,
     history: Option<History>,
     history_error: Option<&'static str>,
+    lifetime: Option<Lifetime>,
+    lifetime_error: Option<&'static str>,
+    refreshing_prices: bool,
+    price_message: Option<&'static str>,
     period: Period,
     message: Option<&'static str>,
     expanded: Option<(Tool, String)>,
@@ -429,6 +438,7 @@ impl TrayApp {
         visuals.panel_fill = Color32::from_rgb(18, 24, 28);
         visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = Color32::from_rgb(41, 80, 64);
+        ctx.set_theme(egui::Theme::Dark);
         ctx.set_visuals(visuals);
         let (sender, actions) = mpsc::channel();
         let tray = make_tray(&ctx, &sender)?;
@@ -449,6 +459,10 @@ impl TrayApp {
             snapshot_saved: false,
             history: None,
             history_error: None,
+            lifetime: None,
+            lifetime_error: None,
+            refreshing_prices: false,
+            price_message: None,
             period: Period::Today,
             message: None,
             expanded: None,
@@ -535,6 +549,8 @@ impl eframe::App for TrayApp {
                     self.snapshot_saved = false;
                     self.history = None;
                     self.history_error = None;
+                    self.lifetime = None;
+                    self.lifetime_error = None;
                     self.message = None;
                     self.expanded = None;
                     self.drawn_total = None;
@@ -562,6 +578,22 @@ impl eframe::App for TrayApp {
                     self.history_error = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
+                Update::Lifetime(lifetime) => {
+                    publish_hub = true;
+                    self.lifetime = Some(lifetime);
+                    self.lifetime_error = None;
+                }
+                Update::LifetimeError(message) => {
+                    publish_hub |= self.lifetime.take().is_some();
+                    self.lifetime_error = Some(message);
+                }
+                Update::PriceRefresh(result) => {
+                    self.refreshing_prices = false;
+                    self.price_message = Some(match result {
+                        Ok(()) => "Pricing catalogs refreshed.",
+                        Err(message) => message,
+                    });
+                }
                 Update::Error(message) => {
                     self.message = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
@@ -575,7 +607,13 @@ impl eframe::App for TrayApp {
             && let Some(hub) = &self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
         {
-            hub.publish(snapshot, observed, self.history.as_ref(), self.hub_stale);
+            hub.publish(
+                snapshot,
+                observed,
+                self.history.as_ref(),
+                self.lifetime.as_ref(),
+                self.hub_stale,
+            );
         }
         while let Ok(action) = self.actions.try_recv() {
             match action {
@@ -643,12 +681,38 @@ impl eframe::App for TrayApp {
                     Period::Yesterday,
                     Period::Month,
                     Period::Last30,
+                    Period::AllTime,
                 ] {
                     ui.selectable_value(&mut self.period, period, period.label());
                 }
             });
             ui.add_space(6.0);
             let today = Local::now().date_naive();
+            if self.period == Period::AllTime {
+                if let Some(lifetime) = self.lifetime.as_ref().filter(|lifetime| {
+                    self.snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.day == today && lifetime.covers_today(snapshot)
+                    })
+                }) {
+                    show_lifetime(ui, lifetime);
+                } else {
+                    ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
+                }
+                ui.add_space(12.0);
+                if ui
+                    .add_enabled(!self.refreshing_prices, egui::Button::new("Refresh prices"))
+                    .on_hover_text("Download current pricing catalogs for local cost estimates.")
+                    .clicked()
+                {
+                    self.refreshing_prices = true;
+                    self.price_message = Some("Downloading pricing catalogs…");
+                    self.collector.refresh_prices();
+                }
+                if let Some(message) = self.price_message {
+                    ui.label(RichText::new(message).color(SECONDARY));
+                }
+                return;
+            }
             if self.period != Period::Yesterday {
                 if self.snapshot_saved && self.snapshot.as_ref().is_some_and(|s| s.day == today) {
                     ui.label(RichText::new("Showing saved usage for today.").color(SECONDARY));
@@ -741,6 +805,34 @@ fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
             ui.label(RichText::new(format_tokens(tokens)).strong());
         });
     });
+}
+
+fn show_lifetime(ui: &mut Ui, lifetime: &Lifetime) {
+    let usage = [Tool::Codex, Tool::Claude]
+        .map(|tool| lifetime.tools.get(&tool).copied().unwrap_or_default());
+    let totals = usage.map(|usage| u128::from(usage.tokens.total()));
+    let unpriced: u128 = usage
+        .iter()
+        .map(|usage| u128::from(usage.unpriced_tokens))
+        .sum();
+    let cost: f64 = usage.iter().map(|usage| usage.cost_usd).sum();
+    summary_card(ui, totals);
+    ui.add_space(12.0);
+    ui.heading("Estimated cost");
+    match cost {
+        0.0 if unpriced > 0 && unpriced == totals.iter().sum::<u128>() => {
+            ui.label("No pricing available");
+        }
+        cost if cost > 0.0 && cost < 0.01 => {
+            ui.label("Less than $0.01 USD");
+        }
+        cost => {
+            ui.label(format!("${cost:.2} USD"));
+        }
+    }
+    if unpriced > 0 {
+        ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
+    }
 }
 
 fn show_history(ui: &mut Ui, days: &[ChartDay]) {
@@ -895,13 +987,17 @@ mod tests {
         let march = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
         let leap_day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
         let february = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();
-        assert_eq!(Period::Yesterday.dates(march), (leap_day, leap_day));
-        assert_eq!(Period::Month.dates(march), (march, march));
-        assert_eq!(Period::Last30.dates(march), (february, march));
+        assert_eq!(Period::Yesterday.dates(march), Some((leap_day, leap_day)));
+        assert_eq!(Period::Month.dates(march), Some((march, march)));
+        assert_eq!(Period::Last30.dates(march), Some((february, march)));
         let first = NaiveDate::from_ymd_opt(2024, 12, 1).unwrap();
         let last = first + Days::new(30);
-        assert_eq!(Period::Month.dates(last), (first, last));
-        assert_eq!(Period::Last30.dates(last), (first + Days::new(1), last));
+        assert_eq!(Period::Month.dates(last), Some((first, last)));
+        assert_eq!(
+            Period::Last30.dates(last),
+            Some((first + Days::new(1), last))
+        );
+        assert_eq!(Period::AllTime.dates(last), None);
     }
 
     #[test]

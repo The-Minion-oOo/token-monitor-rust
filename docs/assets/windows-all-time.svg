@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 365" width="880" height="365" role="img" aria-labelledby="title description">
+  <title id="title">Windows All Time parity</title>
+  <desc id="description">Packaged Javis and Rust each reported 560 tokens and $0.00220 in known cost. Rust reported 210 unpriced tokens. Javis omitted this field.</desc>
+  <rect x="0" y="0" width="880" height="365" fill="#f5f8fa" />
+  <text x="30" y="46" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="600" text-anchor="start" fill="#183147">All Time usage on Windows</text>
+  <text x="30" y="77" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#183147">Same generated logs and offline prices, including a 401-day-old Claude turn.</text>
+  <rect x="30" y="102" width="820" height="44" fill="#203b50" />
+  <text x="48" y="131" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" text-anchor="start" fill="#ffffff">Hub metric</text>
+  <text x="408" y="131" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" text-anchor="start" fill="#ffffff">Javis v0.108.0</text>
+  <text x="660" y="131" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" text-anchor="start" fill="#ffffff">Rust</text>
+  <rect x="30" y="146" width="820" height="58" fill="#ffffff" />
+  <text x="48" y="183" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#183147">Total tokens</text>
+  <text x="408" y="183" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">560</text>
+  <text x="660" y="183" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">560</text>
+  <rect x="30" y="205" width="820" height="58" fill="#eaf1f5" />
+  <text x="48" y="242" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#183147">Known USD cost</text>
+  <text x="408" y="242" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">$0.00220</text>
+  <text x="660" y="242" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">$0.00220</text>
+  <rect x="30" y="264" width="820" height="58" fill="#ffffff" />
+  <text x="48" y="301" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#183147">Unpriced tokens</text>
+  <text x="408" y="301" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">Not reported</text>
+  <text x="660" y="301" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#183147">210</text>
+  <text x="30" y="351" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" fill="#183147">The 210 unpriced tokens are included in the 560-token total.</text>
+</svg>

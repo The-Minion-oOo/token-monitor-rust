@@ -41,7 +41,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
@@ -191,6 +191,188 @@ fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
     })
 }
 
+#[derive(Debug)]
+pub struct Lifetime {
+    pub day: NaiveDate,
+    pub tools: BTreeMap<Tool, LifetimeUsage>,
+}
+
+impl Lifetime {
+    pub fn covers_today(&self, today: &Snapshot) -> bool {
+        self.day == today.day
+            && today.tools.iter().all(|(tool, tokens)| {
+                self.tools.get(tool).map_or(0, |usage| usage.tokens.total()) >= tokens.total()
+            })
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct LifetimeUsage {
+    pub tokens: Tokens,
+    pub cost_usd: f64,
+    pub unpriced_tokens: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LifetimeReport {
+    group_by: String,
+    entries: Vec<LifetimeRow>,
+}
+
+#[derive(Deserialize)]
+struct LifetimeRow {
+    client: Tool,
+    model: String,
+    #[serde(flatten)]
+    tokens: ScannerTokens,
+    cost: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScannerTokens {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    reasoning: u64,
+}
+
+impl ScannerTokens {
+    fn counts(self, tool: Tool) -> Result<Tokens, &'static str> {
+        let tokens = Tokens {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            reasoning: if tool == Tool::Codex {
+                self.reasoning
+            } else {
+                0
+            },
+        };
+        [
+            tokens.input,
+            tokens.output,
+            tokens.cache_read,
+            tokens.cache_write,
+            tokens.reasoning,
+        ]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or("All Time token total is too large.")?;
+        Ok(tokens)
+    }
+}
+
+#[derive(Deserialize)]
+struct Graph {
+    contributions: Vec<Contribution>,
+}
+
+#[derive(Deserialize)]
+struct Contribution {
+    clients: Vec<GraphRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphRow {
+    client: Tool,
+    model_id: String,
+    tokens: ScannerTokens,
+    cost: f64,
+    cost_provenance: Option<Provenance>,
+}
+
+#[derive(Deserialize)]
+struct Provenance {
+    kind: String,
+}
+
+fn add_cost(current: &mut f64, cost: f64) -> Result<(), &'static str> {
+    let sum = *current + cost;
+    if !sum.is_finite() || cost < 0.0 {
+        return Err("The scanner returned an invalid All Time cost.");
+    }
+    *current = sum;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ModelCosts {
+    tokens: Tokens,
+    reported_cost: f64,
+    estimated_cost: f64,
+    unavailable_tokens: u64,
+}
+
+fn parse_lifetime(
+    bytes: &[u8],
+    graph: Option<&[u8]>,
+    day: NaiveDate,
+) -> Result<Lifetime, &'static str> {
+    let report: LifetimeReport = serde_json::from_slice(bytes)
+        .map_err(|_| "The scanner returned an unreadable All Time report.")?;
+    if report.group_by != "client,model" {
+        return Err("The scanner did not return All Time usage by model.");
+    }
+    let graph: Option<Graph> = graph
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
+    let mut models = BTreeMap::<_, ModelCosts>::new();
+    for row in graph
+        .into_iter()
+        .flat_map(|graph| graph.contributions)
+        .flat_map(|day| day.clients)
+    {
+        let costs = models.entry((row.client, row.model_id)).or_default();
+        let tokens = row.tokens.counts(row.client)?;
+        costs.tokens.add(tokens)?;
+        add_cost(&mut costs.reported_cost, row.cost)?;
+        // Mixed contributions do not split unknown from priced usage.
+        match row.cost_provenance.as_ref().map(|p| p.kind.as_str()) {
+            Some("providerReported" | "estimated") => {
+                add_cost(&mut costs.estimated_cost, row.cost)?
+            }
+            _ => costs.unavailable_tokens += tokens.total(),
+        }
+    }
+    let mut tools = BTreeMap::<Tool, LifetimeUsage>::new();
+    let mut total = Tokens::default();
+    let mut total_cost = 0.0;
+    for row in report.entries {
+        let tokens = row.tokens.counts(row.client)?;
+        total.add(tokens)?;
+        add_cost(&mut total_cost, row.cost)?;
+        let usage = tools.entry(row.client).or_default();
+        usage.tokens.add(tokens)?;
+        // Only align graphs that reproduce the unrestricted report. Undated
+        // usage and concurrent rewrites can make a dated graph incomplete.
+        let covered = models.remove(&(row.client, row.model)).filter(|m| {
+            m.tokens == tokens
+                && (m.reported_cost - row.cost).abs()
+                    <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
+        });
+        if let Some(model) = covered {
+            add_cost(
+                &mut usage.cost_usd,
+                if model.unavailable_tokens == 0 {
+                    row.cost
+                } else {
+                    model.estimated_cost
+                },
+            )?;
+            usage.unpriced_tokens += model.unavailable_tokens;
+        } else {
+            usage.unpriced_tokens += tokens.total();
+        }
+    }
+    Ok(Lifetime { day, tools })
+}
+
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
@@ -294,19 +476,54 @@ fn run_report(
     arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    let mut child = Command::new(&config.scanner)
-        .args([
-            "--offline",
-            "--bucket-timezone",
-            zone,
-            "--json",
-            "--client",
-            "codex,claude",
-            "--group-by",
-            "client,session,model",
-            "--no-spinner",
-        ])
-        .args(arguments)
+    let common = [
+        "--offline",
+        "--bucket-timezone",
+        zone,
+        "--json",
+        "--client",
+        "codex,claude",
+        "--group-by",
+        "client,session,model",
+        "--no-spinner",
+    ];
+    let mut command = Command::new(&config.scanner);
+    command.args(common).args(arguments);
+    run_scanner(config, command, cancelled)
+}
+
+fn scan_lifetime(
+    config: &Config,
+    calendar: &Calendar,
+    cancelled: impl Fn() -> bool,
+) -> Result<Lifetime, &'static str> {
+    let common = [
+        "--offline",
+        "--bucket-timezone",
+        &calendar.zone,
+        "--client",
+        "codex,claude",
+        "--no-spinner",
+    ];
+    let mut model = Command::new(&config.scanner);
+    model
+        .args(common)
+        .args(["--json", "--group-by", "client,model"]);
+    let report = run_scanner(config, model, &cancelled)?;
+    let mut graph = Command::new(&config.scanner);
+    graph.arg("graph").args(common);
+    // A lifetime token count can still be verified when the daily pricing
+    // graph is unavailable or too large for the scanner output budget.
+    let prices = run_scanner(config, graph, cancelled).ok();
+    parse_lifetime(&report, prices.as_deref(), calendar.day)
+}
+
+fn run_scanner(
+    config: &Config,
+    mut command: Command,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    let mut child = command
         .env("HOME", &config.home)
         .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
@@ -358,12 +575,16 @@ fn run_report(
 }
 
 enum Request {
+    RefreshPrices,
     Refresh,
     Changed,
     Stop,
 }
 
 pub enum Update {
+    Lifetime(Lifetime),
+    LifetimeError(&'static str),
+    PriceRefresh(Result<(), &'static str>),
     Reset,
     Cached(Snapshot),
     Data(Snapshot),
@@ -442,6 +663,8 @@ impl Collector {
             let mut active: Option<(Calendar, Store)> = None;
             let mut next_today = Instant::now();
             let mut next_history = next_today;
+            let mut next_lifetime = next_today;
+            let mut refresh_prices = false;
             let mut first_today = true;
             let mut event_limit = None;
             let send = |update| {
@@ -456,11 +679,10 @@ impl Collector {
                     Err(message) => {
                         send(Update::Error(message));
                         // A user-requested stop can wake the retry wait.
-                        if matches!(
-                            incoming.recv_timeout(RETRY),
-                            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected)
-                        ) {
-                            break;
+                        match incoming.recv_timeout(RETRY) {
+                            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                            Ok(Request::RefreshPrices) => refresh_prices = true,
+                            _ => {}
                         }
                         pending.store(false, Ordering::Relaxed);
                         refresh_worker.store(false, Ordering::Relaxed);
@@ -484,6 +706,7 @@ impl Collector {
                     active = Some((calendar, store));
                     next_today = now;
                     next_history = now;
+                    next_lifetime = now;
                     first_today = true;
                 }
                 let (calendar, store) =
@@ -535,7 +758,40 @@ impl Collector {
                         || pending.load(Ordering::Relaxed)
                         || refresh_worker.load(Ordering::Relaxed)
                 };
-                if !first_today && now >= next_history && !interrupted() {
+                if refresh_prices && event_limit.is_none() && !interrupted() {
+                    let mut command = Command::new(&config.scanner);
+                    command.args(["pricing", "refresh", "--json", "--no-spinner"]);
+                    let result = run_scanner(&config, command, interrupted);
+                    send(Update::PriceRefresh(result.map(|_| ()).map_err(
+                        |_| "Could not finish refreshing pricing catalogs. Try again.",
+                    )));
+                    refresh_prices = false;
+                    next_lifetime = Instant::now();
+                    continue;
+                }
+                if !first_today && event_limit.is_none() && now >= next_lifetime && !interrupted() {
+                    let result = scan_lifetime(&config, calendar, interrupted);
+                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                        continue;
+                    }
+                    next_lifetime = Instant::now()
+                        + if interrupted() {
+                            HISTORY_QUIET
+                        } else {
+                            match result {
+                                Ok(lifetime) => {
+                                    send(Update::Lifetime(lifetime));
+                                    RECONCILE
+                                }
+                                Err(message) => {
+                                    send(Update::LifetimeError(message));
+                                    HISTORY_RETRY
+                                }
+                            }
+                        };
+                    continue;
+                }
+                if !first_today && event_limit.is_none() && now >= next_history && !interrupted() {
                     let history = scan_history(&config, calendar, interrupted);
                     if stop_worker.load(Ordering::Relaxed) {
                         break;
@@ -579,25 +835,30 @@ impl Collector {
                     }
                     continue;
                 }
-                let wake_at = if first_today {
+                let wake_at = if first_today || event_limit.is_some() {
                     next_today
                 } else {
-                    next_today.min(next_history)
+                    next_today.min(next_history).min(next_lifetime)
                 };
                 let wait = wake_at
                     .saturating_duration_since(Instant::now())
                     .min(CLOCK_CHECK);
                 match incoming.recv_timeout(wait) {
+                    Ok(Request::RefreshPrices) => {
+                        refresh_prices = true;
+                    }
                     Ok(Request::Refresh) => {
                         refresh_worker.store(false, Ordering::Relaxed);
                         next_today = Instant::now();
                         next_history = next_today;
+                        next_lifetime = next_today;
                     }
                     Ok(Request::Changed) => {
                         pending.store(false, Ordering::Relaxed);
                         let now = Instant::now();
                         let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
                         next_today = (now + DEBOUNCE).min(limit);
+                        next_lifetime = next_today + HISTORY_QUIET;
                         if next_history <= now {
                             next_history = next_today + HISTORY_QUIET;
                         }
@@ -614,6 +875,10 @@ impl Collector {
             refresh_pending,
             worker: Some(worker),
         }
+    }
+
+    pub fn refresh_prices(&self) {
+        let _ = self.requests.send(Request::RefreshPrices);
     }
 
     pub fn refresh(&self) {
@@ -679,6 +944,91 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::{Value, json};
+
+    fn sample_cost(cost: f64, provenance: Value) -> (Value, Value) {
+        let tokens = json!({"input": 6,"output":3,"cacheRead":1,"cacheWrite":0,"reasoning":1});
+        let mut entry = tokens.clone();
+        entry["client"] = json!("codex");
+        entry["model"] = json!("sample");
+        entry["cost"] = json!(cost);
+        let report = json!({"groupBy":"client,model", "entries":[entry]});
+        let graph = json!({"contributions":[{"clients":[{"client":"codex","modelId":"sample",
+            "cost":cost,"costProvenance":provenance,"tokens":tokens}]}]});
+        (report, graph)
+    }
+
+    fn lifetime(report: &Value, graph: &Value) -> Result<Lifetime, &'static str> {
+        parse_lifetime(
+            &serde_json::to_vec(report).unwrap(),
+            Some(&serde_json::to_vec(graph).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
+        )
+    }
+
+    #[test]
+    fn lifetime_distinguishes_free_cost_from_missing_or_mixed_provenance() {
+        for (provenance, unpriced) in [
+            (json!({"kind":"providerReported"}), 0),
+            (json!({"kind":"estimated"}), 0),
+            (json!({"kind":"unknown"}), 11),
+            (json!({"kind":"mixed"}), 11),
+            (Value::Null, 11),
+        ] {
+            let (report, graph) = sample_cost(0.0, provenance);
+            let usage = lifetime(&report, &graph).unwrap().tools[&Tool::Codex];
+            assert_eq!(usage.tokens.total(), 11);
+            assert_eq!(usage.unpriced_tokens, unpriced);
+            assert_eq!(usage.cost_usd, 0.0);
+        }
+        let (report, graph) = sample_cost(0.01, json!({"kind":"mixed"}));
+        let usage = lifetime(&report, &graph).unwrap().tools[&Tool::Codex];
+        assert_eq!(usage.tokens.total(), 11);
+        assert_eq!(usage.unpriced_tokens, 11);
+        assert_eq!(usage.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn lifetime_keeps_known_cost_and_withholds_unmatched_graph_rows() {
+        let (mut report, graph) = sample_cost(0.00123456789, json!({"kind":"estimated"}));
+        let mut undated = report["entries"][0].clone();
+        undated["model"] = json!("undated");
+        report["entries"].as_array_mut().unwrap().push(undated);
+        let usage = lifetime(&report, &graph).unwrap().tools[&Tool::Codex];
+        assert_eq!(usage.tokens.total(), 22);
+        assert_eq!(usage.unpriced_tokens, 11);
+        assert_eq!(usage.cost_usd, 0.00123456789);
+
+        let missing = parse_lifetime(
+            &serde_json::to_vec(&report).unwrap(),
+            None,
+            NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
+        )
+        .unwrap();
+        let usage = missing.tools[&Tool::Codex];
+        assert_eq!(usage.tokens.total(), 22);
+        assert_eq!(usage.unpriced_tokens, 22);
+        assert_eq!(usage.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn lifetime_rejects_invalid_fields_and_overflow() {
+        for (field, invalid) in [
+            ("cost", json!(-1)),
+            ("cost", Value::Null),
+            ("input", json!(-1)),
+            ("output", json!(u64::MAX)),
+        ] {
+            let (mut report, graph) = sample_cost(0.0, json!({"kind":"estimated"}));
+            report["entries"][0][field] = invalid;
+            assert!(lifetime(&report, &graph).is_err());
+        }
+        let (mut report, graph) = sample_cost(1e308, json!({"kind":"estimated"}));
+        let row = report["entries"][0].clone();
+        report["entries"].as_array_mut().unwrap().push(row);
+        assert!(lifetime(&report, &graph).is_err());
+    }
 
     #[test]
     fn combines_model_rows_without_double_counting_reasoning() {

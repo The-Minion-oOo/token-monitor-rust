@@ -18,9 +18,10 @@ For a separate device, pass `--hub-bind` with an explicit private or Tailscale I
 
 ## Data shared
 
-- One Windows device with Today, This Month when the local days are available, and daily usage from retained history.
+- One Windows device with Today, This Month when the local days are available, All Time, and daily usage from retained history.
 - Live stats while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
-- The Hub shares aggregate token counts without local project names, session details, or raw logs. Cost is unpriced, subscriptions are empty, and All Time is unavailable.
+- The Android app’s **TOTAL** view shows All Time tokens, estimated USD, and unpriced tokens when the Windows scan has verified the result. Use **Refresh prices** in the Windows All Time view to update the catalogs it uses. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
+- The Hub shares aggregate token counts without local project names, session details, or raw logs. Subscriptions are empty.
 
 Android can check the Hub identity before pairing. All usage reads and the live stream require the bearer secret. This milestone serves read-only data from the Windows collector. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
 

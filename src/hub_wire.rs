@@ -1,5 +1,5 @@
 use crate::history::{DailyTotal, History};
-use crate::usage::{Snapshot, Tokens, Tool};
+use crate::usage::{Lifetime, Snapshot, Tokens, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -93,6 +93,7 @@ impl Breakdown {
 pub fn snapshot(
     snapshot: &Snapshot,
     history: Option<&History>,
+    lifetime: Option<&Lifetime>,
     observed: DateTime<Utc>,
 ) -> Published {
     let date = snapshot.day;
@@ -117,6 +118,24 @@ pub fn snapshot(
     let mut periods = json!({});
     if let Some(period) = today.period() {
         periods["today"] = period;
+    }
+    if let Some(lifetime) = lifetime.filter(|lifetime| lifetime.covers_today(snapshot)) {
+        let usage = [Tool::Codex, Tool::Claude]
+            .map(|tool| lifetime.tools.get(&tool).copied().unwrap_or_default());
+        let components = usage.map(|usage| usage.tokens);
+        let counts = Breakdown {
+            totals: components.map(Tokens::total),
+            components: Some(components),
+        };
+        if let Some(mut period) = counts.period() {
+            let [codex, claude] = usage.map(|usage| usage.cost_usd);
+            let unpriced = usage.map(|usage| usage.unpriced_tokens);
+            period["costUsd"] = json!(codex + claude);
+            period["clientCosts"] = json!({ "codex": codex, "claude": claude });
+            period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
+            period["clientUnpricedTokens"] = clients(unpriced);
+            periods["allTime"] = period;
+        }
     }
     days.insert(date, today);
 
@@ -168,9 +187,9 @@ pub fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::Session;
+    use crate::usage::{LifetimeUsage, Session};
 
-    fn publish(prior: &[(&str, u64, u64)]) -> Published {
+    fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&Lifetime>) -> Published {
         let day = "2026-12-03".parse().unwrap();
         let tokens = Tokens {
             input: 4,
@@ -205,17 +224,21 @@ mod tests {
         snapshot(
             &today,
             Some(&history),
+            lifetime,
             "2026-12-03T22:10:00Z".parse().unwrap(),
         )
     }
 
     #[test]
     fn publishes_only_aggregates_and_overlays_live_counts_on_retained_history() {
-        let wire = publish(&[
-            ("2026-12-01", 1, 6),
-            ("2026-12-02", 0, 0),
-            ("2026-12-03", 99, 99),
-        ]);
+        let wire = publish(
+            &[
+                ("2026-12-01", 1, 6),
+                ("2026-12-02", 0, 0),
+                ("2026-12-03", 99, 99),
+            ],
+            None,
+        );
         let periods = &wire.stats["periods"];
         assert_eq!(periods["today"]["totalTokens"], 11);
         assert_eq!(periods["today"]["clientOutputs"]["codex"], 5);
@@ -250,15 +273,71 @@ mod tests {
 
     #[test]
     fn gaps_and_out_of_range_android_counters_remain_unavailable() {
-        let missing = publish(&[("2026-12-01", 0, 4)]);
+        let missing = publish(&[("2026-12-01", 0, 4)], None);
         assert!(missing.stats["periods"].get("month").is_none());
         assert_eq!(missing.history["daily"].as_array().unwrap().len(), 2);
-        let too_large = publish(&[
-            ("2026-12-01", i64::MAX as u64, 0),
-            ("2026-12-02", u64::MAX, 2),
-        ]);
+        let too_large = publish(
+            &[
+                ("2026-12-01", i64::MAX as u64, 0),
+                ("2026-12-02", u64::MAX, 2),
+            ],
+            None,
+        );
         assert!(too_large.stats["periods"].get("month").is_none());
         assert_eq!(too_large.history["daily"].as_array().unwrap().len(), 2);
         assert_eq!(too_large.history["daily"][0]["tokens"], i64::MAX);
+    }
+
+    #[test]
+    fn lifetime_subtotal_and_coverage_are_published_to_android_without_history_inference() {
+        let mut lifetime = Lifetime {
+            day: "2026-12-03".parse().unwrap(),
+            tools: BTreeMap::from([
+                (
+                    Tool::Codex,
+                    LifetimeUsage {
+                        tokens: Tokens {
+                            input: 400,
+                            ..Tokens::default()
+                        },
+                        cost_usd: 0.03125,
+                        unpriced_tokens: 0,
+                    },
+                ),
+                (
+                    Tool::Claude,
+                    LifetimeUsage {
+                        tokens: Tokens {
+                            input: 1200,
+                            ..Tokens::default()
+                        },
+                        cost_usd: 0.125,
+                        unpriced_tokens: 300,
+                    },
+                ),
+            ]),
+        };
+        let wire = publish(&[], Some(&lifetime));
+        let all_time = &wire.stats["periods"]["allTime"];
+        assert_eq!(all_time["totalTokens"], 1600);
+        assert_eq!(all_time["costUsd"], 0.15625);
+        assert_eq!(all_time["unpricedTokens"], 300);
+        assert_eq!(
+            all_time["clientCosts"],
+            json!({ "codex": 0.03125, "claude": 0.125 })
+        );
+        assert_eq!(all_time["clientUnpricedTokens"], clients([0, 300]));
+        assert_eq!(wire.stats["devices"][0]["periods"]["allTime"], *all_time);
+        assert_eq!(wire.devices["devices"][0]["periods"]["allTime"], *all_time);
+        assert_eq!(wire.history["daily"].as_array().unwrap().len(), 1);
+
+        lifetime.day = lifetime.day.pred_opt().unwrap();
+        let wire = publish(&[], Some(&lifetime));
+        assert!(wire.stats["periods"].get("allTime").is_none());
+
+        lifetime.day = lifetime.day.succ_opt().unwrap();
+        lifetime.tools.get_mut(&Tool::Codex).unwrap().tokens.input = 10;
+        let wire = publish(&[], Some(&lifetime));
+        assert!(wire.stats["periods"].get("allTime").is_none());
     }
 }

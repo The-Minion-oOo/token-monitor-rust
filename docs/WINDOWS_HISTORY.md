@@ -2,6 +2,12 @@
 
 I added Yesterday, This Month, and Last 30 Days to the Windows tray app. Each range shows totals for Codex and Claude Code and a daily usage chart. Today still has the session list. [History issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/3)
 
+## All Time and estimated cost
+
+Open **All Time** for lifetime Codex and Claude Code totals and the estimated USD subtotal. The app scans the available local logs without a date limit, including records older than the daily archive. Today refreshes first. Lifetime totals catch up after source activity quiets down.
+
+Use **Refresh prices** to download current pricing catalogs into the Rust profile. Usage scans stay offline. The report counts rows with missing, uncertain, or unmatched pricing as unpriced and leaves their USD amounts out of the subtotal. The scanner can return a partial estimate without identifying every uncovered token bucket, so the unpriced count covers the gaps the report can detect. [Windows comparison](WINDOWS_ALL_TIME.md)
+
 ## Saved usage
 
 This Month starts on the first day of the local calendar month. Last 30 Days counts today and the preceding 29 days. The chart keeps a day with zero reported usage distinct from a day whose data is unavailable.
