@@ -2,7 +2,8 @@
 
 <p align="center">
   <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="docs/WINDOWS_BASELINE.md">Windows benchmark</a> ·
+  <a href="docs/WINDOWS_PROTOTYPE.md">Windows prototype</a> ·
+  <a href="docs/WINDOWS_BASELINE.md">Desktop baseline</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-rust/issues">Project issues</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-android">Android companion</a>
 </p>
@@ -11,8 +12,8 @@
 
 I use Javis’s Token Monitor every day and built the Android companion to check it from my phone. This project is my attempt to rebuild the desktop app in Rust, keep those workflows, and measure how much faster and lighter it can be.
 
-The first target is Windows. I’ll benchmark the released desktop app, then build a tray prototype that shows today’s usage for Codex and Claude Code and updates when a new turn finishes. Both apps will use the same test data and the same version of Tokscale. [Desktop release used for the comparison](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
+The first Windows prototype shows today’s Codex and Claude Code usage from the tray. You can open a recent session to see its models and token breakdown. The comparison uses the same Tokscale build and synthetic source files as the released desktop baseline. [Windows prototype and measurements](docs/WINDOWS_PROTOTYPE.md)
 
 ## Project status
 
-The [first Windows baseline](docs/WINDOWS_BASELINE.md) records launch time, idle resource use and how quickly new turns appear. The roadmap covers desktop feature parity, compatibility with the existing Android app, and the work to support macOS and Linux. [Read the roadmap](docs/ROADMAP.md)
+The prototype covers local usage on Windows. The roadmap tracks full desktop feature parity, compatibility with the existing Android app, and macOS and Linux support. [Read the roadmap](docs/ROADMAP.md)

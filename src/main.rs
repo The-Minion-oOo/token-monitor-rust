@@ -1,0 +1,16 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod usage;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+fn main() -> eframe::Result {
+    windows::run()
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("This prototype runs on Windows.");
+}

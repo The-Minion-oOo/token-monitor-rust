@@ -1,13 +1,14 @@
-"""Measure the released Windows app against generated local usage logs."""
+"""Measure a Windows Token Monitor app against generated local usage logs."""
 
 import argparse
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import socket
 import subprocess
 import tempfile
@@ -168,8 +169,9 @@ def wait_total(client, selector, expected, process):
 
 
 class ProcessSamples:
-    def __init__(self, pid):
+    def __init__(self, pid, scanner_name='tokscale.exe'):
         self.root = psutil.Process(pid)
+        self.scanner_name = scanner_name.lower()
         self.samples = []
         self.cpu_by_process = defaultdict(float)
         self.stop = threading.Event()
@@ -191,7 +193,7 @@ class ProcessSamples:
                         cpu = process.cpu_times()
                         key = (process.pid, process.create_time())
                         self.cpu_by_process[key] = max(self.cpu_by_process[key], cpu.user + cpu.system)
-                        if process.name().lower() == 'tokscale.exe':
+                        if process.name().lower() == self.scanner_name:
                             scanner_private += memory.private
                         app_private += memory.private
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -245,20 +247,9 @@ def roots_and_settings(root):
     return directories['profile'], env
 
 
-def run_app(exe, root, expected, workload=None, idle_seconds=20):
-    profile, env = roots_and_settings(root)
-    port = port_for_run()
+def measure_electron(process, port, started, expected, workload, idle_seconds, result):
     url = f'http://127.0.0.1:{port}'
-    started = time.perf_counter()
-    with (root / 'app.log').open('ab') as log:
-        process = subprocess.Popen([
-            str(exe), f'--user-data-dir={profile}', f'--remote-debugging-port={port}',
-            '--remote-debugging-address=127.0.0.1', '--no-first-run',
-            '--disable-backgrounding-occluded-windows',
-        ], env=env, cwd=root, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
-    sampler = ProcessSamples(process.pid)
     browser = None
-    result = {}
 
     def target(page):
         observed = []
@@ -297,21 +288,120 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20):
             except (OSError, websocket.WebSocketException):
                 pass
             process.wait(timeout=12)
-        return result
     finally:
         if browser is not None:
             browser.close()
+
+
+class RenderEvents:
+    def __init__(self, process):
+        self.events = Queue()
+        self.thread = threading.Thread(target=self.read, args=(process.stdout,), daemon=True)
+        self.thread.start()
+
+    def read(self, stream):
+        try:
+            for line in stream:
+                received = time.perf_counter()
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError('Expected a JSON object')
+                self.events.put((received, event))
+        except (ValueError, OSError) as error:
+            self.events.put(RuntimeError(f'Invalid benchmark event: {error}'))
+        finally:
+            self.events.put(RuntimeError('App closed the benchmark event stream'))
+
+    def wait(self, name, after, tokens=None):
+        deadline = time.perf_counter() + READY_TIMEOUT
+        last = None
+        while True:
+            try:
+                item = self.events.get(timeout=max(0, deadline - time.perf_counter()))
+            except Empty:
+                break
+            if isinstance(item, Exception):
+                raise item
+            received, event = item
+            if received > deadline:
+                break
+            if received >= after and event.get('event') == name:
+                last = event.get('tokens')
+                if tokens is None or (type(last) is int and last == tokens):
+                    return received
+        raise TimeoutError(f'Timed out waiting for {name}, expected tokens {tokens}, last observed {last}')
+
+
+def send_command(process, command):
+    process.stdin.write((command + '\n').encode('ascii'))
+    process.stdin.flush()
+
+
+def measure_rust(process, events, started, expected, workload, idle_seconds, result):
+    ready = events.wait('render', started, expected)
+    result['startup_ms'] = round((ready - started) * 1000)
+    if workload is not None:
+        measure_visible(result, workload, expected, idle_seconds,
+                        lambda total, mark: events.wait('render', mark, total))
+        mark = time.perf_counter()
+        send_command(process, 'hide')
+        events.wait('hidden', mark)
+        measure_hidden(result, idle_seconds)
+    send_command(process, 'quit')
+    if process.wait(timeout=12) != 0:
+        raise RuntimeError(f'App exited with code {process.returncode}')
+
+
+def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=None):
+    profile, env = roots_and_settings(root)
+    if rust_scanner is None:
+        port = port_for_run()
+        command = [
+            str(exe), f'--user-data-dir={profile}', f'--remote-debugging-port={port}',
+            '--remote-debugging-address=127.0.0.1', '--no-first-run',
+            '--disable-backgrounding-occluded-windows',
+        ]
+    else:
+        command = [str(exe), '--scanner', str(rust_scanner), '--benchmark']
+    started = time.perf_counter()
+    with (root / 'app.log').open('ab') as log:
+        process = subprocess.Popen(command, env=env, cwd=root, stderr=log,
+                                   stdout=log if rust_scanner is None else subprocess.PIPE,
+                                   stdin=subprocess.DEVNULL if rust_scanner is None else subprocess.PIPE)
+    events = None
+    result = {}
+    sampler = None
+    try:
+        if rust_scanner is not None:
+            events = RenderEvents(process)
+        sampler = ProcessSamples(process.pid, rust_scanner.name if rust_scanner else 'tokscale.exe')
+        if events is None:
+            measure_electron(process, port, started, expected, workload, idle_seconds, result)
+        else:
+            measure_rust(process, events, started, expected, workload, idle_seconds, result)
+        return result
+    finally:
         if process.poll() is None:
-            owned_children = sampler.root.children(recursive=True)
+            try:
+                owned_children = psutil.Process(process.pid).children(recursive=True)
+            except psutil.NoSuchProcess:
+                owned_children = []
             for child in reversed(owned_children):
                 try:
                     child.terminate()
                 except psutil.NoSuchProcess:
                     pass
-            process.terminate()
+            process.kill()
             process.wait(timeout=10)
-        sampler.close()
-        if sampler.samples:
+        if sampler is not None:
+            sampler.close()
+        if rust_scanner is not None:
+            with suppress(BrokenPipeError):
+                process.stdin.close()
+            if events is not None:
+                events.thread.join(1)
+            process.stdout.close()
+        if sampler is not None and sampler.samples:
             startup_end = started + result.get('startup_ms', 0) / 1000
             startup_samples = [s for s in sampler.samples if s[0] <= startup_end]
             result['startup_samples'] = len(startup_samples)
@@ -332,35 +422,44 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20):
 
 
 def exercise(main, target, process, result, workload, expected, idle_seconds):
-    paths, updates = workload
-    codex, claude, claude_id = paths
     main.evaluate('window.tokenMonitor.openDashboard()')
-    result['updates'] = []
-    result['initial_tokens'] = expected
     with closing(target(DASHBOARD_PAGE)) as dashboard:
         wait_total(dashboard, 'dashHeroTokens', expected, process)
-        time.sleep(3)
-        idle_start = time.perf_counter()
-        time.sleep(idle_seconds)
-        result['idle_intervals'] = [('dashboard', idle_start, time.perf_counter())]
-        update_start = time.perf_counter()
-        for turn in range(updates):
-            source = 'codex' if turn % 2 == 0 else 'claude'
-            now = datetime.now().astimezone()
-            mark = time.perf_counter()
-            if source == 'codex':
-                json_lines(codex, [codex_turn(now, turn // 2 + 2)], 'a')
-                expected += 140
-            else:
-                json_lines(claude, [claude_turn(now, claude_id, turn // 2 + 2)], 'a')
-                expected += 210
-            visible = wait_total(dashboard, 'dashHeroTokens', expected, process)
-            result['updates'].append({'source': source, 'tokens': expected, 'ms': round((visible - mark) * 1000)})
-            time.sleep(0.25)
-        result['update_interval'] = (update_start, time.perf_counter())
+        measure_visible(result, workload, expected, idle_seconds,
+                        lambda total, mark: wait_total(dashboard, 'dashHeroTokens', total, process))
         dashboard.evaluate('window.tokenMonitor.dashboard.close()')
     main.evaluate('window.tokenMonitor.close()')
     repeat_until(lambda: True if main.evaluate('document.hidden') else None, 'hidden main window', process)
+    measure_hidden(result, idle_seconds)
+
+
+def measure_visible(result, workload, expected, idle_seconds, wait_visible):
+    paths, updates = workload
+    codex, claude, claude_id = paths
+    result['updates'] = []
+    result['initial_tokens'] = expected
+    time.sleep(3)
+    idle_start = time.perf_counter()
+    time.sleep(idle_seconds)
+    result['idle_intervals'] = [('dashboard', idle_start, time.perf_counter())]
+    update_start = time.perf_counter()
+    for turn in range(updates):
+        source = 'codex' if turn % 2 == 0 else 'claude'
+        now = datetime.now().astimezone()
+        mark = time.perf_counter()
+        if source == 'codex':
+            json_lines(codex, [codex_turn(now, turn // 2 + 2)], 'a')
+            expected += 140
+        else:
+            json_lines(claude, [claude_turn(now, claude_id, turn // 2 + 2)], 'a')
+            expected += 210
+        visible = wait_visible(expected, mark)
+        result['updates'].append({'source': source, 'tokens': expected, 'ms': round((visible - mark) * 1000)})
+        time.sleep(0.25)
+    result['update_interval'] = (update_start, time.perf_counter())
+
+
+def measure_hidden(result, idle_seconds):
     time.sleep(3)
     idle_start = time.perf_counter()
     time.sleep(idle_seconds)
@@ -370,6 +469,8 @@ def exercise(main, target, process, result, workload, expected, idle_seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path, required=True)
+    parser.add_argument('--app', choices=('electron', 'rust'), default='electron')
+    parser.add_argument('--scanner', type=Path, help='Tokscale executable for the Rust app')
     parser.add_argument('--scale', choices=('small', 'large'), required=True)
     parser.add_argument('--starts', type=int, default=5)
     parser.add_argument('--updates', type=int, default=8)
@@ -379,14 +480,23 @@ def main():
     args = parser.parse_args()
     if args.starts < 0 or args.updates < 0 or args.idle_seconds < 1 or args.live_runs < 1:
         parser.error('Use positive idle and live run counts, and zero or more starts and updates')
+    if args.app == 'rust' and args.scanner is None:
+        parser.error('--app rust requires --scanner')
+    if args.app == 'electron' and args.scanner is not None:
+        parser.error('--scanner requires --app rust')
     exe = args.exe.resolve(strict=True)
-    resources = exe.parent / 'resources'
-    scanner, = (resources / 'app.asar.unpacked').rglob('tokscale.exe')
-    with scanner.open('rb') as binary, (resources / 'app.asar').open('rb') as bundle:
+    if args.app == 'rust':
+        scanner = args.scanner.resolve(strict=True)
+        artifact, digest_key = exe, 'app_exe_sha256'
+    else:
+        resources = exe.parent / 'resources'
+        scanner, = (resources / 'app.asar.unpacked').rglob('tokscale.exe')
+        artifact, digest_key = resources / 'app.asar', 'app_asar_sha256'
+    with scanner.open('rb') as binary, artifact.open('rb') as app_file:
         scanner_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
-        bundle_digest = hashlib.file_digest(bundle, 'sha256').hexdigest()
+        app_digest = hashlib.file_digest(app_file, 'sha256').hexdigest()
     calendar_date = datetime.now().date()
-    output = {'scale': args.scale, 'scanner_sha256': scanner_digest, 'app_asar_sha256': bundle_digest,
+    output = {'scale': args.scale, 'scanner_sha256': scanner_digest, digest_key: app_digest,
               'windows_build': os.sys.getwindowsversion().build, 'idle_seconds': args.idle_seconds,
               'sample_target_ms': round(INTERVAL * 1000), 'runs': []}
 
@@ -399,12 +509,14 @@ def main():
 
     def measure(kind, root, expected, workload=None, **metadata):
         try:
-            result = run_app(exe, root, expected, workload, args.idle_seconds)
-        except (OSError, RuntimeError, websocket.WebSocketException) as error:
+            result = run_app(exe, root, expected, workload, args.idle_seconds,
+                             rust_scanner=scanner if args.app == 'rust' else None)
+        except (OSError, RuntimeError, psutil.Error, subprocess.TimeoutExpired, websocket.WebSocketException) as error:
             record({'kind': 'failed', 'phase': kind, 'reason': type(error).__name__})
             print(f'{kind} run failed: {error}', flush=True)
-            return
+            return False
         record({'kind': kind, **metadata, **result})
+        return True
 
     with tempfile.TemporaryDirectory(prefix='token-monitor-baseline-') as directory:
         benchmark_root = Path(directory)
@@ -412,11 +524,14 @@ def main():
         for index in range(args.starts):
             root = benchmark_root / f'profile-{index + 1}'
             *paths, expected = write_fixture(root, args.scale)
-            roots.append((root, expected))
-            measure('fresh', root, expected)
+            initialized = measure('fresh', root, expected)
+            if initialized or args.app == 'electron':
+                roots.append((root, expected))
         for root, expected in roots:
-            anchor_present = (root / 'shared' / 'collector-anchor.json').exists()
-            measure('warm', root, expected, anchor_present=anchor_present)
+            metadata = {}
+            if args.app == 'electron':
+                metadata['anchor_present'] = (root / 'shared' / 'collector-anchor.json').exists()
+            measure('warm', root, expected, **metadata)
         for index in range(args.live_runs if args.updates else 0):
             root = benchmark_root / f'live-{index + 1}'
             *paths, expected = write_fixture(root, args.scale)
