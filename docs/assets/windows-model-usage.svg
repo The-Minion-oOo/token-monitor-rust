@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 990 360" width="990" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">All Time tokens and known cost by model</title>
+  <desc id="desc">Javis and Rust each reported 210 Sonnet tokens costing $0.00135, 140 GPT-5.4 tokens costing $0.00085 and 210 tokens on an unknown-price model with no cost entry. Rust reported its unpriced count.</desc>
+  <rect x="0" y="0" width="990" height="360" fill="#f4f8fa" />
+  <text x="28" y="45" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="600" text-anchor="start">All Time model usage on Windows</text>
+  <text x="28" y="76" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">Same fixture on both Hubs, including one Claude turn from 401 days earlier.</text>
+  <rect x="28" y="97" width="934" height="65" fill="#203d52" />
+  <text x="47" y="123" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="start">Client / model</text>
+  <text x="370" y="123" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="start">Javis v0.108.0</text>
+  <text x="615" y="123" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="start">Rust</text>
+  <text x="815" y="123" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="start">Unpriced tokens</text>
+  <text x="370" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Tokens</text>
+  <text x="465" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Known USD</text>
+  <text x="615" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Tokens</text>
+  <text x="700" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Known USD</text>
+  <text x="815" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Rust</text>
+  <text x="885" y="148" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">Javis</text>
+  <rect x="28" y="162" width="934" height="48" fill="#ffffff" />
+  <text x="47" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">Codex / gpt-5.4</text>
+  <text x="370" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">140</text>
+  <text x="465" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">$0.00085</text>
+  <text x="615" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">140</text>
+  <text x="700" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">$0.00085</text>
+  <text x="815" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <text x="885" y="193" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <rect x="28" y="211" width="934" height="48" fill="#e8f0f4" />
+  <text x="47" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">Claude / claude-sonnet-4-6</text>
+  <text x="370" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">210</text>
+  <text x="465" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">$0.00135</text>
+  <text x="615" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">210</text>
+  <text x="700" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">$0.00135</text>
+  <text x="815" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <text x="885" y="242" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <rect x="28" y="260" width="934" height="48" fill="#ffffff" />
+  <text x="47" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">Claude / fixture-unknown-6172</text>
+  <text x="370" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">210</text>
+  <text x="465" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <text x="615" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">210</text>
+  <text x="700" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <text x="815" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">210</text>
+  <text x="885" y="291" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start">—</text>
+  <text x="29" y="338" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start">A dash marks an omitted Hub field or model key. Both apps reported $0.00220 in known cost.</text>
+</svg>

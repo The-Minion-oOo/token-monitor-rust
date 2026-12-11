@@ -195,6 +195,7 @@ fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
 pub struct Lifetime {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, LifetimeUsage>,
+    pub models: BTreeMap<Tool, BTreeMap<String, LifetimeUsage>>,
 }
 
 impl Lifetime {
@@ -211,6 +212,76 @@ pub struct LifetimeUsage {
     pub tokens: Tokens,
     pub cost_usd: f64,
     pub unpriced_tokens: u64,
+}
+
+impl LifetimeUsage {
+    pub fn add(&mut self, row: Self) -> Result<(), &'static str> {
+        let mut combined = *self;
+        combined.tokens.add(row.tokens)?;
+        add_cost(&mut combined.cost_usd, row.cost_usd)?;
+        combined.unpriced_tokens = self
+            .unpriced_tokens
+            .checked_add(row.unpriced_tokens)
+            .filter(|&n| n <= combined.tokens.total())
+            .ok_or("Invalid unpriced token total.")?;
+        *self = combined;
+        Ok(())
+    }
+}
+
+pub const OTHER_MODELS: &str = "Other models";
+const MAX_NAMED_MODELS: usize = 128;
+
+fn shared_model_label(model: &str) -> &str {
+    if model.len() > 96 {
+        return OTHER_MODELS;
+    }
+    let id = match model.split_once('/') {
+        Some((
+            "openai" | "anthropic" | "google" | "meta-llama" | "mistralai" | "deepseek"
+            | "deepseek-ai" | "qwen" | "openrouter" | "x-ai" | "nvidia" | "cohere" | "moonshotai"
+            | "z-ai" | "amazon",
+            id,
+        )) => id,
+        Some(_) => return OTHER_MODELS,
+        None => model,
+    };
+    // Keep version dots, while excluding filenames, directory components and
+    // arbitrary text. The scanner's original ID is used only to match prices.
+    let bytes = id.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().enumerate().all(|(i, &c)| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, b'-' | b'_')
+                || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+        })
+        && !matches!(id, "constructor" | "prototype")
+    {
+        model
+    } else {
+        OTHER_MODELS
+    }
+}
+
+fn limit_models(models: &mut BTreeMap<String, LifetimeUsage>) -> Result<(), &'static str> {
+    if models.len() <= MAX_NAMED_MODELS {
+        return Ok(());
+    }
+    let mut ranked: Vec<_> = models
+        .iter()
+        .filter(|(id, _)| id.as_str() != OTHER_MODELS)
+        .map(|(id, usage)| (std::cmp::Reverse(usage.tokens.total()), id.clone()))
+        .collect();
+    ranked.sort_unstable();
+    for (_, id) in ranked.into_iter().skip(MAX_NAMED_MODELS) {
+        let usage = models.remove(&id).expect("ranked model exists");
+        models
+            .entry(OTHER_MODELS.to_owned())
+            .or_default()
+            .add(usage)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -322,13 +393,13 @@ fn parse_lifetime(
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
-    let mut models = BTreeMap::<_, ModelCosts>::new();
+    let mut prices = BTreeMap::<_, ModelCosts>::new();
     for row in graph
         .into_iter()
         .flat_map(|graph| graph.contributions)
         .flat_map(|day| day.clients)
     {
-        let costs = models.entry((row.client, row.model_id)).or_default();
+        let costs = prices.entry((row.client, row.model_id)).or_default();
         let tokens = row.tokens.counts(row.client)?;
         costs.tokens.add(tokens)?;
         add_cost(&mut costs.reported_cost, row.cost)?;
@@ -341,36 +412,43 @@ fn parse_lifetime(
         }
     }
     let mut tools = BTreeMap::<Tool, LifetimeUsage>::new();
+    let mut models = BTreeMap::<Tool, BTreeMap<String, LifetimeUsage>>::new();
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
     for row in report.entries {
         let tokens = row.tokens.counts(row.client)?;
         total.add(tokens)?;
         add_cost(&mut total_cost, row.cost)?;
-        let usage = tools.entry(row.client).or_default();
-        usage.tokens.add(tokens)?;
+        let label = shared_model_label(&row.model).to_owned();
         // Only align graphs that reproduce the unrestricted report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
-        let covered = models.remove(&(row.client, row.model)).filter(|m| {
+        let covered = prices.remove(&(row.client, row.model)).filter(|m| {
             m.tokens == tokens
                 && (m.reported_cost - row.cost).abs()
                     <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
         });
-        if let Some(model) = covered {
-            add_cost(
-                &mut usage.cost_usd,
-                if model.unavailable_tokens == 0 {
-                    row.cost
-                } else {
-                    model.estimated_cost
-                },
-            )?;
-            usage.unpriced_tokens += model.unavailable_tokens;
-        } else {
-            usage.unpriced_tokens += tokens.total();
-        }
+        let (cost_usd, unpriced_tokens) = match covered {
+            Some(model) if model.unavailable_tokens == 0 => (row.cost, 0),
+            Some(model) => (model.estimated_cost, model.unavailable_tokens),
+            None => (0.0, tokens.total()),
+        };
+        let usage = LifetimeUsage {
+            tokens,
+            cost_usd,
+            unpriced_tokens,
+        };
+        tools.entry(row.client).or_default().add(usage)?;
+        models
+            .entry(row.client)
+            .or_default()
+            .entry(label)
+            .or_default()
+            .add(usage)?;
     }
-    Ok(Lifetime { day, tools })
+    for rows in models.values_mut() {
+        limit_models(rows)?;
+    }
+    Ok(Lifetime { day, tools, models })
 }
 
 pub struct Config {
@@ -977,7 +1055,12 @@ mod tests {
             (Value::Null, 11),
         ] {
             let (report, graph) = sample_cost(0.0, provenance);
-            let usage = lifetime(&report, &graph).unwrap().tools[&Tool::Codex];
+            let lifetime = lifetime(&report, &graph).unwrap();
+            let usage = lifetime.models[&Tool::Codex]["sample"];
+            let tool = lifetime.tools[&Tool::Codex];
+            assert_eq!(usage.tokens, tool.tokens);
+            assert_eq!(usage.cost_usd, tool.cost_usd);
+            assert_eq!(usage.unpriced_tokens, tool.unpriced_tokens);
             assert_eq!(usage.tokens.total(), 11);
             assert_eq!(usage.unpriced_tokens, unpriced);
             assert_eq!(usage.cost_usd, 0.0);
@@ -1010,6 +1093,80 @@ mod tests {
         assert_eq!(usage.tokens.total(), 22);
         assert_eq!(usage.unpriced_tokens, 22);
         assert_eq!(usage.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn model_rows_reconcile_after_redaction_and_top_model_limit() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let entry = report["entries"][0].clone();
+        let price = graph["contributions"][0]["clients"][0].clone();
+        let entries = report["entries"].as_array_mut().unwrap();
+        let prices = graph["contributions"][0]["clients"].as_array_mut().unwrap();
+        entries.clear();
+        prices.clear();
+        for n in 0..130 {
+            let mut entry = entry.clone();
+            let mut price = price.clone();
+            let id = format!("model-{n:03}");
+            entry["model"] = json!(id);
+            price["modelId"] = json!(id);
+            if n == 129 {
+                entry["input"] = json!(10);
+                price["tokens"]["input"] = json!(10);
+            }
+            entries.push(entry);
+            prices.push(price);
+        }
+        let mut private = entry.clone();
+        private["model"] = json!(r"C:\private\run.jsonl");
+        entries.push(private);
+        let mut claude = entry;
+        claude["model"] = json!("model-000");
+        claude["client"] = json!("claude");
+        entries.push(claude);
+        let lifetime = lifetime(&report, &graph).unwrap();
+        let rows = &lifetime.models[&Tool::Codex];
+        assert_eq!(rows.len(), 129);
+        assert!(rows.contains_key("model-129"));
+        assert!(!rows.contains_key("model-127"));
+        assert!(!rows.contains_key("model-128"));
+        assert!(!rows.contains_key(r"C:\private\run.jsonl"));
+        let remainder = rows[OTHER_MODELS];
+        assert_eq!(remainder.tokens.total(), 33);
+        assert_eq!(remainder.cost_usd, 0.5);
+        assert_eq!(remainder.unpriced_tokens, 11);
+        let mut sum = LifetimeUsage::default();
+        for &row in rows.values() {
+            sum.add(row).unwrap();
+        }
+        let tool = lifetime.tools[&Tool::Codex];
+        assert_eq!(sum.tokens, tool.tokens);
+        assert_eq!(sum.cost_usd, tool.cost_usd);
+        assert_eq!(sum.unpriced_tokens, tool.unpriced_tokens);
+        let claude = lifetime.models[&Tool::Claude]["model-000"];
+        assert_eq!(claude.tokens.total(), 10);
+        assert_eq!(claude.unpriced_tokens, 10);
+        assert_eq!(claude.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn model_labels_allow_provider_ids_and_hide_pathlike_or_oversized_values() {
+        for id in ["gpt-5.4", "claude-sonnet-4-6", "anthropic/claude-opus-4-6"] {
+            assert_eq!(shared_model_label(id), id);
+        }
+        for id in [
+            "",
+            "private/session",
+            "openai/../secret",
+            "openai/log.jsonl",
+            "C:/Users",
+            "gpt\nsecret",
+            "<model>",
+            "model?token=private",
+            &"x".repeat(97),
+        ] {
+            assert_eq!(shared_model_label(id), OTHER_MODELS);
+        }
     }
 
     #[test]

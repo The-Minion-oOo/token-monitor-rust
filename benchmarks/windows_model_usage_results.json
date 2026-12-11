@@ -1,0 +1,252 @@
+{
+  "runs": [
+    {
+      "engine": "electron",
+      "scenario": "mixed",
+      "date": "2026-12-11",
+      "exeSha256": "a2b28ba932ddf3ad71b1035b84d784342c0bd05c9bb1141da20f49298fb7ce1d",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "9278bc5f417622c00fb4ec3ab72fba193a2bb38e2042fe3bd1fbf0ab015cfce8",
+      "periods": {
+        "today": {
+          "totalTokens": 350,
+          "clients": {
+            "claude": 210,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.00085
+          }
+        },
+        "month": {
+          "totalTokens": 350,
+          "clients": {
+            "claude": 210,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.00085
+          }
+        },
+        "allTime": {
+          "totalTokens": 560,
+          "clients": {
+            "claude": 420,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.00085
+          },
+          "models": {
+            "claude-sonnet-4-6": 210,
+            "gpt-5.4": 140,
+            "fixture-unknown-6172": 210
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.00135,
+            "gpt-5.4": 0.00085
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 210,
+              "fixture-unknown-6172": 210
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.00135
+            },
+            "codex": {
+              "gpt-5.4": 0.00085
+            }
+          }
+        }
+      },
+      "appAsarSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415"
+    },
+    {
+      "engine": "electron",
+      "scenario": "empty",
+      "date": "2026-12-11",
+      "exeSha256": "a2b28ba932ddf3ad71b1035b84d784342c0bd05c9bb1141da20f49298fb7ce1d",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "periods": {
+        "today": {
+          "totalTokens": 0,
+          "clients": {},
+          "costUsd": 0,
+          "clientCosts": {}
+        },
+        "month": {
+          "totalTokens": 0,
+          "clients": {},
+          "costUsd": 0,
+          "clientCosts": {}
+        },
+        "allTime": {
+          "totalTokens": 0,
+          "clients": {},
+          "costUsd": 0,
+          "clientCosts": {},
+          "models": {},
+          "modelCosts": {},
+          "clientModels": {},
+          "clientModelCosts": {}
+        }
+      },
+      "appAsarSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415"
+    },
+    {
+      "engine": "rust",
+      "scenario": "mixed",
+      "date": "2026-12-11",
+      "exeSha256": "122d5fb438f91a7702c576c880c375db0dd9322b80d1e91f451585302256a608",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "9278bc5f417622c00fb4ec3ab72fba193a2bb38e2042fe3bd1fbf0ab015cfce8",
+      "periods": {
+        "today": {
+          "totalTokens": 350,
+          "clients": {
+            "claude": 210,
+            "codex": 140
+          },
+          "unpricedTokens": 350,
+          "clientUnpricedTokens": {
+            "claude": 210,
+            "codex": 140
+          }
+        },
+        "month": {
+          "totalTokens": 350,
+          "clients": {
+            "claude": 210,
+            "codex": 140
+          },
+          "unpricedTokens": 350,
+          "clientUnpricedTokens": {
+            "claude": 210,
+            "codex": 140
+          }
+        },
+        "allTime": {
+          "totalTokens": 560,
+          "clients": {
+            "claude": 420,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.0008500000000000001
+          },
+          "unpricedTokens": 210,
+          "clientUnpricedTokens": {
+            "claude": 210,
+            "codex": 0
+          },
+          "models": {
+            "claude-sonnet-4-6": 210,
+            "fixture-unknown-6172": 210,
+            "gpt-5.4": 140
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.00135,
+            "gpt-5.4": 0.0008500000000000001
+          },
+          "modelUnpricedTokens": {
+            "fixture-unknown-6172": 210
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 210,
+              "fixture-unknown-6172": 210
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.00135
+            },
+            "codex": {
+              "gpt-5.4": 0.0008500000000000001
+            }
+          },
+          "clientModelUnpricedTokens": {
+            "claude": {
+              "fixture-unknown-6172": 210
+            }
+          }
+        }
+      }
+    },
+    {
+      "engine": "rust",
+      "scenario": "empty",
+      "date": "2026-12-11",
+      "exeSha256": "122d5fb438f91a7702c576c880c375db0dd9322b80d1e91f451585302256a608",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "periods": {
+        "today": {
+          "totalTokens": 0,
+          "clients": {
+            "claude": 0,
+            "codex": 0
+          },
+          "unpricedTokens": 0,
+          "clientUnpricedTokens": {
+            "claude": 0,
+            "codex": 0
+          }
+        },
+        "month": {
+          "totalTokens": 0,
+          "clients": {
+            "claude": 0,
+            "codex": 0
+          },
+          "unpricedTokens": 0,
+          "clientUnpricedTokens": {
+            "claude": 0,
+            "codex": 0
+          }
+        },
+        "allTime": {
+          "totalTokens": 0,
+          "clients": {
+            "claude": 0,
+            "codex": 0
+          },
+          "costUsd": 0.0,
+          "clientCosts": {
+            "claude": 0.0,
+            "codex": 0.0
+          },
+          "unpricedTokens": 0,
+          "clientUnpricedTokens": {
+            "claude": 0,
+            "codex": 0
+          },
+          "models": {},
+          "modelCosts": {},
+          "modelUnpricedTokens": {},
+          "clientModels": {},
+          "clientModelCosts": {},
+          "clientModelUnpricedTokens": {}
+        }
+      }
+    }
+  ]
+}
