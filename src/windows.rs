@@ -89,10 +89,19 @@ fn options() -> io::Result<Options> {
     let app_data = std::path::absolute(
         path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")),
     )?;
-    let scanner = scanner.unwrap_or_else(|| app_data.join(
-        r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
-    ));
-    let scanner = std::path::absolute(scanner)?;
+    let scanner = match scanner {
+        Some(path) => std::path::absolute(path)?,
+        None => {
+            let bundled = env::current_exe()?.with_file_name("tokscale.exe");
+            if bundled.is_file() {
+                bundled
+            } else {
+                app_data.join(
+                    r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
+                )
+            }
+        }
+    };
     let cache_override = if benchmark {
         path_env("TOKSCALE_CONFIG_DIR")
     } else {

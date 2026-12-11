@@ -390,9 +390,9 @@ def measure_rust(process, events, started, expected, workload, idle_seconds, res
         raise RuntimeError(f'App exited with code {process.returncode}')
 
 
-def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=None, history=None):
+def run_app(exe, root, expected, workload=None, idle_seconds=20, *, app, rust_scanner=None, history=None):
     profile, env = roots_and_settings(root)
-    if rust_scanner is None:
+    if app == 'electron':
         port = port_for_run()
         command = [
             str(exe), f'--user-data-dir={profile}', f'--remote-debugging-port={port}',
@@ -400,17 +400,19 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=No
             '--disable-backgrounding-occluded-windows',
         ]
     else:
-        command = [str(exe), '--scanner', str(rust_scanner), '--benchmark']
+        command = [str(exe), '--benchmark']
+        if rust_scanner is not None:
+            command.extend(['--scanner', str(rust_scanner)])
     started = time.perf_counter()
     with (root / 'app.log').open('ab') as log:
         process = subprocess.Popen(command, env=env, cwd=root, stderr=log,
-                                   stdout=log if rust_scanner is None else subprocess.PIPE,
-                                   stdin=subprocess.DEVNULL if rust_scanner is None else subprocess.PIPE)
+                                   stdout=log if app == 'electron' else subprocess.PIPE,
+                                   stdin=subprocess.DEVNULL if app == 'electron' else subprocess.PIPE)
     events = None
     result = {}
     sampler = None
     try:
-        if rust_scanner is not None:
+        if app == 'rust':
             events = RenderEvents(process)
         sampler = ProcessSamples(process.pid, rust_scanner.name if rust_scanner else 'tokscale.exe')
         if events is None:
@@ -433,7 +435,7 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=No
             process.wait(timeout=10)
         if sampler is not None:
             sampler.close()
-        if rust_scanner is not None:
+        if app == 'rust':
             with suppress(BrokenPipeError):
                 process.stdin.close()
             if events is not None:
@@ -515,7 +517,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path, required=True)
     parser.add_argument('--app', choices=('electron', 'rust'), default='electron')
-    parser.add_argument('--scanner', type=Path, help='Tokscale executable for the Rust app')
+    parser.add_argument('--scanner', type=Path, help='Override the Tokscale executable (defaults to the adjacent portable copy)')
     parser.add_argument('--history', action='store_true',
                         help='Verify yesterday, this month and the last 30 days on Rust startup and live updates')
     parser.add_argument('--scale', choices=('small', 'large'), required=True)
@@ -527,15 +529,13 @@ def main():
     args = parser.parse_args()
     if args.starts < 0 or args.updates < 0 or args.idle_seconds < 1 or args.live_runs < 1:
         parser.error('Use positive idle and live run counts, and zero or more starts and updates')
-    if args.app == 'rust' and args.scanner is None:
-        parser.error('--app rust requires --scanner')
     if args.app == 'electron' and args.scanner is not None:
         parser.error('--scanner requires --app rust')
     if args.app == 'electron' and args.history:
         parser.error('--history requires --app rust')
     exe = args.exe.resolve(strict=True)
     if args.app == 'rust':
-        scanner = args.scanner.resolve(strict=True)
+        scanner = (args.scanner or exe.with_name('tokscale.exe')).resolve(strict=True)
         artifact, digest_key = exe, 'app_exe_sha256'
     else:
         resources = exe.parent / 'resources'
@@ -561,7 +561,7 @@ def main():
     def measure(kind, root, expected, workload=None, **metadata):
         try:
             result = run_app(exe, root, expected, workload, args.idle_seconds,
-                             rust_scanner=scanner if args.app == 'rust' else None, history=history)
+                             app=args.app, rust_scanner=scanner if args.scanner else None, history=history)
         except (OSError, RuntimeError, psutil.Error, subprocess.TimeoutExpired, websocket.WebSocketException) as error:
             record({'kind': 'failed', 'phase': kind, 'reason': type(error).__name__})
             print(f'{kind} run failed: {error}', flush=True)
