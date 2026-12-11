@@ -313,6 +313,7 @@ fn run_report(
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .env_remove("TOKSCALE_EXTRA_DIRS")
+        .env_remove(crate::hub::SECRET_ENV)
         .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
