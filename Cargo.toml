@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 
 [target.'cfg(windows)'.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
 iana-time-zone = "0.1"
 notify = { version = "9", default-features = false }

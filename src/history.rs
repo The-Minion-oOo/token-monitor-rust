@@ -1,0 +1,518 @@
+use crate::usage::{Snapshot, Tokens, Tool};
+use chrono::{Datelike, Days, NaiveDate};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+const FILE_LIMIT: u64 = 64 * 1024 * 1024;
+const RETAIN_DAYS: u64 = 400;
+
+pub fn window_start(through: NaiveDate) -> NaiveDate {
+    let rolling = through
+        .checked_sub_days(Days::new(29))
+        .unwrap_or(NaiveDate::MIN);
+    rolling.min(through.with_day(1).unwrap_or(through))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DailyTotal {
+    pub day: NaiveDate,
+    pub codex: u64,
+    pub claude: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct History {
+    pub through: NaiveDate,
+    pub days: Arc<[DailyTotal]>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Scope {
+    source_key: String,
+    timezone: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Scoped<T> {
+    scope: Scope,
+    value: T,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Today<T> {
+    scanner_key: String,
+    snapshot: T,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ToolDay {
+    sessions: BTreeMap<String, u64>,
+    unattributed: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Day {
+    day: NaiveDate,
+    tools: BTreeMap<Tool, ToolDay>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid local usage state")
+}
+
+fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
+    [
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
+        tokens.reasoning,
+    ]
+    .into_iter()
+    .try_fold(0_u64, u64::checked_add)
+    .ok_or_else(invalid)
+}
+
+impl Day {
+    fn total(&self) -> io::Result<DailyTotal> {
+        let sum = |tool| match self.tools.get(&tool) {
+            None => Ok(0),
+            Some(counts) => counts
+                .sessions
+                .values()
+                .copied()
+                .try_fold(counts.unattributed, u64::checked_add)
+                .ok_or_else(invalid),
+        };
+        let codex = sum(Tool::Codex)?;
+        let claude = sum(Tool::Claude)?;
+        codex.checked_add(claude).ok_or_else(invalid)?;
+        Ok(DailyTotal {
+            day: self.day,
+            codex,
+            claude,
+        })
+    }
+
+    fn observe(&mut self, snapshot: &Snapshot) -> io::Result<bool> {
+        let mut changed = false;
+        let mut identified = BTreeMap::<Tool, u64>::new();
+        for session in &snapshot.sessions {
+            let value = checked_tokens(&session.tokens)?;
+            let sum = identified.entry(session.tool).or_default();
+            *sum = sum.checked_add(value).ok_or_else(invalid)?;
+            let counts = self.tools.entry(session.tool).or_default();
+            if counts.sessions.get(&session.id) != Some(&value) {
+                counts.sessions.insert(session.id.clone(), value);
+                changed = true;
+            }
+        }
+        for tool in [Tool::Codex, Tool::Claude] {
+            let total = snapshot
+                .tools
+                .get(&tool)
+                .map(checked_tokens)
+                .transpose()?
+                .unwrap_or(0);
+            let unattributed = total
+                .checked_sub(identified.get(&tool).copied().unwrap_or(0))
+                .ok_or_else(invalid)?;
+            let counts = self.tools.entry(tool).or_default();
+            changed |= counts.unattributed != unattributed;
+            counts.unattributed = unattributed;
+        }
+        Ok(changed)
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+    scope: Scope,
+    // Compare file stamps so another instance's archive updates become visible.
+    totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
+    pruned: Option<NaiveDate>,
+}
+
+impl Store {
+    pub fn new(root: &Path, source_key: &str, timezone: &str) -> Self {
+        // FNV-1a is stable across launches and Rust versions. The descriptor in
+        // every file is the authority when reading, including on a hash collision.
+        let hash = source_key
+            .bytes()
+            .chain([0])
+            .chain(timezone.bytes())
+            .fold(0xcbf29ce484222325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+        Self {
+            dir: root.join(format!("history-v1-{hash:016x}")),
+            scope: Scope {
+                source_key: source_key.into(),
+                timezone: timezone.into(),
+            },
+            totals: BTreeMap::new(),
+            pruned: None,
+        }
+    }
+
+    fn day_path(&self, day: NaiveDate) -> PathBuf {
+        self.dir.join(format!("{day}.json"))
+    }
+
+    fn read<T: DeserializeOwned>(&self, path: &Path) -> io::Result<T> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(FILE_LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > FILE_LIMIT {
+            return Err(invalid());
+        }
+        let file: Scoped<T> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if file.scope != self.scope {
+            return Err(invalid());
+        }
+        Ok(file.value)
+    }
+
+    fn read_day(&self, day: NaiveDate) -> io::Result<Day> {
+        let data: Day = self.read(&self.day_path(day))?;
+        if data.day != day {
+            return Err(invalid());
+        }
+        Ok(data)
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.dir)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join("write.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(lock)
+    }
+
+    // Caller owns the scope lock. A crash can leave a staging file, which the
+    // next writer reuses. rename replaces the target atomically on Windows.
+    fn write<T: Serialize>(&self, path: &Path, value: T) -> io::Result<()> {
+        let bytes = serde_json::to_vec(&Scoped {
+            scope: self.scope.clone(),
+            value,
+        })?;
+        if bytes.len() as u64 > FILE_LIMIT {
+            return Err(invalid());
+        }
+        let staging = self.dir.join("pending.tmp");
+        let mut file = File::create(&staging)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(staging, path)
+    }
+
+    pub fn load_today(&self, day: NaiveDate, scanner_key: &str) -> Option<Snapshot> {
+        let saved: Today<Snapshot> = self.read(&self.dir.join("today.json")).ok()?;
+        let snapshot = saved.snapshot;
+        if saved.scanner_key != scanner_key || snapshot.day != day {
+            return None;
+        }
+        let sum = snapshot.tools.values().try_fold(0_u64, |n, tokens| {
+            n.checked_add(checked_tokens(tokens).ok()?)
+        })?;
+        if sum != snapshot.total {
+            return None;
+        }
+        for session in &snapshot.sessions {
+            checked_tokens(&session.tokens).ok()?;
+            for tokens in session.models.values() {
+                checked_tokens(tokens).ok()?;
+            }
+        }
+        Some(snapshot)
+    }
+
+    pub fn save_today(&self, snapshot: &Snapshot, scanner_key: &str) -> io::Result<()> {
+        let _lock = self.lock()?;
+        self.write(
+            &self.dir.join("today.json"),
+            Today {
+                snapshot,
+                scanner_key: scanner_key.into(),
+            },
+        )
+    }
+
+    pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {
+        let _lock = self.lock()?;
+        let day = snapshot.day;
+        let (mut data, new_day) = match self.read_day(day) {
+            Ok(data) => (data, false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (
+                Day {
+                    day,
+                    tools: BTreeMap::new(),
+                },
+                true,
+            ),
+            Err(error) => return Err(error),
+        };
+        let changed = data.observe(snapshot)?;
+        let total = data.total()?;
+        let path = self.day_path(day);
+        if changed || new_day {
+            self.write(&path, data)?;
+        }
+        if let Ok(metadata) = path.metadata()
+            && let Ok(stamp) = metadata.modified()
+        {
+            self.totals.insert(day, (stamp, metadata.len(), total));
+        }
+        Ok(total)
+    }
+
+    pub fn history(&mut self, through: NaiveDate) -> History {
+        if !self.dir.is_dir() {
+            return History {
+                through,
+                days: Arc::from([]),
+            };
+        }
+        let start = window_start(through);
+        self.totals
+            .retain(|day, _| *day >= start && *day <= through);
+        if self.pruned != Some(through) && self.prune(through).is_ok() {
+            self.pruned = Some(through);
+        }
+        let mut days = Vec::new();
+        for day in start.iter_days().take_while(|day| *day <= through) {
+            let Ok(metadata) = self.day_path(day).metadata() else {
+                continue;
+            };
+            let stamp = metadata.modified().ok();
+            if let Some((mtime, len, total)) = self.totals.get(&day)
+                && Some(*mtime) == stamp
+                && *len == metadata.len()
+            {
+                days.push(*total);
+            } else if let Ok(total) = self.read_day(day).and_then(|data| data.total()) {
+                if let Some(stamp) = stamp {
+                    self.totals.insert(day, (stamp, metadata.len(), total));
+                }
+                days.push(total);
+            }
+        }
+        History {
+            through,
+            days: days.into(),
+        }
+    }
+
+    fn prune(&self, through: NaiveDate) -> io::Result<()> {
+        let Some(first) = through.checked_sub_days(Days::new(RETAIN_DAYS - 1)) else {
+            return Ok(());
+        };
+        if !self.dir.is_dir() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(day) = path
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .and_then(|v| v.parse::<NaiveDate>().ok())
+                && day < first
+                && path == self.day_path(day)
+            {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::Session;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static SERIAL: AtomicU64 = AtomicU64::new(0);
+            let id = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let clock = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "token-monitor-history-{}-{clock}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn store(&self) -> Store {
+            Store::new(&self.0, "fixture roots", "America/Chicago")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn snapshot(day: &str, rows: &[(Tool, Option<&str>, u64)]) -> Snapshot {
+        let mut tools = BTreeMap::<Tool, Tokens>::new();
+        let mut sessions = Vec::new();
+        let mut total = 0;
+        for &(tool, id, input) in rows {
+            tools.entry(tool).or_default().input += input;
+            total += input;
+            if let Some(id) = id {
+                let tokens = Tokens {
+                    input,
+                    ..Tokens::default()
+                };
+                sessions.push(Session {
+                    tool,
+                    id: id.into(),
+                    tokens,
+                    last_active_ms: None,
+                    models: BTreeMap::from([("test-model".into(), tokens)]),
+                });
+            }
+        }
+        Snapshot {
+            day: day.parse().unwrap(),
+            total,
+            tools,
+            sessions,
+        }
+    }
+
+    #[test]
+    fn missing_sessions_survive_but_observed_counts_and_anonymous_usage_are_replaced() {
+        use Tool::*;
+        let temp = Fixture::new();
+        let date = "2026-12-01";
+        let first = snapshot(
+            date,
+            &[
+                (Codex, Some("same"), 10),
+                (Claude, Some("same"), 20),
+                (Codex, Some("deleted"), 30),
+                (Codex, None, 40),
+                (Claude, None, 50),
+            ],
+        );
+        temp.store().record(&first).unwrap();
+        let next = snapshot(
+            date,
+            &[
+                (Codex, Some("same"), 4),
+                (Claude, Some("same"), 0),
+                (Codex, None, 2),
+            ],
+        );
+        let retained = temp.store().record(&next).unwrap();
+        assert_eq!((retained.codex, retained.claude), (36, 0));
+        let last = temp.store().record(&snapshot(date, &[])).unwrap();
+        assert_eq!((last.codex, last.claude), (34, 0));
+    }
+
+    #[test]
+    fn today_reopens_only_for_the_saved_day_scanner_roots_and_zone() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let saved = snapshot("2026-11-30", &[(Tool::Codex, Some("active"), 42)]);
+        store.save_today(&saved, "first scanner").unwrap();
+        store.record(&saved).unwrap();
+        let loaded = temp.store().load_today(saved.day, "first scanner").unwrap();
+        assert_eq!(loaded.sessions[0].models["test-model"].input, 42);
+        assert!(store.load_today(saved.day, "other scanner").is_none());
+        assert!(
+            store
+                .load_today(saved.day.succ_opt().unwrap(), "first scanner")
+                .is_none()
+        );
+        for mut other in [
+            Store::new(&temp.0, "other roots", "America/Chicago"),
+            Store::new(&temp.0, "fixture roots", "UTC"),
+        ] {
+            assert!(other.load_today(saved.day, "first scanner").is_none());
+            assert!(other.history(saved.day).days.is_empty());
+            fs::create_dir_all(&other.dir).unwrap();
+            fs::copy(store.dir.join("today.json"), other.dir.join("today.json")).unwrap();
+            fs::copy(store.day_path(saved.day), other.day_path(saved.day)).unwrap();
+            assert!(other.load_today(saved.day, "first scanner").is_none());
+            assert!(other.history(saved.day).days.is_empty());
+            assert!(other.record(&saved).is_err());
+        }
+    }
+
+    #[test]
+    fn retains_month_start_or_last_thirty_and_distinguishes_known_empty_days() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        for day in [
+            "2026-11-01",
+            "2026-11-02",
+            "2026-11-30",
+            "2026-12-01",
+            "2026-12-31",
+        ] {
+            store.record(&snapshot(day, &[])).unwrap();
+        }
+        let days = |history: History| {
+            history
+                .days
+                .iter()
+                .map(|v| v.day.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            days(store.history("2026-12-01".parse().unwrap())),
+            ["2026-11-02", "2026-11-30", "2026-12-01"]
+        );
+        let month = store.history("2026-12-31".parse().unwrap());
+        assert_eq!(month.through, "2026-12-31".parse::<NaiveDate>().unwrap());
+        assert_eq!((month.days[0].codex, month.days[0].claude), (0, 0));
+        assert_eq!(days(month), ["2026-12-01", "2026-12-31"]);
+    }
+
+    #[test]
+    fn unreadable_day_is_omitted_and_preserved_on_disk() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let observation = snapshot("2026-12-11", &[]);
+        store.record(&observation).unwrap();
+        let path = store.day_path(observation.day);
+        fs::write(&path, b"incomplete archive").unwrap();
+        assert!(store.history(observation.day).days.is_empty());
+        assert!(store.record(&observation).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"incomplete archive");
+    }
+}

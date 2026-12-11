@@ -3,6 +3,7 @@
 <p align="center">
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="docs/WINDOWS_PROTOTYPE.md">Windows prototype</a> ·
+  <a href="docs/WINDOWS_HISTORY.md">Usage history</a> ·
   <a href="docs/WINDOWS_BASELINE.md">Desktop baseline</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-rust/issues">Project issues</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-android">Android companion</a>
@@ -16,4 +17,4 @@ The first Windows prototype shows today’s Codex and Claude Code usage from the
 
 ## Project status
 
-The prototype covers local usage on Windows. The roadmap tracks full desktop feature parity, compatibility with the existing Android app, and macOS and Linux support. [Read the roadmap](docs/ROADMAP.md)
+Windows now includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The roadmap tracks full desktop feature parity, compatibility with the existing Android app, and macOS and Linux support. [Usage history](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)

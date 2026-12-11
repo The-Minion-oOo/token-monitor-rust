@@ -110,15 +110,36 @@ def claude_turn(timestamp, session, turn):
             }}
 
 
-def write_fixture(root, scale):
-    home = root / 'home'
-    now = datetime.now().astimezone()
+def fixture_timestamps(scale, now):
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     turn_time = max(today, now - timedelta(minutes=10))
     today_pairs, history_pairs = (1, 0) if scale == 'small' else (80, 1500)
-    work = str(root / 'synthetic-project')
     for number in range(today_pairs + history_pairs):
-        stamp = turn_time if number < today_pairs else today - timedelta(days=1 + number % 29, hours=-12)
+        yield turn_time if number < today_pairs else today - timedelta(days=1 + number % 29, hours=-12)
+
+
+def fixture_history(scale, now):
+    daily = defaultdict(int)
+    for stamp in fixture_timestamps(scale, now):
+        daily[stamp.date()] += 350
+    today = now.date()
+    month_start = today.replace(day=1)
+    first_of_last30 = today - timedelta(days=29)
+    return {
+        'yesterday': daily.get(today - timedelta(days=1), 0),
+        'month': sum(tokens for day, tokens in daily.items() if month_start <= day <= today),
+        'last30': sum(tokens for day, tokens in daily.items() if first_of_last30 <= day <= today),
+    }
+
+
+def write_fixture(root, scale):
+    home = root / 'home'
+    now = datetime.now().astimezone()
+    work = str(root / 'synthetic-project')
+    today_tokens = 0
+    for number, stamp in enumerate(fixture_timestamps(scale, now)):
+        if stamp.date() == now.date():
+            today_tokens += 350
         codex_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'token-monitor-benchmark/codex/{number}'))
         claude_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'token-monitor-benchmark/claude/{number}'))
         codex = (home / '.codex' / 'sessions' / stamp.strftime('%Y/%m/%d') /
@@ -133,7 +154,7 @@ def write_fixture(root, scale):
         json_lines(claude, [claude_turn(stamp, claude_id, 1)])
         if number == 0:
             active_codex, active_claude, active_claude_id = codex, claude, claude_id
-    return active_codex, active_claude, active_claude_id, today_pairs * 350
+    return active_codex, active_claude, active_claude_id, today_tokens
 
 
 def usage_number(client, selector):
@@ -312,10 +333,11 @@ class RenderEvents:
         finally:
             self.events.put(RuntimeError('App closed the benchmark event stream'))
 
-    def wait(self, name, after, tokens=None):
+    def wait(self, after, **expected):
         deadline = time.perf_counter() + READY_TIMEOUT
-        last = None
-        while True:
+        received_at = {}
+        last = {}
+        while expected:
             try:
                 item = self.events.get(timeout=max(0, deadline - time.perf_counter()))
             except Empty:
@@ -325,11 +347,17 @@ class RenderEvents:
             received, event = item
             if received > deadline:
                 break
-            if received >= after and event.get('event') == name:
-                last = event.get('tokens')
-                if tokens is None or (type(last) is int and last == tokens):
-                    return received
-        raise TimeoutError(f'Timed out waiting for {name}, expected tokens {tokens}, last observed {last}')
+            name = event.get('event')
+            if received < after or not isinstance(name, str) or name not in expected:
+                continue
+            fields = expected[name]
+            last[name] = {key: event.get(key) for key in fields}
+            if all(type(last[name][key]) is int and last[name][key] == value for key, value in fields.items()):
+                received_at[name] = received
+                del expected[name]
+        if expected:
+            raise TimeoutError(f'Timed out waiting for {expected}, last observed {last}')
+        return received_at
 
 
 def send_command(process, command):
@@ -337,22 +365,32 @@ def send_command(process, command):
     process.stdin.flush()
 
 
-def measure_rust(process, events, started, expected, workload, idle_seconds, result):
-    ready = events.wait('render', started, expected)
-    result['startup_ms'] = round((ready - started) * 1000)
+def measure_rust(process, events, started, expected, workload, idle_seconds, result, history=None):
+    def wait_totals(total, mark):
+        required = {'render': {'tokens': total}}
+        if history is not None:
+            added = total - expected
+            required['history'] = {**history, 'month': history['month'] + added, 'last30': history['last30'] + added}
+        return events.wait(mark, **required)
+
+    ready = wait_totals(expected, started)
+    result['startup_ms'] = round((ready['render'] - started) * 1000)
+    if history is not None:
+        result['history_ready_ms'] = round((ready['history'] - started) * 1000)
+        result['initial_history_tokens'] = history
     if workload is not None:
         measure_visible(result, workload, expected, idle_seconds,
-                        lambda total, mark: events.wait('render', mark, total))
+                        lambda total, mark: wait_totals(total, mark)['render'])
         mark = time.perf_counter()
         send_command(process, 'hide')
-        events.wait('hidden', mark)
+        events.wait(mark, hidden={})
         measure_hidden(result, idle_seconds)
     send_command(process, 'quit')
     if process.wait(timeout=12) != 0:
         raise RuntimeError(f'App exited with code {process.returncode}')
 
 
-def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=None):
+def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=None, history=None):
     profile, env = roots_and_settings(root)
     if rust_scanner is None:
         port = port_for_run()
@@ -378,7 +416,7 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=No
         if events is None:
             measure_electron(process, port, started, expected, workload, idle_seconds, result)
         else:
-            measure_rust(process, events, started, expected, workload, idle_seconds, result)
+            measure_rust(process, events, started, expected, workload, idle_seconds, result, history)
         return result
     finally:
         if process.poll() is None:
@@ -407,6 +445,13 @@ def run_app(exe, root, expected, workload=None, idle_seconds=20, rust_scanner=No
             result['startup_samples'] = len(startup_samples)
             result['startup_peak_private_bytes'] = max((s[1] for s in startup_samples if s[1]), default=None)
             result['startup_peak_scanner_private_bytes'] = max((s[2] for s in startup_samples if s[2]), default=None)
+            if 'history_ready_ms' in result:
+                history_end = started + result['history_ready_ms'] / 1000
+                ready_end = max(history_end, startup_end)
+                ready_samples = [s for s in sampler.samples if s[0] <= ready_end]
+                history_samples = [s for s in ready_samples if startup_end < s[0] <= history_end]
+                result['range_readiness_peak_private_bytes'] = max((s[1] for s in ready_samples if s[1]), default=None)
+                result['background_history_peak_scanner_private_bytes'] = max((s[2] for s in history_samples if s[2]), default=None)
             if 'update_interval' in result:
                 start, end = result.pop('update_interval')
                 samples = [s for s in sampler.samples if start <= s[0] <= end]
@@ -471,6 +516,8 @@ def main():
     parser.add_argument('--exe', type=Path, required=True)
     parser.add_argument('--app', choices=('electron', 'rust'), default='electron')
     parser.add_argument('--scanner', type=Path, help='Tokscale executable for the Rust app')
+    parser.add_argument('--history', action='store_true',
+                        help='Verify yesterday, this month and the last 30 days on Rust startup and live updates')
     parser.add_argument('--scale', choices=('small', 'large'), required=True)
     parser.add_argument('--starts', type=int, default=5)
     parser.add_argument('--updates', type=int, default=8)
@@ -484,6 +531,8 @@ def main():
         parser.error('--app rust requires --scanner')
     if args.app == 'electron' and args.scanner is not None:
         parser.error('--scanner requires --app rust')
+    if args.app == 'electron' and args.history:
+        parser.error('--history requires --app rust')
     exe = args.exe.resolve(strict=True)
     if args.app == 'rust':
         scanner = args.scanner.resolve(strict=True)
@@ -495,7 +544,9 @@ def main():
     with scanner.open('rb') as binary, artifact.open('rb') as app_file:
         scanner_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
         app_digest = hashlib.file_digest(app_file, 'sha256').hexdigest()
-    calendar_date = datetime.now().date()
+    now = datetime.now().astimezone()
+    calendar_date = now.date()
+    history = fixture_history(args.scale, now) if args.history else None
     output = {'scale': args.scale, 'scanner_sha256': scanner_digest, digest_key: app_digest,
               'windows_build': os.sys.getwindowsversion().build, 'idle_seconds': args.idle_seconds,
               'sample_target_ms': round(INTERVAL * 1000), 'runs': []}
@@ -510,7 +561,7 @@ def main():
     def measure(kind, root, expected, workload=None, **metadata):
         try:
             result = run_app(exe, root, expected, workload, args.idle_seconds,
-                             rust_scanner=scanner if args.app == 'rust' else None)
+                             rust_scanner=scanner if args.app == 'rust' else None, history=history)
         except (OSError, RuntimeError, psutil.Error, subprocess.TimeoutExpired, websocket.WebSocketException) as error:
             record({'kind': 'failed', 'phase': kind, 'reason': type(error).__name__})
             print(f'{kind} run failed: {error}', flush=True)
