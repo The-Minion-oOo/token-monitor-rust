@@ -1,10 +1,11 @@
+use crate::history::{self, History, Store};
 use chrono::{Local, NaiveDate};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::windows::process::CommandExt;
+use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -18,11 +19,13 @@ const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
 const RECONCILE: Duration = Duration::from_secs(300);
 const CLOCK_CHECK: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(10);
+const HISTORY_QUIET: Duration = Duration::from_secs(3);
+const HISTORY_RETRY: Duration = Duration::from_secs(30);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
     Codex,
@@ -38,7 +41,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
@@ -49,7 +52,15 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn total(self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write + self.reasoning
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.reasoning,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 
     fn add(&mut self, other: Self) -> Result<(), &'static str> {
@@ -65,7 +76,7 @@ impl Tokens {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Session {
     pub tool: Tool,
     pub id: String,
@@ -74,7 +85,7 @@ pub struct Session {
     pub models: BTreeMap<String, Tokens>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Snapshot {
     pub day: NaiveDate,
     pub total: u64,
@@ -116,6 +127,10 @@ struct SessionTime {
 fn parse_report(bytes: &[u8], day: NaiveDate) -> Result<Snapshot, &'static str> {
     let report: Report =
         serde_json::from_slice(bytes).map_err(|_| "The scanner returned an unreadable report.")?;
+    read_day(report, day)
+}
+
+fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
     if report.group_by != "client,session,model" {
         return Err("The scanner did not return session usage.");
     }
@@ -179,11 +194,16 @@ fn parse_report(bytes: &[u8], day: NaiveDate) -> Result<Snapshot, &'static str> 
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
+    pub home: PathBuf,
     pub codex_home: PathBuf,
     pub claude_home: PathBuf,
 }
 
 impl Config {
+    pub fn state_root(&self) -> PathBuf {
+        self.cache.with_file_name("usage")
+    }
+
     fn roots(&self) -> [PathBuf; 4] {
         [
             self.codex_home.join("sessions"),
@@ -194,29 +214,106 @@ impl Config {
     }
 }
 
-fn scan(config: &Config, day: NaiveDate, stopping: &AtomicBool) -> Result<Snapshot, &'static str> {
-    let zone =
-        iana_time_zone::get_timezone().map_err(|_| "Could not determine the local time zone.")?;
-    let date = day.to_string();
+#[derive(Eq, PartialEq)]
+struct Calendar {
+    day: NaiveDate,
+    zone: String,
+}
+
+impl Calendar {
+    fn read() -> Result<Self, &'static str> {
+        let zone = iana_time_zone::get_timezone()
+            .map_err(|_| "Could not determine the local time zone.")?;
+        Ok(Self {
+            day: Local::now().date_naive(),
+            zone,
+        })
+    }
+}
+
+fn scan_today(
+    config: &Config,
+    calendar: &Calendar,
+    stopping: &AtomicBool,
+) -> Result<Snapshot, &'static str> {
+    let date = calendar.day.to_string();
+    let bytes = run_report(
+        config,
+        &calendar.zone,
+        ["--since", &date, "--until", &date],
+        || stopping.load(Ordering::Relaxed),
+    )?;
+    parse_report(&bytes, calendar.day)
+}
+
+fn past_dates(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
+    history::window_start(today)
+        .iter_days()
+        .take_while(move |day| *day < today)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowBatch {
+    schema_version: u8,
+    windows: BTreeMap<String, Report>,
+}
+
+fn scan_history(
+    config: &Config,
+    calendar: &Calendar,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Snapshot>, &'static str> {
+    let dates: Vec<_> = past_dates(calendar.day).collect();
+    let arguments = dates
+        .iter()
+        .enumerate()
+        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
+    let bytes = run_report(config, &calendar.zone, arguments, cancelled)?;
+    let mut batch: WindowBatch = serde_json::from_slice(&bytes)
+        .map_err(|_| "The scanner returned an unreadable history report.")?;
+    if batch.schema_version != 1 || batch.windows.len() != dates.len() {
+        return Err("The scanner did not return all history dates.");
+    }
+    dates
+        .into_iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let report = batch
+                .windows
+                .remove(&format!("d{i}"))
+                .ok_or("A history date is missing from the report.")?;
+            read_day(report, day)
+        })
+        .collect()
+}
+
+fn run_report(
+    config: &Config,
+    zone: &str,
+    arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
     let mut child = Command::new(&config.scanner)
         .args([
             "--offline",
             "--bucket-timezone",
-            &zone,
+            zone,
             "--json",
             "--client",
             "codex,claude",
             "--group-by",
             "client,session,model",
-            "--since",
-            &date,
-            "--until",
-            &date,
             "--no-spinner",
         ])
+        .args(arguments)
+        .env("HOME", &config.home)
+        .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
+        .env_remove("TOKSCALE_EXTRA_DIRS")
+        .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -231,7 +328,7 @@ fn scan(config: &Config, day: NaiveDate, stopping: &AtomicBool) -> Result<Snapsh
     });
     let start = Instant::now();
     let result = loop {
-        if stopping.load(Ordering::Relaxed) || start.elapsed() >= SCAN_TIMEOUT {
+        if cancelled() || start.elapsed() >= SCAN_TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
             break Err("The scanner stopped before returning a report.");
@@ -256,7 +353,7 @@ fn scan(config: &Config, day: NaiveDate, stopping: &AtomicBool) -> Result<Snapsh
     if bytes.len() as u64 > REPORT_LIMIT {
         return Err("The scanner report is too large for this prototype.");
     }
-    parse_report(&bytes, day)
+    Ok(bytes)
 }
 
 enum Request {
@@ -266,7 +363,11 @@ enum Request {
 }
 
 pub enum Update {
+    Reset,
+    Cached(Snapshot),
     Data(Snapshot),
+    History(History),
+    HistoryError(&'static str),
     Error(&'static str),
 }
 
@@ -274,6 +375,7 @@ pub struct Collector {
     requests: Sender<Request>,
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
+    refresh_pending: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -283,6 +385,8 @@ impl Collector {
         let (publish, updates) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stopping);
+        let refresh_pending = Arc::new(AtomicBool::new(false));
+        let refresh_worker = Arc::clone(&refresh_pending);
         let forward = requests.clone();
         let worker = thread::spawn(move || {
             let pending = Arc::new(AtomicBool::new(false));
@@ -326,13 +430,64 @@ impl Collector {
                 })
                 .ok();
             let mut watched = BTreeMap::new();
-            let mut day = Local::now().date_naive();
-            let mut deadline = Instant::now();
+            let source_paths: Vec<_> = roots
+                .iter()
+                .chain([&config.home, &config.cache])
+                .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
+                .collect();
+            let source_key =
+                serde_json::to_string(&source_paths).expect("source paths encode as integers");
+            let state_root = config.state_root();
+            let mut active: Option<(Calendar, Store)> = None;
+            let mut next_today = Instant::now();
+            let mut next_history = next_today;
+            let mut first_today = true;
             let mut event_limit = None;
+            let send = |update| {
+                if publish.send(update).is_ok() {
+                    wake();
+                }
+            };
             while !stop_worker.load(Ordering::Relaxed) {
                 let now = Instant::now();
-                if now >= deadline || day != Local::now().date_naive() {
-                    day = Local::now().date_naive();
+                let calendar = match Calendar::read() {
+                    Ok(calendar) => calendar,
+                    Err(message) => {
+                        send(Update::Error(message));
+                        // A user-requested stop can wake the retry wait.
+                        if matches!(
+                            incoming.recv_timeout(RETRY),
+                            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected)
+                        ) {
+                            break;
+                        }
+                        pending.store(false, Ordering::Relaxed);
+                        refresh_worker.store(false, Ordering::Relaxed);
+                        continue;
+                    }
+                };
+                if active
+                    .as_ref()
+                    .is_none_or(|(previous, _)| previous != &calendar)
+                {
+                    if active.is_some() {
+                        send(Update::Reset);
+                    }
+                    let mut store = Store::new(&state_root, &source_key, &calendar.zone);
+                    if let Some(key) = scanner_key(&config)
+                        && let Some(cached) = store.load_today(calendar.day, &key)
+                    {
+                        send(Update::Cached(cached));
+                    }
+                    send(Update::History(store.history(calendar.day)));
+                    active = Some((calendar, store));
+                    next_today = now;
+                    next_history = now;
+                    first_today = true;
+                }
+                let (calendar, store) =
+                    active.as_mut().expect("the active calendar is initialized");
+                if now >= next_today {
                     if let Some(watcher) = watcher.as_mut() {
                         update_watches(
                             watcher,
@@ -341,35 +496,110 @@ impl Collector {
                             reset.swap(false, Ordering::Relaxed),
                         );
                     }
-                    let update = scan(&config, day, &stop_worker);
+                    let key = scanner_key(&config);
+                    let update = scan_today(&config, calendar, &stop_worker);
                     if stop_worker.load(Ordering::Relaxed) {
                         break;
                     }
-                    if day != Local::now().date_naive() {
+                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
                         continue;
                     }
-                    let delay = if update.is_ok() { RECONCILE } else { RETRY };
-                    let update = match update {
-                        Ok(snapshot) => Update::Data(snapshot),
-                        Err(message) => Update::Error(message),
-                    };
-                    if publish.send(update).is_err() {
+                    match update {
+                        Ok(snapshot) => {
+                            let archived = store.record(&snapshot).is_ok();
+                            let cached =
+                                key.is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
+                            send(Update::Data(snapshot));
+                            if first_today {
+                                send(Update::History(store.history(calendar.day)));
+                                first_today = false;
+                            }
+                            if !archived || !cached {
+                                send(Update::HistoryError(
+                                    "Could not save usage to the local history.",
+                                ));
+                            }
+                            next_today = Instant::now() + RECONCILE;
+                        }
+                        Err(message) => {
+                            send(Update::Error(message));
+                            next_today = Instant::now() + RETRY;
+                        }
+                    }
+                    event_limit = None;
+                    continue;
+                }
+                let interrupted = || {
+                    stop_worker.load(Ordering::Relaxed)
+                        || pending.load(Ordering::Relaxed)
+                        || refresh_worker.load(Ordering::Relaxed)
+                };
+                if !first_today && now >= next_history && !interrupted() {
+                    let history = scan_history(&config, calendar, interrupted);
+                    if stop_worker.load(Ordering::Relaxed) {
                         break;
                     }
-                    wake();
-                    deadline = Instant::now() + delay;
-                    event_limit = None;
+                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                        continue;
+                    }
+                    if interrupted() {
+                        next_history = Instant::now() + HISTORY_QUIET;
+                    } else {
+                        match history {
+                            Ok(days) => {
+                                let mut saved = true;
+                                for day in days {
+                                    if interrupted() {
+                                        break;
+                                    }
+                                    saved &= store.record(&day).is_ok();
+                                }
+                                if stop_worker.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                if interrupted() {
+                                    next_history = Instant::now() + HISTORY_QUIET;
+                                    continue;
+                                }
+                                send(Update::History(store.history(calendar.day)));
+                                if !saved {
+                                    send(Update::HistoryError(
+                                        "Some history days could not be saved.",
+                                    ));
+                                }
+                                next_history =
+                                    Instant::now() + if saved { RECONCILE } else { HISTORY_RETRY };
+                            }
+                            Err(message) => {
+                                send(Update::HistoryError(message));
+                                next_history = Instant::now() + HISTORY_RETRY;
+                            }
+                        }
+                    }
+                    continue;
                 }
-                let wait = deadline
+                let wake_at = if first_today {
+                    next_today
+                } else {
+                    next_today.min(next_history)
+                };
+                let wait = wake_at
                     .saturating_duration_since(Instant::now())
                     .min(CLOCK_CHECK);
                 match incoming.recv_timeout(wait) {
-                    Ok(Request::Refresh) => deadline = Instant::now(),
+                    Ok(Request::Refresh) => {
+                        refresh_worker.store(false, Ordering::Relaxed);
+                        next_today = Instant::now();
+                        next_history = next_today;
+                    }
                     Ok(Request::Changed) => {
                         pending.store(false, Ordering::Relaxed);
                         let now = Instant::now();
                         let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
-                        deadline = (now + DEBOUNCE).min(limit);
+                        next_today = (now + DEBOUNCE).min(limit);
+                        if next_history <= now {
+                            next_history = next_today + HISTORY_QUIET;
+                        }
                     }
                     Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => (),
@@ -380,13 +610,26 @@ impl Collector {
             requests,
             updates,
             stopping,
+            refresh_pending,
             worker: Some(worker),
         }
     }
 
     pub fn refresh(&self) {
+        self.refresh_pending.store(true, Ordering::Relaxed);
         let _ = self.requests.send(Request::Refresh);
     }
+}
+
+fn scanner_key(config: &Config) -> Option<String> {
+    let meta = std::fs::metadata(&config.scanner).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let path: Vec<_> = config.scanner.as_os_str().encode_wide().collect();
+    serde_json::to_string(&(path, meta.len(), modified.as_nanos())).ok()
 }
 
 fn update_watches(

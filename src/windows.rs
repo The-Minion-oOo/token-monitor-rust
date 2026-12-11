@@ -1,5 +1,6 @@
+use crate::history::History;
 use crate::usage::{Collector, Config, Session, Snapshot, Tool, Update};
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io::{self, BufRead, Write};
@@ -67,27 +68,31 @@ fn options() -> io::Result<Options> {
                 "Could not find the Windows profile",
             )
         })?;
-    let app_data = path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local"));
+    let home = std::path::absolute(home)?;
+    let app_data = std::path::absolute(
+        path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")),
+    )?;
     let scanner = scanner.unwrap_or_else(|| app_data.join(
         r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
     ));
-    let scanner = if scanner.is_absolute() {
-        scanner
-    } else {
-        env::current_dir()?.join(scanner)
-    };
+    let scanner = std::path::absolute(scanner)?;
     let cache_override = if benchmark {
         path_env("TOKSCALE_CONFIG_DIR")
     } else {
         None
     };
-    let cache = cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale"));
-    let codex_home = path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    let claude_home = path_env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
+    let cache = std::path::absolute(
+        cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
+    )?;
+    let codex_home =
+        std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
+    let claude_home =
+        std::path::absolute(path_env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")))?;
     Ok(Options {
         config: Config {
             scanner,
             cache,
+            home,
             codex_home,
             claude_home,
         },
@@ -97,6 +102,22 @@ fn options() -> io::Result<Options> {
 
 pub fn run() -> eframe::Result {
     let options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let state_dir = options.config.state_root();
+    std::fs::create_dir_all(&state_dir)
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let instance = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state_dir.join("app.lock"))
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    // Keep a single scan and archive writer for this app profile until quit.
+    match instance.try_lock() {
+        Ok(()) => (),
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
+    }
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
@@ -202,6 +223,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "hide" => Action::Hide,
+                "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
                 _ => continue,
             };
@@ -214,9 +236,116 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
     });
 }
 
-fn emit_benchmark(event: serde_json::Value) {
+#[derive(serde::Serialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum BenchmarkEvent {
+    Hidden,
+    Render {
+        tokens: u64,
+    },
+    History {
+        yesterday: u128,
+        month: u128,
+        last30: u128,
+    },
+}
+
+fn emit_benchmark(event: BenchmarkEvent) {
     let mut output = io::stdout().lock();
-    let _ = writeln!(output, "{event}").and_then(|_| output.flush());
+    if serde_json::to_writer(&mut output, &event).is_ok() {
+        let _ = writeln!(output).and_then(|_| output.flush());
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Period {
+    Today,
+    Yesterday,
+    Month,
+    Last30,
+}
+
+impl Period {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::Month => "This Month",
+            Self::Last30 => "Last 30 Days",
+        }
+    }
+
+    fn dates(self, today: NaiveDate) -> (NaiveDate, NaiveDate) {
+        match self {
+            Self::Today => (today, today),
+            Self::Yesterday => {
+                let yesterday = today - Days::new(1);
+                (yesterday, yesterday)
+            }
+            Self::Month => (today.with_day(1).unwrap(), today),
+            Self::Last30 => (today - Days::new(29), today),
+        }
+    }
+}
+
+fn snapshot_totals(snapshot: &Snapshot) -> [u64; 2] {
+    [Tool::Codex, Tool::Claude].map(|tool| snapshot.tools.get(&tool).map_or(0, |t| t.total()))
+}
+
+struct ChartDay {
+    date: NaiveDate,
+    tokens: Option<[u64; 2]>,
+}
+
+impl ChartDay {
+    fn total(&self) -> Option<u128> {
+        self.tokens.map(|[c, a]| u128::from(c) + u128::from(a))
+    }
+
+    fn label(&self) -> String {
+        let usage = match self.tokens {
+            Some([c, a]) => format!(
+                "{} tokens · Codex {} · Claude Code {}",
+                format_tokens(u128::from(c) + u128::from(a)),
+                format_tokens(c),
+                format_tokens(a)
+            ),
+            None => "Usage unavailable".into(),
+        };
+        format!("{} · {usage}", self.date.format("%b %-d, %Y"))
+    }
+}
+
+fn chart_days(
+    period: Period,
+    today: NaiveDate,
+    history: &History,
+    snapshot: Option<&Snapshot>,
+) -> Vec<ChartDay> {
+    let (first, last) = period.dates(today);
+    first
+        .iter_days()
+        .take_while(|&date| date <= last)
+        .map(|date| {
+            let tokens = if date == today {
+                snapshot.filter(|s| s.day == today).map(snapshot_totals)
+            } else {
+                history
+                    .days
+                    .iter()
+                    .find(|d| d.day == date)
+                    .map(|d| [d.codex, d.claude])
+            };
+            ChartDay { date, tokens }
+        })
+        .collect()
+}
+
+fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
+    days.iter().try_fold([0, 0], |[codex, claude], d| {
+        let [c, a] = d.tokens?;
+        Some([codex + u128::from(c), claude + u128::from(a)])
+    })
 }
 
 struct TrayApp {
@@ -224,6 +353,10 @@ struct TrayApp {
     collector: Collector,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
+    snapshot_saved: bool,
+    history: Option<History>,
+    history_error: Option<&'static str>,
+    period: Period,
     message: Option<&'static str>,
     expanded: Option<(Tool, String)>,
     visible: bool,
@@ -234,6 +367,7 @@ struct TrayApp {
     report_hidden: bool,
     drawn_total: Option<u64>,
     reported_total: Option<u64>,
+    reported_history: Option<(NaiveDate, [u128; 3])>,
 }
 
 impl TrayApp {
@@ -258,6 +392,10 @@ impl TrayApp {
             collector,
             actions,
             snapshot: None,
+            snapshot_saved: false,
+            history: None,
+            history_error: None,
+            period: Period::Today,
             message: None,
             expanded: None,
             visible: true,
@@ -268,6 +406,7 @@ impl TrayApp {
             report_hidden: false,
             drawn_total: None,
             reported_total: None,
+            reported_history: None,
         })
     }
 
@@ -290,6 +429,35 @@ impl TrayApp {
         self.message = Some("Refreshing usage…");
         self.collector.refresh();
     }
+
+    fn report_history(&mut self, today: NaiveDate) {
+        let Some(history) = self.history.as_ref().filter(|h| h.through == today) else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.as_ref().filter(|s| s.day == today) else {
+            return;
+        };
+        if self.history_error.is_some() {
+            return;
+        }
+        let [Some(yesterday), Some(month), Some(last30)] =
+            [Period::Yesterday, Period::Month, Period::Last30].map(|period| {
+                range_totals(&chart_days(period, today, history, Some(snapshot)))
+                    .map(|[codex, claude]| codex + claude)
+            })
+        else {
+            return;
+        };
+        let marker = (today, [yesterday, month, last30]);
+        if self.reported_history != Some(marker) {
+            self.reported_history = Some(marker);
+            emit_benchmark(BenchmarkEvent::History {
+                yesterday,
+                month,
+                last30,
+            });
+        }
+    }
 }
 
 impl eframe::App for TrayApp {
@@ -297,12 +465,36 @@ impl eframe::App for TrayApp {
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
+        let mut updated = false;
         while let Ok(update) = self.collector.updates.try_recv() {
+            updated = true;
             match update {
+                Update::Reset => {
+                    self.snapshot = None;
+                    self.snapshot_saved = false;
+                    self.history = None;
+                    self.history_error = None;
+                    self.message = None;
+                    self.expanded = None;
+                    self.drawn_total = None;
+                    self.reported_total = None;
+                    self.reported_history = None;
+                }
                 Update::Data(snapshot) => {
                     self.snapshot = Some(snapshot);
+                    self.snapshot_saved = false;
                     self.message = None;
                 }
+                Update::Cached(snapshot) => {
+                    self.snapshot = Some(snapshot);
+                    self.snapshot_saved = true;
+                    self.message = Some("Refreshing usage…");
+                }
+                Update::History(history) => {
+                    self.history = Some(history);
+                    self.history_error = None;
+                }
+                Update::HistoryError(message) => self.history_error = Some(message),
                 Update::Error(message) => self.message = Some(message),
             }
         }
@@ -328,7 +520,7 @@ impl eframe::App for TrayApp {
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;
-                emit_benchmark(serde_json::json!({"event": "hidden"}));
+                emit_benchmark(BenchmarkEvent::Hidden);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(35));
             }
@@ -336,8 +528,11 @@ impl eframe::App for TrayApp {
         if self.benchmark && self.visible && self.drawn_total != self.reported_total {
             self.reported_total = self.drawn_total;
             if let Some(tokens) = self.drawn_total {
-                emit_benchmark(serde_json::json!({"event": "render", "tokens": tokens}));
+                emit_benchmark(BenchmarkEvent::Render { tokens });
             }
+        }
+        if self.benchmark && updated {
+            self.report_history(Local::now().date_naive());
         }
     }
 
@@ -353,15 +548,48 @@ impl eframe::App for TrayApp {
         }
         egui::Frame::new().inner_margin(22).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Today");
+                ui.heading("Usage");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Refresh").clicked() {
                         self.refresh();
                     }
                 });
             });
-            if let Some(message) = self.message {
-                ui.label(RichText::new(message).color(SECONDARY));
+            ui.horizontal_wrapped(|ui| {
+                for period in [
+                    Period::Today,
+                    Period::Yesterday,
+                    Period::Month,
+                    Period::Last30,
+                ] {
+                    ui.selectable_value(&mut self.period, period, period.label());
+                }
+            });
+            ui.add_space(6.0);
+            let today = Local::now().date_naive();
+            if self.period != Period::Yesterday {
+                if self.snapshot_saved && self.snapshot.as_ref().is_some_and(|s| s.day == today) {
+                    ui.label(RichText::new("Showing saved usage for today.").color(SECONDARY));
+                }
+                if let Some(message) = self.message {
+                    ui.label(RichText::new(message).color(SECONDARY));
+                }
+            }
+            if self.period != Period::Today {
+                if let Some(error) = self.history_error {
+                    ui.label(error);
+                }
+                if let Some(history) = self.history.as_ref().filter(|h| h.through == today) {
+                    let days = chart_days(self.period, today, history, self.snapshot.as_ref());
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            show_history(ui, &days);
+                        });
+                } else if self.history_error.is_none() {
+                    ui.label("Reading daily history…");
+                }
+                return;
             }
             let Some(snapshot) = &self.snapshot else {
                 if self.message.is_none() {
@@ -369,30 +597,11 @@ impl eframe::App for TrayApp {
                 }
                 return;
             };
-            if snapshot.day != Local::now().date_naive() {
+            if snapshot.day != today {
                 ui.label("Waiting for today’s usage…");
                 return;
             }
-            ui.add_space(14.0);
-            egui::Frame::new()
-                .fill(CARD)
-                .corner_radius(10)
-                .inner_margin(15)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("Total tokens").color(SECONDARY));
-                    ui.label(
-                        RichText::new(format_tokens(snapshot.total))
-                            .size(36.0)
-                            .strong()
-                            .color(ACCENT),
-                    );
-                    ui.add_space(6.0);
-                    for tool in [Tool::Codex, Tool::Claude] {
-                        let total = snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total());
-                        usage_row(ui, tool.name(), total);
-                    }
-                });
+            summary_card(ui, snapshot_totals(snapshot).map(u128::from));
             ui.add_space(18.0);
             ui.heading("Recent sessions");
             if snapshot.sessions.is_empty() {
@@ -423,13 +632,110 @@ fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
     Some(unsafe { IsWindowVisible(handle.hwnd.get() as _) } != 0)
 }
 
-fn usage_row(ui: &mut Ui, name: &str, tokens: u64) {
+fn summary_card(ui: &mut Ui, totals: [u128; 2]) {
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(10)
+        .inner_margin(15)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Total tokens").color(SECONDARY));
+            ui.label(
+                RichText::new(format_tokens(totals[0] + totals[1]))
+                    .size(36.0)
+                    .strong()
+                    .color(ACCENT),
+            );
+            ui.add_space(6.0);
+            usage_row(ui, Tool::Codex.name(), totals[0]);
+            usage_row(ui, Tool::Claude.name(), totals[1]);
+        });
+}
+
+fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
     ui.horizontal(|ui| {
         ui.label(name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(format_tokens(tokens)).strong());
         });
     });
+}
+
+fn show_history(ui: &mut Ui, days: &[ChartDay]) {
+    let totals = range_totals(days);
+    if let Some(totals) = totals {
+        summary_card(ui, totals);
+    } else {
+        let count = days.iter().filter(|d| d.tokens.is_none()).count();
+        ui.label(format!(
+            "Range total unavailable. Missing daily totals: {count}."
+        ));
+    }
+    ui.add_space(12.0);
+    ui.heading("Daily tokens");
+    let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
+    let mut span = date_label(&days[0]);
+    if days.len() > 1 {
+        span.push_str(" – ");
+        span.push_str(&date_label(&days[days.len() - 1]));
+    }
+    ui.label(RichText::new(span).color(SECONDARY));
+    let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
+    if peak > 0 {
+        ui.small(format!("Peak daily usage: {} tokens", format_tokens(peak)));
+    } else if totals.is_some() {
+        ui.label("No tokens recorded in this period.");
+    }
+    daily_bars(ui, days, peak);
+    if days.iter().any(|day| day.total() == Some(0)) {
+        ui.small("Dots mark days with zero tokens.");
+    }
+    if totals.is_none() {
+        ui.small("Crosses mark unavailable days.");
+    }
+    egui::CollapsingHeader::new("Daily details").show(ui, |ui| {
+        for day in days {
+            ui.label(day.label());
+        }
+    });
+}
+
+fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 82.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let slot = rect.width() / days.len() as f32;
+    let width = (slot * 0.7).min(34.0);
+    let baseline = rect.bottom() - 4.0;
+    for (i, day) in days.iter().enumerate() {
+        let x = rect.left() + slot * (i as f32 + 0.5);
+        match day.total() {
+            Some(0) => {
+                painter.circle_filled(egui::pos2(x, baseline), 1.6, SECONDARY);
+            }
+            Some(n) => {
+                let height = ((n as f32 / peak as f32) * (rect.height() - 8.0)).max(2.0);
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(x - width / 2.0, baseline - height),
+                    egui::pos2(x + width / 2.0, baseline),
+                );
+                painter.rect_filled(bar, 1.0, ACCENT);
+            }
+            None => {
+                let center = egui::pos2(x, baseline - 1.0);
+                for slope in [-2.5, 2.5] {
+                    let offset = egui::vec2(2.5, slope);
+                    painter.line_segment([center - offset, center + offset], (1.2, SECONDARY));
+                }
+            }
+        }
+    }
+    if let Some(pos) = response.hover_pos() {
+        let index = ((pos.x - rect.left()) / slot) as usize;
+        if let Some(day) = days.get(index) {
+            response.on_hover_text(day.label());
+        }
+    }
 }
 
 fn show_session(ui: &mut Ui, session: &Session, expanded: &mut Option<(Tool, String)>) {
@@ -484,7 +790,7 @@ fn show_session(ui: &mut Ui, session: &Session, expanded: &mut Option<(Tool, Str
     }
 }
 
-fn format_tokens(tokens: u64) -> String {
+fn format_tokens(tokens: impl std::fmt::Display) -> String {
     let digits = tokens.to_string();
     let mut result = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, digit) in digits.chars().enumerate() {
@@ -494,4 +800,69 @@ fn format_tokens(tokens: u64) -> String {
         result.push(digit);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::DailyTotal;
+    use crate::usage::Tokens;
+
+    #[test]
+    fn ranges_follow_local_calendar_dates() {
+        let march = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+        let leap_day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+        let february = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();
+        assert_eq!(Period::Yesterday.dates(march), (leap_day, leap_day));
+        assert_eq!(Period::Month.dates(march), (march, march));
+        assert_eq!(Period::Last30.dates(march), (february, march));
+        let first = NaiveDate::from_ymd_opt(2024, 12, 1).unwrap();
+        let last = first + Days::new(30);
+        assert_eq!(Period::Month.dates(last), (first, last));
+        assert_eq!(Period::Last30.dates(last), (first + Days::new(1), last));
+    }
+
+    #[test]
+    fn current_snapshot_replaces_today_while_missing_days_stay_unavailable() {
+        let today = NaiveDate::from_ymd_opt(2024, 3, 3).unwrap();
+        let history = History {
+            through: today,
+            days: Arc::from([
+                DailyTotal {
+                    day: today - Days::new(1),
+                    codex: 0,
+                    claude: 0,
+                },
+                DailyTotal {
+                    day: today,
+                    codex: 10,
+                    claude: 25,
+                },
+            ]),
+        };
+        let mut snapshot = Snapshot {
+            day: today,
+            total: 32,
+            tools: [(
+                Tool::Claude,
+                Tokens {
+                    output: 32,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            sessions: Vec::new(),
+        };
+        let days = chart_days(Period::Month, today, &history, Some(&snapshot));
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[0].tokens, None);
+        assert_eq!(days[1].total(), Some(0));
+        assert_eq!(days[2].tokens, Some([0, 32]));
+        assert_eq!(range_totals(&days), None);
+        assert_eq!(range_totals(&days[1..]), Some([0, 32]));
+        snapshot.day = today - Days::new(1);
+        let days = chart_days(Period::Month, today, &history, Some(&snapshot));
+        assert_eq!(days[1].total(), Some(0));
+        assert_eq!(days[2].tokens, None);
+    }
 }

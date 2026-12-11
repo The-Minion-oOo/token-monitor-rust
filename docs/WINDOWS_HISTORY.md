@@ -1,0 +1,58 @@
+# Windows usage history
+
+I added Yesterday, This Month, and Last 30 Days to the Windows tray app. Each range shows totals for Codex and Claude Code and a daily usage chart. Today still has the session list. [History issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/3)
+
+## Saved usage
+
+This Month starts on the first day of the local calendar month. Last 30 Days counts today and the preceding 29 days. The chart keeps a day with zero reported usage distinct from a day whose data is unavailable.
+
+The app can show a saved Today snapshot while checking the current logs when the local date, sources, time zone, and scanner identity match. It updates Today as new turns arrive, then loads earlier dates together in a separate scan. New source activity can interrupt the history scan so Today can update first. Use **Refresh** to check the current logs and earlier dates again.
+
+The last verified daily counts are kept in the local app profile under `%LOCALAPPDATA%\TokenMonitorRust\usage`. A lower count or explicit zero from Tokscale replaces the saved count for that session and day. When an identifiable session disappears from the source, the archive retains its last verified count for that day. Tokscale can also preserve previously observed turns from compacted Claude Code transcripts. The active archive keeps 400 calendar days. History saved for one set of sources and one time zone has its own scope. The archive contains usage metadata and token counts.
+
+## Large fixture comparison
+
+I reused the 3,160-session Windows fixture, pinned Tokscale scanner, and process-tree sampler from the [desktop baseline](WINDOWS_BASELINE.md) and the [tray prototype](WINDOWS_PROTOTYPE.md). The history build also verifies Yesterday, This Month, and Last 30 Days at startup and after every scripted turn.
+
+The benchmark times the expected Today total in the visible window and separately timestamps when the app has data for all three ranges. An existing profile can serve verified saved data before the first live rescan finishes. Earlier runs did not record range readiness. The idle measurements use the desktop app’s dashboard and the Rust Today window. The history build waits for the range data before measuring open idle.
+
+| Median, large fixture | Desktop v0.108.0 | Rust tray | Rust with history |
+| --- | ---: | ---: | ---: |
+| Fresh profile to Today | 4.54 s | 3.48 s | 3.43 s |
+| Existing profile to Today | 1.69 s | 0.61 s | 0.22 s |
+| Fresh profile to all range data | — | — | 8.40 s |
+| Existing profile to all range data | — | — | 0.22 s |
+| New turn to expected Today total | 2.63 s | 1.94 s | 1.94 s |
+| Private memory, open | 749 MiB | 116 MiB | 118 MiB |
+| Private memory, hidden | 594 MiB | 124 MiB | 125 MiB |
+| Idle CPU seconds per minute, open | 0.35 | 0.38 | 0.47 |
+| Idle CPU seconds per minute, hidden | 1.11 | 0.00 | 0.02 |
+| Highest sampled private memory during updates | 854 MiB | 144 MiB | 144 MiB |
+
+The eight fresh history runs took 3.31–3.53 seconds to show Today, and 8.28–8.85 seconds to make all range totals available. Median sampled process-tree peak from launch through both milestones was 189 MiB. The background history scanner reached 20 MiB after Today was ready.
+
+All 16 scripted turns matched Today and the three range totals across two live runs. Each replay started at 28,000 tokens today, 18,200 yesterday, 210,000 this month, and 553,000 in the last 30 days. The turns added 1,400 to Today, This Month, and Last 30 Days. The yesterday total stayed at 18,200.
+
+Release executable SHA-256 `3a0a0c565eb41efc907bbc2577b8c879d5de8b81cf0ddbd598d3dec25cad366c`. Windows build 26300 and the Tokscale executable hash matched the earlier runs.
+
+## Verification
+
+- Checked the month boundary, inclusive 30-day range, leap day, a saved snapshot from the wrong date, and known zero versus unavailable daily totals.
+- Replayed an older Codex session correction from 140 to 30 tokens and removed a second 140-token session log. Yesterday changed from 280 to 170 and retained 170 after restart.
+- Opened Yesterday after restarting with the scanner unavailable. The native window showed the saved 170 tokens. This Month charted the saved dates and marked Today as unavailable.
+- Confirmed that relative source paths resolve to separate archives when launched from different folders. A scripted turn during initial history loading reached Today in 1.94 seconds.
+- Ran formatting, Clippy, the Windows unit tests, and debug and release builds.
+
+## Repeat the replay
+
+Build the release executable on Windows and set `$scanner` to the Tokscale executable from desktop v0.108.0. The replay makes synthetic source logs and uses a separate temporary app profile.
+
+```powershell
+cargo build --release --locked
+$scanner = 'C:\path\to\tokscale.exe'
+
+uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python benchmarks/windows_baseline.py `
+  --app rust --history --exe target/release/token-monitor-rust.exe --scanner $scanner `
+  --scale large --starts 8 --updates 8 --idle-seconds 20 --live-runs 2 `
+  --output "$env:TEMP\token-monitor-rust-history-large.json"
+```
