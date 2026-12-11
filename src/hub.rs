@@ -1,7 +1,7 @@
 use crate::history::History;
 use crate::hub_stream::StreamUpdate;
 use crate::hub_wire::{self, Published};
-use crate::usage::Snapshot;
+use crate::usage::{Lifetime, Snapshot};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -209,6 +209,7 @@ impl Hub {
         snapshot: &Snapshot,
         observed: DateTime<Utc>,
         history: Option<&History>,
+        lifetime: Option<&Lifetime>,
         stale: bool,
     ) {
         if snapshot.day != Local::now().date_naive() {
@@ -217,7 +218,7 @@ impl Hub {
         let mut observation = Observation {
             at: observed,
             stale,
-            published: hub_wire::snapshot(snapshot, history, observed),
+            published: hub_wire::snapshot(snapshot, history, lifetime, observed),
         };
         observation.mark_stale(stale || expired(observed));
         self.latest
@@ -426,7 +427,7 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![],
         };
-        hub.publish(&snapshot, Utc::now(), None, false);
+        hub.publish(&snapshot, Utc::now(), None, None, false);
         for path in [
             "/api/stats",
             "/api/devices",
@@ -448,10 +449,10 @@ mod tests {
                 .get("revision")
                 .is_none()
         );
-        hub.publish(&snapshot, Utc::now(), None, false);
+        hub.publish(&snapshot, Utc::now(), None, None, false);
         read_event(&mut stream, "stats");
         hub.reset();
-        hub.publish(&snapshot, Utc::now(), None, false);
+        hub.publish(&snapshot, Utc::now(), None, None, false);
         let mut remaining = String::new();
         stream.read_to_string(&mut remaining).unwrap();
         assert!(!remaining.contains("event: stats"));
@@ -478,11 +479,17 @@ mod tests {
             sessions: vec![],
         };
         let connect = |hub: &Hub| BufReader::new(request(hub, "GET", "/api/stats/stream", &auth));
-        hub.publish(&snapshot, observed, None, false);
+        hub.publish(&snapshot, observed, None, None, false);
         let mut stream = connect(&hub);
         let first = read_event(&mut stream, "snapshot");
         assert_eq!(first["stats"]["periods"]["today"]["totalTokens"], 46);
-        hub.publish(&snapshot, observed + TimeDelta::seconds(1), None, false);
+        hub.publish(
+            &snapshot,
+            observed + TimeDelta::seconds(1),
+            None,
+            None,
+            false,
+        );
         let clocks = read_event(&mut stream, "freshness");
         assert_eq!(clocks["baseRevision"], first["revision"]);
         assert_eq!(clocks["stats"]["devices"][0]["deviceId"], "rust-desktop");
@@ -490,7 +497,13 @@ mod tests {
 
         snapshot.total = 100;
         snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 100;
-        hub.publish(&snapshot, observed + TimeDelta::seconds(2), None, false);
+        hub.publish(
+            &snapshot,
+            observed + TimeDelta::seconds(2),
+            None,
+            None,
+            false,
+        );
         let delta = read_event(&mut stream, "delta");
         assert_eq!(delta["baseRevision"], clocks["revision"]);
         assert_eq!(
@@ -504,7 +517,13 @@ mod tests {
 
         snapshot.total = 150;
         snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 150;
-        hub.publish(&snapshot, observed + TimeDelta::seconds(3), None, false);
+        hub.publish(
+            &snapshot,
+            observed + TimeDelta::seconds(3),
+            None,
+            None,
+            false,
+        );
         let mut stream = connect(&hub);
         let recovered = read_event(&mut stream, "snapshot");
         assert_eq!(recovered["stats"]["periods"]["today"]["totalTokens"], 150);
@@ -518,7 +537,7 @@ mod tests {
         assert!(!remaining.contains("event:"));
 
         let restarted = Hub::start(settings()).unwrap();
-        restarted.publish(&snapshot, observed, None, false);
+        restarted.publish(&snapshot, observed, None, None, false);
         let first_after_restart = read_event(&mut connect(&restarted), "snapshot");
         assert_eq!(first_after_restart["revision"], first["revision"]);
         assert_eq!(
@@ -538,7 +557,7 @@ mod tests {
             sessions: vec![],
         };
         let observed = Utc::now();
-        hub.publish(&snapshot, observed, None, true);
+        hub.publish(&snapshot, observed, None, None, true);
         for path in ["/api/stats", "/api/devices"] {
             assert!(response(&hub, "GET", path, &auth).contains("\"stale\":true"));
         }
@@ -546,7 +565,7 @@ mod tests {
             hub.latest.borrow().current().unwrap().observation.at,
             observed
         );
-        hub.publish(&snapshot, Utc::now(), None, false);
+        hub.publish(&snapshot, Utc::now(), None, None, false);
         assert!(response(&hub, "GET", "/api/stats", &auth).contains("\"stale\":false"));
         hub.latest.send_modify(|latest| {
             assert!(latest.tick(snapshot.day.succ_opt().unwrap()));

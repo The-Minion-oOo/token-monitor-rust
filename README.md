@@ -21,6 +21,6 @@ The first Windows prototype shows today’s Codex and Claude Code usage from the
 
 The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract the ZIP and open `token-monitor-rust.exe`. [Windows preview setup](docs/WINDOWS_PORTABLE.md) · [Preview benchmark](docs/WINDOWS_PORTABLE_BENCHMARK.md)
 
-Windows now includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The roadmap tracks full desktop feature parity, compatibility with the existing Android app, and macOS and Linux support. [Usage history](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
+Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The All Time view shows lifetime token counts and estimated cost from the Codex and Claude Code logs still available to Tokscale. [Usage history and cost](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
 
 The optional Rust Hub serves local Windows totals and live updates to the existing Android companion. [Android Hub setup](docs/ANDROID_HUB.md)
