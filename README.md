@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="docs/WINDOWS_BASELINE.md">Windows benchmark</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-rust/issues">Project issues</a> ·
   <a href="https://github.com/The-Minion-oOo/token-monitor-android">Android companion</a>
 </p>
@@ -14,4 +15,4 @@ The first target is Windows. I’ll benchmark the released desktop app, then bui
 
 ## Project status
 
-The project is at the planning and benchmark stage. The roadmap covers desktop feature parity, compatibility with the existing Android app, and the work to support macOS and Linux. [Read the roadmap](docs/ROADMAP.md)
+The [first Windows baseline](docs/WINDOWS_BASELINE.md) records launch time, idle resource use and how quickly new turns appear. The roadmap covers desktop feature parity, compatibility with the existing Android app, and the work to support macOS and Linux. [Read the roadmap](docs/ROADMAP.md)
