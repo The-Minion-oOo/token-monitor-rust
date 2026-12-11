@@ -1,4 +1,5 @@
 use crate::history::History;
+use crate::hub_stream::StreamUpdate;
 use crate::hub_wire::{self, Published};
 use crate::usage::Snapshot;
 use axum::extract::State;
@@ -62,24 +63,25 @@ fn allowed_bind(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
 }
 
-#[derive(Clone)]
-struct Frame {
-    day: NaiveDate,
-    observed: DateTime<Utc>,
+struct Observation {
+    at: DateTime<Utc>,
     stale: bool,
     published: Published,
-    event: String,
 }
 
-impl Frame {
-    fn set_stale(&mut self, stale: bool) {
+impl Observation {
+    fn mark_stale(&mut self, stale: bool) {
         self.stale = stale;
         self.published.stats["staleAfterMs"] = STALE_AFTER_MS.into();
         self.published.stats["devices"][0]["stale"] = stale.into();
         self.published.devices["devices"][0]["stale"] = stale.into();
-        self.event = json!({"type": "stats", "stats": &self.published.stats, "at": self.observed})
-            .to_string();
     }
+}
+
+struct Frame {
+    day: NaiveDate,
+    observation: Observation,
+    update: StreamUpdate,
 }
 
 fn expired(observed: DateTime<Utc>) -> bool {
@@ -98,22 +100,56 @@ impl LatestSnapshot {
             .as_ref()
             .filter(|frame| frame.day == Local::now().date_naive())
     }
+
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.frame = None;
+    }
+
+    fn publish(&mut self, day: NaiveDate, observation: Observation) {
+        if self.frame.as_ref().is_some_and(|frame| frame.day != day) {
+            self.reset();
+        }
+        let previous = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.update.revision, &frame.observation.published.stats));
+        let update = StreamUpdate::new(&observation.published.stats, observation.at, previous);
+        self.frame = Some(Arc::new(Frame {
+            day,
+            observation,
+            update,
+        }));
+    }
+
+    fn tick(&mut self, day: NaiveDate) -> bool {
+        let Some(frame) = &self.frame else {
+            return false;
+        };
+        if frame.day != day {
+            self.reset();
+            return true;
+        }
+        let previous = &frame.observation;
+        if previous.stale || !expired(previous.at) {
+            return false;
+        }
+        let mut observation = Observation {
+            at: previous.at,
+            stale: true,
+            published: previous.published.clone(),
+        };
+        observation.mark_stale(true);
+        self.publish(day, observation);
+        true
+    }
 }
 
 async fn update_staleness(latest: watch::Sender<LatestSnapshot>) {
     let mut timer = tokio::time::interval(HEARTBEAT);
     loop {
         timer.tick().await;
-        latest.send_if_modified(|state| {
-            let Some(frame) = state.frame.as_mut() else {
-                return false;
-            };
-            if frame.stale || !expired(frame.observed) {
-                return false;
-            }
-            Arc::make_mut(frame).set_stale(true);
-            true
-        });
+        latest.send_if_modified(|state| state.tick(Local::now().date_naive()));
     }
 }
 
@@ -178,23 +214,18 @@ impl Hub {
         if snapshot.day != Local::now().date_naive() {
             return;
         }
-        let mut frame = Frame {
-            day: snapshot.day,
-            observed,
+        let mut observation = Observation {
+            at: observed,
             stale,
             published: hub_wire::snapshot(snapshot, history, observed),
-            event: String::new(),
         };
-        frame.set_stale(stale || expired(observed));
+        observation.mark_stale(stale || expired(observed));
         self.latest
-            .send_modify(|latest| latest.frame = Some(Arc::new(frame)));
+            .send_modify(|latest| latest.publish(snapshot.day, observation));
     }
 
     pub fn reset(&self) {
-        self.latest.send_modify(|latest| {
-            latest.generation = latest.generation.wrapping_add(1);
-            latest.frame = None;
-        });
+        self.latest.send_modify(LatestSnapshot::reset);
     }
 }
 
@@ -281,11 +312,12 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
     let Some(frame) = state.latest.borrow().current().cloned() else {
         return unavailable();
     };
+    let published = &frame.observation.published;
     let body = match uri.path() {
-        "/api/stats" => &frame.published.stats,
-        "/api/devices" => &frame.published.devices,
-        "/api/history" => &frame.published.history,
-        "/api/subscriptions" => &frame.published.subscriptions,
+        "/api/stats" => &published.stats,
+        "/api/devices" => &published.devices,
+        "/api/history" => &published.history,
+        "/api/subscriptions" => &published.subscriptions,
         _ => return reply(StatusCode::NOT_FOUND, json!({"error": "not_found"})),
     };
     no_store(Json(body).into_response())
@@ -308,7 +340,8 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
             json!({"error": "too_many_streams"}),
         );
     };
-    let mut first = true;
+    let v4 = headers.get("x-token-monitor-stream") == Some(&HeaderValue::from_static("4"));
+    let mut previous_revision = None;
     // Only the newest published snapshot is retained for a slow receiver. A
     // calendar reset ends existing streams until verified usage is available.
     let events = WatchStream::new(state.latest)
@@ -316,14 +349,9 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
         .filter_map(move |latest| {
             let _permit = &permit;
             let frame = latest.frame?;
-            let name = if std::mem::take(&mut first) {
-                "snapshot"
-            } else {
-                "stats"
-            };
-            Some(Ok::<_, Infallible>(
-                Event::default().event(name).data(&frame.event),
-            ))
+            let (name, data) = frame.update.event(v4, previous_revision);
+            previous_revision = Some(frame.update.revision);
+            Some(Ok::<_, Infallible>(Event::default().event(name).data(data)))
         });
     no_store(
         Sse::new(events)
@@ -335,6 +363,8 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::{Tokens, Tool};
+    use chrono::TimeDelta;
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
@@ -362,12 +392,15 @@ mod tests {
         text
     }
 
-    fn read_event(stream: &mut BufReader<TcpStream>, name: &str) {
+    fn read_event(stream: &mut BufReader<TcpStream>, name: &str) -> Value {
         loop {
             let mut line = String::new();
             assert_ne!(stream.read_line(&mut line).unwrap(), 0);
-            if line.trim_end() == format!("event: {name}") {
-                return;
+            if let Some(actual) = line.trim_end().strip_prefix("event: ") {
+                assert_eq!(actual, name);
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                return serde_json::from_str(line.strip_prefix("data: ").unwrap()).unwrap();
             }
         }
     }
@@ -410,7 +443,11 @@ mod tests {
         assert!(response(&hub, "POST", "/api/stats", &auth).starts_with("HTTP/1.1 405"));
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 200"));
         let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
-        read_event(&mut stream, "snapshot");
+        assert!(
+            read_event(&mut stream, "snapshot")
+                .get("revision")
+                .is_none()
+        );
         hub.publish(&snapshot, Utc::now(), None, false);
         read_event(&mut stream, "stats");
         hub.reset();
@@ -420,6 +457,74 @@ mod tests {
         assert!(!remaining.contains("event: stats"));
         let mut reconnected = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
         read_event(&mut reconnected, "snapshot");
+    }
+
+    #[test]
+    fn v4_reconnects_with_current_usage_and_clock_updates_follow_the_same_chain() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\nX-Token-Monitor-Stream: 4\r\n");
+        let settings = || HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let hub = Hub::start(settings()).unwrap();
+        let observed = Utc::now();
+        let mut snapshot = Snapshot {
+            day: Local::now().date_naive(),
+            total: 46,
+            tools: BTreeMap::from([(
+                Tool::Codex,
+                Tokens {
+                    input: 46,
+                    ..Tokens::default()
+                },
+            )]),
+            sessions: vec![],
+        };
+        let connect = |hub: &Hub| BufReader::new(request(hub, "GET", "/api/stats/stream", &auth));
+        hub.publish(&snapshot, observed, None, false);
+        let mut stream = connect(&hub);
+        let first = read_event(&mut stream, "snapshot");
+        assert_eq!(first["stats"]["periods"]["today"]["totalTokens"], 46);
+        hub.publish(&snapshot, observed + TimeDelta::seconds(1), None, false);
+        let clocks = read_event(&mut stream, "freshness");
+        assert_eq!(clocks["baseRevision"], first["revision"]);
+        assert_eq!(clocks["stats"]["devices"][0]["deviceId"], "rust-desktop");
+        assert!(clocks["stats"].get("periods").is_none());
+
+        snapshot.total = 100;
+        snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 100;
+        hub.publish(&snapshot, observed + TimeDelta::seconds(2), None, false);
+        let delta = read_event(&mut stream, "delta");
+        assert_eq!(delta["baseRevision"], clocks["revision"]);
+        assert_eq!(
+            delta["revision"].as_u64().unwrap(),
+            clocks["revision"].as_u64().unwrap() + 1
+        );
+        assert!(delta["patch"].as_array().unwrap().contains(&json!({
+            "op": "replace", "path": "/periods/today/totalTokens", "value": 100
+        })));
+        drop(stream);
+
+        snapshot.total = 150;
+        snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 150;
+        hub.publish(&snapshot, observed + TimeDelta::seconds(3), None, false);
+        let mut stream = connect(&hub);
+        let recovered = read_event(&mut stream, "snapshot");
+        assert_eq!(recovered["stats"]["periods"]["today"]["totalTokens"], 150);
+        assert_eq!(
+            recovered["revision"].as_u64().unwrap(),
+            delta["revision"].as_u64().unwrap() + 1
+        );
+        drop(hub);
+        let mut remaining = String::new();
+        stream.read_to_string(&mut remaining).unwrap();
+        assert!(!remaining.contains("event:"));
+
+        let restarted = Hub::start(settings()).unwrap();
+        restarted.publish(&snapshot, observed, None, false);
+        let first_after_restart = read_event(&mut connect(&restarted), "snapshot");
+        assert_eq!(first_after_restart["revision"], first["revision"]);
+        assert_eq!(
+            first_after_restart["stats"]["periods"]["today"]["totalTokens"],
+            150
+        );
     }
 
     #[test]
@@ -437,11 +542,14 @@ mod tests {
         for path in ["/api/stats", "/api/devices"] {
             assert!(response(&hub, "GET", path, &auth).contains("\"stale\":true"));
         }
-        assert_eq!(hub.latest.borrow().current().unwrap().observed, observed);
+        assert_eq!(
+            hub.latest.borrow().current().unwrap().observation.at,
+            observed
+        );
         hub.publish(&snapshot, Utc::now(), None, false);
         assert!(response(&hub, "GET", "/api/stats", &auth).contains("\"stale\":false"));
         hub.latest.send_modify(|latest| {
-            Arc::make_mut(latest.frame.as_mut().unwrap()).day = snapshot.day.pred_opt().unwrap();
+            assert!(latest.tick(snapshot.day.succ_opt().unwrap()));
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
