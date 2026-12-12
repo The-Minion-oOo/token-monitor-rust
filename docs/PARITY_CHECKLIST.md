@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**8 of 18 milestones complete · 23 steps done · 67 planned PRs left**
+**8 of 18 milestones complete · 24 steps done · 66 planned PRs left**
 
-**Next is 9.1, tray readouts and layout.** [Milestone 9](#9-windows-desktop-surfaces)
+**Next is 9.2, appearance and tool order.** [Milestone 9](#9-windows-desktop-surfaces)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -67,7 +67,7 @@ Each PR records what I simplified and how I checked it. If the review turns up n
 
 ### 9. Windows desktop surfaces
 
-- [ ] **9.1 Tray readouts and layout.** Add usage, cost, and supported quota readouts with configurable layout.
+- [x] **9.1 Tray readouts and layout.** Choose the usage range and combined or per-tool views. Show tokens, estimated cost, and recent local Codex quota in the Windows tray. [Issue #48](https://github.com/The-Minion-oOo/token-monitor-rust/issues/48) · [Results](WINDOWS_TRAY_READOUTS.md)
 - [ ] **9.2 Appearance and tool order.** Add themes, appearance settings, and persistent tool visibility and order.
 - [ ] **9.3 Edge Dock.** Test screen edges, auto-hide, and hover cards on single and multiple monitors.
 - [ ] **9.4 Floating bubble.** Verify positioning, quick access, and fullscreen behavior.

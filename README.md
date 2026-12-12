@@ -32,6 +32,8 @@ Open **Dashboard → Activity** for the usage calendar, streaks, and daily total
 
 Open **Settings → Home** to choose the default usage range, arrange sections, or show the live token rate for Codex and Claude Code. [Windows Home](docs/WINDOWS_HOME.md) · [Live token rate](docs/WINDOWS_LIVE_RATE.md)
 
+Open **Settings → Tray** to pick the usage range and choose which token, cost, and local Codex quota readouts appear in the Windows tray. [Windows tray readouts](docs/WINDOWS_TRAY_READOUTS.md)
+
 Open **Settings → Models** to give a model a display name or set its own token rates. The Windows cost views and Android Hub use the updated estimates. [Windows model pricing](docs/WINDOWS_MODEL_PRICING.md)
 
 Open **Settings → Currency** to show estimated costs in your preferred currency. Use the downloaded rate or enter your own. [Windows display currency](docs/WINDOWS_DISPLAY_CURRENCY.md)

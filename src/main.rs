@@ -21,6 +21,8 @@ mod session_history;
 #[cfg(windows)]
 mod transcripts;
 #[cfg(windows)]
+mod tray_quota;
+#[cfg(windows)]
 mod usage;
 #[cfg(windows)]
 mod windows;

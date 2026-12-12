@@ -7,6 +7,7 @@ mod home;
 mod model_chart;
 mod model_settings;
 mod profile_json;
+mod tray;
 
 use crate::android_sync::AndroidSync;
 use crate::history::History;
@@ -29,12 +30,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use std::{env, thread};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
@@ -230,66 +228,6 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     }
 }
 
-fn make_tray(
-    ctx: &Context,
-    sender: &Sender<Action>,
-) -> Result<TrayIcon, Box<dyn std::error::Error + Send + Sync>> {
-    let open = MenuItem::new("Open Home", true, None);
-    let sessions = MenuItem::new("Session history", true, None);
-    let dashboard = MenuItem::new("Dashboard", true, None);
-    let settings = MenuItem::new("Settings", true, None);
-    let refresh = MenuItem::new("Refresh", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let menu = Menu::with_items(&[&open, &dashboard, &sessions, &settings, &refresh, &quit])?;
-    let open = open.id().clone();
-    let settings = settings.id().clone();
-    let sessions = sessions.id().clone();
-    let dashboard = dashboard.id().clone();
-    let refresh = refresh.id().clone();
-    let quit = quit.id().clone();
-    let menu_ctx = ctx.clone();
-    let menu_sender = sender.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        let action = if event.id == open {
-            Action::Show
-        } else if event.id == settings {
-            Action::Settings
-        } else if event.id == sessions {
-            Action::Sessions
-        } else if event.id == dashboard {
-            Action::Dashboard(None)
-        } else if event.id == refresh {
-            Action::Refresh
-        } else if event.id == quit {
-            Action::Quit
-        } else {
-            return;
-        };
-        dispatch(&menu_sender, &menu_ctx, action);
-    })));
-    let tray_ctx = ctx.clone();
-    let tray_sender = sender.clone();
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(
-            event,
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            }
-        ) {
-            dispatch(&tray_sender, &tray_ctx, Action::Toggle);
-        }
-    }));
-    let icon = Icon::from_rgba(icon_pixels(), 32, 32)?;
-    Ok(TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip(TITLE)
-        .with_icon(icon)
-        .build()?)
-}
-
 fn icon_pixels() -> Vec<u8> {
     let mut rgba = vec![0; 32 * 32 * 4];
     for y in 3_usize..29 {
@@ -379,6 +317,9 @@ enum BenchmarkEvent {
     },
     ScheduledExport {
         outcome: &'static str,
+    },
+    TrayReadouts {
+        rows: Vec<String>,
     },
     Render {
         tokens: u64,
@@ -528,6 +469,12 @@ impl<'a> UsageView<'a> {
         chart_days(period, self.today, self.history, self.snapshot)
     }
 
+    fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
+        let days = self.days(period);
+        let range = self.range(period, range_totals(&days));
+        (days, range)
+    }
+
     fn range(self, period: Period, daily_totals: Option<[u128; 2]>) -> RangeUsage<'a> {
         let totals = match period {
             Period::Today => self.snapshot.map(|s| snapshot_totals(s).map(u128::from)),
@@ -626,6 +573,7 @@ enum TrendBreakdown {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Home,
+    Tray,
     Models,
     Currency,
     Collection,
@@ -1058,7 +1006,7 @@ impl SessionView {
 }
 
 struct TrayApp {
-    _tray: TrayIcon,
+    tray: tray::Surface,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1126,12 +1074,12 @@ impl TrayApp {
         ctx.set_theme(egui::Theme::Dark);
         ctx.set_visuals(visuals);
         let (sender, actions) = mpsc::channel();
-        let tray = make_tray(&ctx, &sender)?;
+        let state_root = options.config.state_root();
+        let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
         let wake = ctx.clone();
-        let state_root = options.config.state_root();
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
@@ -1149,8 +1097,11 @@ impl TrayApp {
             home_settings.show_live_rate(),
             move || wake.request_repaint(),
         );
+        if tray.shows_quota() {
+            collector.set_tray_quota(true);
+        }
         Ok(Self {
-            _tray: tray,
+            tray,
             collector,
             hub,
             android_sync,
@@ -1773,6 +1724,7 @@ impl TrayApp {
         });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Tray, "Tray");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
             ui.selectable_value(
@@ -1801,6 +1753,10 @@ impl TrayApp {
                     self.reported_rate = None;
                     self.collector.set_live_rate(show_live_rate);
                 }
+            } else if self.settings_tab == SettingsTab::Tray {
+                if self.tray.settings_ui(ui) {
+                    self.collector.set_tray_quota(self.tray.shows_quota());
+                }
             } else if self.settings_tab == SettingsTab::Models {
                 let reports = self
                     .lifetime
@@ -1824,6 +1780,10 @@ impl TrayApp {
                         self.home_settings.show_live_rate(),
                         move || wake.request_repaint(),
                     );
+                    if self.tray.shows_quota() {
+                        self.tray.observe_quota(None);
+                        self.collector.set_tray_quota(true);
+                    }
                 }
                 ui.add_space(10.0);
                 ui.separator();
@@ -1853,6 +1813,7 @@ impl TrayApp {
     }
 
     fn refresh_model_costs(&mut self) {
+        self.tray.invalidate();
         self.collector.reprice();
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
@@ -1864,6 +1825,7 @@ impl TrayApp {
     }
 
     fn reset_collection(&mut self) {
+        self.tray.invalidate();
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
@@ -1967,6 +1929,7 @@ impl eframe::App for TrayApp {
                         publish_hub = true;
                     }
                 }
+                Update::TrayQuota(reading) => self.tray.observe_quota(reading),
                 Update::Reset => {
                     self.reset_collection();
                     publish_hub = false;
@@ -2221,6 +2184,28 @@ impl eframe::App for TrayApp {
         }
         if self.benchmark && updated {
             self.report_history(Local::now().date_naive());
+        }
+        if updated {
+            self.tray.invalidate();
+        }
+        let currency = self.currency.display();
+        if self.tray.update(ctx, currency, || {
+            UsageView::current(
+                Local::now().date_naive(),
+                self.snapshot
+                    .as_ref()
+                    .filter(|_| !self.snapshot_saved && !self.hub_stale),
+                self.history
+                    .as_ref()
+                    .filter(|_| self.history_reconciled && self.history_error.is_none()),
+                self.recent_models.as_ref(),
+                self.lifetime.as_ref().filter(|_| self.lifetime_reconciled),
+            )
+        }) && self.benchmark
+        {
+            emit_benchmark(BenchmarkEvent::TrayReadouts {
+                rows: self.tray.rows.clone(),
+            });
         }
     }
 
@@ -2706,6 +2691,7 @@ mod tests {
     use super::*;
     use crate::history::DailyTotal;
     use crate::usage::Tokens;
+    use std::sync::Arc;
 
     #[test]
     fn ranges_follow_local_calendar_dates() {
