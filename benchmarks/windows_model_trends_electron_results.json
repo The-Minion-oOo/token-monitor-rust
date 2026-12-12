@@ -1,0 +1,254 @@
+{
+  "scale": "large",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "app_asar_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+  "windows_build": 26300,
+  "idle_seconds": 20,
+  "sample_target_ms": 50,
+  "runs": [
+    {
+      "kind": "fresh",
+      "startup_ms": 4967,
+      "startup_samples": 72,
+      "startup_peak_private_bytes": 684249088,
+      "startup_peak_scanner_private_bytes": 76136448
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4875,
+      "startup_samples": 72,
+      "startup_peak_private_bytes": 674787328,
+      "startup_peak_scanner_private_bytes": 79802368
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4706,
+      "startup_samples": 68,
+      "startup_peak_private_bytes": 680067072,
+      "startup_peak_scanner_private_bytes": 77254656
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4694,
+      "startup_samples": 68,
+      "startup_peak_private_bytes": 692441088,
+      "startup_peak_scanner_private_bytes": 80138240
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4689,
+      "startup_samples": 68,
+      "startup_peak_private_bytes": 684158976,
+      "startup_peak_scanner_private_bytes": 77029376
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4663,
+      "startup_samples": 68,
+      "startup_peak_private_bytes": 645062656,
+      "startup_peak_scanner_private_bytes": 76750848
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4763,
+      "startup_samples": 69,
+      "startup_peak_private_bytes": 684621824,
+      "startup_peak_scanner_private_bytes": 77094912
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 4775,
+      "startup_samples": 70,
+      "startup_peak_private_bytes": 654868480,
+      "startup_peak_scanner_private_bytes": 77979648
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 1971,
+      "startup_samples": 29,
+      "startup_peak_private_bytes": 632676352,
+      "startup_peak_scanner_private_bytes": 25833472
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 1975,
+      "startup_samples": 30,
+      "startup_peak_private_bytes": 635179008,
+      "startup_peak_scanner_private_bytes": 26947584
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 2065,
+      "startup_samples": 31,
+      "startup_peak_private_bytes": 638189568,
+      "startup_peak_scanner_private_bytes": 28147712
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 2079,
+      "startup_samples": 31,
+      "startup_peak_private_bytes": 645779456,
+      "startup_peak_scanner_private_bytes": 24981504
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 2048,
+      "startup_samples": 30,
+      "startup_peak_private_bytes": 643239936,
+      "startup_peak_scanner_private_bytes": 26705920
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 1973,
+      "startup_samples": 30,
+      "startup_peak_private_bytes": 632987648,
+      "startup_peak_scanner_private_bytes": 26324992
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 1929,
+      "startup_samples": 29,
+      "startup_peak_private_bytes": 641150976,
+      "startup_peak_scanner_private_bytes": 26329088
+    },
+    {
+      "kind": "warm",
+      "anchor_present": false,
+      "startup_ms": 1953,
+      "startup_samples": 29,
+      "startup_peak_private_bytes": 631595008,
+      "startup_peak_scanner_private_bytes": 25546752
+    },
+    {
+      "kind": "live",
+      "startup_ms": 4638,
+      "updates": [
+        {
+          "source": "codex",
+          "tokens": 28140,
+          "ms": 2860
+        },
+        {
+          "source": "claude",
+          "tokens": 28350,
+          "ms": 2716
+        },
+        {
+          "source": "codex",
+          "tokens": 28490,
+          "ms": 2662
+        },
+        {
+          "source": "claude",
+          "tokens": 28700,
+          "ms": 2680
+        },
+        {
+          "source": "codex",
+          "tokens": 28840,
+          "ms": 2606
+        },
+        {
+          "source": "claude",
+          "tokens": 29050,
+          "ms": 2711
+        },
+        {
+          "source": "codex",
+          "tokens": 29190,
+          "ms": 2635
+        },
+        {
+          "source": "claude",
+          "tokens": 29400,
+          "ms": 2725
+        }
+      ],
+      "initial_tokens": 28000,
+      "startup_samples": 67,
+      "startup_peak_private_bytes": 656338944,
+      "startup_peak_scanner_private_bytes": 77492224,
+      "update_peak_private_bytes": 920756224,
+      "update_peak_scanner_private_bytes": 17563648,
+      "dashboard": {
+        "private_bytes": 782258176,
+        "cpu_s_per_minute": 0.47,
+        "samples": 299
+      },
+      "hidden": {
+        "private_bytes": 634351616,
+        "cpu_s_per_minute": 0.754,
+        "samples": 298
+      }
+    },
+    {
+      "kind": "live",
+      "startup_ms": 4782,
+      "updates": [
+        {
+          "source": "codex",
+          "tokens": 28140,
+          "ms": 2773
+        },
+        {
+          "source": "claude",
+          "tokens": 28350,
+          "ms": 2685
+        },
+        {
+          "source": "codex",
+          "tokens": 28490,
+          "ms": 2674
+        },
+        {
+          "source": "claude",
+          "tokens": 28700,
+          "ms": 2815
+        },
+        {
+          "source": "codex",
+          "tokens": 28840,
+          "ms": 2703
+        },
+        {
+          "source": "claude",
+          "tokens": 29050,
+          "ms": 2709
+        },
+        {
+          "source": "codex",
+          "tokens": 29190,
+          "ms": 2631
+        },
+        {
+          "source": "claude",
+          "tokens": 29400,
+          "ms": 2719
+        }
+      ],
+      "initial_tokens": 28000,
+      "startup_samples": 68,
+      "startup_peak_private_bytes": 680226816,
+      "startup_peak_scanner_private_bytes": 76390400,
+      "update_peak_private_bytes": 925925376,
+      "update_peak_scanner_private_bytes": 17580032,
+      "dashboard": {
+        "private_bytes": 806506496,
+        "cpu_s_per_minute": 0.565,
+        "samples": 289
+      },
+      "hidden": {
+        "private_bytes": 637034496,
+        "cpu_s_per_minute": 1.601,
+        "samples": 298
+      }
+    }
+  ]
+}

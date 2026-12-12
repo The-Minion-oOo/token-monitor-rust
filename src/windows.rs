@@ -1,5 +1,6 @@
 mod activity;
 mod home;
+mod model_chart;
 
 use crate::android_sync::AndroidSync;
 use crate::history::History;
@@ -7,13 +8,16 @@ use crate::hub::{self, Hub, HubSettings};
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::usage::{
-    Collector, Config, DetailReport, DetailView, ModelReport, OTHER_MODELS, RecentModelReports,
-    Session, Snapshot, Tool, Update, month_start,
+    Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
+    RecentModelReports, Session, Snapshot, Tool, Update, month_start,
 };
 use activity::ActivityView;
-use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
+use model_chart::ModelChart;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +40,7 @@ enum Action {
     Settings,
     Sessions,
     Dashboard(Option<Period>),
+    ModelTrends(Period),
     Activity,
     Projects(ProjectRange),
     SearchSessions(String),
@@ -301,6 +306,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "sessions" => Action::Sessions,
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
+                "models-last30" => Action::ModelTrends(Period::Last30),
+                "models-last7" => Action::ModelTrends(Period::Last7),
+                "models-week" => Action::ModelTrends(Period::Week),
                 "activity" => Action::Activity,
                 "projects-today" => Action::Projects(ProjectRange::Today),
                 "projects-last7" => Action::Projects(ProjectRange::Last7),
@@ -346,6 +354,10 @@ enum BenchmarkEvent {
         codex: u128,
         claude: u128,
     },
+    ModelTrends {
+        range: Period,
+        days: BTreeMap<NaiveDate, BTreeMap<String, u128>>,
+    },
     Activity {
         first: NaiveDate,
         through: NaiveDate,
@@ -376,12 +388,15 @@ enum Period {
     Last30,
     AllTime,
     Last7,
+    Week,
 }
 
 impl Period {
-    const HOME: [Self; 5] = [
+    const HOME: [Self; 7] = [
         Self::Today,
         Self::Yesterday,
+        Self::Week,
+        Self::Last7,
         Self::Month,
         Self::Last30,
         Self::AllTime,
@@ -394,7 +409,8 @@ impl Period {
             Self::Month => "This Month",
             Self::Last30 => "Last 30 Days",
             Self::AllTime => "All Time",
-            Self::Last7 => "Last 7 days",
+            Self::Last7 => "Last 7 Days",
+            Self::Week => "This Week",
         }
     }
 
@@ -407,6 +423,10 @@ impl Period {
             }
             Self::Month => (month_start(today), today),
             Self::Last7 => (today - Days::new(6), today),
+            Self::Week => (
+                today - Days::new(today.weekday().num_days_from_sunday().into()),
+                today,
+            ),
             Self::Last30 => (today - Days::new(29), today),
             Self::AllTime => return None,
         })
@@ -491,6 +511,13 @@ enum DashboardTab {
     Trends,
     Activity,
     Projects,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TrendBreakdown {
+    #[default]
+    Tool,
+    Model,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -868,6 +895,10 @@ struct TrayApp {
     session_view: SessionView,
     dashboard_tab: DashboardTab,
     dashboard_period: Period,
+    trend_breakdown: TrendBreakdown,
+    model_trends: Option<ModelTrends>,
+    model_trends_error: Option<&'static str>,
+    reported_models: Option<Period>,
     activity_view: ActivityView,
     project_view: ProjectView,
     detail_view: Option<DetailView>,
@@ -938,6 +969,10 @@ impl TrayApp {
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Trends,
             dashboard_period: Period::Last30,
+            trend_breakdown: TrendBreakdown::Tool,
+            model_trends: None,
+            model_trends_error: None,
+            reported_models: None,
             activity_view: ActivityView::default(),
             project_view: ProjectView::default(),
             detail_view: None,
@@ -1034,6 +1069,11 @@ impl TrayApp {
                     Some(DetailView::Projects(self.project_view.range))
                 }
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
+                (Page::Dashboard, DashboardTab::Trends)
+                    if self.trend_breakdown == TrendBreakdown::Model =>
+                {
+                    Some(DetailView::ModelTrends)
+                }
                 (Page::Usage, _)
                     if self
                         .home_settings
@@ -1058,6 +1098,10 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
+            Some(DetailView::ModelTrends) => {
+                self.model_trends_error = None;
+                self.reported_models = None;
+            }
             None => (),
         }
         self.detail_revision = self.collector.watch_detail(self.detail_view);
@@ -1093,7 +1137,9 @@ impl TrayApp {
                     if self.dashboard_tab != DashboardTab::Projects {
                         self.refresh();
                     }
-                    if self.dashboard_tab != DashboardTab::Trends {
+                    if self.dashboard_tab != DashboardTab::Trends
+                        || self.trend_breakdown == TrendBreakdown::Model
+                    {
                         self.refresh_detail();
                     }
                 }
@@ -1127,6 +1173,17 @@ impl TrayApp {
             return;
         }
 
+        if self.dashboard_tab == DashboardTab::Trends {
+            ui.horizontal_wrapped(|ui| {
+                for period in [Period::Week, Period::Last7, Period::Last30] {
+                    ui.selectable_value(&mut self.dashboard_period, period, period.label());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.trend_breakdown, TrendBreakdown::Tool, "By tool");
+                ui.selectable_value(&mut self.trend_breakdown, TrendBreakdown::Model, "By model");
+            });
+        }
         self.sync_detail_visibility(ui.ctx());
         let history = self
             .history
@@ -1147,11 +1204,6 @@ impl TrayApp {
                 });
             return;
         }
-        ui.horizontal(|ui| {
-            for period in [Period::Last7, Period::Last30] {
-                ui.selectable_value(&mut self.dashboard_period, period, period.label());
-            }
-        });
         let days = chart_days(
             self.dashboard_period,
             today,
@@ -1159,6 +1211,10 @@ impl TrayApp {
             self.snapshot.as_ref(),
         );
         let totals = range_totals(&days);
+        let models = self
+            .model_trends
+            .as_ref()
+            .filter(|report| report.through == today);
         egui::ScrollArea::vertical()
             .id_salt("dashboard-trends")
             .auto_shrink([false, false])
@@ -1167,7 +1223,45 @@ impl TrayApp {
                     ui.label(error);
                 }
                 show_range_summary(ui, &days, totals);
-                show_history(ui, &days, totals.is_some(), true);
+                match self.trend_breakdown {
+                    TrendBreakdown::Tool => {
+                        show_history(ui, &days, totals.is_some(), BarMode::Tool)
+                    }
+                    TrendBreakdown::Model => {
+                        if let Some(error) = self.model_trends_error {
+                            ui.label(error);
+                        }
+                        if let Some(report) = models {
+                            let chart = ModelChart::new(&days, report);
+                            show_history(ui, &days, totals.is_some(), BarMode::Model(&chart));
+                            if self.benchmark
+                                && totals.is_some()
+                                && self.model_trends_error.is_none()
+                                && self.reported_models != Some(self.dashboard_period)
+                            {
+                                self.reported_models = Some(self.dashboard_period);
+                                emit_benchmark(BenchmarkEvent::ModelTrends {
+                                    range: self.dashboard_period,
+                                    days: days
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, day)| {
+                                            (
+                                                day.date,
+                                                chart
+                                                    .models(index)
+                                                    .map(|(model, n)| (model.to_owned(), n))
+                                                    .collect(),
+                                            )
+                                        })
+                                        .collect(),
+                                });
+                            }
+                        } else if self.model_trends_error.is_none() {
+                            ui.label("Reading daily model usage…");
+                        }
+                    }
+                }
             });
         let rendered = totals.map(|totals| (days.len(), totals));
         if self.benchmark && rendered != self.reported_dashboard {
@@ -1358,7 +1452,7 @@ impl TrayApp {
                         }
                         home::Section::Trends => {
                             if let Some(days) = &days {
-                                show_history(ui, days, range_totals.is_some(), false);
+                                show_history(ui, days, range_totals.is_some(), BarMode::Total);
                             } else {
                                 ui.heading("Daily tokens");
                                 if self.history_error.is_none() {
@@ -1502,6 +1596,9 @@ impl eframe::App for TrayApp {
                     self.reported_total = None;
                     self.reported_history = None;
                     self.reported_dashboard = None;
+                    self.model_trends = None;
+                    self.model_trends_error = None;
+                    self.reported_models = None;
                     self.session_view.reset();
                     self.activity_view = ActivityView::default();
                     self.project_view.report = None;
@@ -1511,6 +1608,7 @@ impl eframe::App for TrayApp {
                         Some(DetailView::Sessions) => self.session_view.load(),
                         Some(DetailView::Projects(_)) => self.project_view.load(),
                         Some(DetailView::Activity) => self.activity_view.load(),
+                        Some(DetailView::ModelTrends) => (),
                         None => (),
                     }
                 }
@@ -1532,6 +1630,7 @@ impl eframe::App for TrayApp {
                     publish_hub = true;
                     self.history = Some(history);
                     self.history_error = None;
+                    self.reported_models = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
                 Update::Detail { revision, result } => {
@@ -1546,6 +1645,11 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Activity { history, warning }) => {
                                 self.activity_view.update(history, warning);
                             }
+                            Ok(DetailReport::ModelTrends(report)) => {
+                                self.model_trends = Some(report);
+                                self.model_trends_error = None;
+                                self.reported_models = None;
+                            }
                             Err(error) => match self.detail_view {
                                 Some(DetailView::Sessions) => self.session_view.update(Err(error)),
                                 Some(DetailView::Projects(_)) => {
@@ -1553,6 +1657,9 @@ impl eframe::App for TrayApp {
                                 }
                                 Some(DetailView::Activity) => {
                                     self.activity_view.fail(error);
+                                }
+                                Some(DetailView::ModelTrends) => {
+                                    self.model_trends_error = Some(error)
                                 }
                                 None => (),
                             },
@@ -1626,8 +1733,17 @@ impl eframe::App for TrayApp {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
                         self.dashboard_period = period;
+                        self.trend_breakdown = TrendBreakdown::Tool;
                     }
                     self.reported_dashboard = None;
+                    self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::ModelTrends(period) => {
+                    self.dashboard_tab = DashboardTab::Trends;
+                    self.dashboard_period = period;
+                    self.trend_breakdown = TrendBreakdown::Model;
+                    self.reported_models = None;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -1871,7 +1987,35 @@ fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>)
     }
 }
 
-fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, stacked: bool) {
+#[derive(Clone, Copy)]
+enum BarMode<'a> {
+    Total,
+    Tool,
+    Model(&'a ModelChart<'a>),
+}
+
+impl BarMode<'_> {
+    fn day_label(self, index: usize, day: &ChartDay, expanded: bool) -> String {
+        let mut label = day.label();
+        if let Self::Model(chart) = self {
+            let mut append = |model, tokens| {
+                let _ = write!(label, "\n{model} · {}", format_tokens(tokens));
+            };
+            if expanded {
+                for (model, tokens) in chart.models(index) {
+                    append(model, tokens);
+                }
+            } else {
+                for (model, _, tokens) in chart.segments(index) {
+                    append(model, tokens);
+                }
+            }
+        }
+        label
+    }
+}
+
+fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_>) {
     ui.add_space(12.0);
     ui.heading("Daily tokens");
     let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
@@ -1887,13 +2031,21 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, stacked: bool) {
     } else if complete {
         ui.label("No tokens recorded in this period.");
     }
-    if stacked {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Codex").color(ACCENT));
-            ui.label(RichText::new("Claude Code").color(CLAUDE_COLOR));
-        });
+    if !matches!(mode, BarMode::Total) {
+        let tools = [("Codex", ACCENT), ("Claude Code", CLAUDE_COLOR)];
+        let legend = match mode {
+            BarMode::Model(chart) => chart.legend.as_slice(),
+            _ => &tools,
+        };
+        if !legend.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for &(label, color) in legend {
+                    ui.label(RichText::new(label).color(color));
+                }
+            });
+        }
     }
-    daily_bars(ui, days, peak, stacked);
+    daily_bars(ui, days, peak, mode);
     if days.iter().any(|day| day.total() == Some(0)) {
         ui.small("Dots mark days with zero tokens.");
     }
@@ -1901,14 +2053,18 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, stacked: bool) {
         ui.small("Crosses mark unavailable days.");
     }
     egui::CollapsingHeader::new("Daily details").show(ui, |ui| {
-        for day in days {
-            ui.label(day.label());
+        for (index, day) in days.iter().enumerate() {
+            ui.label(mode.day_label(index, day, true));
         }
     });
 }
 
-fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, stacked: bool) {
-    let chart_height = if stacked { 126.0 } else { 82.0 };
+fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
+    let chart_height = if matches!(mode, BarMode::Total) {
+        82.0
+    } else {
+        126.0
+    };
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), chart_height),
         egui::Sense::hover(),
@@ -1929,17 +2085,33 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, stacked: bool) {
                     egui::pos2(x - width / 2.0, baseline - height),
                     egui::pos2(x + width / 2.0, baseline),
                 );
-                painter.rect_filled(bar, 1.0, ACCENT);
-                if stacked
-                    && let Some([_, claude]) = day.tokens
-                    && claude > 0
-                {
-                    let portion = height * (claude as f32 / n as f32);
-                    let claude_bar = egui::Rect::from_min_max(
-                        bar.min,
-                        egui::pos2(bar.right(), bar.top() + portion),
-                    );
-                    painter.rect_filled(claude_bar, 0.0, CLAUDE_COLOR);
+                if let BarMode::Model(chart) = mode {
+                    let mut bottom = bar.bottom();
+                    for (_, color, tokens) in chart.segments(i) {
+                        let top = (bottom - height * (tokens as f32 / n as f32)).max(bar.top());
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(bar.left(), top),
+                                egui::pos2(bar.right(), bottom),
+                            ),
+                            0.0,
+                            color,
+                        );
+                        bottom = top;
+                    }
+                } else {
+                    painter.rect_filled(bar, 1.0, ACCENT);
+                    if matches!(mode, BarMode::Tool)
+                        && let Some([_, claude]) = day.tokens
+                        && claude > 0
+                    {
+                        let portion = height * (claude as f32 / n as f32);
+                        let claude_bar = egui::Rect::from_min_max(
+                            bar.min,
+                            egui::pos2(bar.right(), bar.top() + portion),
+                        );
+                        painter.rect_filled(claude_bar, 0.0, CLAUDE_COLOR);
+                    }
                 }
             }
             None => {
@@ -1954,7 +2126,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, stacked: bool) {
     if let Some(pos) = response.hover_pos() {
         let index = ((pos.x - rect.left()) / slot) as usize;
         if let Some(day) = days.get(index) {
-            response.on_hover_text(day.label());
+            response.on_hover_text(mode.day_label(index, day, false));
         }
     }
 }
@@ -2053,6 +2225,46 @@ mod tests {
             Some((first + Days::new(1), last))
         );
         assert_eq!(Period::AllTime.dates(last), None);
+    }
+
+    #[test]
+    fn this_week_rolls_over_on_sunday_without_resetting_last_seven_days() {
+        let saturday: NaiveDate = "2023-12-30".parse().unwrap();
+        let sunday = saturday.succ_opt().unwrap();
+        let monday = sunday.succ_opt().unwrap();
+        assert_eq!(
+            Period::Week.dates(saturday),
+            Some(("2023-12-24".parse().unwrap(), saturday))
+        );
+        assert_eq!(Period::Week.dates(sunday), Some((sunday, sunday)));
+        assert_eq!(Period::Week.dates(monday), Some((sunday, monday)));
+        let history = History {
+            through: sunday,
+            days: Arc::from([DailyTotal {
+                day: saturday,
+                codex: 140,
+                claude: 0,
+            }]),
+        };
+        let snapshot = Snapshot {
+            day: sunday,
+            total: 210,
+            tools: [(
+                Tool::Claude,
+                Tokens {
+                    output: 210,
+                    ..Tokens::default()
+                },
+            )]
+            .into(),
+            sessions: Vec::new(),
+        };
+        let week = chart_days(Period::Week, sunday, Some(&history), Some(&snapshot));
+        assert_eq!(range_totals(&week), Some([0, 210]));
+        let last7 = chart_days(Period::Last7, sunday, Some(&history), Some(&snapshot));
+        assert_eq!(last7.len(), 7);
+        assert_eq!(last7[5].tokens, Some([140, 0]));
+        assert_eq!(last7[6].tokens, Some([0, 210]));
     }
 
     #[test]

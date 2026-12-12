@@ -404,6 +404,13 @@ struct GraphRow {
     cost_provenance: Option<Provenance>,
 }
 
+pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
+
+pub struct ModelTrends {
+    pub through: NaiveDate,
+    pub days: BTreeMap<NaiveDate, DailyModels>,
+}
+
 #[derive(Deserialize)]
 struct Provenance {
     kind: String,
@@ -767,6 +774,63 @@ fn scan_recent_models(
     parse_recent_models(&report, graph.as_deref(), calendar.day)
 }
 
+fn scan_model_trends(
+    config: &Config,
+    calendar: &Calendar,
+    cancelled: impl Fn() -> bool,
+) -> Result<ModelTrends, &'static str> {
+    let first = history::window_start(calendar.day);
+    let mut graph = graph_command(config, calendar);
+    graph.args([
+        "--since",
+        &first.to_string(),
+        "--until",
+        &calendar.day.to_string(),
+    ]);
+    let bytes = run_scanner(config, graph, cancelled)?;
+    let graph: Graph = serde_json::from_slice(&bytes)
+        .map_err(|_| "The scanner returned unreadable model trends.")?;
+    let mut days = BTreeMap::<_, DailyModels>::new();
+    for day in graph.contributions {
+        if !(first..=calendar.day).contains(&day.date) {
+            continue;
+        }
+        for row in day.clients {
+            let tokens = row.tokens.counts(row.client)?.total();
+            if tokens > 0 {
+                let sum = days
+                    .entry(day.date)
+                    .or_default()
+                    .entry(row.client)
+                    .or_default()
+                    .entry(shared_model_label(&row.model_id).to_owned())
+                    .or_default();
+                *sum = sum
+                    .checked_add(tokens)
+                    .ok_or("The model token total is too large.")?;
+            }
+        }
+    }
+    Ok(ModelTrends {
+        through: calendar.day,
+        days,
+    })
+}
+
+fn graph_command(config: &Config, calendar: &Calendar) -> Command {
+    let mut graph = Command::new(&config.scanner);
+    graph.args([
+        "graph",
+        "--offline",
+        "--bucket-timezone",
+        &calendar.zone,
+        "--client",
+        "codex,claude",
+        "--no-spinner",
+    ]);
+    graph
+}
+
 struct ModelInputs {
     report: Vec<u8>,
     graph: Option<Vec<u8>>,
@@ -790,8 +854,7 @@ fn scan_model_inputs(
     model
         .args(common)
         .args(["--json", "--group-by", "client,model"]);
-    let mut graph = Command::new(&config.scanner);
-    graph.arg("graph").args(common);
+    let mut graph = graph_command(config, calendar);
     if recent {
         let day = calendar.day;
         let first = month_start(day);
@@ -875,6 +938,7 @@ pub enum DetailView {
     Sessions,
     Projects(ProjectRange),
     Activity,
+    ModelTrends,
 }
 
 pub enum DetailReport {
@@ -884,6 +948,7 @@ pub enum DetailReport {
         history: History,
         warning: Option<&'static str>,
     },
+    ModelTrends(ModelTrends),
 }
 
 fn scan_activity(
@@ -1168,6 +1233,10 @@ impl Collector {
                             }
                             DetailView::Activity => {
                                 scan_activity(&config, calendar, store, cancelled)
+                            }
+                            DetailView::ModelTrends => {
+                                scan_model_trends(&config, calendar, cancelled)
+                                    .map(DetailReport::ModelTrends)
                             }
                         };
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
