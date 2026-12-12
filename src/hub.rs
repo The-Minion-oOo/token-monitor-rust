@@ -66,15 +66,20 @@ pub fn allowed_bind(ip: Ipv4Addr) -> bool {
 struct Observation {
     at: DateTime<Utc>,
     stale: bool,
+    max_age_ms: i64,
     published: Published,
 }
 
 impl Observation {
     fn mark_stale(&mut self, stale: bool) {
         self.stale = stale;
-        self.published.stats["staleAfterMs"] = STALE_AFTER_MS.into();
+        self.published.stats["staleAfterMs"] = self.max_age_ms.into();
         self.published.stats["devices"][0]["stale"] = stale.into();
         self.published.devices["devices"][0]["stale"] = stale.into();
+    }
+
+    fn expired(&self) -> bool {
+        (Utc::now() - self.at).num_milliseconds() >= self.max_age_ms
     }
 }
 
@@ -82,10 +87,6 @@ struct Frame {
     day: NaiveDate,
     observation: Observation,
     update: StreamUpdate,
-}
-
-fn expired(observed: DateTime<Utc>) -> bool {
-    (Utc::now() - observed).num_milliseconds() >= STALE_AFTER_MS
 }
 
 #[derive(Clone, Default)]
@@ -132,12 +133,13 @@ impl LatestSnapshot {
             return true;
         }
         let previous = &frame.observation;
-        if previous.stale || !expired(previous.at) {
+        if previous.stale || !previous.expired() {
             return false;
         }
         let mut observation = Observation {
             at: previous.at,
             stale: true,
+            max_age_ms: previous.max_age_ms,
             published: previous.published.clone(),
         };
         observation.mark_stale(true);
@@ -165,6 +167,7 @@ pub struct Hub {
     latest: watch::Sender<LatestSnapshot>,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
+    max_age_ms: i64,
 }
 
 impl Hub {
@@ -203,7 +206,13 @@ impl Hub {
             latest,
             shutdown: Some(shutdown),
             worker: Some(worker),
+            max_age_ms: STALE_AFTER_MS,
         })
+    }
+
+    pub fn set_collection_interval(&mut self, interval: Duration) {
+        // Give the next collection time to finish before marking a healthy source stale.
+        self.max_age_ms = STALE_AFTER_MS.max(interval.as_millis() as i64 + 60_000);
     }
 
     pub fn publish(
@@ -221,9 +230,10 @@ impl Hub {
         let mut observation = Observation {
             at: observed,
             stale,
+            max_age_ms: self.max_age_ms,
             published: hub_wire::snapshot(snapshot, history, lifetime, recent, observed),
         };
-        observation.mark_stale(stale || expired(observed));
+        observation.mark_stale(stale || observation.expired());
         self.latest
             .send_modify(|latest| latest.publish(snapshot.day, observation));
     }
@@ -615,5 +625,28 @@ mod tests {
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
+    }
+
+    #[test]
+    fn longer_collection_intervals_extend_hub_freshness() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let mut hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let snapshot = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![],
+        };
+        let observed = Utc::now() - chrono::TimeDelta::minutes(20);
+        hub.set_collection_interval(Duration::from_secs(30 * 60));
+        hub.publish(&snapshot, observed, None, None, None, false);
+        let stats = response(&hub, "GET", "/api/stats", &auth);
+        assert!(stats.contains("\"staleAfterMs\":1860000"));
+        assert!(stats.contains("\"stale\":false"));
+        hub.set_collection_interval(Duration::from_secs(5 * 60));
+        hub.publish(&snapshot, observed, None, None, None, false);
+        let stats = response(&hub, "GET", "/api/stats", &auth);
+        assert!(stats.contains("\"staleAfterMs\":600000"));
+        assert!(stats.contains("\"stale\":true"));
     }
 }

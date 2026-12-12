@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**7 of 18 milestones complete · 20 steps done · 70 planned PRs left**
+**7 of 18 milestones complete · 21 steps done · 69 planned PRs left**
 
-**Next is 8.3, collection and retention settings.** [Milestone 8](#8-collection-pricing-and-export-settings)
+**Next is 8.4, manual CSV and JSON exports.** [Milestone 8](#8-collection-pricing-and-export-settings)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -57,7 +57,7 @@ Each unchecked step is a planned PR. I use the step number in the issue and PR, 
 
 - [x] **8.1 Model aliases and custom prices.** Save Windows display names and token rates and verify the updated costs through the Android Hub. [PR #37](https://github.com/The-Minion-oOo/token-monitor-rust/pull/37) · [Results](WINDOWS_MODEL_PRICING.md)
 - [x] **8.2 Display currency and exchange rates.** Choose a display currency and use a downloaded or manual rate. Check restart and rounding against Javis and verify USD costs through the Android Hub. [Issue #40](https://github.com/The-Minion-oOo/token-monitor-rust/issues/40) · [Results](WINDOWS_DISPLAY_CURRENCY.md)
-- [ ] **8.3 Collection and retention settings.** Add source folders, collection frequency, and history retention. Verify how settings changes, duplicate folders, and deleted logs affect existing counts.
+- [x] **8.3 Collection and retention settings.** Add custom source folders, collection frequency, and a local archive switch. Verify overlapping folders, a settings change while running, and deleted logs. [Issue #42](https://github.com/The-Minion-oOo/token-monitor-rust/issues/42) · [Results](WINDOWS_COLLECTION.md)
 - [ ] **8.4 Manual CSV and JSON exports.** Export the selected range and reconcile token and cost totals with Windows.
 - [ ] **8.5 Scheduled exports.** Reuse the manual export and verify that a saved schedule resumes after restart and reports write failures.
 

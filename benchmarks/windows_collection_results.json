@@ -1,0 +1,59 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "defaultFolders": {
+      "today": 350
+    },
+    "extraAndOverlappingFolders": {
+      "today": 700,
+      "yesterdayActivity": 210,
+      "afterManualRefresh": 840
+    },
+    "retentionOnAfterDeletion": {
+      "today": 840,
+      "yesterdayActivity": 210
+    },
+    "retentionOffAfterDeletion": {
+      "today": 840,
+      "yesterdayActivity": 210
+    },
+    "extraFoldersRemoved": {
+      "today": 350,
+      "yesterdayActivity": 0
+    }
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "81fffba9e7f7a2f41f8ea42a9e1d01c791be4049c0baecc30ae843d435f5ac14",
+    "defaultFolders": {
+      "today": 350
+    },
+    "extraAndOverlappingFolders": {
+      "today": 700,
+      "yesterdayActivity": 210,
+      "afterManualRefresh": 840
+    },
+    "retentionOnAfterDeletion": {
+      "today": 840,
+      "yesterdayActivity": 210
+    },
+    "retentionOffAfterDeletion": {
+      "today": 840,
+      "yesterdayActivity": 0
+    },
+    "extraFoldersRemoved": {
+      "today": 350,
+      "yesterdayActivity": 0
+    }
+  },
+  "windowsSettings": {
+    "before": 700,
+    "afterCodexFolderRemoved": 560,
+    "cadence": "every15_minutes",
+    "hubStaleAfterMs": 960000,
+    "appRestarted": false
+  }
+}
