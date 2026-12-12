@@ -26,7 +26,7 @@ Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage cha
 
 Open **Sessions** to find a Codex or Claude Code session by project, model, ID, or date and see its token breakdown. [Searchable session history](docs/WINDOWS_SESSIONS.md)
 
-Open **Dashboard** for daily usage trends and searchable project totals by tool and model. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md)
+Open **Dashboard** for daily usage trends by tool or model and searchable project totals. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md) · [Model trends and weekly ranges](docs/WINDOWS_MODEL_TRENDS.md)
 
 Open **Dashboard → Activity** for the usage calendar, streaks, and daily totals. [Windows activity calendar](docs/WINDOWS_ACTIVITY.md)
 
