@@ -19,6 +19,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tray-icon = { version = "0.28", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",

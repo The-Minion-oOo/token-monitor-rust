@@ -1,6 +1,6 @@
 mod feed;
 
-use super::{SECONDARY, profile_json};
+use super::{appearance::muted, profile_json};
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -404,9 +404,9 @@ impl Settings {
             }
         });
         ui.add_space(10.0);
-        ui.label(RichText::new(self.display().source_label()).color(SECONDARY));
+        ui.label(RichText::new(self.display().source_label()).color(muted(ui)));
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
     }
 }

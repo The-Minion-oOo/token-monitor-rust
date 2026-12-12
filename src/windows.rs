@@ -1,4 +1,5 @@
 mod activity;
+mod appearance;
 mod atomic_file;
 mod collection_settings;
 mod currency;
@@ -6,6 +7,7 @@ mod export;
 mod home;
 mod model_chart;
 mod model_settings;
+mod ordered_rows;
 mod profile_json;
 mod tray;
 
@@ -21,6 +23,7 @@ use crate::usage::{
     RecentModelReports, Session, Snapshot, Tool, Update, month_start,
 };
 use activity::ActivityView;
+use appearance::{Palette, TextSize, ToolRows, muted};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
@@ -37,11 +40,6 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 const TITLE: &str = "Token Monitor Rust";
-const ACCENT: Color32 = Color32::from_rgb(132, 227, 175);
-const CARD: Color32 = Color32::from_rgb(27, 35, 40);
-const TEXT: Color32 = Color32::from_rgb(235, 242, 239);
-const SECONDARY: Color32 = Color32::from_rgb(163, 180, 180);
-const CLAUDE_COLOR: Color32 = Color32::from_rgb(222, 163, 102);
 
 enum Action {
     Toggle,
@@ -321,6 +319,12 @@ enum BenchmarkEvent {
     TrayReadouts {
         rows: Vec<String>,
     },
+    Appearance {
+        dark: bool,
+        text_size: TextSize,
+        tools: Vec<Tool>,
+        total: u128,
+    },
     Render {
         tokens: u64,
     },
@@ -573,6 +577,7 @@ enum TrendBreakdown {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Home,
+    Appearance,
     Tray,
     Models,
     Currency,
@@ -631,7 +636,7 @@ impl ProjectView {
             .as_ref()
             .filter(|report| report.range == self.range && report.day == today)?;
         if self.error.is_some() {
-            ui.label(RichText::new("Showing the last project results.").color(SECONDARY));
+            ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
         }
         let changed = ui
             .add(
@@ -664,14 +669,14 @@ impl ProjectView {
                 format_tokens(report.rows.len()),
                 format_tokens(totals[0] + totals[1])
             ))
-            .color(SECONDARY),
+            .color(muted(ui)),
         );
         if self.matches.is_empty() {
             ui.label("No matching projects.");
         }
         if let Some(project) = self.selected.and_then(|index| report.rows.get(index)) {
             egui::Frame::new()
-                .fill(CARD)
+                .fill(Palette::of(ui).card)
                 .inner_margin(10)
                 .corner_radius(8)
                 .show(ui, |ui| {
@@ -858,7 +863,7 @@ impl SessionView {
         if let Some(error) = self.error {
             ui.label(error);
             if self.index.is_some() {
-                ui.label(RichText::new("Showing the last session results.").color(SECONDARY));
+                ui.label(RichText::new("Showing the last session results.").color(muted(ui)));
             }
         } else if self.loading {
             ui.label(if self.index.is_some() {
@@ -890,7 +895,7 @@ impl SessionView {
                 format_tokens(self.matches.len()),
                 format_tokens(index.rows.len())
             ))
-            .color(SECONDARY),
+            .color(muted(ui)),
         );
         if self.matches.is_empty() {
             ui.label("No matching sessions.");
@@ -905,7 +910,7 @@ impl SessionView {
             {
                 let mut close = false;
                 egui::Frame::new()
-                    .fill(CARD)
+                    .fill(Palette::of(ui).card)
                     .inner_margin(10)
                     .corner_radius(8)
                     .show(ui, |ui| {
@@ -971,7 +976,9 @@ impl SessionView {
         if std::mem::take(&mut self.reset_scroll) {
             list = list.vertical_scroll_offset(0.0);
         }
-        list.show_rows(ui, 35.0, self.matches.len(), |ui, visible| {
+        let row_height = 35.0_f32
+            .max(ui.text_style_height(&egui::TextStyle::Small) * 2.0 + ui.spacing().item_spacing.y);
+        list.show_rows(ui, row_height, self.matches.len(), |ui, visible| {
             for position in visible {
                 let row = &index.rows[self.matches[position]];
                 ui.horizontal(|ui| {
@@ -981,7 +988,7 @@ impl SessionView {
                     let width = (ui.available_width() - 126.0).max(100.0);
                     if ui
                         .add_sized(
-                            [width, 35.0],
+                            [width, row_height],
                             egui::Button::new(&row.title).selected(selected).truncate(),
                         )
                         .on_hover_text(&row.title)
@@ -1011,6 +1018,7 @@ struct TrayApp {
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
     home_settings: home::Settings,
+    appearance: appearance::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
     collection_settings: collection_settings::Settings,
@@ -1060,6 +1068,7 @@ struct TrayApp {
     reported_total: Option<u64>,
     reported_history: Option<(NaiveDate, [u128; 3])>,
     reported_currency: Option<String>,
+    reported_appearance: Option<(bool, TextSize, ToolRows, u128)>,
 }
 
 impl TrayApp {
@@ -1067,14 +1076,9 @@ impl TrayApp {
         ctx: Context,
         options: Options,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(18, 24, 28);
-        visuals.override_text_color = Some(TEXT);
-        visuals.selection.bg_fill = Color32::from_rgb(41, 80, 64);
-        ctx.set_theme(egui::Theme::Dark);
-        ctx.set_visuals(visuals);
         let (sender, actions) = mpsc::channel();
         let state_root = options.config.state_root();
+        let appearance = appearance::Settings::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
@@ -1106,6 +1110,7 @@ impl TrayApp {
             hub,
             android_sync,
             home_settings,
+            appearance,
             model_settings,
             currency,
             collection_settings,
@@ -1155,6 +1160,7 @@ impl TrayApp {
             reported_total: None,
             reported_history: None,
             reported_currency: None,
+            reported_appearance: None,
         })
     }
 
@@ -1263,17 +1269,13 @@ impl TrayApp {
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Session history");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to Home").clicked() {
-                    self.set_page(Page::Usage, ui.ctx());
-                }
-                if ui.button("Refresh").clicked() {
-                    self.refresh_detail();
-                }
-            });
-        });
+        let [back, refresh] = page_header(ui, "Session history", ["Back to Home", "Refresh"]);
+        if back {
+            self.set_page(Page::Usage, ui.ctx());
+        }
+        if refresh {
+            self.refresh_detail();
+        }
         if let Some(matches) = self.session_view.results_ui(
             ui,
             Local::now().date_naive(),
@@ -1289,24 +1291,20 @@ impl TrayApp {
     }
 
     fn dashboard_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Dashboard");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to Home").clicked() {
-                    self.set_page(Page::Usage, ui.ctx());
-                }
-                if ui.button("Refresh").clicked() {
-                    if self.dashboard_tab != DashboardTab::Projects {
-                        self.refresh();
-                    }
-                    if self.dashboard_tab != DashboardTab::Trends
-                        || self.trend_breakdown == TrendBreakdown::Model
-                    {
-                        self.refresh_detail();
-                    }
-                }
-            });
-        });
+        let [back, refresh] = page_header(ui, "Dashboard", ["Back to Home", "Refresh"]);
+        if back {
+            self.set_page(Page::Usage, ui.ctx());
+        }
+        if refresh {
+            if self.dashboard_tab != DashboardTab::Projects {
+                self.refresh();
+            }
+            if self.dashboard_tab != DashboardTab::Trends
+                || self.trend_breakdown == TrendBreakdown::Model
+            {
+                self.refresh_detail();
+            }
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Trends, "Trends");
             ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Activity, "Activity");
@@ -1363,6 +1361,7 @@ impl TrayApp {
                         today,
                         history,
                         self.snapshot.as_ref(),
+                        self.appearance.text_size(),
                         self.benchmark,
                     );
                 });
@@ -1386,7 +1385,7 @@ impl TrayApp {
                 if let Some(error) = self.history_error.or(self.message) {
                     ui.label(error);
                 }
-                show_range_summary(ui, &days, totals);
+                show_range_summary(ui, &days, totals, self.appearance.tool_rows());
                 match self.trend_breakdown {
                     TrendBreakdown::Tool => {
                         show_history(ui, &days, totals.is_some(), BarMode::Tool)
@@ -1396,7 +1395,7 @@ impl TrayApp {
                             ui.label(error);
                         }
                         if let Some(report) = models {
-                            let chart = ModelChart::new(&days, report);
+                            let chart = ModelChart::new(&days, report, Palette::of(ui));
                             show_history(
                                 ui,
                                 &days,
@@ -1470,12 +1469,12 @@ impl TrayApp {
                 .request_repaint_after(reading.expires.saturating_duration_since(now));
         }
         egui::Frame::new()
-            .fill(CARD)
+            .fill(Palette::of(ui).card)
             .corner_radius(10)
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Live token rate").color(SECONDARY))
+                ui.label(RichText::new("Live token rate").color(muted(ui)))
                     .on_hover_text(
                         "Rates use the timing reported with new usage in the local logs.",
                     );
@@ -1487,7 +1486,7 @@ impl TrayApp {
                                 format_rate(reading.tokens_per_second)
                             ))
                             .strong()
-                            .color(ACCENT),
+                            .color(Palette::of(ui).accent),
                         )
                         .on_hover_text("Output tokens per second");
                         ui.label(
@@ -1520,25 +1519,22 @@ impl TrayApp {
     }
 
     fn home_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Home");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
-                    self.refresh();
-                    if self.detail_view == Some(DetailView::Activity) {
-                        self.refresh_detail();
-                    }
-                }
-                if ui.button("Settings").clicked() {
-                    self.set_page(Page::Settings, ui.ctx());
-                }
-                if ui.button("Sessions").clicked() {
-                    self.set_page(Page::Sessions, ui.ctx());
-                }
-            });
-        });
+        let [refresh, settings, sessions] =
+            page_header(ui, "Home", ["Refresh", "Settings", "Sessions"]);
+        if refresh {
+            self.refresh();
+            if self.detail_view == Some(DetailView::Activity) {
+                self.refresh_detail();
+            }
+        }
+        if settings {
+            self.set_page(Page::Settings, ui.ctx());
+        }
+        if sessions {
+            self.set_page(Page::Sessions, ui.ctx());
+        }
         if let Some(hub) = &self.hub {
-            ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(SECONDARY));
+            ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Dashboard").clicked() {
@@ -1582,10 +1578,10 @@ impl TrayApp {
 
         if self.period != Period::Yesterday {
             if self.snapshot_saved && snapshot.is_some() {
-                ui.label(RichText::new("Showing saved usage for today.").color(SECONDARY));
+                ui.label(RichText::new("Showing saved usage for today.").color(muted(ui)));
             }
             if let Some(message) = self.message {
-                ui.label(RichText::new(message).color(SECONDARY));
+                ui.label(RichText::new(message).color(muted(ui)));
             }
         }
         if uses_history && let Some(error) = self.history_error {
@@ -1601,13 +1597,29 @@ impl TrayApp {
                     match section {
                         home::Section::Summary => {
                             if let Some(totals) = totals {
-                                summary_card(ui, totals);
+                                let tools = self.appearance.tool_rows();
+                                summary_card(ui, totals, tools);
+                                if self.benchmark && self.period == Period::Today {
+                                    let dark = ui.visuals().dark_mode;
+                                    let text_size = self.appearance.text_size();
+                                    let total = totals.into_iter().sum();
+                                    let state = (dark, text_size, tools, total);
+                                    if self.reported_appearance != Some(state) {
+                                        self.reported_appearance = Some(state);
+                                        emit_benchmark(BenchmarkEvent::Appearance {
+                                            dark,
+                                            text_size,
+                                            tools: tools.visible().collect(),
+                                            total,
+                                        });
+                                    }
+                                }
                             } else if self.period == Period::Today {
                                 ui.label("Reading local usage…");
                             } else if self.period == Period::AllTime {
                                 ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
                             } else if let Some(days) = &days {
-                                show_range_summary(ui, days, None);
+                                show_range_summary(ui, days, None, self.appearance.tool_rows());
                             } else if self.history_error.is_none() {
                                 ui.label("Reading daily history…");
                             }
@@ -1668,6 +1680,7 @@ impl TrayApp {
                                 today,
                                 data.history,
                                 snapshot,
+                                self.appearance.text_size(),
                                 self.benchmark,
                             );
                         }
@@ -1714,16 +1727,16 @@ impl TrayApp {
     }
 
     fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        ui.horizontal(|ui| {
-            ui.heading("Settings");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to Home").clicked() {
-                    self.set_page(Page::Usage, ui.ctx());
-                }
-            });
-        });
+        if page_header(ui, "Settings", ["Back to Home"])[0] {
+            self.set_page(Page::Usage, ui.ctx());
+        }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
+            ui.selectable_value(
+                &mut self.settings_tab,
+                SettingsTab::Appearance,
+                "Appearance",
+            );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Tray, "Tray");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
@@ -1753,6 +1766,8 @@ impl TrayApp {
                     self.reported_rate = None;
                     self.collector.set_live_rate(show_live_rate);
                 }
+            } else if self.settings_tab == SettingsTab::Appearance {
+                self.appearance.ui(ui);
             } else if self.settings_tab == SettingsTab::Tray {
                 if self.tray.settings_ui(ui) {
                     self.collector.set_tray_quota(self.tray.shows_quota());
@@ -1897,7 +1912,16 @@ impl TrayApp {
 }
 
 impl eframe::App for TrayApp {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if visuals.dark_mode {
+            Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        } else {
+            Palette::light_background()
+        }
+    }
+
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.appearance.sync_caption(frame);
         self.currency.poll(ctx);
         if let Some(result) = self.export.poll()
             && self.benchmark
@@ -2254,6 +2278,40 @@ fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
     Some(unsafe { IsWindowVisible(handle) } != 0)
 }
 
+fn page_header<const N: usize>(ui: &mut Ui, title: &str, actions: [&str; N]) -> [bool; N] {
+    let width = |text: &str, style: egui::TextStyle| {
+        ui.painter()
+            .layout_no_wrap(text.into(), style.resolve(ui.style()), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let padding = 2.0 * ui.spacing().button_padding.x;
+    let min_button = ui.spacing().interact_size.x;
+    let inline_width =
+        actions
+            .iter()
+            .fold(width(title, egui::TextStyle::Heading), |total, action| {
+                total + (width(action, egui::TextStyle::Button) + padding).max(min_button) + gap
+            });
+    let buttons = |ui: &mut Ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            actions.map(|label| ui.button(label).clicked())
+        })
+        .inner
+    };
+    if inline_width <= ui.available_width() {
+        ui.horizontal(|ui| {
+            ui.heading(title);
+            buttons(ui)
+        })
+        .inner
+    } else {
+        ui.heading(title);
+        ui.horizontal(buttons).inner
+    }
+}
+
 fn format_rate(value: f64) -> String {
     if value > 0.0 && value < 0.1 {
         "<0.1".to_owned()
@@ -2264,23 +2322,28 @@ fn format_rate(value: f64) -> String {
     }
 }
 
-fn summary_card(ui: &mut Ui, totals: [u128; 2]) {
+fn summary_card(ui: &mut Ui, totals: [u128; 2], tools: ToolRows) {
     egui::Frame::new()
-        .fill(CARD)
+        .fill(Palette::of(ui).card)
         .corner_radius(10)
         .inner_margin(15)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("Total tokens").color(SECONDARY));
+            ui.label(RichText::new("Total tokens").color(muted(ui)));
             ui.label(
                 RichText::new(format_tokens(totals[0] + totals[1]))
                     .size(36.0)
                     .strong()
-                    .color(ACCENT),
+                    .color(Palette::of(ui).accent),
             );
             ui.add_space(6.0);
-            usage_row(ui, Tool::Codex.name(), totals[0]);
-            usage_row(ui, Tool::Claude.name(), totals[1]);
+            for tool in tools.visible() {
+                let tokens = match tool {
+                    Tool::Codex => totals[0],
+                    Tool::Claude => totals[1],
+                };
+                usage_row(ui, tool.name(), tokens);
+            }
         });
 }
 
@@ -2321,7 +2384,7 @@ fn show_recent_pricing(
         Some(show_estimated_cost(ui, report, currency))
     } else {
         let message = recent_model_status(recent, error);
-        ui.label(RichText::new(message).color(SECONDARY));
+        ui.label(RichText::new(message).color(muted(ui)));
         None
     }
 }
@@ -2354,7 +2417,7 @@ fn price_refresh(
         collector.refresh_prices();
     }
     if let Some(text) = *message {
-        ui.label(RichText::new(text).color(SECONDARY));
+        ui.label(RichText::new(text).color(muted(ui)));
     }
 }
 
@@ -2375,7 +2438,7 @@ fn show_models(
             continue;
         }
         ui.add_space(5.0);
-        ui.label(RichText::new(tool.name()).color(SECONDARY));
+        ui.label(RichText::new(tool.name()).color(muted(ui)));
         let mut rows: Vec<_> = models.iter().collect();
         rows.sort_by(|(name_a, a), (name_b, b)| {
             (name_a.as_str() == OTHER_MODELS)
@@ -2394,7 +2457,7 @@ fn show_models(
                 if missing > 0 {
                     ui.label(
                         RichText::new(format!("{} unpriced tokens", format_tokens(missing)))
-                            .color(SECONDARY),
+                            .color(muted(ui)),
                     );
                 }
             });
@@ -2403,9 +2466,9 @@ fn show_models(
     }
 }
 
-fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>) {
+fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>, tools: ToolRows) {
     if let Some(totals) = totals {
-        summary_card(ui, totals);
+        summary_card(ui, totals, tools);
     } else {
         let count = days.iter().filter(|d| d.tokens.is_none()).count();
         ui.label(format!(
@@ -2444,6 +2507,7 @@ impl BarMode<'_> {
 }
 
 fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_>) {
+    let palette = Palette::of(ui);
     ui.add_space(12.0);
     ui.heading("Daily tokens");
     let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
@@ -2452,7 +2516,7 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_
         span.push_str(" – ");
         span.push_str(&date_label(&days[days.len() - 1]));
     }
-    ui.label(RichText::new(span).color(SECONDARY));
+    ui.label(RichText::new(span).color(muted(ui)));
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
     if peak > 0 {
         ui.small(format!("Peak daily usage: {} tokens", format_tokens(peak)));
@@ -2460,7 +2524,10 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_
         ui.label("No tokens recorded in this period.");
     }
     if !matches!(mode, BarMode::Total) {
-        let tools = [("Codex", ACCENT), ("Claude Code", CLAUDE_COLOR)];
+        let tools = [
+            (Tool::Codex.name(), palette.accent),
+            (Tool::Claude.name(), palette.claude),
+        ];
         let (legend, aliases) = match mode {
             BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
             _ => (tools.as_slice(), None),
@@ -2489,6 +2556,7 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_
 }
 
 fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
+    let palette = Palette::of(ui);
     let chart_height = if matches!(mode, BarMode::Total) {
         82.0
     } else {
@@ -2506,7 +2574,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         let x = rect.left() + slot * (i as f32 + 0.5);
         match day.total() {
             Some(0) => {
-                painter.circle_filled(egui::pos2(x, baseline), 1.6, SECONDARY);
+                painter.circle_filled(egui::pos2(x, baseline), 1.6, palette.secondary);
             }
             Some(n) => {
                 let height = ((n as f32 / peak as f32) * (rect.height() - 8.0)).max(2.0);
@@ -2529,7 +2597,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                         bottom = top;
                     }
                 } else {
-                    painter.rect_filled(bar, 1.0, ACCENT);
+                    painter.rect_filled(bar, 1.0, palette.accent);
                     if matches!(mode, BarMode::Tool)
                         && let Some([_, claude]) = day.tokens
                         && claude > 0
@@ -2539,7 +2607,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                             bar.min,
                             egui::pos2(bar.right(), bar.top() + portion),
                         );
-                        painter.rect_filled(claude_bar, 0.0, CLAUDE_COLOR);
+                        painter.rect_filled(claude_bar, 0.0, palette.claude);
                     }
                 }
             }
@@ -2547,7 +2615,8 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                 let center = egui::pos2(x, baseline - 1.0);
                 for slope in [-2.5, 2.5] {
                     let offset = egui::vec2(2.5, slope);
-                    painter.line_segment([center - offset, center + offset], (1.2, SECONDARY));
+                    painter
+                        .line_segment([center - offset, center + offset], (1.2, palette.secondary));
                 }
             }
         }
@@ -2597,7 +2666,7 @@ fn show_session(
         .is_some_and(|(tool, id)| *tool == session.tool && *id == session.id)
     {
         egui::Frame::new()
-            .fill(CARD)
+            .fill(Palette::of(ui).card)
             .corner_radius(8)
             .inner_margin(12)
             .show(ui, |ui| {
@@ -2630,7 +2699,11 @@ fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) 
     } else if turns.total != u128::from(session.tokens.total()) {
         ui.label("Recorded turns do not add up to the session total.");
     }
-    let row_height = 70.0;
+    let row_height = 70.0_f32.max(
+        4.0 * ui.text_style_height(&egui::TextStyle::Small)
+            + ui.text_style_height(&egui::TextStyle::Body)
+            + 3.0 * ui.spacing().item_spacing.y,
+    );
     egui::ScrollArea::vertical()
         .id_salt(("session-turns", session.tool.name(), &session.id))
         .max_height(220.0)
@@ -2692,6 +2765,34 @@ mod tests {
     use crate::history::DailyTotal;
     use crate::usage::Tokens;
     use std::sync::Arc;
+
+    #[test]
+    fn largest_text_keeps_the_narrow_session_header_in_two_rows() {
+        let ctx = Context::default();
+        let mut heights = Vec::new();
+        for width in [296.0, 430.0] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 390.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    let start = ui.next_widget_position().y;
+                    page_header(ui, "Session history", ["Back to Home", "Refresh"]);
+                    heights.push(ui.next_widget_position().y - start);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(heights[0] > heights[1] + 10.0);
+        assert!(heights[0] < 70.0);
+    }
 
     #[test]
     fn ranges_follow_local_calendar_dates() {

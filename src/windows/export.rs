@@ -1,6 +1,8 @@
 mod schedule;
 
-use super::{ChartDay, Period, RangeUsage, SECONDARY, UsageView, atomic_file, format_tokens};
+use super::{
+    ChartDay, Period, RangeUsage, UsageView, appearance::muted, atomic_file, format_tokens,
+};
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{self, Context, RichText, Ui};
@@ -480,10 +482,10 @@ impl Settings {
             };
             ui.label(
                 RichText::new(format!("{} tokens · {price}", format_tokens(tokens)))
-                    .color(SECONDARY),
+                    .color(muted(ui)),
             );
         } else {
-            ui.label(RichText::new("Usage is unavailable for this range.").color(SECONDARY));
+            ui.label(RichText::new("Usage is unavailable for this range.").color(muted(ui)));
         }
         let available = range.totals.is_some() && self.pending.is_none();
         let format = ui
@@ -513,7 +515,7 @@ impl Settings {
             }
         }
         if let Some(message) = &self.message {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
         ui.add_space(8.0);
         self.schedule.ui(

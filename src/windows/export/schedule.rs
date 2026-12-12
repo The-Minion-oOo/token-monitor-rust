@@ -1,5 +1,5 @@
 use super::period_key;
-use crate::windows::{Period, SECONDARY, profile_json};
+use crate::windows::{Period, appearance::muted, profile_json};
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -208,7 +208,7 @@ impl Schedule {
             let key = period_key(self.draft.period);
             ui.label(
                 RichText::new(format!("Updates token-monitor-{key}.csv and .json."))
-                    .color(SECONDARY),
+                    .color(muted(ui)),
             );
         }
         if ui
@@ -222,7 +222,7 @@ impl Schedule {
             ui.ctx().request_repaint();
         }
         if let Some(message) = self.problem.or(self.message) {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
     }
 }

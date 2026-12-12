@@ -1,4 +1,4 @@
-use super::{Period, SECONDARY, atomic_file, profile_json};
+use super::{Period, appearance::muted, atomic_file, ordered_rows, profile_json};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -135,37 +135,9 @@ impl Settings {
         });
         ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
         ui.add_space(9.0);
-        ui.label(RichText::new("Visible sections in display order").color(SECONDARY));
-        let mut move_to = None;
-        for (index, section) in self.draft.order.into_iter().enumerate() {
-            ui.push_id(section.label(), |ui| {
-                ui.horizontal(|ui| {
-                    let mut shown = !self.draft.hidden[index];
-                    ui.checkbox(&mut shown, section.label());
-                    self.draft.hidden[index] = !shown;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                index + 1 < self.draft.order.len(),
-                                egui::Button::new("Down"),
-                            )
-                            .on_hover_text(format!("Move {} down", section.label()))
-                            .clicked()
-                        {
-                            move_to = Some((index, index + 1));
-                        }
-                        if ui
-                            .add_enabled(index > 0, egui::Button::new("Up"))
-                            .on_hover_text(format!("Move {} up", section.label()))
-                            .clicked()
-                        {
-                            move_to = Some((index, index - 1));
-                        }
-                    });
-                });
-            });
-        }
-        if let Some((from, to)) = move_to {
+        ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
+        let labels = self.draft.order.map(Section::label);
+        if let Some((from, to)) = ordered_rows::edit(ui, labels, &mut self.draft.hidden) {
             self.draft.move_row(from, to);
         }
         if self.draft != previous {
@@ -201,7 +173,7 @@ impl Settings {
             .unreadable
             .then_some("Home settings could not be read. Save a layout to replace them."))
         {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
         new_range
     }
