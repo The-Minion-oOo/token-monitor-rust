@@ -1,6 +1,7 @@
 mod activity;
 mod home;
 mod model_chart;
+mod model_settings;
 
 use crate::android_sync::AndroidSync;
 use crate::history::History;
@@ -17,6 +18,7 @@ use activity::ActivityView;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
+use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -542,6 +544,7 @@ enum TrendBreakdown {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Home,
+    Models,
     Android,
 }
 
@@ -580,7 +583,12 @@ impl ProjectView {
             .err();
     }
 
-    fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate) -> Option<(usize, [u128; 2])> {
+    fn results_ui(
+        &mut self,
+        ui: &mut Ui,
+        today: NaiveDate,
+        aliases: &Aliases,
+    ) -> Option<(usize, [u128; 2])> {
         if let Some(error) = self.error {
             ui.label(error);
         } else if self.loading {
@@ -661,7 +669,7 @@ impl ProjectView {
                                     ui.label(format!("{} tokens", format_tokens(tokens.total())));
                                 });
                                 for (model, tokens) in &project.models[tool] {
-                                    usage_row(ui, model, tokens.total());
+                                    usage_row(ui, model_label(aliases, model), tokens.total());
                                 }
                             }
                         });
@@ -768,7 +776,7 @@ impl SessionView {
         }
     }
 
-    fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate) -> Option<usize> {
+    fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate, aliases: &Aliases) -> Option<usize> {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 49.0).max(100.0);
@@ -834,7 +842,7 @@ impl SessionView {
         }
         let changed = self.filtered_day != Some(today);
         if changed {
-            self.matches = index.search(&self.query, self.tool, self.range, today);
+            self.matches = index.search(&self.query, self.tool, self.range, today, aliases);
             self.filtered_day = Some(today);
         }
         if std::mem::take(&mut self.select_first)
@@ -890,7 +898,7 @@ impl SessionView {
                                 ui.label("Reading turn usage…");
                             } else {
                                 match self.turns.as_ref() {
-                                    Some(Ok(turns)) => show_turns(ui, turns, &row.session),
+                                    Some(Ok(turns)) => show_turns(ui, turns, &row.session, aliases),
                                     Some(Err(error)) => {
                                         ui.label(*error);
                                     }
@@ -913,7 +921,7 @@ impl SessionView {
                                                 .join(", "),
                                         );
                                     }
-                                    session_usage(ui, &row.session);
+                                    session_usage(ui, &row.session, aliases);
                                 });
                         }
                     });
@@ -971,6 +979,7 @@ struct TrayApp {
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
     home_settings: home::Settings,
+    model_settings: model_settings::Settings,
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
     settings_tab: SettingsTab,
@@ -1033,6 +1042,7 @@ impl TrayApp {
         let wake = ctx.clone();
         let state_root = options.config.state_root();
         let home_settings = home::Settings::open(&state_root);
+        let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings)?))
@@ -1050,6 +1060,7 @@ impl TrayApp {
             hub,
             android_sync,
             home_settings,
+            model_settings,
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
             settings_tab: SettingsTab::Home,
@@ -1210,8 +1221,11 @@ impl TrayApp {
                 }
             });
         });
-        if let Some(matches) = self.session_view.results_ui(ui, Local::now().date_naive())
-            && self.benchmark
+        if let Some(matches) = self.session_view.results_ui(
+            ui,
+            Local::now().date_naive(),
+            &self.model_settings.aliases,
+        ) && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::Sessions { matches });
         }
@@ -1256,7 +1270,9 @@ impl TrayApp {
                     }
                 });
             self.sync_detail_visibility(ui.ctx());
-            if let Some((groups, [codex, claude])) = self.project_view.results_ui(ui, today)
+            if let Some((groups, [codex, claude])) =
+                self.project_view
+                    .results_ui(ui, today, &self.model_settings.aliases)
                 && self.benchmark
             {
                 emit_benchmark(BenchmarkEvent::Projects {
@@ -1328,7 +1344,12 @@ impl TrayApp {
                         }
                         if let Some(report) = models {
                             let chart = ModelChart::new(&days, report);
-                            show_history(ui, &days, totals.is_some(), BarMode::Model(&chart));
+                            show_history(
+                                ui,
+                                &days,
+                                totals.is_some(),
+                                BarMode::Model(&chart, &self.model_settings.aliases),
+                            );
                             if self.benchmark
                                 && totals.is_some()
                                 && self.model_trends_error.is_none()
@@ -1590,7 +1611,7 @@ impl TrayApp {
                         }
                         home::Section::Models => {
                             if let Some(report) = report {
-                                show_models(ui, report);
+                                show_models(ui, report, &self.model_settings.aliases);
                             } else {
                                 ui.heading("Usage by model");
                                 ui.label(match self.period {
@@ -1630,7 +1651,12 @@ impl TrayApp {
                         ui.label("No sessions today.");
                     } else {
                         for session in snapshot.sessions.iter().take(40) {
-                            show_session(ui, session, &mut self.expanded);
+                            show_session(
+                                ui,
+                                session,
+                                &mut self.expanded,
+                                &self.model_settings.aliases,
+                            );
                         }
                     }
                 }
@@ -1659,6 +1685,7 @@ impl TrayApp {
         });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
         });
         ui.separator();
@@ -1678,6 +1705,19 @@ impl TrayApp {
                     self.reported_rate = None;
                     self.collector.set_live_rate(show_live_rate);
                 }
+            } else if self.settings_tab == SettingsTab::Models {
+                if let Some(settings) = &mut self.android_sync {
+                    settings.conceal();
+                }
+                let reports = self
+                    .lifetime
+                    .iter()
+                    .chain(self.recent_models.iter().map(|r| &r.today));
+                match self.model_settings.ui(ui, reports) {
+                    model_settings::Change::None => {}
+                    model_settings::Change::Alias => self.session_view.filtered_day = None,
+                    model_settings::Change::Price => self.refresh_model_costs(),
+                }
             } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
             } else if let Some(hub) = &self.hub {
@@ -1689,6 +1729,15 @@ impl TrayApp {
         if started {
             self.publish_hub();
         }
+    }
+
+    fn refresh_model_costs(&mut self) {
+        self.collector.reprice();
+        self.lifetime = None;
+        self.recent_models = None;
+        self.lifetime_error = None;
+        self.recent_models_error = None;
+        self.publish_hub();
     }
 
     fn report_history(&mut self, today: NaiveDate) {
@@ -1852,24 +1901,23 @@ impl eframe::App for TrayApp {
                         self.session_view.turns = Some(result);
                     }
                 }
-                Update::Lifetime(lifetime) => {
-                    publish_hub = true;
-                    self.lifetime = Some(lifetime);
-                    self.lifetime_error = None;
+                Update::Lifetime(revision, result) if self.collector.is_current_price(revision) => {
+                    publish_hub |= self.lifetime.is_some() || result.is_ok();
+                    (self.lifetime, self.lifetime_error) = match result {
+                        Ok(report) => (Some(report), None),
+                        Err(message) => (None, Some(message)),
+                    };
                 }
-                Update::LifetimeError(message) => {
-                    publish_hub |= self.lifetime.take().is_some();
-                    self.lifetime_error = Some(message);
+                Update::RecentModels(revision, result)
+                    if self.collector.is_current_price(revision) =>
+                {
+                    publish_hub |= self.recent_models.is_some() || result.is_ok();
+                    (self.recent_models, self.recent_models_error) = match result {
+                        Ok(report) => (Some(report), None),
+                        Err(message) => (None, Some(message)),
+                    };
                 }
-                Update::RecentModels(reports) => {
-                    publish_hub = true;
-                    self.recent_models = Some(reports);
-                    self.recent_models_error = None;
-                }
-                Update::RecentModelsError(message) => {
-                    publish_hub |= self.recent_models.take().is_some();
-                    self.recent_models_error = Some(message);
-                }
+                Update::Lifetime(..) | Update::RecentModels(..) => {}
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
                     self.price_message = Some(match result {
@@ -2141,7 +2189,7 @@ fn cost_label(cost: f64, tokens: u128, unpriced: u128) -> String {
     }
 }
 
-fn show_models(ui: &mut Ui, lifetime: &ModelReport) {
+fn show_models(ui: &mut Ui, lifetime: &ModelReport, aliases: &Aliases) {
     ui.add_space(16.0);
     ui.heading("Usage by model");
     if lifetime.models.values().all(|models| models.is_empty()) {
@@ -2164,7 +2212,8 @@ fn show_models(ui: &mut Ui, lifetime: &ModelReport) {
         for (model, usage) in rows {
             let tokens = usage.tokens.total();
             let missing = usage.unpriced_tokens;
-            ui.label(RichText::new(model).strong());
+            ui.label(RichText::new(model_label(aliases, model)).strong())
+                .on_hover_text(model);
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} tokens", format_tokens(tokens)));
                 ui.label(cost_label(usage.cost_usd, tokens.into(), missing.into()));
@@ -2195,14 +2244,15 @@ fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>)
 enum BarMode<'a> {
     Total,
     Tool,
-    Model(&'a ModelChart<'a>),
+    Model(&'a ModelChart<'a>, &'a Aliases),
 }
 
 impl BarMode<'_> {
     fn day_label(self, index: usize, day: &ChartDay, expanded: bool) -> String {
         let mut label = day.label();
-        if let Self::Model(chart) = self {
+        if let Self::Model(chart, aliases) = self {
             let mut append = |model, tokens| {
+                let model = model_label(aliases, model);
                 let _ = write!(label, "\n{model} · {}", format_tokens(tokens));
             };
             if expanded {
@@ -2237,13 +2287,14 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_
     }
     if !matches!(mode, BarMode::Total) {
         let tools = [("Codex", ACCENT), ("Claude Code", CLAUDE_COLOR)];
-        let legend = match mode {
-            BarMode::Model(chart) => chart.legend.as_slice(),
-            _ => &tools,
+        let (legend, aliases) = match mode {
+            BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
+            _ => (tools.as_slice(), None),
         };
         if !legend.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                for &(label, color) in legend {
+                for &(name, color) in legend {
+                    let label = aliases.map_or(name, |aliases| model_label(aliases, name));
                     ui.label(RichText::new(label).color(color));
                 }
             });
@@ -2289,7 +2340,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                     egui::pos2(x - width / 2.0, baseline - height),
                     egui::pos2(x + width / 2.0, baseline),
                 );
-                if let BarMode::Model(chart) = mode {
+                if let BarMode::Model(chart, _) = mode {
                     let mut bottom = bar.bottom();
                     for (_, color, tokens) in chart.segments(i) {
                         let top = (bottom - height * (tokens as f32 / n as f32)).max(bar.top());
@@ -2335,7 +2386,12 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
     }
 }
 
-fn show_session(ui: &mut Ui, session: &Session, expanded: &mut Option<(Tool, String)>) {
+fn show_session(
+    ui: &mut Ui,
+    session: &Session,
+    expanded: &mut Option<(Tool, String)>,
+    aliases: &Aliases,
+) {
     let active = session
         .last_active_ms
         .and_then(|ms| Local.timestamp_millis_opt(ms).single())
@@ -2372,14 +2428,14 @@ fn show_session(ui: &mut Ui, session: &Session, expanded: &mut Option<(Tool, Str
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                session_usage(ui, session);
+                session_usage(ui, session, aliases);
             });
     }
 }
 
-fn session_usage(ui: &mut Ui, session: &Session) {
+fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
     for (model, tokens) in &session.models {
-        usage_row(ui, model, tokens.total());
+        usage_row(ui, model_label(aliases, model), tokens.total());
     }
     ui.separator();
     usage_row(ui, "Input", session.tokens.input);
@@ -2391,7 +2447,7 @@ fn session_usage(ui: &mut Ui, session: &Session) {
     }
 }
 
-fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session) {
+fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) {
     if turns.rows.is_empty() {
         ui.label("No turn usage recorded.");
     }
@@ -2424,7 +2480,7 @@ fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session) {
                         });
                     });
                     if let Some(model) = &turn.model {
-                        ui.small(model);
+                        ui.small(model_label(aliases, model));
                     }
                     ui.horizontal_wrapped(|ui| {
                         for (label, count) in [

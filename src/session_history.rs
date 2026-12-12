@@ -1,6 +1,7 @@
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{Session, Tool, month_start};
 use chrono::{Days, Local, NaiveDate, TimeZone};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -123,16 +124,28 @@ impl SessionIndex {
         tool: Option<Tool>,
         range: SessionRange,
         today: NaiveDate,
+        aliases: &BTreeMap<String, String>,
     ) -> Vec<usize> {
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
+        let aliases: BTreeMap<_, _> = aliases
+            .iter()
+            .map(|(model, alias)| (model.as_str(), alias.to_lowercase()))
+            .collect();
         self.rows
             .iter()
             .enumerate()
             .filter_map(|(position, row)| {
                 (tool.is_none_or(|tool| row.session.tool == tool)
                     && range.includes(today, row.day)
-                    && terms.iter().all(|term| row.haystack.contains(term)))
+                    && terms.iter().all(|term| {
+                        row.haystack.contains(term)
+                            || row.session.models.keys().any(|model| {
+                                aliases
+                                    .get(model.as_str())
+                                    .is_some_and(|alias| alias.contains(term))
+                            })
+                    }))
                 .then_some(position)
             })
             .collect()
@@ -197,7 +210,7 @@ mod tests {
             )]
             .into(),
         );
-        let find = |query, tool, range| index.search(query, tool, range, today);
+        let find = |query, tool, range| index.search(query, tool, range, today, &BTreeMap::new());
         assert_eq!(find("CAFÉ GPT", None, SessionRange::AllDates), [0, 2]);
         assert_eq!(find("RENEW Labels", None, SessionRange::AllDates), [0]);
         assert_eq!(find("shared-id", None, SessionRange::AllDates), [0, 1]);
@@ -210,6 +223,14 @@ mod tests {
             [1]
         );
         assert_eq!(find("2027-01", None, SessionRange::ThisMonth), [0, 1]);
+        let aliases = BTreeMap::from([(
+            index.rows[0].session.models.keys().next().unwrap().clone(),
+            "Daily Codex".to_owned(),
+        )]);
+        assert_eq!(
+            index.search("renew DAILY", None, SessionRange::AllDates, today, &aliases),
+            [0]
+        );
         assert_eq!(find("gpt", None, SessionRange::Last30Days), [0, 2]);
         assert_eq!(find("", None, SessionRange::Today), [0]);
         assert_eq!(find("", None, SessionRange::AllDates), [0, 1, 2, 3]);

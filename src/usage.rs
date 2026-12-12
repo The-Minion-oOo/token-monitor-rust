@@ -1044,6 +1044,7 @@ fn scan_activity(
 
 enum Request {
     RefreshPrices,
+    PricingChanged,
     Refresh {
         today_only: bool,
     },
@@ -1067,10 +1068,8 @@ pub struct RateReport {
 }
 
 pub enum Update {
-    Lifetime(ModelReport),
-    RecentModels(RecentModelReports),
-    RecentModelsError(&'static str),
-    LifetimeError(&'static str),
+    Lifetime(u64, Result<ModelReport, &'static str>),
+    RecentModels(u64, Result<RecentModelReports, &'static str>),
     PriceRefresh(Result<(), &'static str>),
     Reset,
     Cached(Snapshot),
@@ -1097,6 +1096,7 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     rate_revision: Arc<AtomicU64>,
+    price_revision: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -1117,6 +1117,8 @@ impl Collector {
         // Even revisions have live rate disabled.
         let rate_revision = Arc::new(AtomicU64::new(u64::from(live_rate)));
         let rate_requested = Arc::clone(&rate_revision);
+        let price_revision = Arc::new(AtomicU64::new(0));
+        let price_requested = Arc::clone(&price_revision);
         let forward = requests.clone();
         let worker = {
             thread::spawn(move || {
@@ -1215,6 +1217,10 @@ impl Collector {
                             match incoming.recv_timeout(RETRY) {
                                 Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                                 Ok(Request::RefreshPrices) => refresh_prices = true,
+                                Ok(Request::PricingChanged) => {
+                                    next_lifetime = now;
+                                    next_recent = now;
+                                }
                                 Ok(Request::Detail { revision, view }) => {
                                     active_revision = revision;
                                     detail = view;
@@ -1405,39 +1411,38 @@ impl Collector {
                         && now >= next_lifetime.min(next_recent)
                         && !background_interrupted()
                     {
+                        let revision = price_requested.load(Ordering::Relaxed);
+                        let cancelled = || {
+                            background_interrupted()
+                                || price_requested.load(Ordering::Relaxed) != revision
+                        };
                         let recent = next_recent <= next_lifetime;
-                        let (deadline, result) = if recent {
+                        let (deadline, update, succeeded) = if recent {
+                            let result = scan_recent_models(&config, calendar, cancelled);
+                            let succeeded = result.is_ok();
                             (
                                 &mut next_recent,
-                                scan_recent_models(&config, calendar, background_interrupted)
-                                    .map(Update::RecentModels)
-                                    .map_err(Update::RecentModelsError),
+                                Update::RecentModels(revision, result),
+                                succeeded,
                             )
                         } else {
+                            let result = scan_lifetime(&config, calendar, cancelled);
+                            let succeeded = result.is_ok();
                             (
                                 &mut next_lifetime,
-                                scan_lifetime(&config, calendar, background_interrupted)
-                                    .map(Update::Lifetime)
-                                    .map_err(Update::LifetimeError),
+                                Update::Lifetime(revision, result),
+                                succeeded,
                             )
                         };
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
                         }
                         *deadline = Instant::now()
-                            + if background_interrupted() {
+                            + if cancelled() {
                                 HISTORY_QUIET
                             } else {
-                                match result {
-                                    Ok(update) => {
-                                        send(update);
-                                        RECONCILE
-                                    }
-                                    Err(error) => {
-                                        send(error);
-                                        HISTORY_RETRY
-                                    }
-                                }
+                                send(update);
+                                if succeeded { RECONCILE } else { HISTORY_RETRY }
                             };
                         continue;
                     }
@@ -1509,6 +1514,10 @@ impl Collector {
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
+                        Ok(Request::PricingChanged) => {
+                            next_lifetime = Instant::now();
+                            next_recent = next_lifetime;
+                        }
                         Ok(Request::Refresh { today_only }) => {
                             refresh_worker.store(false, Ordering::Relaxed);
                             next_today = Instant::now();
@@ -1564,12 +1573,22 @@ impl Collector {
             turn_revision,
             watching_sessions,
             rate_revision,
+            price_revision,
             worker: Some(worker),
         }
     }
 
     pub fn refresh_prices(&self) {
         let _ = self.requests.send(Request::RefreshPrices);
+    }
+
+    pub fn reprice(&self) {
+        self.price_revision.fetch_add(1, Ordering::Relaxed);
+        let _ = self.requests.send(Request::PricingChanged);
+    }
+
+    pub fn is_current_price(&self, revision: u64) -> bool {
+        self.price_revision.load(Ordering::Relaxed) == revision
     }
 
     pub fn refresh(&self) {

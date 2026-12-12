@@ -1,0 +1,121 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "periods": {
+      "today": {
+        "totalTokens": 400,
+        "costUsd": 0.003,
+        "models": {
+          "claude-sonnet-4-6": 260,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.00176,
+          "gpt-5.4": 0.00124
+        }
+      },
+      "month": {
+        "totalTokens": 660,
+        "costUsd": 0.00476,
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.00352,
+          "gpt-5.4": 0.00124
+        }
+      },
+      "allTime": {
+        "totalTokens": 660,
+        "costUsd": 0.00476,
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.00352,
+          "gpt-5.4": 0.00124
+        }
+      }
+    },
+    "sameAfterRestart": true
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "7a0a53e786ddb2cdffda4ca2c7c5f9b6813872a65cc985da3b86cb4556165751",
+    "periods": {
+      "today": {
+        "totalTokens": 400,
+        "costUsd": 0.003,
+        "models": {
+          "claude-sonnet-4-6": 260,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.0017599999999999998,
+          "gpt-5.4": 0.0012400000000000002
+        },
+        "unpricedTokens": 0
+      },
+      "month": {
+        "totalTokens": 660,
+        "costUsd": 0.00476,
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.0035199999999999997,
+          "gpt-5.4": 0.0012400000000000002
+        },
+        "unpricedTokens": 0
+      },
+      "allTime": {
+        "totalTokens": 660,
+        "costUsd": 0.00476,
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.0035199999999999997,
+          "gpt-5.4": 0.0012400000000000002
+        },
+        "unpricedTokens": 0
+      }
+    },
+    "androidStreamMatched": true,
+    "afterRemovingYesterday": {
+      "retainedTokens": 260,
+      "retainedCostUsd": null,
+      "allTime": {
+        "totalTokens": 400,
+        "costUsd": 0.003,
+        "models": {
+          "claude-sonnet-4-6": 260,
+          "gpt-5.4": 140
+        },
+        "modelCosts": {
+          "claude-sonnet-4-6": 0.0017599999999999998,
+          "gpt-5.4": 0.0012400000000000002
+        },
+        "unpricedTokens": 0
+      },
+      "month": {
+        "totalTokens": 660,
+        "unpricedTokens": 660
+      }
+    },
+    "sameAfterRestart": true
+  },
+  "windowsSettingsEdit": {
+    "before": 0.003,
+    "after": 0.00316,
+    "codexUsd": 0.0014,
+    "todayTokens": 400
+  }
+}
