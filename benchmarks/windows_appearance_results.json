@@ -1,0 +1,122 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "ordered": {
+      "total": 400,
+      "clients": {
+        "claude": 260,
+        "codex": 140
+      },
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "theme": "light",
+      "background": "#ffffff",
+      "scale": 1.2
+    },
+    "hiddenCodex": {
+      "total": 400,
+      "clients": {
+        "claude": 260,
+        "codex": 140
+      },
+      "tools": [
+        "claude"
+      ],
+      "theme": "light",
+      "background": "#ffffff",
+      "scale": 1.2
+    },
+    "sameAfterRestart": true
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "cfe2595acd7b6abe73edc608337cfe0c8a429f874284a0f149c0912dd1464486",
+    "default": {
+      "event": "appearance",
+      "dark": true,
+      "text_size": "standard",
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "total": 400
+    },
+    "reordered": {
+      "event": "appearance",
+      "dark": false,
+      "text_size": "largest",
+      "tools": [
+        "claude",
+        "codex"
+      ],
+      "total": 400
+    },
+    "sameAfterRestart": true,
+    "hiddenCodex": {
+      "event": "appearance",
+      "dark": false,
+      "text_size": "largest",
+      "tools": [
+        "claude"
+      ],
+      "total": 400,
+      "hubTools": {
+        "claude": 260,
+        "codex": 140
+      },
+      "exportTotal": 400
+    },
+    "hiddenBoth": {
+      "event": "appearance",
+      "dark": false,
+      "text_size": "largest",
+      "tools": [],
+      "total": 400
+    },
+    "invalidOrderUsesDefaults": true
+  },
+  "windowsSettings": {
+    "savedInWindows": true,
+    "profile": {
+      "theme": "light",
+      "textSize": "largest",
+      "toolRows": {
+        "order": [
+          "claude",
+          "codex"
+        ],
+        "hidden": [
+          false,
+          false
+        ]
+      }
+    },
+    "home": {
+      "event": "appearance",
+      "dark": false,
+      "text_size": "largest",
+      "tools": [
+        "claude",
+        "codex"
+      ],
+      "total": 400
+    },
+    "dashboard": {
+      "event": "dashboard",
+      "days": 30,
+      "codex": 140,
+      "claude": 520
+    },
+    "activity": {
+      "currentStreak": 2,
+      "longestStreak": 2,
+      "activeDays": 2
+    },
+    "lightCaptionAfterRestart": true
+  }
+}

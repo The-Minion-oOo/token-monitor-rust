@@ -1,18 +1,10 @@
-use super::{ACCENT, CLAUDE_COLOR, ChartDay, SECONDARY};
+use super::{ChartDay, appearance::Palette};
 use crate::usage::{DailyModels, ModelTrends, OTHER_MODELS, Tool};
 use eframe::egui::Color32;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 const UNAVAILABLE: &str = "Model unavailable";
-const MODEL_COLORS: [Color32; 4] = [
-    ACCENT,
-    CLAUDE_COLOR,
-    Color32::from_rgb(130, 190, 228),
-    Color32::from_rgb(182, 157, 224),
-];
-const OTHER_COLOR: Color32 = Color32::from_rgb(89, 141, 147);
-
 type Counts<'a> = BTreeMap<&'a str, u128>;
 
 fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
@@ -53,7 +45,7 @@ pub(super) struct ModelChart<'a> {
 }
 
 impl<'a> ModelChart<'a> {
-    pub(super) fn new(days: &[ChartDay], report: &'a ModelTrends) -> Self {
+    pub(super) fn new(days: &[ChartDay], report: &'a ModelTrends, palette: Palette) -> Self {
         let daily: Vec<_> = days
             .iter()
             .map(|day| counts(day, report.days.get(&day.date)))
@@ -73,17 +65,17 @@ impl<'a> ModelChart<'a> {
         let named: Vec<_> = ranked
             .into_iter()
             .map(|(_, name)| name)
-            .take(MODEL_COLORS.len())
+            .take(palette.model_colors.len())
             .collect();
-        let mut legend: Vec<_> = named.iter().copied().zip(MODEL_COLORS).collect();
+        let mut legend: Vec<_> = named.iter().copied().zip(palette.model_colors).collect();
         if totals
             .keys()
             .any(|model| *model != UNAVAILABLE && !named.contains(model))
         {
-            legend.push((OTHER_MODELS, OTHER_COLOR));
+            legend.push((OTHER_MODELS, palette.extra_model));
         }
         if totals.contains_key(UNAVAILABLE) {
-            legend.push((UNAVAILABLE, SECONDARY));
+            legend.push((UNAVAILABLE, palette.secondary));
         }
         let parts = daily
             .iter()
@@ -173,6 +165,7 @@ mod tests {
                 tokens: Some([216, 0]),
             }],
             &report,
+            Palette::DARK,
         );
         let stack: Vec<_> = chart
             .segments(0)

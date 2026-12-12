@@ -1,0 +1,464 @@
+use super::{ordered_rows, profile_json};
+use crate::usage::Tool;
+use eframe::egui::{self, Color32, Context, Theme, ThemePreference, Ui};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub(super) accent: Color32,
+    pub(super) card: Color32,
+    pub(super) text: Color32,
+    pub(super) secondary: Color32,
+    pub(super) claude: Color32,
+    pub(super) extra_model: Color32,
+    pub(super) model_colors: [Color32; 4],
+    pub(super) activity: [Color32; 5],
+    panel: Color32,
+    selection: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+const DARK_ACCENT: Color32 = rgb(132, 227, 175);
+const DARK_CLAUDE: Color32 = rgb(222, 163, 102);
+const LIGHT_ACCENT: Color32 = rgb(26, 108, 73);
+const LIGHT_CLAUDE: Color32 = rgb(151, 78, 29);
+
+impl Palette {
+    pub(super) const DARK: Self = Self {
+        accent: DARK_ACCENT,
+        card: rgb(27, 35, 40),
+        text: rgb(235, 242, 239),
+        secondary: rgb(163, 180, 180),
+        claude: DARK_CLAUDE,
+        extra_model: rgb(89, 141, 147),
+        model_colors: [
+            DARK_ACCENT,
+            DARK_CLAUDE,
+            rgb(130, 190, 228),
+            rgb(182, 157, 224),
+        ],
+        activity: [
+            rgb(43, 54, 62),
+            rgb(36, 94, 77),
+            rgb(41, 130, 96),
+            rgb(66, 174, 125),
+            DARK_ACCENT,
+        ],
+        panel: rgb(18, 24, 28),
+        selection: rgb(41, 80, 64),
+    };
+
+    const LIGHT: Self = Self {
+        accent: LIGHT_ACCENT,
+        card: rgb(233, 240, 236),
+        text: rgb(28, 41, 37),
+        secondary: rgb(72, 93, 88),
+        claude: LIGHT_CLAUDE,
+        extra_model: rgb(32, 102, 107),
+        model_colors: [
+            LIGHT_ACCENT,
+            LIGHT_CLAUDE,
+            rgb(39, 94, 150),
+            rgb(105, 72, 144),
+        ],
+        activity: [
+            rgb(218, 228, 225),
+            rgb(160, 203, 178),
+            rgb(113, 175, 141),
+            rgb(68, 143, 103),
+            LIGHT_ACCENT,
+        ],
+        panel: rgb(248, 251, 249),
+        selection: rgb(198, 228, 211),
+    };
+
+    pub(super) fn of(ui: &Ui) -> Self {
+        if ui.visuals().dark_mode {
+            Self::DARK
+        } else {
+            Self::LIGHT
+        }
+    }
+
+    pub(super) fn light_background() -> [f32; 4] {
+        Self::LIGHT.panel.to_normalized_gamma_f32()
+    }
+
+    pub(super) fn configure(ctx: &Context) {
+        for (theme, palette, mut visuals) in [
+            (Theme::Dark, Self::DARK, egui::Visuals::dark()),
+            (Theme::Light, Self::LIGHT, egui::Visuals::light()),
+        ] {
+            visuals.panel_fill = palette.panel;
+            visuals.override_text_color = Some(palette.text);
+            visuals.selection.bg_fill = palette.selection;
+            if theme == Theme::Light {
+                visuals.window_fill = palette.panel;
+                visuals.selection.stroke.color = palette.accent;
+            }
+            ctx.set_visuals_of(theme, visuals);
+        }
+    }
+}
+
+pub(super) fn muted(ui: &Ui) -> Color32 {
+    Palette::of(ui).secondary
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeChoice {
+    const CHOICES: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "Follow Windows",
+        }
+    }
+
+    fn preference(self) -> ThemePreference {
+        match self {
+            Self::Dark => ThemePreference::Dark,
+            Self::Light => ThemePreference::Light,
+            Self::System => ThemePreference::System,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TextSize {
+    #[default]
+    Standard,
+    Larger,
+    Largest,
+}
+
+impl TextSize {
+    const CHOICES: [Self; 3] = [Self::Standard, Self::Larger, Self::Largest];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Larger => "Larger",
+            Self::Largest => "Largest",
+        }
+    }
+
+    pub(super) fn factor(self) -> f32 {
+        match self {
+            Self::Standard => 1.0,
+            Self::Larger => 1.1,
+            Self::Largest => 1.2,
+        }
+    }
+
+    fn apply(self, ctx: &Context) {
+        let defaults = egui::Style::default().text_styles;
+        for theme in [Theme::Dark, Theme::Light] {
+            ctx.style_mut_of(theme, |style| {
+                style.text_styles.clone_from(&defaults);
+                for font in style.text_styles.values_mut() {
+                    font.size *= self.factor();
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct ToolRows {
+    order: [Tool; 2],
+    hidden: [bool; 2],
+}
+
+impl Default for ToolRows {
+    fn default() -> Self {
+        Self {
+            order: [Tool::Codex, Tool::Claude],
+            hidden: [false; 2],
+        }
+    }
+}
+
+impl ToolRows {
+    pub(super) fn visible(self) -> impl Iterator<Item = Tool> {
+        self.order
+            .into_iter()
+            .zip(self.hidden)
+            .filter_map(|(tool, hidden)| (!hidden).then_some(tool))
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        if let Some((from, to)) =
+            ordered_rows::edit(ui, self.order.map(Tool::name), &mut self.hidden)
+        {
+            self.order.swap(from, to);
+            self.hidden.swap(from, to);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Profile {
+    theme: ThemeChoice,
+    text_size: TextSize,
+    tool_rows: ToolRows,
+}
+
+impl Profile {
+    fn load(path: &Path) -> io::Result<Self> {
+        let profile: Self = profile_json::read(path)?;
+        if profile.tool_rows.order[0] == profile.tool_rows.order[1] {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(profile)
+    }
+
+    fn apply(self, ctx: &Context) {
+        ctx.set_theme(self.theme.preference());
+        self.text_size.apply(ctx);
+        ctx.request_repaint();
+    }
+}
+
+pub(super) struct Settings {
+    path: PathBuf,
+    saved: Profile,
+    draft: Profile,
+    unreadable: bool,
+    message: Option<&'static str>,
+    light_caption: bool,
+}
+
+impl Settings {
+    pub(super) fn open(root: &Path, ctx: &Context) -> Self {
+        let path = root.join("appearance.json");
+        let (saved, unreadable) = match Profile::load(&path) {
+            Ok(profile) => (profile, false),
+            Err(_) => (Profile::default(), true),
+        };
+        Palette::configure(ctx);
+        saved.apply(ctx);
+        Self {
+            path,
+            saved,
+            draft: saved,
+            unreadable,
+            message: None,
+            light_caption: false,
+        }
+    }
+
+    pub(super) fn tool_rows(&self) -> ToolRows {
+        self.saved.tool_rows
+    }
+
+    pub(super) fn text_size(&self) -> TextSize {
+        self.saved.text_size
+    }
+
+    pub(super) fn sync_caption(&mut self, frame: &eframe::Frame) {
+        let light = self.saved.theme == ThemeChoice::Light;
+        if self.light_caption == light {
+            return;
+        }
+        let Some(window) = super::frame_window(frame) else {
+            return;
+        };
+        self.light_caption = light;
+        for (attribute, color) in [
+            (DWMWA_CAPTION_COLOR, Palette::LIGHT.panel),
+            (DWMWA_TEXT_COLOR, Palette::LIGHT.text),
+        ] {
+            set_caption_color(window, attribute, light.then_some(color));
+        }
+    }
+
+    fn save(&mut self, ctx: &Context) -> io::Result<()> {
+        profile_json::write(&self.path, &self.draft)?;
+        self.saved = self.draft;
+        self.unreadable = false;
+        self.saved.apply(ctx);
+        Ok(())
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui) {
+        let previous = self.draft;
+        ui.heading("Appearance");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Interface theme");
+            egui::ComboBox::from_id_salt("appearance-theme")
+                .selected_text(self.draft.theme.name())
+                .show_ui(ui, |ui| {
+                    for theme in ThemeChoice::CHOICES {
+                        ui.selectable_value(&mut self.draft.theme, theme, theme.name());
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Text size");
+            for size in TextSize::CHOICES {
+                ui.selectable_value(&mut self.draft.text_size, size, size.name());
+            }
+        });
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Tool rows");
+        ui.label("Choose which tools appear in Home and Dashboard summaries.");
+        self.draft.tool_rows.ui(ui);
+        if previous != self.draft {
+            self.message = None;
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.draft != self.saved || self.unreadable,
+                    egui::Button::new("Save appearance"),
+                )
+                .clicked()
+            {
+                self.message = Some(match self.save(ui.ctx()) {
+                    Ok(()) => "Appearance saved.",
+                    Err(_) => "Could not save appearance. Try again.",
+                });
+            }
+            if ui.button("Reset defaults").clicked() {
+                self.draft = Profile::default();
+                self.message = None;
+            }
+        });
+        if let Some(message) = self.message.or(self
+            .unreadable
+            .then_some("Could not read saved appearance settings."))
+        {
+            ui.label(egui::RichText::new(message).color(muted(ui)));
+        }
+    }
+}
+
+fn set_caption_color(window: HWND, attribute: i32, color: Option<Color32>) {
+    let value = color.map_or(u32::MAX, |color| {
+        u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
+    });
+    // Windows 11 supports a paired caption and text color. Older builds retain
+    // the framework's native theme if DWM does not recognize these attributes.
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            attribute as u32,
+            std::ptr::from_ref(&value).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn preserves_defaults_and_reopens_saved_tool_choices() {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "token-monitor-appearance-{}-{id}",
+            std::process::id()
+        ));
+        let ctx = Context::default();
+        let mut settings = Settings::open(&root, &ctx);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        assert_eq!(
+            settings.tool_rows().visible().collect::<Vec<_>>(),
+            [Tool::Codex, Tool::Claude]
+        );
+        settings.draft.theme = ThemeChoice::Light;
+        settings.draft.text_size = TextSize::Largest;
+        settings.draft.tool_rows = ToolRows {
+            order: [Tool::Claude, Tool::Codex],
+            hidden: [false, true],
+        };
+        settings.save(&ctx).unwrap();
+        let reopened = Settings::open(&root, &ctx);
+        assert_eq!(reopened.saved, settings.draft);
+        assert_eq!(
+            reopened.tool_rows().visible().collect::<Vec<_>>(),
+            [Tool::Claude]
+        );
+        assert_eq!(ctx.theme(), Theme::Light);
+        let bad = Profile {
+            tool_rows: ToolRows {
+                order: [Tool::Claude; 2],
+                hidden: [false; 2],
+            },
+            ..settings.saved
+        };
+        profile_json::write(&settings.path, &bad).unwrap();
+        let reset = Settings::open(&root, &ctx);
+        assert!(reset.unreadable);
+        assert_eq!(reset.saved, Profile::default());
+        fs::remove_file(settings.path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn system_theme_switches_palettes_without_rescaling_text() {
+        let ctx = Context::default();
+        Palette::configure(&ctx);
+        Profile {
+            theme: ThemeChoice::System,
+            text_size: TextSize::Largest,
+            ..Profile::default()
+        }
+        .apply(&ctx);
+        let expected = egui::Style::default().text_styles[&egui::TextStyle::Body].size * 1.2;
+        for theme in [Theme::Dark, Theme::Light, Theme::Dark] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    system_theme: Some(theme),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert_eq!(ui.visuals().dark_mode, theme == Theme::Dark);
+                    let palette = Palette::of(ui);
+                    assert_eq!(ui.visuals().panel_fill, palette.panel);
+                    assert_eq!(
+                        ui.style().text_styles[&egui::TextStyle::Body].size,
+                        expected
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        }
+        TextSize::Standard.apply(&ctx);
+        assert_eq!(
+            ctx.global_style().text_styles,
+            egui::Style::default().text_styles
+        );
+    }
+}

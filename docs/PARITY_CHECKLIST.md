@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**8 of 18 milestones complete · 24 steps done · 66 planned PRs left**
+**8 of 18 milestones complete · 25 steps done · 65 planned PRs left**
 
-**Next is 9.2, appearance and tool order.** [Milestone 9](#9-windows-desktop-surfaces)
+**Next is 9.3, Edge Dock.** [Milestone 9](#9-windows-desktop-surfaces)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -68,7 +68,7 @@ Each PR records what I simplified and how I checked it. If the review turns up n
 ### 9. Windows desktop surfaces
 
 - [x] **9.1 Tray readouts and layout.** Choose the usage range and combined or per-tool views. Show tokens, estimated cost, and recent local Codex quota in the Windows tray. [Issue #48](https://github.com/The-Minion-oOo/token-monitor-rust/issues/48) · [Results](WINDOWS_TRAY_READOUTS.md)
-- [ ] **9.2 Appearance and tool order.** Add themes, appearance settings, and persistent tool visibility and order.
+- [x] **9.2 Appearance and tool order.** Choose Dark, Light, or Follow Windows and adjust text size. Save which tool rows appear in Home and Dashboard summaries and in what order. [Issue #50](https://github.com/The-Minion-oOo/token-monitor-rust/issues/50) · [Results](WINDOWS_APPEARANCE.md)
 - [ ] **9.3 Edge Dock.** Test screen edges, auto-hide, and hover cards on single and multiple monitors.
 - [ ] **9.4 Floating bubble.** Verify positioning, quick access, and fullscreen behavior.
 - [ ] **9.5 Global shortcuts and launch at sign-in.** Verify shortcut conflicts, persistence, and the tray startup path.

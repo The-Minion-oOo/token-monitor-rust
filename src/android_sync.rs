@@ -496,7 +496,11 @@ impl AndroidSync {
         if let Some((error, message)) = self.message {
             let text = RichText::new(message);
             ui.label(if error {
-                text.color(Color32::LIGHT_RED)
+                text.color(if ui.visuals().dark_mode {
+                    Color32::LIGHT_RED
+                } else {
+                    ui.visuals().error_fg_color
+                })
             } else {
                 text
             });

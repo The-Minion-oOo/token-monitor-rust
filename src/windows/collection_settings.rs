@@ -1,4 +1,4 @@
-use super::{SECONDARY, profile_json};
+use super::{appearance::muted, profile_json};
 use crate::collection::Cadence;
 use crate::usage::{Config, Tool};
 use eframe::egui::{self, RichText, Ui};
@@ -131,12 +131,12 @@ impl Settings {
             &mut self.draft.preserve_deleted,
             "Preserve deleted session usage",
         );
-        ui.label(RichText::new("The active archive keeps up to 400 days.").color(SECONDARY));
+        ui.label(RichText::new("The active archive keeps up to 400 days.").color(muted(ui)));
         ui.add_space(12.0);
         ui.heading("Extra source folders");
         ui.label(
             RichText::new("Default Codex and Claude Code folders are always included.")
-                .color(SECONDARY),
+                .color(muted(ui)),
         );
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("collection_tool")
@@ -206,7 +206,7 @@ impl Settings {
             });
         }
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
         changed
     }

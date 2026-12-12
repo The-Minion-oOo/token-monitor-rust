@@ -1,4 +1,4 @@
-use super::SECONDARY;
+use super::appearance::muted;
 use super::profile_json::{read, write};
 use crate::usage::{ModelReport, shared_model_label};
 use eframe::egui::{self, RichText, Ui};
@@ -315,7 +315,7 @@ impl Settings {
                     .clicked();
             });
             ui.add_space(10.0);
-            ui.label(RichText::new("USD per million tokens").color(SECONDARY));
+            ui.label(RichText::new("USD per million tokens").color(muted(ui)));
             egui::Grid::new("model-rate-fields")
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
@@ -331,7 +331,7 @@ impl Settings {
                 });
             ui.label(
                 RichText::new("Blank uses Tokscale’s default behavior. Zero is free.")
-                    .color(SECONDARY),
+                    .color(muted(ui)),
             );
             ui.horizontal(|ui| {
                 if ui.button("Save rates").clicked() {
@@ -360,7 +360,7 @@ impl Settings {
             self.message = Some(result.unwrap_or_else(|error| error));
         }
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(SECONDARY));
+            ui.label(RichText::new(message).color(muted(ui)));
         }
         if saved { change } else { Change::None }
     }

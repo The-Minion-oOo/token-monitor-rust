@@ -1,6 +1,6 @@
 use super::{
-    Action, Period, RangeUsage, SECONDARY, TITLE, UsageView, currency, dispatch, format_tokens,
-    icon_pixels, profile_json,
+    Action, Period, RangeUsage, TITLE, UsageView, appearance::muted, currency, dispatch,
+    format_tokens, icon_pixels, profile_json,
 };
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
@@ -203,7 +203,7 @@ impl Settings {
             ui.label(message);
         }
         ui.separator();
-        ui.label(RichText::new("Current tray menu").color(SECONDARY));
+        ui.label(RichText::new("Current tray menu").color(muted(ui)));
         ui.small("Hover for a quick view. Right-click the tray icon for every row.");
         if rows.is_empty() {
             ui.label("Icon only");

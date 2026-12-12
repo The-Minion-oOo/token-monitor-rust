@@ -1,11 +1,11 @@
+use super::appearance::{Palette, TextSize, muted};
 use super::{
-    ACCENT, BenchmarkEvent, CARD, CLAUDE_COLOR, ChartDay, SECONDARY, TEXT, emit_benchmark,
-    format_tokens, saved_tokens, snapshot_totals,
+    BenchmarkEvent, ChartDay, emit_benchmark, format_tokens, saved_tokens, snapshot_totals,
 };
 use crate::history::{self, DailyTotal, History};
 use crate::usage::Snapshot;
 use chrono::{Datelike, NaiveDate};
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 
 #[derive(Default)]
 pub(super) struct ActivityView {
@@ -45,8 +45,11 @@ impl ActivityView {
         today: NaiveDate,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
+        text_size: TextSize,
         benchmark: bool,
     ) {
+        let palette = Palette::of(ui);
+        let scale = text_size.factor();
         let first = history::activity_start(today);
         let saved = self.history.as_ref().filter(|data| data.through == today);
         let today_tokens = self
@@ -83,11 +86,11 @@ impl ActivityView {
                 first.format("%b %-d, %Y"),
                 today.format("%b %-d, %Y")
             ))
-            .color(SECONDARY),
+            .color(muted(ui)),
         );
         ui.add_space(9.0);
         egui::Frame::new()
-            .fill(CARD)
+            .fill(palette.card)
             .corner_radius(8)
             .inner_margin(10)
             .show(ui, |ui| {
@@ -97,31 +100,35 @@ impl ActivityView {
                         ("Longest streak", longest),
                         ("Active days", active),
                     ]) {
-                        column.label(RichText::new(label).size(11.0).color(SECONDARY));
-                        column.label(RichText::new(value.to_string()).size(20.0).strong());
+                        column.label(
+                            RichText::new(label)
+                                .size(11.0 * scale)
+                                .color(palette.secondary),
+                        );
+                        column.label(RichText::new(value.to_string()).size(20.0 * scale).strong());
                     }
                 });
             });
         if let Some(warning) = self.warning {
-            ui.label(RichText::new(warning).color(CLAUDE_COLOR));
+            ui.label(RichText::new(warning).color(palette.claude));
         }
         if self.loading {
-            ui.label(RichText::new("Checking activity…").color(SECONDARY));
+            ui.label(RichText::new("Checking activity…").color(muted(ui)));
         }
         ui.add_space(9.0);
-        activity_grid(ui, &days, &mut selected);
+        activity_grid(ui, &days, &mut selected, scale);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Less").small().color(SECONDARY));
-            for &color in &ACTIVITY_COLORS {
+            ui.label(RichText::new("Less").small().color(muted(ui)));
+            for color in palette.activity {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, color);
             }
-            ui.label(RichText::new("More").small().color(SECONDARY));
+            ui.label(RichText::new("More").small().color(muted(ui)));
         });
         ui.add_space(8.0);
         let index = (selected - first).num_days() as usize;
         egui::Frame::new()
-            .fill(CARD)
+            .fill(palette.card)
             .corner_radius(8)
             .inner_margin(10)
             .show(ui, |ui| {
@@ -134,15 +141,16 @@ impl ActivityView {
                     ));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new(format!("Codex {}", format_tokens(codex))).color(ACCENT),
+                            RichText::new(format!("Codex {}", format_tokens(codex)))
+                                .color(palette.accent),
                         );
                         ui.label(
                             RichText::new(format!("Claude Code {}", format_tokens(claude)))
-                                .color(CLAUDE_COLOR),
+                                .color(palette.claude),
                         );
                     });
                 } else {
-                    ui.label(RichText::new("No recorded usage").color(SECONDARY));
+                    ui.label(RichText::new("No recorded usage").color(muted(ui)));
                 }
             });
         self.selected = (selected != today).then_some(selected);
@@ -179,35 +187,33 @@ fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
     [current, longest]
 }
 
-const ACTIVITY_COLORS: [Color32; 5] = [
-    Color32::from_rgb(43, 54, 62),
-    Color32::from_rgb(36, 94, 77),
-    Color32::from_rgb(41, 130, 96),
-    Color32::from_rgb(66, 174, 125),
-    ACCENT,
-];
-
-fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate) {
+fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale: f32) {
+    let palette = Palette::of(ui);
     let lead = days[0].date.weekday().num_days_from_monday() as usize;
     let weeks = (days.len() + lead).div_ceil(7);
     let columns = weeks.div_ceil(2);
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
-    let label_width = 26.0;
+    let label_width = 26.0 * scale;
     let pitch = (ui.available_width() - label_width) / columns as f32;
-    let height = 14.0;
+    let height = 14.0 * scale;
+    let header_height = 17.0 * scale;
+    let row_height = height * 7.0 + header_height;
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), (height * 7.0 + 17.0) * 2.0 + 4.0),
+        egui::vec2(ui.available_width(), row_height * 2.0 + 4.0),
         egui::Sense::hover(),
     );
     for row in 0..2 {
-        let y = rect.top() + row as f32 * (height * 7.0 + 21.0);
+        let y = rect.top() + row as f32 * (row_height + 4.0);
         for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
             ui.painter().text(
-                egui::pos2(rect.left(), y + 17.0 + (weekday as f32 + 0.5) * height),
+                egui::pos2(
+                    rect.left(),
+                    y + header_height + (weekday as f32 + 0.5) * height,
+                ),
                 egui::Align2::LEFT_CENTER,
                 name,
-                egui::FontId::proportional(9.0),
-                SECONDARY,
+                egui::FontId::proportional(9.0 * scale),
+                palette.secondary,
             );
         }
     }
@@ -216,19 +222,19 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate) {
         let col = week % columns;
         let row = week / columns;
         let x = rect.left() + label_width + col as f32 * pitch;
-        let y = rect.top() + row as f32 * (height * 7.0 + 21.0);
+        let y = rect.top() + row as f32 * (row_height + 4.0);
         if i == 0 || day.date.day() == 1 {
             ui.painter().text(
-                egui::pos2(x.min(rect.right() - 23.0), y),
+                egui::pos2(x.min(rect.right() - 23.0 * scale), y),
                 egui::Align2::LEFT_TOP,
                 day.date.format("%b"),
-                egui::FontId::proportional(11.0),
-                SECONDARY,
+                egui::FontId::proportional(11.0 * scale),
+                palette.secondary,
             );
         }
         let weekday = (i + lead) % 7;
         let cell = egui::Rect::from_min_size(
-            egui::pos2(x, y + 17.0 + weekday as f32 * height),
+            egui::pos2(x, y + header_height + weekday as f32 * height),
             egui::vec2(pitch, height),
         );
         let response = ui.interact(
@@ -250,10 +256,10 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate) {
             (4 * total).div_ceil(peak) as usize
         };
         let tile = cell.shrink(1.0);
-        ui.painter().rect_filled(tile, 2.0, ACTIVITY_COLORS[level]);
+        ui.painter().rect_filled(tile, 2.0, palette.activity[level]);
         if selected_day || response.hovered() || response.has_focus() {
             ui.painter()
-                .rect_stroke(tile, 2.0, (1.25, TEXT), egui::StrokeKind::Inside);
+                .rect_stroke(tile, 2.0, (1.25, palette.text), egui::StrokeKind::Inside);
         }
         response.on_hover_ui(|ui| {
             ui.label(day.label());
