@@ -53,8 +53,15 @@ def write_mixed_fixture(root):
 
 def run(engine, exe, scanner, root, scenario, models=False):
     profile, env = roots_and_settings(root)
+    calendar = scenario == 'calendar'
+    prices_by_model = PRICES
     expected = 560 if scenario == 'mixed' else 0
-    if scenario == 'mixed':
+    if calendar:
+        from windows_period_models import add_calendar_turns, CALENDAR_PRICES
+        write_mixed_fixture(root)
+        expected = 560 + add_calendar_turns(root)
+        prices_by_model = {**PRICES, **CALENDAR_PRICES}
+    elif scenario == 'mixed':
         write_mixed_fixture(root)
     fixture_digest = hashlib.sha256()
     home = root / 'home'
@@ -65,7 +72,7 @@ def run(engine, exe, scanner, root, scenario, models=False):
         cache = base / 'cache'
         cache.mkdir(parents=True, exist_ok=True)
         for key in ('litellm', 'openrouter', 'models-dev'):
-            prices = PRICES if key == 'litellm' else {}
+            prices = prices_by_model if key == 'litellm' else {}
             (cache / f'pricing-{key}.json').write_text(
                 json.dumps({'timestamp': int(time.time()), 'data': prices}), encoding='utf-8')
     port = port_for_run()
@@ -90,7 +97,8 @@ def run(engine, exe, scanner, root, scenario, models=False):
                 with HTTP.open(request, timeout=3) as response:
                     payload = json.load(response)
                 periods = payload.get('stats', payload).get('periods', {})
-                if periods.get('allTime', {}).get('totalTokens') == expected:
+                if periods.get('allTime', {}).get('totalTokens') == expected and (
+                        not calendar or all('models' in periods.get(key, {}) for key in ('today', 'month'))):
                     break
             except (URLError, TimeoutError):
                 pass
@@ -101,15 +109,12 @@ def run(engine, exe, scanner, root, scenario, models=False):
         fields = ('totalTokens', 'clients', 'costUsd', 'clientCosts', 'unpricedTokens', 'clientUnpricedTokens')
         observed = {key: {f: periods[key][f] for f in fields if f in periods[key]}
                     for key in ('today', 'month', 'allTime') if key in periods}
-        if models:
+        if models or calendar:
             model_fields = ('models', 'modelCosts', 'modelUnpricedTokens', 'clientModels',
                             'clientModelCosts', 'clientModelUnpricedTokens')
-            observed['allTime'].update({key: periods['allTime'][key] for key in model_fields
-                                        if key in periods['allTime']})
-            if engine == 'rust':
-                for name, period in periods.items():
-                    if name != 'allTime' and any(key in period for key in model_fields):
-                        raise ValueError(f'Unexpected Rust model maps in {name}')
+            for period_name in observed if calendar else ('allTime',):
+                observed[period_name].update({key: periods[period_name][key] for key in model_fields
+                                             if key in periods[period_name]})
         return observed, fixture_digest.hexdigest()
     finally:
         if process.poll() is None:
@@ -182,7 +187,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('rust', 'electron'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
-    parser.add_argument('--scenario', choices=('mixed', 'empty'), default='mixed')
+    parser.add_argument('--scenario', choices=('mixed', 'empty', 'calendar'), default='mixed')
     parser.add_argument('--models', action='store_true', help='Check All Time model and client/model rows')
     args = parser.parse_args()
     install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
@@ -192,9 +197,13 @@ def main():
     exe = install / 'Token Monitor.exe' if args.engine == 'electron' else args.rust_exe.resolve()
     with tempfile.TemporaryDirectory(prefix='token-monitor-all-time-') as directory:
         periods, fixture_sha = run(args.engine, exe, scanner, Path(directory), args.scenario, args.models)
-    verify(periods, args.engine, args.scenario)
-    if args.models:
-        verify_models(periods['allTime'], args.engine, args.scenario)
+    if args.scenario == 'calendar':
+        from windows_period_models import verify_calendar
+        verify_calendar(periods, args.engine)
+    else:
+        verify(periods, args.engine, args.scenario)
+        if args.models:
+            verify_models(periods['allTime'], args.engine, args.scenario)
     result = {'engine': args.engine, 'scenario': args.scenario, 'date': datetime.now().date().isoformat(),
               'exeSha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
               'scannerSha256': SCANNER_SHA, 'fixtureSha256': fixture_sha, 'periods': periods}

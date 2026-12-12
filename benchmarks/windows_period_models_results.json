@@ -1,0 +1,318 @@
+{
+  "runs": [
+    {
+      "engine": "electron",
+      "scenario": "calendar",
+      "date": "2026-12-11",
+      "exeSha256": "a2b28ba932ddf3ad71b1035b84d784342c0bd05c9bb1141da20f49298fb7ce1d",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "8dc94c264b9968b128badd5371b48e9592e900984f764da3bef6d2df83fb0e16",
+      "periods": {
+        "today": {
+          "totalTokens": 430,
+          "clients": {
+            "claude": 290,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.00085
+          },
+          "models": {
+            "claude-sonnet-4-6": 210,
+            "gpt-5.4": 140,
+            "fixture-free-6172": 50,
+            "fixture-unknown-6172": 30
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.00135,
+            "gpt-5.4": 0.00085
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 210,
+              "fixture-free-6172": 50,
+              "fixture-unknown-6172": 30
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.00135
+            },
+            "codex": {
+              "gpt-5.4": 0.00085
+            }
+          }
+        },
+        "month": {
+          "totalTokens": 640,
+          "clients": {
+            "claude": 500,
+            "codex": 140
+          },
+          "costUsd": 0.00355,
+          "clientCosts": {
+            "claude": 0.0027,
+            "codex": 0.00085
+          },
+          "models": {
+            "claude-sonnet-4-6": 420,
+            "gpt-5.4": 140,
+            "fixture-free-6172": 50,
+            "fixture-unknown-6172": 30
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.0027,
+            "gpt-5.4": 0.00085
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 420,
+              "fixture-free-6172": 50,
+              "fixture-unknown-6172": 30
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.0027
+            },
+            "codex": {
+              "gpt-5.4": 0.00085
+            }
+          }
+        },
+        "allTime": {
+          "totalTokens": 950,
+          "clients": {
+            "claude": 810,
+            "codex": 140
+          },
+          "costUsd": 0.0042,
+          "clientCosts": {
+            "claude": 0.00335,
+            "codex": 0.00085
+          },
+          "models": {
+            "claude-sonnet-4-6": 420,
+            "gpt-5.4": 140,
+            "fixture-prev-6172": 100,
+            "fixture-unknown-6172": 240,
+            "fixture-free-6172": 50
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.0027,
+            "gpt-5.4": 0.00085,
+            "fixture-prev-6172": 0.00065
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 420,
+              "fixture-prev-6172": 100,
+              "fixture-unknown-6172": 240,
+              "fixture-free-6172": 50
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.0027,
+              "fixture-prev-6172": 0.00065
+            },
+            "codex": {
+              "gpt-5.4": 0.00085
+            }
+          }
+        }
+      },
+      "appAsarSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415"
+    },
+    {
+      "engine": "rust",
+      "scenario": "calendar",
+      "date": "2026-12-11",
+      "exeSha256": "fbf2e83ce8f49c2370ca3aa6ce3dd9cd3fda83389b60ce8f044dcc7ca4d7dfbd",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "fixtureSha256": "8dc94c264b9968b128badd5371b48e9592e900984f764da3bef6d2df83fb0e16",
+      "periods": {
+        "today": {
+          "totalTokens": 430,
+          "clients": {
+            "claude": 290,
+            "codex": 140
+          },
+          "costUsd": 0.0022,
+          "clientCosts": {
+            "claude": 0.00135,
+            "codex": 0.0008500000000000001
+          },
+          "unpricedTokens": 30,
+          "clientUnpricedTokens": {
+            "claude": 30,
+            "codex": 0
+          },
+          "models": {
+            "claude-sonnet-4-6": 210,
+            "fixture-free-6172": 50,
+            "fixture-unknown-6172": 30,
+            "gpt-5.4": 140
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.00135,
+            "fixture-free-6172": 0.0,
+            "gpt-5.4": 0.0008500000000000001
+          },
+          "modelUnpricedTokens": {
+            "fixture-unknown-6172": 30
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 210,
+              "fixture-free-6172": 50,
+              "fixture-unknown-6172": 30
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.00135,
+              "fixture-free-6172": 0.0
+            },
+            "codex": {
+              "gpt-5.4": 0.0008500000000000001
+            }
+          },
+          "clientModelUnpricedTokens": {
+            "claude": {
+              "fixture-unknown-6172": 30
+            }
+          }
+        },
+        "month": {
+          "totalTokens": 640,
+          "clients": {
+            "claude": 500,
+            "codex": 140
+          },
+          "costUsd": 0.00355,
+          "clientCosts": {
+            "claude": 0.0027,
+            "codex": 0.0008500000000000001
+          },
+          "unpricedTokens": 30,
+          "clientUnpricedTokens": {
+            "claude": 30,
+            "codex": 0
+          },
+          "models": {
+            "claude-sonnet-4-6": 420,
+            "fixture-free-6172": 50,
+            "fixture-unknown-6172": 30,
+            "gpt-5.4": 140
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.0027,
+            "fixture-free-6172": 0.0,
+            "gpt-5.4": 0.0008500000000000001
+          },
+          "modelUnpricedTokens": {
+            "fixture-unknown-6172": 30
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 420,
+              "fixture-free-6172": 50,
+              "fixture-unknown-6172": 30
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.0027,
+              "fixture-free-6172": 0.0
+            },
+            "codex": {
+              "gpt-5.4": 0.0008500000000000001
+            }
+          },
+          "clientModelUnpricedTokens": {
+            "claude": {
+              "fixture-unknown-6172": 30
+            }
+          }
+        },
+        "allTime": {
+          "totalTokens": 950,
+          "clients": {
+            "claude": 810,
+            "codex": 140
+          },
+          "costUsd": 0.004200000000000001,
+          "clientCosts": {
+            "claude": 0.00335,
+            "codex": 0.0008500000000000001
+          },
+          "unpricedTokens": 240,
+          "clientUnpricedTokens": {
+            "claude": 240,
+            "codex": 0
+          },
+          "models": {
+            "claude-sonnet-4-6": 420,
+            "fixture-free-6172": 50,
+            "fixture-prev-6172": 100,
+            "fixture-unknown-6172": 240,
+            "gpt-5.4": 140
+          },
+          "modelCosts": {
+            "claude-sonnet-4-6": 0.0027,
+            "fixture-free-6172": 0.0,
+            "fixture-prev-6172": 0.0006500000000000001,
+            "gpt-5.4": 0.0008500000000000001
+          },
+          "modelUnpricedTokens": {
+            "fixture-unknown-6172": 240
+          },
+          "clientModels": {
+            "claude": {
+              "claude-sonnet-4-6": 420,
+              "fixture-free-6172": 50,
+              "fixture-prev-6172": 100,
+              "fixture-unknown-6172": 240
+            },
+            "codex": {
+              "gpt-5.4": 140
+            }
+          },
+          "clientModelCosts": {
+            "claude": {
+              "claude-sonnet-4-6": 0.0027,
+              "fixture-free-6172": 0.0,
+              "fixture-prev-6172": 0.0006500000000000001
+            },
+            "codex": {
+              "gpt-5.4": 0.0008500000000000001
+            }
+          },
+          "clientModelUnpricedTokens": {
+            "claude": {
+              "fixture-unknown-6172": 240
+            }
+          }
+        }
+      }
+    }
+  ]
+}

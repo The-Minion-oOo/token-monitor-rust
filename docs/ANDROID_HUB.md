@@ -20,9 +20,9 @@ For a separate device, pass `--hub-bind` with an explicit private or Tailscale I
 
 - One Windows device with Today, This Month when the local days are available, All Time, and daily usage from retained history.
 - Live stats while Android has a stream open. The Hub marks the last good counts as stale when a scan fails or the data expires.
-- The Android app’s **TOTAL** view shows All Time tokens, estimated USD, and unpriced tokens when the Windows scan has verified the result. Open **Models** for the combined breakdown or choose a tool under **Tools** to see just its models. Use **Refresh prices** in the Windows All Time view to update the catalogs it uses. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
+- The Android app’s **DAY**, **MONTH** → **This month**, and **TOTAL** views show tokens, estimated USD, and unpriced tokens when the Windows scan has verified the selected range. Open **Models** for the combined breakdown or choose a tool under **Tools** to see just its models. Use **Refresh prices** in one of the corresponding Windows views to update the catalogs. [Cost coverage](WINDOWS_HISTORY.md#all-time-and-estimated-cost)
 - The Hub shares aggregate token counts without local project names, session details, or raw logs. Subscriptions are empty.
-- Paired clients receive model identifiers, including custom model aliases, in the All Time breakdown. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
+- Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
 
 Android can check the Hub identity before pairing. All usage reads and the live stream require the bearer secret. This milestone serves read-only data from the Windows collector. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
 
