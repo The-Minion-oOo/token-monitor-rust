@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "token-monitor-rust"
-version = "0.1.0-preview.3"
+version = "0.1.0-preview.4"
 dependencies = [
  "axum",
  "chrono",

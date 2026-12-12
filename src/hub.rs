@@ -58,7 +58,7 @@ impl HubSettings {
     }
 }
 
-fn allowed_bind(ip: Ipv4Addr) -> bool {
+pub fn allowed_bind(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
 }
@@ -92,6 +92,7 @@ fn expired(observed: DateTime<Utc>) -> bool {
 struct LatestSnapshot {
     generation: u64,
     frame: Option<Arc<Frame>>,
+    secret: Arc<[u8]>,
 }
 
 impl LatestSnapshot {
@@ -155,7 +156,6 @@ async fn update_staleness(latest: watch::Sender<LatestSnapshot>) {
 
 #[derive(Clone)]
 struct ServerState {
-    secret: Arc<[u8]>,
     latest: watch::Receiver<LatestSnapshot>,
     subscribers: Arc<Semaphore>,
 }
@@ -175,11 +175,13 @@ impl Hub {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (latest, receiver) = watch::channel(LatestSnapshot::default());
+        let (latest, receiver) = watch::channel(LatestSnapshot {
+            secret: settings.secret.into(),
+            ..LatestSnapshot::default()
+        });
         let aging = latest.clone();
         let (shutdown, stopping) = oneshot::channel();
         let router = routes(ServerState {
-            secret: settings.secret.into(),
             latest: receiver,
             subscribers: Arc::new(Semaphore::new(MAX_SUBSCRIBERS)),
         });
@@ -228,6 +230,13 @@ impl Hub {
 
     pub fn reset(&self) {
         self.latest.send_modify(LatestSnapshot::reset);
+    }
+
+    pub fn replace_secret(&self, secret: String) {
+        self.latest.send_modify(|latest| {
+            latest.secret = secret.into_bytes().into();
+            latest.generation = latest.generation.wrapping_add(1);
+        });
     }
 }
 
@@ -308,12 +317,14 @@ async fn health(State(state): State<ServerState>) -> Response {
 }
 
 async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri) -> Response {
-    if !authorized(&headers, &state.secret) {
+    let latest = state.latest.borrow();
+    if !authorized(&headers, &latest.secret) {
         return unauthorized();
     }
-    let Some(frame) = state.latest.borrow().current().cloned() else {
+    let Some(frame) = latest.current().cloned() else {
         return unavailable();
     };
+    drop(latest);
     let published = &frame.observation.published;
     let body = match uri.path() {
         "/api/stats" => &published.stats,
@@ -326,11 +337,11 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
 }
 
 async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &state.secret) {
-        return unauthorized();
-    }
     let generation = {
         let latest = state.latest.borrow();
+        if !authorized(&headers, &latest.secret) {
+            return unauthorized();
+        }
         if latest.current().is_none() {
             return unavailable();
         }
@@ -345,7 +356,7 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
     let v4 = headers.get("x-token-monitor-stream") == Some(&HeaderValue::from_static("4"));
     let mut previous_revision = None;
     // Only the newest published snapshot is retained for a slow receiver. A
-    // calendar reset ends existing streams until verified usage is available.
+    // calendar reset and pairing-secret rotation both end existing streams.
     let events = WatchStream::new(state.latest)
         .take_while(move |latest| latest.generation == generation && latest.current().is_some())
         .filter_map(move |latest| {
@@ -459,6 +470,34 @@ mod tests {
         assert!(!remaining.contains("event: stats"));
         let mut reconnected = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
         read_event(&mut reconnected, "snapshot");
+    }
+
+    #[test]
+    fn rotation_closes_old_streams_and_keeps_the_snapshot_for_new_pairings() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let snapshot = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![],
+        };
+        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
+        read_event(&mut stream, "snapshot");
+
+        let replacement = "new-test-secret";
+        hub.replace_secret(replacement.into());
+        let mut remaining = String::new();
+        stream.read_to_string(&mut remaining).unwrap();
+        assert!(!remaining.contains("event:"));
+        for path in ["/api/stats", "/api/stats/stream"] {
+            assert!(response(&hub, "GET", path, &auth).starts_with("HTTP/1.1 401"));
+        }
+        let new_auth = format!("Authorization: Bearer {replacement}\r\n");
+        assert!(response(&hub, "GET", "/api/stats", &new_auth).starts_with("HTTP/1.1 200"));
+        let mut current = BufReader::new(request(&hub, "GET", "/api/stats/stream", &new_auth));
+        read_event(&mut current, "snapshot");
     }
 
     #[test]

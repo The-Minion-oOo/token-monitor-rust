@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="581" viewBox="0 0 780 581" role="img" aria-labelledby="title desc">
+  <title id="title">Android pairing and Windows benchmark</title>
+  <desc id="desc">Pairing from Windows Settings and a 3,160-session replay comparing Javis desktop v0.108.0 with Rust preview 4. Fresh launch 4.61 versus 3.33 seconds. Open private memory 770 versus 117 MiB.</desc>
+  <style>
+    text { font: 15px system-ui, sans-serif; fill: #e9f1f5; }
+    .title { font-size: 27px; font-weight: 700; }
+    .heading { font-size: 17px; font-weight: 650; }
+    .muted { fill: #b8c7d2; font-size: 13px; }
+    .metric { font-size: 14px; }
+    .num { font-size: 13px; font-variant-numeric: tabular-nums; }
+    .card { fill: #1b2630; stroke: #344755; }
+  </style>
+  <rect width="780" height="581" rx="18" fill="#111a22"/>
+  <text x="37" y="50" class="title">Android pairing in Windows preview 4</text>
+  <rect x="37" y="75" width="342" height="114" rx="12" class="card"/>
+  <rect x="401" y="75" width="342" height="114" rx="12" class="card"/>
+  <text x="59" y="105" class="heading">Windows Settings → Android Sync</text>
+  <text x="59" y="132">Choose an address and start sharing.</text>
+  <text x="59" y="158" class="muted">Windows protects the generated secret.</text>
+  <text x="423" y="105" class="heading">Android → Connection → Add Hub</text>
+  <text x="423" y="132">Enter the address and pairing secret.</text>
+  <text x="423" y="158" class="muted">Live usage resumes after a Windows app restart.</text>
+  <circle cx="44" cy="217" r="5" fill="#759eff"/>
+  <text x="55" y="222" class="muted">Javis desktop v0.108.0</text>
+  <circle cx="248" cy="217" r="5" fill="#64d6aa"/>
+  <text x="259" y="222" class="muted">Rust preview 4</text>
+  <rect x="37" y="242" width="342" height="298" rx="12" class="card"/>
+  <text x="59" y="275" class="heading">Time <tspan class="muted">(seconds)</tspan></text>
+    <text x="59" y="300" class="metric">Fresh profile to Today</text>
+    <rect x="59" y="310" width="235.9" height="9" rx="4" fill="#759eff"/>
+    <text x="355" y="320" text-anchor="end" class="num">4.61</text>
+    <rect x="59" y="329" width="170.1" height="9" rx="4" fill="#64d6aa"/>
+    <text x="355" y="339" text-anchor="end" class="num">3.33</text>
+    <text x="59" y="380" class="metric">Existing profile to Today</text>
+    <rect x="59" y="390" width="86.6" height="9" rx="4" fill="#759eff"/>
+    <text x="355" y="400" text-anchor="end" class="num">1.69</text>
+    <rect x="59" y="409" width="10.6" height="9" rx="4" fill="#64d6aa"/>
+    <text x="355" y="419" text-anchor="end" class="num">0.21</text>
+    <text x="59" y="460" class="metric">New turn to Today</text>
+    <rect x="59" y="470" width="134.0" height="9" rx="4" fill="#759eff"/>
+    <text x="355" y="480" text-anchor="end" class="num">2.62</text>
+    <rect x="59" y="489" width="98.4" height="9" rx="4" fill="#64d6aa"/>
+    <text x="355" y="499" text-anchor="end" class="num">1.92</text>
+  <rect x="401" y="242" width="342" height="298" rx="12" class="card"/>
+  <text x="423" y="275" class="heading">Private memory <tspan class="muted">(MiB)</tspan></text>
+    <text x="423" y="300" class="metric">Dashboard open</text>
+    <rect x="423" y="310" width="235.9" height="9" rx="4" fill="#759eff"/>
+    <text x="719" y="320" text-anchor="end" class="num">770</text>
+    <rect x="423" y="329" width="35.8" height="9" rx="4" fill="#64d6aa"/>
+    <text x="719" y="339" text-anchor="end" class="num">117</text>
+    <text x="423" y="380" class="metric">Hidden in tray</text>
+    <rect x="423" y="390" width="184.6" height="9" rx="4" fill="#759eff"/>
+    <text x="719" y="400" text-anchor="end" class="num">603</text>
+    <rect x="423" y="409" width="37.7" height="9" rx="4" fill="#64d6aa"/>
+    <text x="719" y="419" text-anchor="end" class="num">123</text>
+  <text x="37" y="562" class="muted">Median results · 3,160 sessions · Same Windows host and scanner · Hubs off during the replay</text>
+</svg>

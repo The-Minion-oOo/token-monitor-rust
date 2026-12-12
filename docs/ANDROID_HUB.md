@@ -1,10 +1,22 @@
 # Android Hub snapshot
 
-The Windows prototype can serve its usage totals to the existing Token Monitor Android app. The Hub is off by default and starts and stops with the Windows app. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
+The Windows app can share its usage totals with the existing Token Monitor Android app. The Hub is off by default. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
 
-## Try it on Windows
+## Pair from Windows Settings
 
-From the extracted Windows preview folder, start the app from PowerShell 7. Set a separate, strong Hub secret for this test. [Windows preview setup](WINDOWS_PORTABLE.md)
+1. Open **Settings** from the Windows tray and find **Android Sync**.
+2. Select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Start sharing**.
+3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
+
+Windows remembers the address and whether sharing is on. Windows Data Protection protects the secret under the current user account. **Stop sharing** disconnects clients. **Reset secret** also revokes the existing secret, so pair again with the replacement. [Windows preview setup](WINDOWS_PORTABLE.md)
+
+For an Android emulator on this PC, choose the loopback address. Windows Settings then shows the emulator address to enter on Android.
+
+[Pairing comparison and preview 4 benchmark](WINDOWS_PREVIEW_4.md)
+
+## Command-line setup
+
+For an isolated command-line test, start the app from PowerShell 7 with a separate secret. Command-line options apply to that launch.
 
 ```powershell
 $env:TOKEN_MONITOR_RUST_HUB_SECRET = Read-Host 'Hub secret' -MaskInput
@@ -14,7 +26,7 @@ Remove-Item Env:TOKEN_MONITOR_RUST_HUB_SECRET
 
 The default address is `http://127.0.0.1:17324`. A local Android emulator can reach it at `http://10.0.2.2:17324` through the Android app’s primary Wi-Fi address option.
 
-For a separate device, pass `--hub-bind` with an explicit private or Tailscale IPv4 address and port. Put that address and the same secret in a separate Android test pairing. Prefer Tailscale. Use the Wi-Fi option only on a trusted private network.
+For this setup on a separate device, pass `--hub-bind` with an explicit private or Tailscale IPv4 address and port. Enter that address and secret in the Android pairing.
 
 ## Data shared
 
