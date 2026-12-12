@@ -87,7 +87,7 @@ impl TitleCache {
     pub fn scan(
         &mut self,
         config: &Config,
-        roots: [PathBuf; 4],
+        roots: impl Iterator<Item = (Tool, PathBuf)>,
         sessions: &[Session],
         cancelled: impl Fn() -> bool,
     ) -> Catalog {
@@ -102,9 +102,8 @@ impl TitleCache {
         let sources = &mut catalog.sources;
         catalog.more_titles = self.codex.scan(&config.codex_home, sources, &cancelled);
         let mut title_deadline = None;
-        for (index, dir) in roots.iter().enumerate() {
-            let tool = if index < 2 { Tool::Codex } else { Tool::Claude };
-            if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
+        for (tool, dir) in roots {
+            if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
             }
             let Ok(root) = dir.canonicalize() else {

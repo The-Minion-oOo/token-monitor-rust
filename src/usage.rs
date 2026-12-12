@@ -1,3 +1,4 @@
+use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::{Counters, ModelCounters};
 use crate::projects::{Project, ProjectRange, ProjectReport};
@@ -20,7 +21,6 @@ use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
-const RECONCILE: Duration = Duration::from_secs(300);
 const CLOCK_CHECK: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(10);
 const HISTORY_QUIET: Duration = Duration::from_secs(3);
@@ -602,12 +602,16 @@ fn read_model_report<'a>(
     Ok(ModelReport { day, tools, models })
 }
 
+#[derive(Clone)]
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
     pub home: PathBuf,
     pub codex_home: PathBuf,
     pub claude_home: PathBuf,
+    pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
+    pub cadence: Cadence,
+    pub preserve_deleted: bool,
 }
 
 impl Config {
@@ -615,13 +619,54 @@ impl Config {
         self.cache.with_file_name("usage")
     }
 
-    fn roots(&self) -> [PathBuf; 4] {
+    pub fn default_roots(&self) -> [(Tool, PathBuf); 4] {
         [
-            self.codex_home.join("sessions"),
-            self.codex_home.join("archived_sessions"),
-            self.claude_home.join("projects"),
-            self.claude_home.join("transcripts"),
+            (Tool::Codex, self.codex_home.join("sessions")),
+            (Tool::Codex, self.codex_home.join("archived_sessions")),
+            (Tool::Claude, self.claude_home.join("projects")),
+            (Tool::Claude, self.claude_home.join("transcripts")),
         ]
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+        self.default_roots().into_iter().chain(
+            self.extra_roots
+                .iter()
+                .flat_map(|(&tool, paths)| paths.iter().cloned().map(move |path| (tool, path))),
+        )
+    }
+
+    fn scan_path_env(&self) -> String {
+        self.extra_roots
+            .iter()
+            .flat_map(|(tool, paths)| {
+                let client = match tool {
+                    Tool::Codex => "codex",
+                    Tool::Claude => "claude",
+                };
+                paths
+                    .iter()
+                    .map(move |path| format!("{client}:{}", path.display()))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn source_key(&self) -> String {
+        let paths: Vec<_> = self
+            .default_roots()
+            .into_iter()
+            .map(|(_, path)| path)
+            .chain([self.home.clone(), self.cache.clone()])
+            .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
+            .collect();
+        if self.extra_roots.is_empty() {
+            // Keep the existing archive and Today cache when no roots were added.
+            serde_json::to_string(&paths).expect("source paths encode as integers")
+        } else {
+            serde_json::to_string(&(paths, &self.extra_roots))
+                .expect("configured source paths are UTF-8")
+        }
     }
 }
 
@@ -945,7 +990,7 @@ fn run_scanner(
         .env("CODEX_HOME", &config.codex_home)
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
-        .env_remove("TOKSCALE_EXTRA_DIRS")
+        .env("TOKSCALE_EXTRA_DIRS", config.scan_path_env())
         .env_remove(crate::hub::SECRET_ENV)
         .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
         .stdin(Stdio::null())
@@ -1021,7 +1066,7 @@ fn scan_activity(
             let mut saved = true;
             for day in days
                 .into_iter()
-                .filter(|day| day.total > 0 || !day.sessions.is_empty())
+                .filter(|day| !config.preserve_deleted || day.total > 0 || !day.sessions.is_empty())
             {
                 if cancelled() {
                     break;
@@ -1072,6 +1117,7 @@ pub enum Update {
     RecentModels(u64, Result<RecentModelReports, &'static str>),
     PriceRefresh(Result<(), &'static str>),
     Reset,
+    SourceIdle,
     Cached(Snapshot),
     Data(Snapshot, Option<DailyTotal>, Option<RateReport>),
     History(History),
@@ -1102,6 +1148,21 @@ pub struct Collector {
 
 impl Collector {
     pub fn start(config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) -> Self {
+        Self::start_after(config, live_rate, wake, None)
+    }
+
+    pub fn restart(&mut self, config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) {
+        self.stop();
+        let previous = self.worker.take();
+        *self = Self::start_after(config, live_rate, wake, previous);
+    }
+
+    fn start_after(
+        config: Config,
+        live_rate: bool,
+        wake: impl Fn() + Send + 'static,
+        previous: Option<JoinHandle<()>>,
+    ) -> Self {
         let (requests, incoming) = mpsc::channel();
         let (publish, updates) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -1122,78 +1183,99 @@ impl Collector {
         let forward = requests.clone();
         let worker = {
             thread::spawn(move || {
+                if let Some(previous) = previous {
+                    // A settings change must finish the old scans before loading the new scope.
+                    let _ = previous.join();
+                    if stop_worker.load(Ordering::Relaxed) {
+                        return;
+                    }
+                }
+                let interval = config.cadence.interval();
+                let smart = config.cadence == Cadence::Smart;
+                let activity = Arc::new(AtomicBool::new(false));
+                let activity_event = Arc::clone(&activity);
                 let pending = Arc::new(AtomicBool::new(false));
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                let roots = config.roots();
+                let roots: Vec<_> = config.roots().map(|(_, path)| path).collect();
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let title_dir = codex_db_dir.clone();
                 let event_roots = roots.clone();
                 let codex_home = config.codex_home.clone();
                 let title_pending = Arc::new(AtomicBool::new(false));
                 let title_event = Arc::clone(&title_pending);
-                let mut watcher =
-                    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                        let relevant = match event {
-                            Ok(event) => {
-                                if matches!(event.kind, EventKind::Access(_)) {
-                                    return;
-                                }
-                                if !event.paths.is_empty()
-                                    && event.paths.iter().all(|path| title_file(&codex_home, path))
-                                {
-                                    if watch_titles.load(Ordering::Relaxed)
-                                        && !title_event.swap(true, Ordering::Relaxed)
-                                    {
-                                        let _ = forward.send(Request::Titles);
+                let mut watcher = config
+                    .cadence
+                    .watches_sources()
+                    .then(|| {
+                        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                            let relevant = match event {
+                                Ok(event) => {
+                                    if matches!(event.kind, EventKind::Access(_)) {
+                                        return;
                                     }
-                                    return;
+                                    if !event.paths.is_empty()
+                                        && event
+                                            .paths
+                                            .iter()
+                                            .all(|path| title_file(&codex_home, path))
+                                    {
+                                        if smart {
+                                            activity_event.store(true, Ordering::Relaxed);
+                                        } else if watch_titles.load(Ordering::Relaxed)
+                                            && !title_event.swap(true, Ordering::Relaxed)
+                                        {
+                                            let _ = forward.send(Request::Titles);
+                                        }
+                                        return;
+                                    }
+                                    let topology = matches!(
+                                        event.kind,
+                                        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+                                            | EventKind::Remove(
+                                                RemoveKind::Folder | RemoveKind::Any
+                                            )
+                                            | EventKind::Modify(ModifyKind::Name(_))
+                                    ) && event.paths.iter().any(|path| {
+                                        event_roots.iter().any(|root| root.starts_with(path))
+                                    });
+                                    if topology {
+                                        reset_event.store(true, Ordering::Relaxed);
+                                    }
+                                    event.paths.is_empty()
+                                        || event.paths.iter().any(|path| {
+                                            path == &title_dir
+                                                || event_roots.iter().any(|root| {
+                                                    path.starts_with(root) || root.starts_with(path)
+                                                })
+                                        })
                                 }
-                                let topology = matches!(
-                                    event.kind,
-                                    EventKind::Create(CreateKind::Folder | CreateKind::Any)
-                                        | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
-                                        | EventKind::Modify(ModifyKind::Name(_))
-                                ) && event.paths.iter().any(|path| {
-                                    event_roots.iter().any(|root| root.starts_with(path))
-                                });
-                                if topology {
+                                Err(_) => {
                                     reset_event.store(true, Ordering::Relaxed);
+                                    true
                                 }
-                                event.paths.is_empty()
-                                    || event.paths.iter().any(|path| {
-                                        path == &title_dir
-                                            || event_roots.iter().any(|root| {
-                                                path.starts_with(root) || root.starts_with(path)
-                                            })
-                                    })
+                            };
+                            if relevant {
+                                if smart {
+                                    activity_event.store(true, Ordering::Relaxed);
+                                } else if !pending_event.swap(true, Ordering::Relaxed) {
+                                    let _ = forward.send(Request::Changed);
+                                }
                             }
-                            Err(_) => {
-                                reset_event.store(true, Ordering::Relaxed);
-                                true
-                            }
-                        };
-                        if relevant && !pending_event.swap(true, Ordering::Relaxed) {
-                            let _ = forward.send(Request::Changed);
-                        }
+                        })
+                        .ok()
                     })
-                    .ok();
+                    .flatten();
                 let mut watched = BTreeMap::new();
-                let source_paths: Vec<_> = roots
-                    .iter()
-                    .chain([&config.home, &config.cache])
-                    .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
-                    .collect();
-                let source_key =
-                    serde_json::to_string(&source_paths).expect("source paths encode as integers");
+                let source_key = config.source_key();
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
-                let mut next_history = next_today;
-                let mut next_lifetime = next_today;
-                let mut next_recent = next_today;
-                let mut next_detail = next_today;
+                let mut next_history = Some(next_today);
+                let mut next_lifetime = Some(next_today);
+                let mut next_recent = Some(next_today);
+                let mut next_detail = Some(next_today);
                 let mut detail = None;
                 let mut titles = TitleCache::default();
                 let mut turns_request = None;
@@ -1201,6 +1283,8 @@ impl Collector {
                 let mut open_detail_scan = false;
                 let mut refresh_prices = false;
                 let mut first_today = true;
+                let mut force_today = true;
+                let mut smart_dirty = false;
                 let mut event_limit = None;
                 let send = |update| {
                     if publish.send(update).is_ok() {
@@ -1218,14 +1302,14 @@ impl Collector {
                                 Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                                 Ok(Request::RefreshPrices) => refresh_prices = true,
                                 Ok(Request::PricingChanged) => {
-                                    next_lifetime = now;
-                                    next_recent = now;
+                                    next_lifetime = Some(now);
+                                    next_recent = Some(now);
                                 }
                                 Ok(Request::Detail { revision, view }) => {
                                     active_revision = revision;
                                     detail = view;
                                     open_detail_scan = view.is_some();
-                                    next_detail = now;
+                                    next_detail = Some(now);
                                 }
                                 Ok(Request::Turns {
                                     revision,
@@ -1251,6 +1335,9 @@ impl Collector {
                             send(Update::Reset);
                         }
                         let mut store = Store::new(&state_root, &source_key, &calendar.zone);
+                        if !config.preserve_deleted {
+                            store = store.without_archive();
+                        }
                         if let Some(key) = scanner_key(&config)
                             && let Some(cached) = store.load_today(calendar.day, &key)
                         {
@@ -1259,24 +1346,35 @@ impl Collector {
                         send(Update::History(store.history(calendar.day)));
                         active = Some((calendar, store));
                         next_today = now;
-                        next_history = now;
-                        next_lifetime = now;
+                        next_history = Some(now);
+                        next_lifetime = Some(now);
                         next_recent = next_lifetime;
-                        next_detail = now;
+                        next_detail = Some(now);
                         first_today = true;
+                        force_today = true;
                     }
                     let (calendar, store) =
                         active.as_mut().expect("the active calendar is initialized");
                     if now >= next_today {
-                        if let Some(watcher) = watcher.as_mut() {
+                        let stable_watches = watcher.as_mut().is_some_and(|watcher| {
                             update_watches(
                                 watcher,
                                 &roots,
                                 &codex_db_dir,
                                 &mut watched,
                                 reset.swap(false, Ordering::Relaxed),
-                            );
+                            )
+                        });
+                        if smart {
+                            smart_dirty |=
+                                activity.swap(false, Ordering::Relaxed) || !stable_watches;
                         }
+                        if smart && !force_today && !smart_dirty {
+                            send(Update::SourceIdle);
+                            next_today = now + interval;
+                            continue;
+                        }
+                        force_today = false;
                         let key = scanner_key(&config);
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
@@ -1295,8 +1393,10 @@ impl Collector {
                                     revision,
                                 });
                                 let archived = store.record(&snapshot).ok();
-                                let cached = key
-                                    .is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
+                                let cached = !config.preserve_deleted
+                                    || key.is_some_and(|key| {
+                                        store.save_today(&snapshot, &key).is_ok()
+                                    });
                                 send(Update::Data(snapshot, archived, rate));
                                 if first_today {
                                     send(Update::History(store.history(calendar.day)));
@@ -1307,11 +1407,20 @@ impl Collector {
                                         "Could not save usage to the local history.",
                                     ));
                                 }
-                                next_today = Instant::now() + RECONCILE;
+                                let finished = Instant::now();
+                                next_today = finished + interval;
+                                if std::mem::take(&mut smart_dirty) {
+                                    let after_today = finished + HISTORY_QUIET;
+                                    next_history.get_or_insert(after_today);
+                                    next_lifetime.get_or_insert(after_today);
+                                    next_recent.get_or_insert(after_today);
+                                    next_detail.get_or_insert(after_today);
+                                }
                             }
                             Err(message) => {
                                 send(Update::Error(message));
                                 next_today = Instant::now() + RETRY;
+                                force_today = true;
                             }
                         }
                         event_limit = None;
@@ -1346,13 +1455,13 @@ impl Collector {
                             |_| "Could not finish refreshing pricing catalogs. Try again.",
                         )));
                         refresh_prices = false;
-                        next_lifetime = Instant::now();
+                        next_lifetime = Some(Instant::now());
                         next_recent = next_lifetime;
                         continue;
                     }
                     if let Some(view) = detail
                         && !detail_changed()
-                        && now >= next_detail
+                        && next_detail.is_some_and(|due| now >= due)
                         && (open_detail_scan || (event_limit.is_none() && !interrupted()))
                     {
                         // Opening or refreshing the view gets one bounded attempt
@@ -1384,31 +1493,31 @@ impl Collector {
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
                         }
-                        next_detail = Instant::now()
-                            + if cancelled() {
-                                HISTORY_QUIET
-                            } else {
-                                let delay = match &result {
-                                    Err(_)
-                                    | Ok(DetailReport::Activity {
-                                        warning: Some(_), ..
-                                    }) => HISTORY_RETRY,
-                                    Ok(DetailReport::Sessions(index)) if index.more_titles => {
-                                        HISTORY_QUIET
-                                    }
-                                    Ok(_) => RECONCILE,
-                                };
-                                send(Update::Detail {
-                                    revision: active_revision,
-                                    result,
-                                });
-                                delay
+                        next_detail = if cancelled() {
+                            Some(Instant::now() + HISTORY_QUIET)
+                        } else {
+                            let delay = match &result {
+                                Err(_)
+                                | Ok(DetailReport::Activity {
+                                    warning: Some(_), ..
+                                }) => Some(HISTORY_RETRY),
+                                Ok(DetailReport::Sessions(index)) if index.more_titles => {
+                                    Some(HISTORY_QUIET)
+                                }
+                                Ok(_) => (!smart).then_some(interval),
                             };
+                            send(Update::Detail {
+                                revision: active_revision,
+                                result,
+                            });
+                            delay.map(|delay| Instant::now() + delay)
+                        };
                         continue;
                     }
+                    let next_models = [next_lifetime, next_recent].into_iter().flatten().min();
                     if !first_today
                         && event_limit.is_none()
-                        && now >= next_lifetime.min(next_recent)
+                        && next_models.is_some_and(|due| now >= due)
                         && !background_interrupted()
                     {
                         let revision = price_requested.load(Ordering::Relaxed);
@@ -1416,7 +1525,7 @@ impl Collector {
                             background_interrupted()
                                 || price_requested.load(Ordering::Relaxed) != revision
                         };
-                        let recent = next_recent <= next_lifetime;
+                        let recent = next_recent == next_models;
                         let (deadline, update, succeeded) = if recent {
                             let result = scan_recent_models(&config, calendar, cancelled);
                             let succeeded = result.is_ok();
@@ -1437,18 +1546,22 @@ impl Collector {
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
                         }
-                        *deadline = Instant::now()
-                            + if cancelled() {
-                                HISTORY_QUIET
+                        *deadline = if cancelled() {
+                            Some(Instant::now() + HISTORY_QUIET)
+                        } else {
+                            send(update);
+                            let delay = if succeeded {
+                                (!smart).then_some(interval)
                             } else {
-                                send(update);
-                                if succeeded { RECONCILE } else { HISTORY_RETRY }
+                                Some(HISTORY_RETRY)
                             };
+                            delay.map(|delay| Instant::now() + delay)
+                        };
                         continue;
                     }
                     if !first_today
                         && event_limit.is_none()
-                        && now >= next_history
+                        && next_history.is_some_and(|due| now >= due)
                         && !background_interrupted()
                     {
                         let first = history::window_start(calendar.day);
@@ -1461,7 +1574,7 @@ impl Collector {
                             continue;
                         }
                         if background_interrupted() {
-                            next_history = Instant::now() + HISTORY_QUIET;
+                            next_history = Some(Instant::now() + HISTORY_QUIET);
                         } else {
                             match history {
                                 Ok(days) => {
@@ -1476,7 +1589,7 @@ impl Collector {
                                         break;
                                     }
                                     if background_interrupted() {
-                                        next_history = Instant::now() + HISTORY_QUIET;
+                                        next_history = Some(Instant::now() + HISTORY_QUIET);
                                         continue;
                                     }
                                     send(Update::History(store.history(calendar.day)));
@@ -1485,28 +1598,33 @@ impl Collector {
                                             "Some history days could not be saved.",
                                         ));
                                     }
-                                    next_history = Instant::now()
-                                        + if saved { RECONCILE } else { HISTORY_RETRY };
+                                    let delay = if saved {
+                                        (!smart).then_some(interval)
+                                    } else {
+                                        Some(HISTORY_RETRY)
+                                    };
+                                    next_history = delay.map(|delay| Instant::now() + delay);
                                 }
                                 Err(message) => {
                                     send(Update::HistoryError(message));
-                                    next_history = Instant::now() + HISTORY_RETRY;
+                                    next_history = Some(Instant::now() + HISTORY_RETRY);
                                 }
                             }
                         }
                         continue;
                     }
-                    let mut wake_at = if first_today || event_limit.is_some() {
+                    let wake_at = if first_today || event_limit.is_some() {
                         next_today
                     } else {
-                        next_today
-                            .min(next_history)
-                            .min(next_lifetime)
-                            .min(next_recent)
+                        [
+                            next_history,
+                            next_models,
+                            next_detail.filter(|_| detail.is_some()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .fold(next_today, Instant::min)
                     };
-                    if event_limit.is_none() && detail.is_some() {
-                        wake_at = wake_at.min(next_detail);
-                    }
                     let wait = wake_at
                         .saturating_duration_since(Instant::now())
                         .min(CLOCK_CHECK);
@@ -1515,24 +1633,25 @@ impl Collector {
                             refresh_prices = true;
                         }
                         Ok(Request::PricingChanged) => {
-                            next_lifetime = Instant::now();
+                            next_lifetime = Some(Instant::now());
                             next_recent = next_lifetime;
                         }
                         Ok(Request::Refresh { today_only }) => {
                             refresh_worker.store(false, Ordering::Relaxed);
                             next_today = Instant::now();
+                            force_today = true;
                             if !today_only {
-                                next_history = next_today;
-                                next_lifetime = next_today;
+                                next_history = Some(next_today);
+                                next_lifetime = Some(next_today);
                                 next_recent = next_lifetime;
-                                next_detail = next_today;
+                                next_detail = Some(next_today);
                             }
                         }
                         Ok(Request::Detail { revision, view }) => {
                             active_revision = revision;
                             detail = view;
                             open_detail_scan = view.is_some();
-                            next_detail = Instant::now();
+                            next_detail = Some(Instant::now());
                         }
                         Ok(Request::Turns {
                             revision,
@@ -1543,7 +1662,8 @@ impl Collector {
                         Ok(Request::Titles) => {
                             title_pending.store(false, Ordering::Relaxed);
                             if detail == Some(DetailView::Sessions) {
-                                next_detail = next_detail.min(Instant::now() + DEBOUNCE);
+                                let due = Instant::now() + DEBOUNCE;
+                                next_detail = Some(next_detail.map_or(due, |next| next.min(due)));
                             }
                         }
                         Ok(Request::Changed) => {
@@ -1551,11 +1671,14 @@ impl Collector {
                             let now = Instant::now();
                             let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
                             next_today = (now + DEBOUNCE).min(limit);
-                            next_lifetime = next_today + HISTORY_QUIET;
+                            let after_today = next_today + HISTORY_QUIET;
+                            next_lifetime = Some(after_today);
                             next_recent = next_lifetime;
                             next_detail = next_lifetime;
-                            if next_history <= now {
-                                next_history = next_today + HISTORY_QUIET;
+                            if !config.preserve_deleted
+                                || next_history.is_some_and(|due| due <= now)
+                            {
+                                next_history = Some(after_today);
                             }
                         }
                         Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -1576,6 +1699,11 @@ impl Collector {
             price_revision,
             worker: Some(worker),
         }
+    }
+
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        let _ = self.requests.send(Request::Stop);
     }
 
     pub fn refresh_prices(&self) {
@@ -1676,13 +1804,16 @@ fn update_watches(
     codex_db_dir: &std::path::Path,
     watched: &mut BTreeMap<PathBuf, RecursiveMode>,
     reset: bool,
-) {
+) -> bool {
     let mut desired = BTreeMap::new();
+    let mut reachable_roots = true;
     for root in roots {
         if let Some(parent) = root.ancestors().skip(1).find(|parent| parent.is_dir()) {
             desired
                 .entry(parent.to_path_buf())
                 .or_insert(RecursiveMode::NonRecursive);
+        } else if !root.is_dir() {
+            reachable_roots = false;
         }
         if root.is_dir() {
             desired.insert(root.clone(), RecursiveMode::Recursive);
@@ -1693,6 +1824,7 @@ fn update_watches(
             .entry(codex_db_dir.to_path_buf())
             .or_insert(RecursiveMode::NonRecursive);
     }
+    let unchanged = reachable_roots && !reset && !desired.is_empty() && *watched == desired;
     watched.retain(|path, mode| {
         if !reset && desired.get(path) == Some(mode) {
             return true;
@@ -1707,12 +1839,12 @@ fn update_watches(
             entry.insert(mode);
         }
     }
+    unchanged
 }
 
 impl Drop for Collector {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::Relaxed);
-        let _ = self.requests.send(Request::Stop);
+        self.stop();
         if let Some(thread) = self.worker.take() {
             let _ = thread.join();
         }

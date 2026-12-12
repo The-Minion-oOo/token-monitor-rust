@@ -144,6 +144,7 @@ pub struct Store {
     // Compare file stamps so another instance's archive updates become visible.
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
+    live: Option<BTreeMap<NaiveDate, DailyTotal>>,
 }
 
 impl Store {
@@ -165,7 +166,13 @@ impl Store {
             },
             totals: BTreeMap::new(),
             pruned: None,
+            live: None,
         }
+    }
+
+    pub fn without_archive(mut self) -> Self {
+        self.live = Some(BTreeMap::new());
+        self
     }
 
     fn day_path(&self, day: NaiveDate) -> PathBuf {
@@ -235,6 +242,9 @@ impl Store {
     }
 
     pub fn load_today(&self, day: NaiveDate, scanner_key: &str) -> Option<Snapshot> {
+        if self.live.is_some() {
+            return None;
+        }
         let saved: Today<Snapshot> = self.read(&self.dir.join("today.json")).ok()?;
         let snapshot = saved.snapshot;
         if saved.scanner_key != scanner_key || snapshot.day != day {
@@ -256,6 +266,9 @@ impl Store {
     }
 
     pub fn save_today(&self, snapshot: &Snapshot, scanner_key: &str) -> io::Result<()> {
+        if self.live.is_some() {
+            return Ok(());
+        }
         let _lock = self.lock()?;
         self.write(
             &self.dir.join("today.json"),
@@ -267,6 +280,17 @@ impl Store {
     }
 
     pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {
+        if let Some(live) = &mut self.live {
+            let tokens = |tool| snapshot.tools.get(&tool).map_or(Ok(0), checked_tokens);
+            let total = DailyTotal {
+                day: snapshot.day,
+                codex: tokens(Tool::Codex)?,
+                claude: tokens(Tool::Claude)?,
+            };
+            total.codex.checked_add(total.claude).ok_or_else(invalid)?;
+            live.insert(total.day, total);
+            return Ok(total);
+        }
         let _lock = self.lock()?;
         let day = snapshot.day;
         let (mut data, new_day) = match self.read_day(day) {
@@ -303,6 +327,15 @@ impl Store {
     }
 
     fn history_since(&mut self, start: NaiveDate, through: NaiveDate) -> History {
+        if let Some(live) = &self.live {
+            return History {
+                through,
+                days: live
+                    .range(start..=through)
+                    .map(|(_, total)| *total)
+                    .collect(),
+            };
+        }
         if !self.dir.is_dir() {
             return History {
                 through,
@@ -459,6 +492,29 @@ mod tests {
         assert_eq!((retained.codex, retained.claude), (36, 0));
         let last = temp.store().record(&snapshot(date, &[])).unwrap();
         assert_eq!((last.codex, last.claude), (34, 0));
+    }
+
+    #[test]
+    fn live_history_replaces_missing_sessions_without_reading_or_writing_the_archive() {
+        let temp = Fixture::new();
+        let date = "2026-11-01";
+        let through = "2026-12-12".parse().unwrap();
+        let first = snapshot(date, &[(Tool::Codex, Some("deleted"), 27)]);
+        let mut archive = temp.store();
+        archive.record(&first).unwrap();
+        archive.save_today(&first, "scanner").unwrap();
+        let mut live = temp.store().without_archive();
+        assert!(live.load_today(first.day, "scanner").is_none());
+        assert!(live.activity(through).days.is_empty());
+        live.record(&first).unwrap();
+        assert_eq!(live.activity(through).days[0].codex, 27);
+        let empty = snapshot(date, &[]);
+        live.record(&empty).unwrap();
+        live.save_today(&empty, "scanner").unwrap();
+        assert_eq!(live.activity(through).days[0].codex, 0);
+        let mut reopened = temp.store();
+        assert_eq!(reopened.activity(through).days[0].codex, 27);
+        assert_eq!(reopened.load_today(first.day, "scanner").unwrap().total, 27);
     }
 
     #[test]

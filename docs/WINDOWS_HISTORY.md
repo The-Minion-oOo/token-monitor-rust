@@ -16,7 +16,7 @@ This Month starts on the first day of the local calendar month. Last 30 Days cou
 
 The app can show a saved Today snapshot while checking the current logs when the local date, sources, time zone, and scanner identity match. It updates Today as new turns arrive, then loads earlier dates together in a separate scan. New source activity can interrupt the history scan so Today can update first. Use **Refresh** to check the current logs and earlier dates again.
 
-The last verified daily counts are kept in the local app profile under `%LOCALAPPDATA%\TokenMonitorRust\usage`. A lower count or explicit zero from Tokscale replaces the saved count for that session and day. When an identifiable session disappears from the source, the archive retains its last verified count for that day. Tokscale can also preserve previously observed turns from compacted Claude Code transcripts. The active archive keeps 400 calendar days. History saved for one set of sources and one time zone has its own scope. The archive contains usage metadata and token counts.
+By default, the last verified daily counts are kept in the local app profile under `%LOCALAPPDATA%\TokenMonitorRust\usage`. A lower count or explicit zero from Tokscale replaces the saved count for that session and day. When an identifiable session disappears from the source, the archive retains its last verified count for that day. Tokscale can also preserve previously observed turns from compacted Claude Code transcripts. The active archive keeps 400 calendar days. History saved for one set of sources and one time zone has its own scope. The archive contains usage metadata and token counts. [Collection and retention settings](WINDOWS_COLLECTION.md)
 
 ## Large fixture comparison
 

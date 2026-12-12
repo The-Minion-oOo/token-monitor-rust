@@ -1,4 +1,5 @@
 mod activity;
+mod collection_settings;
 mod currency;
 mod home;
 mod model_chart;
@@ -171,6 +172,9 @@ fn options() -> io::Result<Options> {
             home,
             codex_home,
             claude_home,
+            extra_roots: BTreeMap::new(),
+            cadence: Default::default(),
+            preserve_deleted: true,
         },
         benchmark,
         hub,
@@ -551,6 +555,7 @@ enum SettingsTab {
     Home,
     Models,
     Currency,
+    Collection,
     Android,
 }
 
@@ -987,6 +992,7 @@ struct TrayApp {
     home_settings: home::Settings,
     model_settings: model_settings::Settings,
     currency: currency::Settings,
+    collection_settings: collection_settings::Settings,
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
     settings_tab: SettingsTab,
@@ -1052,6 +1058,7 @@ impl TrayApp {
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
+        let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings)?))
@@ -1059,10 +1066,11 @@ impl TrayApp {
             let (settings, hub) = AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
-        let collector =
-            Collector::start(options.config, home_settings.show_live_rate(), move || {
-                wake.request_repaint()
-            });
+        let collector = Collector::start(
+            collection_settings.config(),
+            home_settings.show_live_rate(),
+            move || wake.request_repaint(),
+        );
         Ok(Self {
             _tray: tray,
             collector,
@@ -1071,6 +1079,7 @@ impl TrayApp {
             home_settings,
             model_settings,
             currency,
+            collection_settings,
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
             settings_tab: SettingsTab::Home,
@@ -1403,11 +1412,12 @@ impl TrayApp {
         }
     }
 
-    fn publish_hub(&self) {
-        if let Some(hub) = &self.hub
+    fn publish_hub(&mut self) {
+        if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
         {
+            hub.set_collection_interval(self.collection_settings.interval());
             hub.publish(
                 snapshot,
                 observed,
@@ -1704,10 +1714,15 @@ impl TrayApp {
                 }
             });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
+            ui.selectable_value(
+                &mut self.settings_tab,
+                SettingsTab::Collection,
+                "Collection",
+            );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
         });
         ui.separator();
@@ -1745,6 +1760,21 @@ impl TrayApp {
                     settings.conceal();
                 }
                 self.currency.ui(ui);
+            } else if self.settings_tab == SettingsTab::Collection {
+                if let Some(settings) = &mut self.android_sync {
+                    settings.conceal();
+                }
+                if self.collection_settings.ui(ui) {
+                    let wake = ui.ctx().clone();
+                    self.refreshing_prices = false;
+                    self.price_message = None;
+                    self.reset_collection();
+                    self.collector.restart(
+                        self.collection_settings.config(),
+                        self.home_settings.show_live_rate(),
+                        move || wake.request_repaint(),
+                    );
+                }
             } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
             } else if let Some(hub) = &self.hub {
@@ -1765,6 +1795,44 @@ impl TrayApp {
         self.lifetime_error = None;
         self.recent_models_error = None;
         self.publish_hub();
+    }
+
+    fn reset_collection(&mut self) {
+        self.live_rate = live_rate::Tracker::default();
+        self.hub_observed_at = None;
+        self.hub_stale = false;
+        if let Some(hub) = &self.hub {
+            hub.reset();
+        }
+        self.snapshot = None;
+        self.snapshot_saved = false;
+        self.history = None;
+        self.history_error = None;
+        self.lifetime = None;
+        self.lifetime_error = None;
+        self.recent_models = None;
+        self.recent_models_error = None;
+        self.message = None;
+        self.expanded = None;
+        self.drawn_total = None;
+        self.reported_total = None;
+        self.reported_history = None;
+        self.reported_dashboard = None;
+        self.reported_currency = None;
+        self.model_trends = None;
+        self.model_trends_error = None;
+        self.reported_models = None;
+        self.session_view.reset();
+        self.activity_view = ActivityView::default();
+        self.project_view.report = None;
+        self.project_view.selected = None;
+        self.project_view.error = None;
+        match self.detail_view {
+            Some(DetailView::Sessions) => self.session_view.load(),
+            Some(DetailView::Projects(_)) => self.project_view.load(),
+            Some(DetailView::Activity) => self.activity_view.load(),
+            Some(DetailView::ModelTrends) | None => (),
+        }
     }
 
     fn report_history(&mut self, today: NaiveDate) {
@@ -1814,43 +1882,15 @@ impl eframe::App for TrayApp {
         while let Ok(update) = self.collector.updates.try_recv() {
             updated = true;
             match update {
+                Update::SourceIdle => {
+                    if self.hub_observed_at.is_some() && !self.hub_stale {
+                        self.hub_observed_at = Some(Utc::now());
+                        publish_hub = true;
+                    }
+                }
                 Update::Reset => {
-                    self.live_rate = live_rate::Tracker::default();
-                    self.hub_observed_at = None;
-                    self.hub_stale = false;
-                    if let Some(hub) = &self.hub {
-                        hub.reset();
-                    }
+                    self.reset_collection();
                     publish_hub = false;
-                    self.snapshot = None;
-                    self.snapshot_saved = false;
-                    self.history = None;
-                    self.history_error = None;
-                    self.lifetime = None;
-                    self.lifetime_error = None;
-                    self.recent_models = None;
-                    self.recent_models_error = None;
-                    self.message = None;
-                    self.expanded = None;
-                    self.drawn_total = None;
-                    self.reported_total = None;
-                    self.reported_history = None;
-                    self.reported_dashboard = None;
-                    self.model_trends = None;
-                    self.model_trends_error = None;
-                    self.reported_models = None;
-                    self.session_view.reset();
-                    self.activity_view = ActivityView::default();
-                    self.project_view.report = None;
-                    self.project_view.selected = None;
-                    self.project_view.error = None;
-                    match self.detail_view {
-                        Some(DetailView::Sessions) => self.session_view.load(),
-                        Some(DetailView::Projects(_)) => self.project_view.load(),
-                        Some(DetailView::Activity) => self.activity_view.load(),
-                        Some(DetailView::ModelTrends) => (),
-                        None => (),
-                    }
                 }
                 Update::Data(snapshot, archived, rate) => {
                     if let Some(rate) = rate

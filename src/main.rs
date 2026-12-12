@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod android_sync;
 #[cfg(windows)]
+mod collection;
+#[cfg(windows)]
 mod history;
 #[cfg(windows)]
 mod hub;
