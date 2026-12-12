@@ -1,0 +1,766 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "alwaysVisibleRails": [
+      {
+        "edge": "left",
+        "railText": "TODAY\n400\n$0.00",
+        "bounds": [
+          0,
+          385,
+          64,
+          120
+        ],
+        "display": [
+          0,
+          0,
+          2560,
+          1392
+        ]
+      },
+      {
+        "edge": "right",
+        "railText": "TODAY\n400\n$0.00",
+        "bounds": [
+          2496,
+          385,
+          64,
+          120
+        ],
+        "display": [
+          0,
+          0,
+          2560,
+          1392
+        ]
+      }
+    ]
+  },
+  "rustSingleDisplay": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "de308afd3e67a98daab049660b4f9d0504739a6c9f7ed0814a56c8009bf5f3a5",
+    "testCases": [
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2486,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2554,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": true
+      }
+    ],
+    "savedDisplayKeptWhenUnavailable": true
+  },
+  "rustExtendedDisplays": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "de308afd3e67a98daab049660b4f9d0504739a6c9f7ed0814a56c8009bf5f3a5",
+    "testCases": [
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:16 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:16 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2486,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:16 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:16 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:16 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:06 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          5046,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "17:17 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:07 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": true
+      }
+    ],
+    "savedDisplayKeptWhenUnavailable": false
+  },
+  "rustWindowsPointerAndTopology": {
+    "appSha256": "de308afd3e67a98daab049660b4f9d0504739a6c9f7ed0814a56c8009bf5f3a5",
+    "originalExtendedLayoutRestored": true,
+    "events": [
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          350,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": "Today",
+        "focus_preserved": true
+      },
+      {
+        "event": "docktransition",
+        "kind": "reveal",
+        "elapsed_ms": 142
+      },
+      {
+        "event": "dockcard",
+        "card": "Sessions"
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "docktransition",
+        "kind": "hide",
+        "elapsed_ms": 327
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          350,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": "Today",
+        "focus_preserved": true
+      },
+      {
+        "event": "docktransition",
+        "kind": "reveal",
+        "elapsed_ms": 131
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "docktransition",
+        "kind": "hide",
+        "elapsed_ms": 323
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          633,
+          6,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1440
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      }
+    ]
+  }
+}

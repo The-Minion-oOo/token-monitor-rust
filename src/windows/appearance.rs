@@ -82,11 +82,11 @@ impl Palette {
     };
 
     pub(super) fn of(ui: &Ui) -> Self {
-        if ui.visuals().dark_mode {
-            Self::DARK
-        } else {
-            Self::LIGHT
-        }
+        Self::for_dark(ui.visuals().dark_mode)
+    }
+
+    pub(super) fn for_dark(dark: bool) -> Self {
+        if dark { Self::DARK } else { Self::LIGHT }
     }
 
     pub(super) fn light_background() -> [f32; 4] {

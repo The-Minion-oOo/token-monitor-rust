@@ -21,11 +21,15 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
-        if !enabled && let Ok(mut names) = self.changed.lock() {
+    pub fn set_enabled(&self, enabled: bool) -> bool {
+        let changed = self.enabled.swap(enabled, Ordering::Relaxed) != enabled;
+        if changed
+            && !enabled
+            && let Ok(mut names) = self.changed.lock()
+        {
             names.clear();
         }
+        changed
     }
 
     pub fn note_changes(&self, root: &Path, paths: &[PathBuf]) {
@@ -74,6 +78,21 @@ pub struct Window {
     pub used_percent: f64,
     pub window_minutes: u32,
     resets_at: i64,
+}
+
+impl Window {
+    pub fn remaining_label(self) -> String {
+        let minutes = self.window_minutes;
+        let duration = if minutes.is_multiple_of(1440) {
+            format!("{}d", minutes / 1440)
+        } else if minutes.is_multiple_of(60) {
+            format!("{}h", minutes / 60)
+        } else {
+            format!("{minutes}m")
+        };
+        let remaining = 100.0 - self.used_percent;
+        format!("{duration} {remaining:.0}% left")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
