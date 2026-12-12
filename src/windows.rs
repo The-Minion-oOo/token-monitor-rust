@@ -377,6 +377,9 @@ enum BenchmarkEvent {
     Export {
         saved: bool,
     },
+    ScheduledExport {
+        outcome: &'static str,
+    },
     Render {
         tokens: u64,
     },
@@ -1087,6 +1090,9 @@ struct TrayApp {
     snapshot_saved: bool,
     history: Option<History>,
     history_error: Option<&'static str>,
+    history_reconciled: bool,
+    recent_reconciled: bool,
+    lifetime_reconciled: bool,
     lifetime: Option<ModelReport>,
     lifetime_error: Option<&'static str>,
     recent_models: Option<RecentModelReports>,
@@ -1129,7 +1135,7 @@ impl TrayApp {
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
-        let export = export::Settings::new(options.config.home.clone());
+        let export = export::Settings::new(options.config.home.clone(), &state_root);
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -1176,6 +1182,9 @@ impl TrayApp {
             snapshot_saved: false,
             history: None,
             history_error: None,
+            history_reconciled: false,
+            recent_reconciled: false,
+            lifetime_reconciled: false,
             lifetime: None,
             lifetime_error: None,
             recent_models: None,
@@ -1845,6 +1854,8 @@ impl TrayApp {
 
     fn refresh_model_costs(&mut self) {
         self.collector.reprice();
+        self.recent_reconciled = false;
+        self.lifetime_reconciled = false;
         self.lifetime = None;
         self.recent_models = None;
         self.lifetime_error = None;
@@ -1863,6 +1874,9 @@ impl TrayApp {
         self.snapshot_saved = false;
         self.history = None;
         self.history_error = None;
+        self.history_reconciled = false;
+        self.recent_reconciled = false;
+        self.lifetime_reconciled = false;
         self.lifetime = None;
         self.lifetime_error = None;
         self.recent_models = None;
@@ -1923,10 +1937,15 @@ impl TrayApp {
 impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.currency.poll(ctx);
-        if let Some(saved) = self.export.poll()
+        if let Some(result) = self.export.poll()
             && self.benchmark
         {
-            emit_benchmark(BenchmarkEvent::Export { saved });
+            emit_benchmark(match result {
+                export::Completed::Manual(saved) => BenchmarkEvent::Export { saved },
+                export::Completed::Scheduled(outcome) => {
+                    BenchmarkEvent::ScheduledExport { outcome }
+                }
+            });
         }
         if self.hide_after_frame {
             self.set_visible(ctx, false);
@@ -1953,6 +1972,10 @@ impl eframe::App for TrayApp {
                     publish_hub = false;
                 }
                 Update::Data(snapshot, archived, rate) => {
+                    // Models and date ranges are scanned after the live snapshot.
+                    self.history_reconciled = false;
+                    self.recent_reconciled = false;
+                    self.lifetime_reconciled = false;
                     if let Some(rate) = rate
                         && self.collector.is_current_rate(&rate)
                     {
@@ -1976,10 +1999,14 @@ impl eframe::App for TrayApp {
                     self.snapshot_saved = true;
                     self.message = Some("Refreshing usage…");
                 }
-                Update::History(history) => {
+                Update::History {
+                    history,
+                    reconciled,
+                } => {
                     publish_hub = true;
                     self.history = Some(history);
                     self.history_error = None;
+                    self.history_reconciled = reconciled;
                     self.reported_models = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
@@ -2031,6 +2058,7 @@ impl eframe::App for TrayApp {
                 }
                 Update::Lifetime(revision, result) if self.collector.is_current_price(revision) => {
                     publish_hub |= self.lifetime.is_some() || result.is_ok();
+                    self.lifetime_reconciled = result.is_ok();
                     (self.lifetime, self.lifetime_error) = match result {
                         Ok(report) => (Some(report), None),
                         Err(message) => (None, Some(message)),
@@ -2040,6 +2068,7 @@ impl eframe::App for TrayApp {
                     if self.collector.is_current_price(revision) =>
                 {
                     publish_hub |= self.recent_models.is_some() || result.is_ok();
+                    self.recent_reconciled = result.is_ok();
                     (self.recent_models, self.recent_models_error) = match result {
                         Ok(report) => (Some(report), None),
                         Err(message) => (None, Some(message)),
@@ -2143,13 +2172,37 @@ impl eframe::App for TrayApp {
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
                     self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    if self.export.in_progress() {
+                        self.message = Some("Finishing the export before quitting.");
+                    }
                 }
             }
         }
-        if ctx.input(|input| input.viewport().close_requested()) && !self.quitting {
+        if self.quitting && !self.export.in_progress() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.set_visible(ctx, false);
+            if !self.quitting {
+                self.set_visible(ctx, false);
+            }
+        }
+        if !self.quitting && self.export.schedule_enabled() {
+            self.export.check_schedule(
+                UsageView::current(
+                    Local::now().date_naive(),
+                    self.snapshot.as_ref(),
+                    self.history.as_ref(),
+                    self.recent_models.as_ref(),
+                    self.lifetime.as_ref(),
+                ),
+                export::Freshness {
+                    snapshot: !self.snapshot_saved && !self.hub_stale,
+                    history: self.history_reconciled && self.history_error.is_none(),
+                    recent: self.recent_reconciled,
+                    lifetime: self.lifetime_reconciled,
+                },
+                ctx,
+            );
         }
         self.sync_detail_visibility(ctx);
         if self.report_hidden {

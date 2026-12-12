@@ -1132,7 +1132,10 @@ pub enum Update {
     SourceIdle,
     Cached(Snapshot),
     Data(Snapshot, Option<DailyTotal>, Option<RateReport>),
-    History(History),
+    History {
+        history: History,
+        reconciled: bool,
+    },
     HistoryError(&'static str),
     Detail {
         revision: u64,
@@ -1355,7 +1358,10 @@ impl Collector {
                         {
                             send(Update::Cached(cached));
                         }
-                        send(Update::History(store.history(calendar.day)));
+                        send(Update::History {
+                            history: store.history(calendar.day),
+                            reconciled: false,
+                        });
                         active = Some((calendar, store));
                         next_today = now;
                         next_history = Some(now);
@@ -1411,7 +1417,10 @@ impl Collector {
                                     });
                                 send(Update::Data(snapshot, archived, rate));
                                 if first_today {
-                                    send(Update::History(store.history(calendar.day)));
+                                    send(Update::History {
+                                        history: store.history(calendar.day),
+                                        reconciled: false,
+                                    });
                                     first_today = false;
                                 }
                                 if archived.is_none() || !cached {
@@ -1421,12 +1430,17 @@ impl Collector {
                                 }
                                 let finished = Instant::now();
                                 next_today = finished + interval;
-                                if std::mem::take(&mut smart_dirty) {
+                                let source_changed = std::mem::take(&mut smart_dirty);
+                                if smart {
+                                    // Every new Today observation invalidates export readiness.
+                                    // A today-only refresh must wake these scans too in Smart mode.
                                     let after_today = finished + HISTORY_QUIET;
                                     next_history.get_or_insert(after_today);
                                     next_lifetime.get_or_insert(after_today);
                                     next_recent.get_or_insert(after_today);
-                                    next_detail.get_or_insert(after_today);
+                                    if source_changed {
+                                        next_detail.get_or_insert(after_today);
+                                    }
                                 }
                             }
                             Err(message) => {
@@ -1604,7 +1618,10 @@ impl Collector {
                                         next_history = Some(Instant::now() + HISTORY_QUIET);
                                         continue;
                                     }
-                                    send(Update::History(store.history(calendar.day)));
+                                    send(Update::History {
+                                        history: store.history(calendar.day),
+                                        reconciled: saved,
+                                    });
                                     if !saved {
                                         send(Update::HistoryError(
                                             "Some history days could not be saved.",

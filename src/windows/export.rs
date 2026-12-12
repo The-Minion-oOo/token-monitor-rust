@@ -1,9 +1,12 @@
+mod schedule;
+
 use super::{
     ChartDay, Period, RangeUsage, SECONDARY, UsageView, atomic_file, format_tokens, range_totals,
 };
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{self, Context, RichText, Ui};
+use schedule::Schedule;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -60,6 +63,12 @@ enum Dimension {
     Tool,
     Model,
     Day,
+}
+
+fn selected_range(data: UsageView<'_>, period: Period) -> (Vec<ChartDay>, RangeUsage<'_>) {
+    let days = data.days(period);
+    let range = data.range(period, range_totals(&days));
+    (days, range)
 }
 
 impl Dimension {
@@ -259,71 +268,190 @@ fn csv_text(output: &mut String, text: &str) {
 pub(super) struct Settings {
     folder: PathBuf,
     period: Option<Period>,
-    pending: Option<Receiver<io::Result<PathBuf>>>,
+    pending: Option<Pending>,
     message: Option<String>,
+    schedule: Schedule,
+}
+
+struct Pending {
+    result: Receiver<io::Result<Written>>,
+    scheduled: bool,
+}
+
+enum Destination {
+    Manual(Format, PathBuf),
+    Scheduled(PathBuf),
+}
+
+enum Written {
+    Manual(PathBuf),
+    Scheduled(bool),
+}
+
+pub(super) enum Completed {
+    Manual(bool),
+    Scheduled(&'static str),
+}
+
+pub(super) struct Freshness {
+    pub(super) snapshot: bool,
+    pub(super) history: bool,
+    pub(super) recent: bool,
+    pub(super) lifetime: bool,
+}
+
+impl Freshness {
+    fn covers(&self, period: Period) -> bool {
+        self.snapshot
+            && match period {
+                Period::Today => self.recent,
+                Period::Month => self.history && self.recent,
+                Period::AllTime => self.lifetime,
+                _ => self.history,
+            }
+    }
+}
+
+impl Destination {
+    fn write(self, data: &UsageExport) -> io::Result<Written> {
+        match self {
+            Self::Manual(format, path) => {
+                atomic_file::write(&path, &format.encode(data)?)?;
+                Ok(Written::Manual(path))
+            }
+            Self::Scheduled(folder) => {
+                let csv = Format::Csv.encode(data)?;
+                let json = Format::Json.encode(data)?;
+                let basename = format!("token-monitor-{}", data.period);
+                let changed = atomic_file::write_pair_if_changed([
+                    (&folder.join(format!("{basename}.csv")), &csv),
+                    (&folder.join(format!("{basename}.json")), &json),
+                ])?;
+                Ok(Written::Scheduled(changed))
+            }
+        }
+    }
 }
 
 impl Settings {
-    pub(super) fn new(folder: PathBuf) -> Self {
+    pub(super) fn new(folder: PathBuf, state_root: &Path) -> Self {
         Self {
             folder,
             period: None,
             pending: None,
             message: None,
+            schedule: Schedule::open(state_root),
         }
     }
 
-    pub(super) fn poll(&mut self) -> Option<bool> {
-        let result = self.pending.as_ref()?.try_recv();
-        let saved = matches!(&result, Ok(Ok(_)));
-        self.message = match result {
-            Ok(Ok(path)) => {
+    pub(super) fn poll(&mut self) -> Option<Completed> {
+        let pending = self.pending.as_ref()?;
+        let outcome = match pending.result.try_recv() {
+            Ok(Ok(Written::Manual(path))) => {
                 if let Some(parent) = path.parent() {
                     self.folder = parent.to_owned();
                 }
-                Some(format!(
+                self.message = Some(format!(
                     "Saved {}.",
                     path.file_name().unwrap_or_default().to_string_lossy()
-                ))
+                ));
+                Completed::Manual(true)
+            }
+            Ok(Ok(Written::Scheduled(true))) => {
+                self.schedule.complete("Updated scheduled files.");
+                Completed::Scheduled("updated")
+            }
+            Ok(Ok(Written::Scheduled(false))) => {
+                self.schedule.complete("Scheduled files are up to date.");
+                Completed::Scheduled("unchanged")
+            }
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) if pending.scheduled => {
+                self.schedule
+                    .complete("Could not update the scheduled files. Will retry.");
+                Completed::Scheduled("failed")
             }
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                Some("Could not save the export. Check the destination and try again.".into())
+                self.message =
+                    Some("Could not save the export. Check the destination and try again.".into());
+                Completed::Manual(false)
             }
             Err(TryRecvError::Empty) => return None,
         };
         self.pending = None;
-        Some(saved)
+        Some(outcome)
     }
 
-    fn write(&mut self, data: UsageExport, format: Format, path: PathBuf, ctx: &Context) {
+    fn write(&mut self, data: UsageExport, destination: Destination, ctx: &Context) {
+        let scheduled = matches!(&destination, Destination::Scheduled(_));
         let (send, receive) = channel();
-        let ctx = ctx.clone();
+        let wake = ctx.clone();
         match thread::Builder::new()
             .name("usage-export".into())
             .spawn(move || {
-                let result = format
-                    .encode(&data)
-                    .and_then(|bytes| atomic_file::write(&path, &bytes))
-                    .map(|()| path);
-                let _ = send.send(result);
-                ctx.request_repaint();
+                let _ = send.send(destination.write(&data));
+                wake.request_repaint();
             }) {
             Ok(_) => {
-                self.pending = Some(receive);
-                self.message = Some("Saving usage…".into());
+                self.pending = Some(Pending {
+                    result: receive,
+                    scheduled,
+                });
+                if scheduled {
+                    self.schedule.status("Saving scheduled export…");
+                } else {
+                    self.message = Some("Saving usage…".into());
+                }
+            }
+            Err(_) if scheduled => {
+                self.schedule
+                    .complete("Could not start the scheduled export. Will retry.");
+                ctx.request_repaint();
             }
             Err(_) => self.message = Some("Could not start the export.".into()),
         }
     }
 
     pub(super) fn benchmark(&mut self, req: BenchmarkRequest, data: UsageView<'_>, ctx: &Context) {
-        let days = data.days(req.period);
-        let range = data.range(req.period, range_totals(&days));
+        let (days, range) = selected_range(data, req.period);
         if self.pending.is_none()
             && let Some(export) = UsageExport::new(req.period, data.today, &days, range)
         {
-            self.write(export, req.format, req.path, ctx);
+            self.write(export, Destination::Manual(req.format, req.path), ctx);
         }
+    }
+
+    pub(super) fn schedule_enabled(&self) -> bool {
+        self.schedule.enabled()
+    }
+
+    pub(super) fn in_progress(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn check_schedule(
+        &mut self,
+        data: UsageView<'_>,
+        freshness: Freshness,
+        ctx: &Context,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some((period, folder)) = self.schedule.due(ctx) else {
+            return;
+        };
+        let current = freshness.covers(period)
+            && data.snapshot.is_some()
+            && (data.recent.is_some() || !matches!(period, Period::Today | Period::Month));
+        if current {
+            let (days, range) = selected_range(data, period);
+            if let Some(export) = UsageExport::new(period, data.today, &days, range) {
+                self.write(export, Destination::Scheduled(folder.to_owned()), ctx);
+                return;
+            }
+        }
+        self.schedule
+            .status("Waiting for current usage for the scheduled range.");
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, home: Period, data: UsageView<'_>) {
@@ -346,8 +474,7 @@ impl Settings {
                 self.message = None;
             }
         }
-        let days = data.days(selected);
-        let range = data.range(selected, range_totals(&days));
+        let (days, range) = selected_range(data, selected);
         if let Some(totals) = range.totals {
             let tokens = totals.into_iter().sum::<u128>();
             let has_price = range.pricing.is_some_and(|report| {
@@ -388,7 +515,7 @@ impl Settings {
             && let Some(export) = UsageExport::new(selected, data.today, &days, range)
         {
             match save_path(owner, &self.folder, format, export.period, data.today) {
-                Ok(Some(path)) => self.write(export, format, path, ui.ctx()),
+                Ok(Some(path)) => self.write(export, Destination::Manual(format, path), ui.ctx()),
                 Ok(None) => (),
                 Err(message) => self.message = Some(message.into()),
             }
@@ -396,6 +523,14 @@ impl Settings {
         if let Some(message) = &self.message {
             ui.label(RichText::new(message).color(SECONDARY));
         }
+        ui.add_space(8.0);
+        self.schedule.ui(
+            ui,
+            owner,
+            self.pending
+                .as_ref()
+                .is_some_and(|pending| pending.scheduled),
+        );
     }
 }
 
@@ -463,6 +598,26 @@ mod tests {
     use super::*;
     use crate::usage::{ModelReport, Snapshot, Tokens};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn schedule_waits_for_each_report_its_range_uses() {
+        let mut ready = Freshness {
+            snapshot: true,
+            history: false,
+            recent: true,
+            lifetime: false,
+        };
+        assert!(ready.covers(Period::Today));
+        assert!(!ready.covers(Period::Month));
+        assert!(!ready.covers(Period::AllTime));
+        ready.history = true;
+        assert!(ready.covers(Period::Month));
+        assert!(ready.covers(Period::Last30));
+        ready.lifetime = true;
+        assert!(ready.covers(Period::AllTime));
+        ready.snapshot = false;
+        assert!(Period::HOME.into_iter().all(|period| !ready.covers(period)));
+    }
 
     #[test]
     fn keeps_a_free_model_distinct_from_a_model_without_pricing() {

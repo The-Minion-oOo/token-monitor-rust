@@ -8,6 +8,8 @@ Both formats contain the same usage rows. The total and tool rows summarize the 
 
 CSV uses UTF-8 with a byte-order mark and opens in Excel. JSON includes a schema version and the selected range. All Time covers the available logs, so its date bounds are empty.
 
+To keep both formats updated automatically, use **Scheduled export** on the same tab. [Windows scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md)
+
 ## Compare with Javis
 
 I saved real exports from both Windows apps using the same generated Codex and Claude Code logs and custom prices. Javis writes a set of files with several ranges. I compared the matching rows from those files with the individual Rust exports. [Javis export format](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/export.md)
