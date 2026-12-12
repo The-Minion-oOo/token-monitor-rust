@@ -1,5 +1,7 @@
 use crate::history::{DailyTotal, History};
-use crate::usage::{Lifetime, LifetimeUsage, Snapshot, Tokens, Tool};
+use crate::usage::{
+    ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, month_start,
+};
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -101,7 +103,7 @@ struct ModelFields {
 }
 
 impl ModelFields {
-    fn insert(&mut self, model: &str, usage: &LifetimeUsage) {
+    fn insert(&mut self, model: &str, usage: &ModelUsage) {
         let tokens = usage.tokens.total();
         self.tokens.insert(model.into(), tokens.into());
         if usage.unpriced_tokens < tokens || usage.cost_usd > 0.0 {
@@ -122,12 +124,12 @@ impl ModelFields {
     }
 }
 
-fn add_model_fields(period: &mut Value, lifetime: &Lifetime) {
-    let mut totals = BTreeMap::<&str, LifetimeUsage>::new();
+fn add_model_fields(period: &mut Value, report: &ModelReport) {
+    let mut totals = BTreeMap::<&str, ModelUsage>::new();
     let mut client_models = Map::new();
     let mut client_costs = Map::new();
     let mut client_unpriced = Map::new();
-    for (tool, rows) in &lifetime.models {
+    for (tool, rows) in &report.models {
         let client = match tool {
             Tool::Codex => "codex",
             Tool::Claude => "claude",
@@ -164,10 +166,30 @@ fn add_model_fields(period: &mut Value, lifetime: &Lifetime) {
     period["clientModelUnpricedTokens"] = client_unpriced.into();
 }
 
+fn model_period(report: &ModelReport) -> Option<Value> {
+    let usage = [Tool::Codex, Tool::Claude]
+        .map(|tool| report.tools.get(&tool).copied().unwrap_or_default());
+    let components = usage.map(|usage| usage.tokens);
+    let counts = Breakdown {
+        totals: components.map(Tokens::total),
+        components: Some(components),
+    };
+    let mut period = counts.period()?;
+    let [codex, claude] = usage.map(|usage| usage.cost_usd);
+    let unpriced = usage.map(|usage| usage.unpriced_tokens);
+    period["costUsd"] = json!(codex + claude);
+    period["clientCosts"] = json!({ "codex": codex, "claude": claude });
+    period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
+    period["clientUnpricedTokens"] = clients(unpriced);
+    add_model_fields(&mut period, report);
+    Some(period)
+}
+
 pub fn snapshot(
     snapshot: &Snapshot,
     history: Option<&History>,
-    lifetime: Option<&Lifetime>,
+    lifetime: Option<&ModelReport>,
+    recent: Option<&RecentModelReports>,
     observed: DateTime<Utc>,
 ) -> Published {
     let date = snapshot.day;
@@ -190,32 +212,20 @@ pub fn snapshot(
         components: Some(components),
     };
     let mut periods = json!({});
-    if let Some(period) = today.period() {
+    let recent = recent.filter(|reports| reports.today.matches_today(snapshot));
+    let today_models = recent.map(|recent| &recent.today).and_then(model_period);
+    if let Some(period) = today_models.or_else(|| today.period()) {
         periods["today"] = period;
     }
-    if let Some(lifetime) = lifetime.filter(|lifetime| lifetime.covers_today(snapshot)) {
-        let usage = [Tool::Codex, Tool::Claude]
-            .map(|tool| lifetime.tools.get(&tool).copied().unwrap_or_default());
-        let components = usage.map(|usage| usage.tokens);
-        let counts = Breakdown {
-            totals: components.map(Tokens::total),
-            components: Some(components),
-        };
-        if let Some(mut period) = counts.period() {
-            let [codex, claude] = usage.map(|usage| usage.cost_usd);
-            let unpriced = usage.map(|usage| usage.unpriced_tokens);
-            period["costUsd"] = json!(codex + claude);
-            period["clientCosts"] = json!({ "codex": codex, "claude": claude });
-            period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
-            period["clientUnpricedTokens"] = clients(unpriced);
-            add_model_fields(&mut period, lifetime);
-            periods["allTime"] = period;
-        }
+    if let Some(period) = lifetime
+        .filter(|row| row.covers_today(snapshot))
+        .and_then(model_period)
+    {
+        periods["allTime"] = period;
     }
     days.insert(date, today);
 
-    let month_start = date.with_day(1).expect("every month has a first day");
-    let month = days.range(month_start..=date);
+    let month = days.range(month_start(date)..=date);
     if month.clone().count() == date.day() as usize {
         let totals = month
             .map(|(_, d)| d.totals)
@@ -223,11 +233,17 @@ pub fn snapshot(
                 Some([c.checked_add(codex)?, a.checked_add(claude)?])
             });
         if let Some(period) = totals.and_then(|totals| {
-            Breakdown {
-                totals,
-                components: Some(components),
-            }
-            .period()
+            let models = recent
+                .map(|recent| &recent.month)
+                .filter(|report| report.matches_totals(date, totals.map(u128::from)))
+                .and_then(model_period);
+            models.or_else(|| {
+                Breakdown {
+                    totals,
+                    components: Some(components),
+                }
+                .period()
+            })
         }) {
             periods["month"] = period;
         }
@@ -264,7 +280,7 @@ mod tests {
     use super::*;
     use crate::usage::Session;
 
-    fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&Lifetime>) -> Published {
+    fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&ModelReport>) -> Published {
         let day = "2026-12-03".parse().unwrap();
         let tokens = Tokens {
             input: 4,
@@ -300,6 +316,7 @@ mod tests {
             &today,
             Some(&history),
             lifetime,
+            None,
             "2026-12-03T22:10:00Z".parse().unwrap(),
         )
     }
@@ -365,13 +382,13 @@ mod tests {
 
     #[test]
     fn lifetime_subtotal_and_coverage_are_published_to_android_without_history_inference() {
-        let mut lifetime = Lifetime {
+        let mut lifetime = ModelReport {
             day: "2026-12-03".parse().unwrap(),
             models: BTreeMap::new(),
             tools: BTreeMap::from([
                 (
                     Tool::Codex,
-                    LifetimeUsage {
+                    ModelUsage {
                         tokens: Tokens {
                             input: 400,
                             ..Tokens::default()
@@ -382,7 +399,7 @@ mod tests {
                 ),
                 (
                     Tool::Claude,
-                    LifetimeUsage {
+                    ModelUsage {
                         tokens: Tokens {
                             input: 1200,
                             ..Tokens::default()
@@ -419,7 +436,7 @@ mod tests {
 
     #[test]
     fn model_costs_merge_across_tools_and_keep_unpriced_and_free_distinct() {
-        let usage = |tokens, cost_usd, unpriced_tokens| LifetimeUsage {
+        let usage = |tokens, cost_usd, unpriced_tokens| ModelUsage {
             tokens: Tokens {
                 input: tokens,
                 ..Tokens::default()
@@ -427,7 +444,7 @@ mod tests {
             cost_usd,
             unpriced_tokens,
         };
-        let mut lifetime = Lifetime {
+        let mut lifetime = ModelReport {
             day: "2026-12-03".parse().unwrap(),
             tools: BTreeMap::new(),
             models: BTreeMap::from([
@@ -448,7 +465,7 @@ mod tests {
             ]),
         };
         for (tool, rows) in &lifetime.models {
-            let mut total = LifetimeUsage::default();
+            let mut total = ModelUsage::default();
             for usage in rows.values() {
                 total.add(*usage).unwrap();
             }
@@ -477,5 +494,92 @@ mod tests {
         );
         assert_eq!(wire.devices["devices"][0]["periods"]["allTime"], *period);
         assert!(wire.stats["periods"]["today"].get("models").is_none());
+    }
+
+    #[test]
+    fn month_rollover_keeps_daily_history_and_excludes_old_pricing() {
+        let previous_day = "2026-12-31".parse().unwrap();
+        let day = "2027-01-01".parse().unwrap();
+        let make_report = |day, model: &str, count, cost_usd| {
+            let usage = ModelUsage {
+                tokens: Tokens {
+                    input: count,
+                    ..Tokens::default()
+                },
+                cost_usd,
+                unpriced_tokens: 0,
+            };
+            ModelReport {
+                day,
+                tools: BTreeMap::from([(Tool::Codex, usage)]),
+                models: BTreeMap::from([(Tool::Codex, BTreeMap::from([(model.into(), usage)]))]),
+            }
+        };
+        let today = Snapshot {
+            day,
+            total: 50,
+            tools: BTreeMap::from([(
+                Tool::Codex,
+                Tokens {
+                    input: 50,
+                    ..Tokens::default()
+                },
+            )]),
+            sessions: vec![],
+        };
+        let history = History {
+            through: day,
+            days: vec![DailyTotal {
+                day: previous_day,
+                codex: 900,
+                claude: 0,
+            }]
+            .into(),
+        };
+        let observed = "2027-01-01T15:00:00Z".parse().unwrap();
+        let stale = RecentModelReports {
+            today: make_report(previous_day, "old-model", 50, 9.0),
+            month: make_report(previous_day, "old-model", 900, 9.0),
+        };
+        let fallback = snapshot(&today, Some(&history), None, Some(&stale), observed);
+        for key in ["today", "month"] {
+            let period = &fallback.stats["periods"][key];
+            assert_eq!(period["totalTokens"], 50);
+            assert!(period.get("models").is_none());
+        }
+        assert_eq!(fallback.history["daily"][0]["tokens"], 900);
+
+        let mut recent = RecentModelReports {
+            today: make_report(day, "new-model", 50, 0.5),
+            month: make_report(day, "new-model", 50, 0.5),
+        };
+        let aligned = snapshot(&today, Some(&history), None, Some(&recent), observed);
+        for key in ["today", "month"] {
+            let period = &aligned.stats["periods"][key];
+            assert_eq!(period["models"], json!({"new-model": 50}));
+            assert_eq!(period["costUsd"], 0.5);
+        }
+        recent.month = make_report(day, "new-model", 49, 0.49);
+        let mismatch = snapshot(&today, Some(&history), None, Some(&recent), observed);
+        assert_eq!(mismatch.stats["periods"]["today"]["costUsd"], 0.5);
+        assert_eq!(mismatch.stats["periods"]["month"]["totalTokens"], 50);
+        assert!(
+            mismatch.stats["periods"]["month"]
+                .get("modelCosts")
+                .is_none()
+        );
+
+        recent.month = make_report(day, "new-model", 50, 0.5);
+        let mut corrected = today;
+        *corrected.tools.get_mut(&Tool::Codex).unwrap() = Tokens {
+            output: 50,
+            ..Tokens::default()
+        };
+        let wire = snapshot(&corrected, Some(&history), None, Some(&recent), observed);
+        for key in ["today", "month"] {
+            let period = &wire.stats["periods"][key];
+            assert_eq!(period["outputTokens"], 50);
+            assert!(period.get("modelCosts").is_none());
+        }
     }
 }

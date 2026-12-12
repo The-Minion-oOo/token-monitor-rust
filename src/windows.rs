@@ -1,7 +1,10 @@
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
-use crate::usage::{Collector, Config, Lifetime, OTHER_MODELS, Session, Snapshot, Tool, Update};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
+use crate::usage::{
+    Collector, Config, ModelReport, OTHER_MODELS, RecentModelReports, Session, Snapshot, Tool,
+    Update, month_start,
+};
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io::{self, BufRead, Write};
@@ -331,7 +334,7 @@ impl Period {
                 let yesterday = today - Days::new(1);
                 (yesterday, yesterday)
             }
-            Self::Month => (today.with_day(1).unwrap(), today),
+            Self::Month => (month_start(today), today),
             Self::Last30 => (today - Days::new(29), today),
             Self::AllTime => return None,
         })
@@ -411,8 +414,10 @@ struct TrayApp {
     snapshot_saved: bool,
     history: Option<History>,
     history_error: Option<&'static str>,
-    lifetime: Option<Lifetime>,
+    lifetime: Option<ModelReport>,
     lifetime_error: Option<&'static str>,
+    recent_models: Option<RecentModelReports>,
+    recent_models_error: Option<&'static str>,
     refreshing_prices: bool,
     price_message: Option<&'static str>,
     period: Period,
@@ -461,6 +466,8 @@ impl TrayApp {
             history_error: None,
             lifetime: None,
             lifetime_error: None,
+            recent_models: None,
+            recent_models_error: None,
             refreshing_prices: false,
             price_message: None,
             period: Period::Today,
@@ -551,6 +558,8 @@ impl eframe::App for TrayApp {
                     self.history_error = None;
                     self.lifetime = None;
                     self.lifetime_error = None;
+                    self.recent_models = None;
+                    self.recent_models_error = None;
                     self.message = None;
                     self.expanded = None;
                     self.drawn_total = None;
@@ -587,6 +596,15 @@ impl eframe::App for TrayApp {
                     publish_hub |= self.lifetime.take().is_some();
                     self.lifetime_error = Some(message);
                 }
+                Update::RecentModels(reports) => {
+                    publish_hub = true;
+                    self.recent_models = Some(reports);
+                    self.recent_models_error = None;
+                }
+                Update::RecentModelsError(message) => {
+                    publish_hub |= self.recent_models.take().is_some();
+                    self.recent_models_error = Some(message);
+                }
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
                     self.price_message = Some(match result {
@@ -612,6 +630,7 @@ impl eframe::App for TrayApp {
                 observed,
                 self.history.as_ref(),
                 self.lifetime.as_ref(),
+                self.recent_models.as_ref(),
                 self.hub_stale,
             );
         }
@@ -702,24 +721,12 @@ impl eframe::App for TrayApp {
                         } else {
                             ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
                         }
-                        ui.add_space(12.0);
-                        if ui
-                            .add_enabled(
-                                !self.refreshing_prices,
-                                egui::Button::new("Refresh prices"),
-                            )
-                            .on_hover_text(
-                                "Download current pricing catalogs for local cost estimates.",
-                            )
-                            .clicked()
-                        {
-                            self.refreshing_prices = true;
-                            self.price_message = Some("Downloading pricing catalogs…");
-                            self.collector.refresh_prices();
-                        }
-                        if let Some(message) = self.price_message {
-                            ui.label(RichText::new(message).color(SECONDARY));
-                        }
+                        price_refresh(
+                            ui,
+                            &self.collector,
+                            &mut self.refreshing_prices,
+                            &mut self.price_message,
+                        );
                         if let Some(lifetime) = lifetime {
                             show_models(ui, lifetime);
                         }
@@ -743,7 +750,40 @@ impl eframe::App for TrayApp {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            show_history(ui, &days);
+                            let totals = range_totals(&days);
+                            show_range_summary(ui, &days, totals);
+                            if self.period == Period::Month {
+                                let report = self
+                                    .recent_models
+                                    .as_ref()
+                                    .filter(|reports| {
+                                        self.snapshot.as_ref().is_some_and(|snapshot| {
+                                            reports.today.matches_today(snapshot)
+                                        })
+                                    })
+                                    .map(|reports| &reports.month)
+                                    .filter(|report| {
+                                        totals.is_some_and(|totals| {
+                                            report.matches_totals(today, totals)
+                                        })
+                                    });
+                                show_recent_pricing(
+                                    ui,
+                                    report,
+                                    self.recent_models.as_ref(),
+                                    self.recent_models_error,
+                                );
+                                price_refresh(
+                                    ui,
+                                    &self.collector,
+                                    &mut self.refreshing_prices,
+                                    &mut self.price_message,
+                                );
+                                if let Some(report) = report {
+                                    show_models(ui, report);
+                                }
+                            }
+                            show_history(ui, &days, totals.is_some());
                         });
                 } else if self.history_error.is_none() {
                     ui.label("Reading daily history…");
@@ -760,20 +800,42 @@ impl eframe::App for TrayApp {
                 ui.label("Waiting for today’s usage…");
                 return;
             }
-            summary_card(ui, snapshot_totals(snapshot).map(u128::from));
-            ui.add_space(18.0);
-            ui.heading("Recent sessions");
-            if snapshot.sessions.is_empty() {
-                ui.label("No sessions today.");
-            } else {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+            let totals = snapshot_totals(snapshot).map(u128::from);
+            egui::ScrollArea::vertical()
+                .id_salt("today-usage")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    summary_card(ui, totals);
+                    let report = self
+                        .recent_models
+                        .as_ref()
+                        .map(|reports| &reports.today)
+                        .filter(|report| report.matches_today(snapshot));
+                    show_recent_pricing(
+                        ui,
+                        report,
+                        self.recent_models.as_ref(),
+                        self.recent_models_error,
+                    );
+                    price_refresh(
+                        ui,
+                        &self.collector,
+                        &mut self.refreshing_prices,
+                        &mut self.price_message,
+                    );
+                    if let Some(report) = report {
+                        show_models(ui, report);
+                    }
+                    ui.add_space(18.0);
+                    ui.heading("Recent sessions");
+                    if snapshot.sessions.is_empty() {
+                        ui.label("No sessions today.");
+                    } else {
                         for session in snapshot.sessions.iter().take(40) {
                             show_session(ui, session, &mut self.expanded);
                         }
-                    });
-            }
+                    }
+                });
             if self.benchmark && self.drawn_total != Some(snapshot.total) {
                 self.drawn_total = Some(snapshot.total);
                 ui.ctx().request_repaint();
@@ -820,21 +882,69 @@ fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
     });
 }
 
-fn show_lifetime(ui: &mut Ui, lifetime: &Lifetime) {
+fn show_lifetime(ui: &mut Ui, lifetime: &ModelReport) {
     let usage = [Tool::Codex, Tool::Claude]
         .map(|tool| lifetime.tools.get(&tool).copied().unwrap_or_default());
-    let totals = usage.map(|usage| u128::from(usage.tokens.total()));
-    let unpriced: u128 = usage
-        .iter()
+    summary_card(ui, usage.map(|usage| u128::from(usage.tokens.total())));
+    show_estimated_cost(ui, lifetime);
+}
+
+fn show_estimated_cost(ui: &mut Ui, report: &ModelReport) {
+    let total: u128 = report
+        .tools
+        .values()
+        .map(|usage| u128::from(usage.tokens.total()))
+        .sum();
+    let unpriced: u128 = report
+        .tools
+        .values()
         .map(|usage| u128::from(usage.unpriced_tokens))
         .sum();
-    let cost: f64 = usage.iter().map(|usage| usage.cost_usd).sum();
-    summary_card(ui, totals);
+    let cost: f64 = report.tools.values().map(|usage| usage.cost_usd).sum();
     ui.add_space(12.0);
     ui.heading("Estimated cost");
-    ui.label(cost_label(cost, totals.iter().sum(), unpriced));
+    ui.label(cost_label(cost, total, unpriced));
     if unpriced > 0 {
         ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
+    }
+}
+
+fn show_recent_pricing(
+    ui: &mut Ui,
+    report: Option<&ModelReport>,
+    recent: Option<&RecentModelReports>,
+    error: Option<&'static str>,
+) {
+    if let Some(report) = report {
+        show_estimated_cost(ui, report);
+    } else {
+        let message = error.unwrap_or(if recent.is_some() {
+            "Model details unavailable for these totals."
+        } else {
+            "Reading model usage…"
+        });
+        ui.label(RichText::new(message).color(SECONDARY));
+    }
+}
+
+fn price_refresh(
+    ui: &mut Ui,
+    collector: &Collector,
+    refreshing: &mut bool,
+    message: &mut Option<&'static str>,
+) {
+    ui.add_space(12.0);
+    if ui
+        .add_enabled(!*refreshing, egui::Button::new("Refresh prices"))
+        .on_hover_text("Download current pricing catalogs for local cost estimates.")
+        .clicked()
+    {
+        *refreshing = true;
+        *message = Some("Downloading pricing catalogs…");
+        collector.refresh_prices();
+    }
+    if let Some(text) = *message {
+        ui.label(RichText::new(text).color(SECONDARY));
     }
 }
 
@@ -850,7 +960,7 @@ fn cost_label(cost: f64, tokens: u128, unpriced: u128) -> String {
     }
 }
 
-fn show_models(ui: &mut Ui, lifetime: &Lifetime) {
+fn show_models(ui: &mut Ui, lifetime: &ModelReport) {
     ui.add_space(16.0);
     ui.heading("Usage by model");
     if lifetime.models.values().all(|models| models.is_empty()) {
@@ -889,8 +999,7 @@ fn show_models(ui: &mut Ui, lifetime: &Lifetime) {
     }
 }
 
-fn show_history(ui: &mut Ui, days: &[ChartDay]) {
-    let totals = range_totals(days);
+fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>) {
     if let Some(totals) = totals {
         summary_card(ui, totals);
     } else {
@@ -899,6 +1008,9 @@ fn show_history(ui: &mut Ui, days: &[ChartDay]) {
             "Range total unavailable. Missing daily totals: {count}."
         ));
     }
+}
+
+fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool) {
     ui.add_space(12.0);
     ui.heading("Daily tokens");
     let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
@@ -911,14 +1023,14 @@ fn show_history(ui: &mut Ui, days: &[ChartDay]) {
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
     if peak > 0 {
         ui.small(format!("Peak daily usage: {} tokens", format_tokens(peak)));
-    } else if totals.is_some() {
+    } else if complete {
         ui.label("No tokens recorded in this period.");
     }
     daily_bars(ui, days, peak);
     if days.iter().any(|day| day.total() == Some(0)) {
         ui.small("Dots mark days with zero tokens.");
     }
-    if totals.is_none() {
+    if !complete {
         ui.small("Crosses mark unavailable days.");
     }
     egui::CollapsingHeader::new("Daily details").show(ui, |ui| {

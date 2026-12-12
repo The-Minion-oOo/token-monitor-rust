@@ -1,0 +1,68 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 493" width="1060" height="493" role="img" aria-labelledby="title desc">
+  <title id="title">Windows model usage on December 11, 2026</title>
+  <desc id="desc">Today totaled 430 tokens with $0.00220 known. This Month totaled 640 with $0.00355 known. A November 30 model appeared only in All Time.</desc>
+  <rect x="0" y="0" width="1060" height="493" fill="#f4f8fa" />
+  <text x="26" y="44" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="600">Today and This Month by model</text>
+  <text x="26" y="76" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">December 11, 2026 · Identical Windows fixture, offline prices and scanner</text>
+  <rect x="26" y="98" width="1008" height="65" fill="#203d52" />
+  <text x="43" y="125" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="600">Client / model</text>
+  <text x="362" y="125" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="600">Today</text>
+  <text x="706" y="125" fill="white" font-family="Segoe UI,Arial,sans-serif" font-size="19" font-weight="600">This Month</text>
+  <text x="362" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Tokens¹</text>
+  <text x="444" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Javis USD</text>
+  <text x="573" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Rust USD</text>
+  <text x="706" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Tokens¹</text>
+  <text x="788" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Javis USD</text>
+  <text x="917" y="150" fill="#dbeaf2" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">Rust USD</text>
+  <rect x="26" y="163" width="1008" height="41" fill="#ffffff" />
+  <text x="43" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">Codex / gpt-5.4</text>
+  <text x="362" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">140</text>
+  <text x="444" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00085</text>
+  <text x="573" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00085</text>
+  <text x="706" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">140</text>
+  <text x="788" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00085</text>
+  <text x="917" y="190" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00085</text>
+  <rect x="26" y="205" width="1008" height="41" fill="#e8f0f4" />
+  <text x="43" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">Claude / claude-sonnet-4-6</text>
+  <text x="362" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">210</text>
+  <text x="444" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00135</text>
+  <text x="573" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00135</text>
+  <text x="706" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">420</text>
+  <text x="788" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00270</text>
+  <text x="917" y="232" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00270</text>
+  <rect x="26" y="247" width="1008" height="41" fill="#ffffff" />
+  <text x="43" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">Claude / fixture-free-6172</text>
+  <text x="362" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">50</text>
+  <text x="444" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="573" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00000</text>
+  <text x="706" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">50</text>
+  <text x="788" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="917" y="274" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00000</text>
+  <rect x="26" y="289" width="1008" height="41" fill="#e8f0f4" />
+  <text x="43" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">Claude / fixture-unknown-6172</text>
+  <text x="362" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">30</text>
+  <text x="444" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="573" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="706" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">30</text>
+  <text x="788" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="917" y="316" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <rect x="26" y="331" width="1008" height="41" fill="#ffffff" />
+  <text x="43" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">Claude / fixture-prev-6172</text>
+  <text x="362" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="444" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="573" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="706" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="788" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <text x="917" y="358" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">—</text>
+  <rect x="26" y="373" width="1008" height="41" fill="#dce9ed" />
+  <text x="43" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="600">Total</text>
+  <text x="362" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">430</text>
+  <text x="444" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00220</text>
+  <text x="573" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00220</text>
+  <text x="706" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">640</text>
+  <text x="788" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00355</text>
+  <text x="917" y="400" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="400">$0.00355</text>
+  <text x="26" y="444" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">¹ Token counts matched on both Hubs. A dash marks an omitted model or cost entry.</text>
+  <text x="26" y="471" fill="#163348" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="400">The November 30 model appears only in All Time (100 tokens, $0.00065). Rust counted 30 unpriced tokens in each period.</text>
+</svg>

@@ -1,5 +1,5 @@
 use crate::history::{self, History, Store};
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -192,13 +192,37 @@ fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
 }
 
 #[derive(Debug)]
-pub struct Lifetime {
+pub struct ModelReport {
     pub day: NaiveDate,
-    pub tools: BTreeMap<Tool, LifetimeUsage>,
-    pub models: BTreeMap<Tool, BTreeMap<String, LifetimeUsage>>,
+    pub tools: BTreeMap<Tool, ModelUsage>,
+    pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
 }
 
-impl Lifetime {
+pub struct RecentModelReports {
+    pub today: ModelReport,
+    pub month: ModelReport,
+}
+
+impl ModelReport {
+    pub fn matches_today(&self, snapshot: &Snapshot) -> bool {
+        self.day == snapshot.day
+            && [Tool::Codex, Tool::Claude].into_iter().all(|tool| {
+                self.tools
+                    .get(&tool)
+                    .map_or(Tokens::default(), |row| row.tokens)
+                    == snapshot.tools.get(&tool).copied().unwrap_or_default()
+            })
+    }
+
+    pub fn matches_totals(&self, day: NaiveDate, totals: [u128; 2]) -> bool {
+        self.day == day
+            && [Tool::Codex, Tool::Claude].map(|tool| {
+                self.tools
+                    .get(&tool)
+                    .map_or(0, |row| u128::from(row.tokens.total()))
+            }) == totals
+    }
+
     pub fn covers_today(&self, today: &Snapshot) -> bool {
         self.day == today.day
             && today.tools.iter().all(|(tool, tokens)| {
@@ -208,13 +232,13 @@ impl Lifetime {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct LifetimeUsage {
+pub struct ModelUsage {
     pub tokens: Tokens,
     pub cost_usd: f64,
     pub unpriced_tokens: u64,
 }
 
-impl LifetimeUsage {
+impl ModelUsage {
     pub fn add(&mut self, row: Self) -> Result<(), &'static str> {
         let mut combined = *self;
         combined.tokens.add(row.tokens)?;
@@ -264,7 +288,7 @@ fn shared_model_label(model: &str) -> &str {
     }
 }
 
-fn limit_models(models: &mut BTreeMap<String, LifetimeUsage>) -> Result<(), &'static str> {
+fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'static str> {
     if models.len() <= MAX_NAMED_MODELS {
         return Ok(());
     }
@@ -286,13 +310,13 @@ fn limit_models(models: &mut BTreeMap<String, LifetimeUsage>) -> Result<(), &'st
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LifetimeReport {
+struct ScannerModelReport {
     group_by: String,
-    entries: Vec<LifetimeRow>,
+    entries: Vec<ScannerModelRow>,
 }
 
 #[derive(Deserialize)]
-struct LifetimeRow {
+struct ScannerModelRow {
     client: Tool,
     model: String,
     #[serde(flatten)]
@@ -300,7 +324,7 @@ struct LifetimeRow {
     cost: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ScannerTokens {
     input: u64,
@@ -332,7 +356,7 @@ impl ScannerTokens {
         ]
         .into_iter()
         .try_fold(0u64, u64::checked_add)
-        .ok_or("All Time token total is too large.")?;
+        .ok_or("The model token total is too large.")?;
         Ok(tokens)
     }
 }
@@ -344,6 +368,7 @@ struct Graph {
 
 #[derive(Deserialize)]
 struct Contribution {
+    date: NaiveDate,
     clients: Vec<GraphRow>,
 }
 
@@ -365,7 +390,7 @@ struct Provenance {
 fn add_cost(current: &mut f64, cost: f64) -> Result<(), &'static str> {
     let sum = *current + cost;
     if !sum.is_finite() || cost < 0.0 {
-        return Err("The scanner returned an invalid All Time cost.");
+        return Err("The scanner returned an invalid model cost.");
     }
     *current = sum;
     Ok(())
@@ -383,23 +408,68 @@ fn parse_lifetime(
     bytes: &[u8],
     graph: Option<&[u8]>,
     day: NaiveDate,
-) -> Result<Lifetime, &'static str> {
-    let report: LifetimeReport = serde_json::from_slice(bytes)
+) -> Result<ModelReport, &'static str> {
+    let report: ScannerModelReport = serde_json::from_slice(bytes)
         .map_err(|_| "The scanner returned an unreadable All Time report.")?;
-    if report.group_by != "client,model" {
-        return Err("The scanner did not return All Time usage by model.");
-    }
     let graph: Option<Graph> = graph
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
+    read_model_report(report, graph.iter().flat_map(|g| &g.contributions), day)
+}
+
+pub fn month_start(day: NaiveDate) -> NaiveDate {
+    day.with_day(1)
+        .expect("every calendar month has a first day")
+}
+
+fn parse_recent_models(
+    bytes: &[u8],
+    graph: Option<&[u8]>,
+    day: NaiveDate,
+) -> Result<RecentModelReports, &'static str> {
+    let mut batch: WindowBatch<ScannerModelReport> = serde_json::from_slice(bytes)
+        .map_err(|_| "The scanner returned unreadable Today and Month model reports.")?;
+    if batch.schema_version != 1 || batch.windows.len() != 2 {
+        return Err("The scanner returned incomplete model windows.");
+    }
+    let today = batch
+        .windows
+        .remove("today")
+        .ok_or("The Today model window is missing.")?;
+    let month = batch
+        .windows
+        .remove("month")
+        .ok_or("The Month model window is missing.")?;
+    let graph: Option<Graph> = graph
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|_| "The scanner returned an unreadable monthly pricing graph.")?;
+    let dates = graph.iter().flat_map(|graph| &graph.contributions);
+    let first = month_start(day);
+    Ok(RecentModelReports {
+        today: read_model_report(today, dates.clone().filter(|d| d.date == day), day)?,
+        month: read_model_report(
+            month,
+            dates.filter(|d| first <= d.date && d.date <= day),
+            day,
+        )?,
+    })
+}
+
+fn read_model_report<'a>(
+    report: ScannerModelReport,
+    dates: impl Iterator<Item = &'a Contribution>,
+    day: NaiveDate,
+) -> Result<ModelReport, &'static str> {
+    if report.group_by != "client,model" {
+        return Err("The scanner did not return usage by model.");
+    }
     let mut prices = BTreeMap::<_, ModelCosts>::new();
-    for row in graph
-        .into_iter()
-        .flat_map(|graph| graph.contributions)
-        .flat_map(|day| day.clients)
-    {
-        let costs = prices.entry((row.client, row.model_id)).or_default();
+    for row in dates.flat_map(|day| &day.clients) {
+        let costs = prices
+            .entry((row.client, row.model_id.clone()))
+            .or_default();
         let tokens = row.tokens.counts(row.client)?;
         costs.tokens.add(tokens)?;
         add_cost(&mut costs.reported_cost, row.cost)?;
@@ -411,8 +481,8 @@ fn parse_lifetime(
             _ => costs.unavailable_tokens += tokens.total(),
         }
     }
-    let mut tools = BTreeMap::<Tool, LifetimeUsage>::new();
-    let mut models = BTreeMap::<Tool, BTreeMap<String, LifetimeUsage>>::new();
+    let mut tools = BTreeMap::<Tool, ModelUsage>::new();
+    let mut models = BTreeMap::<Tool, BTreeMap<String, ModelUsage>>::new();
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
     for row in report.entries {
@@ -420,7 +490,7 @@ fn parse_lifetime(
         total.add(tokens)?;
         add_cost(&mut total_cost, row.cost)?;
         let label = shared_model_label(&row.model).to_owned();
-        // Only align graphs that reproduce the unrestricted report. Undated
+        // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let covered = prices.remove(&(row.client, row.model)).filter(|m| {
             m.tokens == tokens
@@ -432,7 +502,7 @@ fn parse_lifetime(
             Some(model) => (model.estimated_cost, model.unavailable_tokens),
             None => (0.0, tokens.total()),
         };
-        let usage = LifetimeUsage {
+        let usage = ModelUsage {
             tokens,
             cost_usd,
             unpriced_tokens,
@@ -448,7 +518,7 @@ fn parse_lifetime(
     for rows in models.values_mut() {
         limit_models(rows)?;
     }
-    Ok(Lifetime { day, tools, models })
+    Ok(ModelReport { day, tools, models })
 }
 
 pub struct Config {
@@ -514,9 +584,9 @@ fn past_dates(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WindowBatch {
+struct WindowBatch<R> {
     schema_version: u8,
-    windows: BTreeMap<String, Report>,
+    windows: BTreeMap<String, R>,
 }
 
 fn scan_history(
@@ -530,7 +600,7 @@ fn scan_history(
         .enumerate()
         .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
     let bytes = run_report(config, &calendar.zone, arguments, cancelled)?;
-    let mut batch: WindowBatch = serde_json::from_slice(&bytes)
+    let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned an unreadable history report.")?;
     if batch.schema_version != 1 || batch.windows.len() != dates.len() {
         return Err("The scanner did not return all history dates.");
@@ -574,7 +644,31 @@ fn scan_lifetime(
     config: &Config,
     calendar: &Calendar,
     cancelled: impl Fn() -> bool,
-) -> Result<Lifetime, &'static str> {
+) -> Result<ModelReport, &'static str> {
+    let ModelInputs { report, graph } = scan_model_inputs(config, calendar, false, cancelled)?;
+    parse_lifetime(&report, graph.as_deref(), calendar.day)
+}
+
+fn scan_recent_models(
+    config: &Config,
+    calendar: &Calendar,
+    cancelled: impl Fn() -> bool,
+) -> Result<RecentModelReports, &'static str> {
+    let ModelInputs { report, graph } = scan_model_inputs(config, calendar, true, cancelled)?;
+    parse_recent_models(&report, graph.as_deref(), calendar.day)
+}
+
+struct ModelInputs {
+    report: Vec<u8>,
+    graph: Option<Vec<u8>>,
+}
+
+fn scan_model_inputs(
+    config: &Config,
+    calendar: &Calendar,
+    recent: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<ModelInputs, &'static str> {
     let common = [
         "--offline",
         "--bucket-timezone",
@@ -587,13 +681,28 @@ fn scan_lifetime(
     model
         .args(common)
         .args(["--json", "--group-by", "client,model"]);
-    let report = run_scanner(config, model, &cancelled)?;
     let mut graph = Command::new(&config.scanner);
     graph.arg("graph").args(common);
-    // A lifetime token count can still be verified when the daily pricing
-    // graph is unavailable or too large for the scanner output budget.
-    let prices = run_scanner(config, graph, cancelled).ok();
-    parse_lifetime(&report, prices.as_deref(), calendar.day)
+    if recent {
+        let day = calendar.day;
+        let first = month_start(day);
+        model
+            .arg("--window")
+            .arg(format!("today:{day}:{day}"))
+            .arg("--window")
+            .arg(format!("month:{first}:{day}"));
+        graph.args(["--since", &first.to_string(), "--until", &day.to_string()]);
+    }
+    let report = run_scanner(config, model, &cancelled)?;
+    if cancelled() {
+        return Err("Model scan interrupted.");
+    }
+    // A missing graph still leaves verifiable token counts for these windows.
+    let graph = run_scanner(config, graph, &cancelled).ok();
+    if cancelled() {
+        return Err("Model scan interrupted.");
+    }
+    Ok(ModelInputs { report, graph })
 }
 
 fn run_scanner(
@@ -660,7 +769,9 @@ enum Request {
 }
 
 pub enum Update {
-    Lifetime(Lifetime),
+    Lifetime(ModelReport),
+    RecentModels(RecentModelReports),
+    RecentModelsError(&'static str),
     LifetimeError(&'static str),
     PriceRefresh(Result<(), &'static str>),
     Reset,
@@ -742,6 +853,7 @@ impl Collector {
             let mut next_today = Instant::now();
             let mut next_history = next_today;
             let mut next_lifetime = next_today;
+            let mut next_recent = next_today;
             let mut refresh_prices = false;
             let mut first_today = true;
             let mut event_limit = None;
@@ -785,6 +897,7 @@ impl Collector {
                     next_today = now;
                     next_history = now;
                     next_lifetime = now;
+                    next_recent = next_lifetime;
                     first_today = true;
                 }
                 let (calendar, store) =
@@ -845,24 +958,44 @@ impl Collector {
                     )));
                     refresh_prices = false;
                     next_lifetime = Instant::now();
+                    next_recent = next_lifetime;
                     continue;
                 }
-                if !first_today && event_limit.is_none() && now >= next_lifetime && !interrupted() {
-                    let result = scan_lifetime(&config, calendar, interrupted);
+                if !first_today
+                    && event_limit.is_none()
+                    && now >= next_lifetime.min(next_recent)
+                    && !interrupted()
+                {
+                    let recent = next_recent <= next_lifetime;
+                    let (deadline, result) = if recent {
+                        (
+                            &mut next_recent,
+                            scan_recent_models(&config, calendar, interrupted)
+                                .map(Update::RecentModels)
+                                .map_err(Update::RecentModelsError),
+                        )
+                    } else {
+                        (
+                            &mut next_lifetime,
+                            scan_lifetime(&config, calendar, interrupted)
+                                .map(Update::Lifetime)
+                                .map_err(Update::LifetimeError),
+                        )
+                    };
                     if Calendar::read().as_ref().ok() != Some(&*calendar) {
                         continue;
                     }
-                    next_lifetime = Instant::now()
+                    *deadline = Instant::now()
                         + if interrupted() {
                             HISTORY_QUIET
                         } else {
                             match result {
-                                Ok(lifetime) => {
-                                    send(Update::Lifetime(lifetime));
+                                Ok(update) => {
+                                    send(update);
                                     RECONCILE
                                 }
-                                Err(message) => {
-                                    send(Update::LifetimeError(message));
+                                Err(error) => {
+                                    send(error);
                                     HISTORY_RETRY
                                 }
                             }
@@ -916,7 +1049,10 @@ impl Collector {
                 let wake_at = if first_today || event_limit.is_some() {
                     next_today
                 } else {
-                    next_today.min(next_history).min(next_lifetime)
+                    next_today
+                        .min(next_history)
+                        .min(next_lifetime)
+                        .min(next_recent)
                 };
                 let wait = wake_at
                     .saturating_duration_since(Instant::now())
@@ -930,6 +1066,7 @@ impl Collector {
                         next_today = Instant::now();
                         next_history = next_today;
                         next_lifetime = next_today;
+                        next_recent = next_lifetime;
                     }
                     Ok(Request::Changed) => {
                         pending.store(false, Ordering::Relaxed);
@@ -937,6 +1074,7 @@ impl Collector {
                         let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
                         next_today = (now + DEBOUNCE).min(limit);
                         next_lifetime = next_today + HISTORY_QUIET;
+                        next_recent = next_lifetime;
                         if next_history <= now {
                             next_history = next_today + HISTORY_QUIET;
                         }
@@ -1032,17 +1170,71 @@ mod tests {
         entry["model"] = json!("sample");
         entry["cost"] = json!(cost);
         let report = json!({"groupBy":"client,model", "entries":[entry]});
-        let graph = json!({"contributions":[{"clients":[{"client":"codex","modelId":"sample",
+        let graph = json!({"contributions":[{"date":"2026-12-11","clients":[{"client":"codex","modelId":"sample",
             "cost":cost,"costProvenance":provenance,"tokens":tokens}]}]});
         (report, graph)
     }
 
-    fn lifetime(report: &Value, graph: &Value) -> Result<Lifetime, &'static str> {
+    fn lifetime(report: &Value, graph: &Value) -> Result<ModelReport, &'static str> {
         parse_lifetime(
             &serde_json::to_vec(report).unwrap(),
             Some(&serde_json::to_vec(graph).unwrap()),
             NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
         )
+    }
+
+    #[test]
+    fn recent_model_windows_use_local_calendar_dates_and_distinct_coverage() {
+        for (day, first, previous, next) in [
+            ("2024-02-29", "2024-02-01", "2024-01-31", "2024-03-01"),
+            ("2026-01-03", "2026-01-01", "2025-12-31", "2026-01-04"),
+        ] {
+            let day: NaiveDate = day.parse().unwrap();
+            assert_eq!(month_start(day).to_string(), first);
+            let (today, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+            let mut month = today.clone();
+            for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+                month["entries"][0][field] =
+                    json!(2 * today["entries"][0][field].as_u64().unwrap());
+            }
+            let row = graph["contributions"][0].clone();
+            let dates = graph["contributions"].as_array_mut().unwrap();
+            dates.clear();
+            for date in [previous, first, &day.to_string(), next] {
+                let mut row = row.clone();
+                row["date"] = json!(date);
+                if date == first {
+                    row["clients"][0]["costProvenance"]["kind"] = json!("unknown");
+                    row["clients"][0]["cost"] = json!(0.0);
+                }
+                dates.push(row);
+            }
+            let windows = json!({"schemaVersion":1,"windows":{"today":today,"month":month}});
+            let windows = serde_json::to_vec(&windows).unwrap();
+            let graph = serde_json::to_vec(&graph).unwrap();
+            let reports = parse_recent_models(&windows, Some(&graph), day).unwrap();
+            assert!(reports.today.matches_totals(day, [11, 0]));
+            assert!(reports.month.matches_totals(day, [22, 0]));
+            assert!(!reports.month.matches_totals(day, [11, 11]));
+            assert!(
+                !reports
+                    .today
+                    .matches_totals(day.pred_opt().unwrap(), [11, 0])
+            );
+            let today = reports.today.models[&Tool::Codex]["sample"];
+            let month = reports.month.models[&Tool::Codex]["sample"];
+            assert_eq!(today.unpriced_tokens, 0);
+            assert_eq!(today.cost_usd, 0.25);
+            assert_eq!(month.cost_usd, 0.25);
+            assert_eq!(month.unpriced_tokens, 11);
+            let offline = parse_recent_models(&windows, None, day).unwrap();
+            assert_eq!(
+                offline.month.models[&Tool::Codex]["sample"].unpriced_tokens,
+                22
+            );
+        }
+        let first: NaiveDate = "2024-03-01".parse().unwrap();
+        assert_eq!(month_start(first), first);
     }
 
     #[test]
@@ -1135,7 +1327,7 @@ mod tests {
         assert_eq!(remainder.tokens.total(), 33);
         assert_eq!(remainder.cost_usd, 0.5);
         assert_eq!(remainder.unpriced_tokens, 11);
-        let mut sum = LifetimeUsage::default();
+        let mut sum = ModelUsage::default();
         for &row in rows.values() {
             sum.add(row).unwrap();
         }
