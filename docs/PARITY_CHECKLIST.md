@@ -1,36 +1,165 @@
 # Desktop parity checklist
 
-**7 of 18 milestones complete · 11 open**
+**7 of 18 milestones complete · 19 steps done · 71 planned PRs left**
 
-I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. I check off a milestone once its behavior has been tested and the results are linked here. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+**Next is 8.2, display currency and exchange rates.** [Milestone 8](#8-collection-pricing-and-export-settings)
+
+I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+
+Each unchecked step is a planned PR. I use the step number in the issue and PR, then check it off and link the result when the work is merged and verified. A milestone is complete when all its steps are done. Larger steps may split as testing exposes more work. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
+
+[Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
 
 ## Built and verified
 
-- [x] **1. Benchmark baseline.** Pin Javis’s Windows build and Tokscale. Reuse the same large fixture for usage, startup, live updates, and resource measurements. [Baseline and replay](WINDOWS_BASELINE.md)
-- [x] **2. Native Windows tray and live Today view.** Open, hide, refresh, and quit from the tray. Collect Codex and Claude Code usage and open a recent session. [Tray prototype](WINDOWS_PROTOTYPE.md)
-- [x] **3. Basic Windows history and ranges.** Add Yesterday, This Month, and Last 30 Days, with daily charts and retained counts after logs disappear. [Windows history](WINDOWS_HISTORY.md)
-- [x] **4. Portable builds and model cost.** Ship Windows ZIPs with Tokscale. Verify history across upgrades and estimate cost by model in Today, This Month, and All Time. [Model comparison](WINDOWS_PERIOD_MODELS.md) · [Portable builds](WINDOWS_PORTABLE.md)
-- [x] **5. Basic Windows Hub and Android pairing.** Pair from Settings, save the secret, recover live updates after restart, and revoke old clients when the secret changes. Emulator verification is complete. The physical-phone test is tracked in step 13. [Preview 4](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)
-- [x] **6. Local session search.** Search available Codex and Claude Code sessions by project, model, ID, and date. Open the model and token breakdown and verify older sessions and live updates. [Search and replay](WINDOWS_SESSIONS.md)
+### 1. Benchmark baseline
+
+- [x] **1.1 Windows benchmark baseline.** Pin Javis and Tokscale and record startup, live updates, and resource use on an isolated fixture. [Issue #1](https://github.com/The-Minion-oOo/token-monitor-rust/issues/1) · [Results](WINDOWS_BASELINE.md)
+
+### 2. Native Windows tray and live Today view
+
+- [x] **2.1 Tray prototype.** Open, hide, refresh, and quit from the tray. Show live Today counts and recent sessions for Codex and Claude Code. [Issue #2](https://github.com/The-Minion-oOo/token-monitor-rust/issues/2) · [Results](WINDOWS_PROTOTYPE.md)
+
+### 3. Basic Windows history and ranges
+
+- [x] **3.1 History and date ranges.** Add Yesterday, This Month, and Last 30 Days with daily charts. Verify retained counts after source logs disappear. [PR #4](https://github.com/The-Minion-oOo/token-monitor-rust/pull/4) · [Results](WINDOWS_HISTORY.md)
+
+### 4. Portable builds and model cost
+
+- [x] **4.1 Portable Windows ZIP.** Bundle the pinned Tokscale executable and verify the extracted preview. [PR #10](https://github.com/The-Minion-oOo/token-monitor-rust/pull/10) · [Results](WINDOWS_PORTABLE.md)
+- [x] **4.2 All Time usage and cost.** Show totals and estimated costs in Windows and through the Android Hub. [PR #12](https://github.com/The-Minion-oOo/token-monitor-rust/pull/12) · [Results](WINDOWS_ALL_TIME.md)
+- [x] **4.3 Preview 2 upgrade.** Verify that history carries over from preview 1 and check Android sync with a separate pairing. [PR #14](https://github.com/The-Minion-oOo/token-monitor-rust/pull/14) · [Results](WINDOWS_PREVIEW_2.md)
+- [x] **4.4 Usage and cost by model.** Add the model breakdown for Codex and Claude Code in Windows and through the Hub. [PR #16](https://github.com/The-Minion-oOo/token-monitor-rust/pull/16) · [Results](WINDOWS_MODEL_USAGE.md)
+- [x] **4.5 Today and This Month model breakdowns.** Check the same model costs in short ranges and verify month rollover. [PR #18](https://github.com/The-Minion-oOo/token-monitor-rust/pull/18) · [Results](WINDOWS_PERIOD_MODELS.md)
+
+### 5. Basic Windows Hub and Android pairing
+
+- [x] **5.1 First Hub snapshot.** Serve authenticated Windows usage to the existing Android companion. [PR #6](https://github.com/The-Minion-oOo/token-monitor-rust/pull/6) · [Android Hub](ANDROID_HUB.md)
+- [x] **5.2 Live Android reconnect.** Recover live updates after disconnect and verify a display refresh after reconnect. [PR #8](https://github.com/The-Minion-oOo/token-monitor-rust/pull/8) · [Results](WINDOWS_HUB_BENCHMARK.md)
+- [x] **5.3 Pair from Windows Settings.** Save the pairing secret, test rotation and recovery in the emulator, and publish preview 4. The physical-phone check is tracked in 13.6. [PR #20](https://github.com/The-Minion-oOo/token-monitor-rust/pull/20) · [Results](WINDOWS_PREVIEW_4.md) · [Preview 4](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)
+
+### 6. Local session search
+
+- [x] **6.1 Search session history.** Find sessions by project, model, ID, or date and open their usage breakdown. Verify archived sessions and live updates. [PR #22](https://github.com/The-Minion-oOo/token-monitor-rust/pull/22) · [Results](WINDOWS_SESSIONS.md)
+
+### 7. Main dashboard, sessions, and projects
+
+- [x] **7.1 Windows dashboard and projects.** Add daily trends by tool and searchable local project totals. [PR #24](https://github.com/The-Minion-oOo/token-monitor-rust/pull/24) · [Results](WINDOWS_DASHBOARD.md)
+- [x] **7.2 Activity calendar and streaks.** Add the 370-day calendar and verify that it uses retained history. [PR #26](https://github.com/The-Minion-oOo/token-monitor-rust/pull/26) · [Results](WINDOWS_ACTIVITY.md)
+- [x] **7.3 Configurable Home.** Save the default range and choose which sections to show. [PR #29](https://github.com/The-Minion-oOo/token-monitor-rust/pull/29) · [Results](WINDOWS_HOME.md)
+- [x] **7.4 Trends by model and weekly ranges.** Add This Week and Last 7 Days and verify week rollover. [PR #31](https://github.com/The-Minion-oOo/token-monitor-rust/pull/31) · [Results](WINDOWS_MODEL_TRENDS.md)
+- [x] **7.5 Session titles and turn details.** Search saved titles and open per-turn token counts from local transcripts. [PR #33](https://github.com/The-Minion-oOo/token-monitor-rust/pull/33) · [Results](WINDOWS_SESSION_DETAILS.md)
+- [x] **7.6 Live token rate.** Add the optional Home readout and check timed usage, idle, and restart. [PR #35](https://github.com/The-Minion-oOo/token-monitor-rust/pull/35) · [Results](WINDOWS_LIVE_RATE.md)
 
 ## Windows daily driver
 
-- [x] **7. Main dashboard, sessions, and projects.** Windows has a configurable Home, daily trends by tool and model, fixed weekly and rolling ranges, local project views, a 370-day activity calendar with streaks, searchable session titles, per-turn token counts, and an optional live token rate. [Windows Home](WINDOWS_HOME.md) · [Windows model trends](WINDOWS_MODEL_TRENDS.md) · [Windows dashboard and projects](WINDOWS_DASHBOARD.md) · [Windows activity calendar](WINDOWS_ACTIVITY.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md) · [Live token rate](WINDOWS_LIVE_RATE.md)
-- [ ] **8. Collection, pricing, and export settings.** Windows has model display names and custom Codex and Claude Code rates, with the revised estimates shared through the Android Hub. Currency and exchange rates, extra source folders, cadence and retention controls, and CSV and JSON exports are still open. [Windows model pricing](WINDOWS_MODEL_PRICING.md)
-- [ ] **9. Windows desktop surfaces.** Add Edge Dock, floating bubble, richer tray readouts, layout customization, appearance settings, tool ordering, global shortcuts, and launch at sign-in. Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen behavior.
-- [ ] **10. Limits and subscriptions for the first two tools.** Add Codex and Claude limits, reset windows, account and quota history, explicit Codex account switching, subscription renewals and top-ups, and supported proxy handling. Verify account isolation and work through the flow with test accounts.
+### 8. Collection, pricing, and export settings
+
+- [x] **8.1 Model aliases and custom prices.** Save Windows display names and token rates and verify the updated costs through the Android Hub. [PR #37](https://github.com/The-Minion-oOo/token-monitor-rust/pull/37) · [Results](WINDOWS_MODEL_PRICING.md)
+- [ ] **8.2 Display currency and exchange rates.** Add a Windows currency selector, automatic rate refresh with an offline cache, and a manual rate. Compare conversion and rounding with Javis and verify that Hub costs stay in USD.
+- [ ] **8.3 Collection and retention settings.** Add source folders, collection frequency, and history retention. Verify how settings changes, duplicate folders, and deleted logs affect existing counts.
+- [ ] **8.4 Manual CSV and JSON exports.** Export the selected range and reconcile token and cost totals with Windows.
+- [ ] **8.5 Scheduled exports.** Reuse the manual export and verify that a saved schedule resumes after restart and reports write failures.
+
+### 9. Windows desktop surfaces
+
+- [ ] **9.1 Tray readouts and layout.** Add usage, cost, and supported quota readouts with configurable layout.
+- [ ] **9.2 Appearance and tool order.** Add themes, appearance settings, and persistent tool visibility and order.
+- [ ] **9.3 Edge Dock.** Test screen edges, auto-hide, and hover cards on single and multiple monitors.
+- [ ] **9.4 Floating bubble.** Verify positioning, quick access, and fullscreen behavior.
+- [ ] **9.5 Global shortcuts and launch at sign-in.** Verify shortcut conflicts, persistence, and the tray startup path.
+- [ ] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces.
+
+### 10. Limits and subscriptions for the first two tools
+
+- [ ] **10.1 Codex limits.** Show quota windows, remaining usage, and reset times with stale-data handling.
+- [ ] **10.2 Claude Code limits.** Show supported quota windows, remaining usage, and reset times against the same fixture.
+- [ ] **10.3 Account and quota history.** Store and display history per account and verify account isolation.
+- [ ] **10.4 Explicit Codex account switching.** Test switching, confirmation, and failed switches with test accounts.
+- [ ] **10.5 Subscription plans and renewals.** Verify recurring dates and saved subscription costs.
+- [ ] **10.6 Top-ups and usage value.** Verify balances and the reported value of usage against saved payment records.
+- [ ] **10.7 Supported proxy handling.** Verify provider requests and proper separation of account data with a proxy configured.
 
 ## Full desktop coverage
 
-- [ ] **11. Remaining tool and provider matrix.** Cover each reference-release source and quota adapter, including local files, databases, supported account exports, and WSL. Check usage, limits, or session details for each tool against what Javis supports, with platform and account dependencies recorded.
-- [ ] **12. Multi-device desktop sync.** Add Rust desktop client mode and complete host mode for uploads, multiple devices, history and project requests, saved Hubs, shared settings and account labels, and privacy controls. Verify both directions against existing apps and Hubs.
-- [ ] **13. Standalone Hub, agent, and mobile interoperability.** Build the Rust headless pieces for servers and WSL. Test desktop and agent workflows against the Node and Cloudflare Hub protocols, the Worker-backed iOS widget route, and the released Android app on a physical phone.
-- [ ] **14. macOS desktop.** Bring the shared app to Apple silicon and Intel with native app and menu-bar behavior, Notch Panel, Edge Dock, floating surfaces, global shortcuts, and accessibility. Check actual machines where platform behavior differs.
-- [ ] **15. Linux desktop.** Port window and tray behavior, autostart, settings and credential storage, and the AppImage workflow. Verify supported tray and window flows on the target desktop environments.
-- [ ] **16. Platform and opt-in integrations.** Add WidgetKit and iCloud sync on macOS, and match the supported status and Discord integrations with their opt-in controls. Verify the behavior in each supported environment.
-- [ ] **17. Existing plugins.** Test representative Javis plugins with both UI and a backend. Decide how to keep legacy compatibility in the native app, then verify placement, configuration, and lifecycle. Record any plugin classes that still need support.
-- [ ] **18. Migration and release acceptance.** Verify installation, signing, upgrades and rollback, localization, and import from the existing app. Run the parity matrix and the final Windows, macOS, and Linux performance checks on comparable builds.
+### 11. Remaining tool and provider matrix
+
+- [ ] **11.1 Tool registration and coverage matrix.** Record source paths, platform limits, and required usage, quota, and session-detail checks against the pinned release.
+- [ ] **11.2 Database-backed sources.** Test usage from OpenCode, Hermes, and Goose, including the session details the reference supports.
+- [ ] **11.3 Account usage exports.** Import Cursor family usage exports and verify updates and duplicate handling.
+- [ ] **11.4 IDE and extension usage.** Test GitHub Copilot, Cline, Kilo, Zed, Kiro, and Antigravity log discovery and reporting.
+- [ ] **11.5 CLI usage.** Test Gemini CLI, Amp, Factory Droid, Kimi, Qwen, and Grok Build using source fixtures.
+- [ ] **11.6 Agent sessions.** Test local usage from Pi, Oh My Pi, OmO Native, and OpenClaw and verify supported session details.
+- [ ] **11.7 Desktop usage sources.** Test Cherry Studio, LM Studio, MiMo, Muse, and Unsloth using their supported local data.
+- [ ] **11.8 Regional and workspace tools.** Test CodeBuddy, WorkBuddy, Qoder, Proma, CatPaw, and ZCode, including supported session details.
+- [ ] **11.9 Additional CLI sessions.** Test Command Code, Reasonix, DeepSeek Harness, Devin, and fx, including archived or compressed data where supported.
+- [ ] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview.
+- [ ] **11.11 Tool quotas.** Verify the remaining quotas exposed by coding tools such as OpenCode, Cursor, Antigravity, Cline, and Factory Droid.
+- [ ] **11.12 API and cloud-provider quotas.** Add supported account and balance checks for API-key and cloud-provider sources.
+- [ ] **11.13 Web and desktop account quotas.** Verify the remaining reference adapters with their supported sign-in methods and account isolation.
+- [ ] **11.14 Windows Subsystem for Linux.** Test supported file and database-backed collection, including duplicate handling across Windows and WSL.
+- [ ] **11.15 Provider acceptance.** Check every remaining row of the reference matrix and link its evidence before marking this milestone complete. [Pinned provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail)
+
+### 12. Multi-device desktop sync
+
+- [ ] **12.1 Rust desktop client.** Connect to an existing Hub, load a snapshot, and recover live updates after reconnect.
+- [ ] **12.2 Saved Hubs and switching.** Persist connections and verify that data and credentials follow the selected Hub.
+- [ ] **12.3 Host uploads.** Accept snapshots and updates from a producer, reply with acknowledgments, and recover after a rejected revision.
+- [ ] **12.4 Multi-device views and removal.** Check device identity, aggregation, stale devices, and removal.
+- [ ] **12.5 History and date-range requests.** Verify exact totals across machines and partial history.
+- [ ] **12.6 Project requests.** Verify project attribution and avoid double-counting across devices.
+- [ ] **12.7 Shared settings and account labels.** Check updates and conflicts between two clients.
+- [ ] **12.8 Privacy controls and desktop interoperability.** Verify sharing, revocation, and both directions of sync with existing desktop apps and Hubs.
+
+### 13. Standalone Hub, agent, and mobile interoperability
+
+- [ ] **13.1 Standalone Rust Hub.** Start and configure the headless service and verify authenticated API and stream behavior.
+- [ ] **13.2 Rust headless agent.** Collect and upload from a server and from WSL. Verify restart and offline recovery.
+- [ ] **13.3 Node Hub interoperability.** Test desktop and agent flows in both directions against the reference Node Hub.
+- [ ] **13.4 Cloudflare Worker Hub interoperability.** Test the same supported flows against the Worker.
+- [ ] **13.5 iOS widget route.** Verify the existing Worker-backed widget contract.
+- [ ] **13.6 Android on a physical phone.** Pair the released companion with a separate Rust Hub and verify snapshots, live updates, reconnect, and history over a private route.
+
+### 14. macOS desktop
+
+- [ ] **14.1 Native macOS window and menu bar.** Bring the shared views and collection to Apple silicon and Intel builds.
+- [ ] **14.2 macOS appearance and controls.** Verify window behavior, keyboard controls, and launch settings.
+- [ ] **14.3 Notch Panel.** Test supported notch and pill behavior with active and waiting sessions.
+- [ ] **14.4 macOS Edge Dock.** Verify monitor changes, auto-hide, and fullscreen behavior.
+- [ ] **14.5 macOS floating surfaces.** Verify floating bubble and menu-bar layout settings.
+- [ ] **14.6 macOS acceptance.** Check accessibility and platform-specific behavior on actual Apple silicon and Intel systems.
+
+### 15. Linux desktop
+
+- [ ] **15.1 Native Linux window and shared views.** Verify collection, history, and the main window in supported sessions.
+- [ ] **15.2 Linux tray and launch behavior.** Verify tray actions, autostart, and focus on supported desktop environments.
+- [ ] **15.3 Settings and credential storage.** Verify persistence and protected secret handling across restarts.
+- [ ] **15.4 AppImage packaging.** Build and test an AppImage and verify its bundled scanner.
+- [ ] **15.5 Linux desktop acceptance.** Test window and tray behavior on the supported display servers and desktop environments.
+
+### 16. Platform and opt-in integrations
+
+- [ ] **16.1 WidgetKit.** Verify supported macOS widget sizes, usage data, and refresh behavior.
+- [ ] **16.2 iCloud sync.** Check updates, delays, and conflict handling between macOS devices.
+- [ ] **16.3 Provider status view.** Match supported status pages and manual or scheduled checks.
+- [ ] **16.4 Discord Rich Presence.** Verify opt-in, published fields, and behavior after disabling it.
+
+### 17. Existing plugins
+
+- [ ] **17.1 Plugin compatibility spike.** Test a representative Javis plugin with a UI and backend and choose a compatibility approach from the results.
+- [ ] **17.2 Plugin UI and placement.** Verify supported pages, settings placement, and desktop surfaces.
+- [ ] **17.3 Optional plugin backends.** Verify startup, configuration, and shutdown for supported backends.
+- [ ] **17.4 Plugin acceptance.** Run the representative plugin set and record which existing plugin classes are supported.
+
+### 18. Migration and release acceptance
+
+- [ ] **18.1 Localization.** Verify translated strings, number and date formats, and layout on each desktop platform.
+- [ ] **18.2 Import from the existing desktop app.** Preview and verify supported settings and history imports in a separate profile.
+- [ ] **18.3 Installation and signing.** Verify signed packages and the native installation paths.
+- [ ] **18.4 Upgrades and rollback.** Test upgrades with existing data and recover from a failed or incompatible update.
+- [ ] **18.5 Final parity matrix.** Verify each supported workflow and record any remaining platform or provider gaps.
+- [ ] **18.6 Final performance comparison.** Rerun equivalent workloads on Windows, macOS, and Linux and publish the results with the verified release.
 
 ## Testing a preview
 
-If a workflow behaves differently in the Rust preview, open an issue with the preview version, operating system, and steps to reproduce it. The links above point to the checks and benchmarks for work already shipped. [Windows preview](WINDOWS_PORTABLE.md) · [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
+If a workflow behaves differently in the Rust preview, open an issue with the preview version, operating system, and steps to reproduce it. [Windows preview](WINDOWS_PORTABLE.md) · [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
