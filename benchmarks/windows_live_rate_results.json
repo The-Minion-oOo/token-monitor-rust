@@ -1,0 +1,49 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "codex": [
+      20,
+      4200
+    ],
+    "claude": [
+      15,
+      3150
+    ],
+    "idleSeconds": [
+      8.046,
+      8.05
+    ],
+    "restart": {
+      "settledIdle": true,
+      "activityAtStartup": [
+        [
+          16.666666666666668,
+          3500
+        ]
+      ],
+      "activityDuringStartupRefresh": []
+    }
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "dc3e1c6b10b4043a3d1d4b4a7a792824f192b72929eb4cfbbfcc10982203afab",
+    "codex": [
+      20.0,
+      4200.0
+    ],
+    "claude": [
+      15.0,
+      3150.0
+    ],
+    "idleSeconds": [
+      7.997,
+      7.997
+    ],
+    "restart": {
+      "settledIdle": true
+    }
+  }
+}

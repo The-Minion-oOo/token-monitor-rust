@@ -11,6 +11,8 @@ mod hub_stream;
 #[cfg(windows)]
 mod hub_wire;
 #[cfg(windows)]
+mod live_rate;
+#[cfg(windows)]
 mod projects;
 #[cfg(windows)]
 mod session_history;

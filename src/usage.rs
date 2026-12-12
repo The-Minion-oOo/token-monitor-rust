@@ -1,4 +1,5 @@
 use crate::history::{self, DailyTotal, History, Store};
+use crate::live_rate::{Counters, ModelCounters};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::SessionIndex;
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
@@ -123,6 +124,37 @@ struct ReportEntry {
     cache_write: u64,
     #[serde(default)]
     reasoning: u64,
+    performance: Option<Performance>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Performance {
+    timed_tokens: Option<u64>,
+    timed_output_tokens: Option<u64>,
+    timed_reasoning_tokens: Option<u64>,
+    total_duration_ms: Option<u64>,
+}
+
+impl Performance {
+    fn counters(&self, tool: Tool, tokens: Tokens) -> Option<Counters> {
+        let duration = self.total_duration_ms.filter(|duration| *duration > 0)?;
+        let timed = self.timed_tokens?;
+        let reasoning = if tool == Tool::Codex {
+            self.timed_reasoning_tokens.unwrap_or(0)
+        } else {
+            0
+        };
+        let output = self.timed_output_tokens?.saturating_add(reasoning);
+        Some(Counters {
+            timed_tokens: timed.into(),
+            timed_output_tokens: output
+                .min(timed)
+                .min(tokens.output.saturating_add(tokens.reasoning))
+                .into(),
+            total_duration_ms: duration.into(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -146,20 +178,28 @@ impl ReportEntry {
     }
 }
 
-fn parse_report(bytes: &[u8], day: NaiveDate) -> Result<Snapshot, &'static str> {
+fn parse_report(
+    bytes: &[u8],
+    day: NaiveDate,
+    live_rate: bool,
+) -> Result<(Snapshot, ModelCounters), &'static str> {
     let report: Report =
         serde_json::from_slice(bytes).map_err(|_| "The scanner returned an unreadable report.")?;
-    read_day(report, day)
-}
-
-fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
-    read_usage(report, day, SESSION_GROUP)
+    let mut counters = ModelCounters::new();
+    let snapshot = read_usage(
+        report,
+        day,
+        SESSION_GROUP,
+        live_rate.then_some(&mut counters),
+    )?;
+    Ok((snapshot, counters))
 }
 
 fn read_usage(
     report: Report,
     day: NaiveDate,
     expected_group: &str,
+    mut counters: Option<&mut ModelCounters>,
 ) -> Result<Snapshot, &'static str> {
     if report.group_by != expected_group {
         return Err("The scanner did not return session usage.");
@@ -174,6 +214,17 @@ fn read_usage(
     let mut total = 0_u64;
     for row in report.entries {
         let tokens = row.tokens()?;
+        if let Some(counters) = counters.as_deref_mut()
+            && let Some(performance) = row
+                .performance
+                .as_ref()
+                .and_then(|value| value.counters(row.client, tokens))
+        {
+            counters
+                .entry((row.client, row.model.clone()))
+                .or_default()
+                .add(performance);
+        }
         total = total
             .checked_add(tokens.total())
             .ok_or("The scanner returned a token total beyond the supported range.")?;
@@ -595,7 +646,8 @@ fn scan_today(
     config: &Config,
     calendar: &Calendar,
     stopping: &AtomicBool,
-) -> Result<Snapshot, &'static str> {
+    live_rate: bool,
+) -> Result<(Snapshot, ModelCounters), &'static str> {
     let date = calendar.day.to_string();
     let bytes = run_report(
         config,
@@ -604,7 +656,7 @@ fn scan_today(
         ["--since", &date, "--until", &date],
         || stopping.load(Ordering::Relaxed),
     )?;
-    parse_report(&bytes, calendar.day)
+    parse_report(&bytes, calendar.day, live_rate)
 }
 
 fn scan_sessions(
@@ -622,7 +674,7 @@ fn scan_sessions(
     )?;
     let report: Report = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable session history.")?;
-    let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP)?;
+    let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
     let catalog = titles.scan(config, config.roots(), &snapshot.sessions, cancelled);
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
     index.more_titles = catalog.more_titles;
@@ -733,7 +785,7 @@ fn scan_history(
                 .windows
                 .remove(&format!("d{i}"))
                 .ok_or("A history date is missing from the report.")?;
-            read_day(report, day)
+            read_usage(report, day, SESSION_GROUP, None)
         })
         .collect()
 }
@@ -992,7 +1044,9 @@ fn scan_activity(
 
 enum Request {
     RefreshPrices,
-    Refresh,
+    Refresh {
+        today_only: bool,
+    },
     Detail {
         revision: u64,
         view: Option<DetailView>,
@@ -1006,6 +1060,12 @@ enum Request {
     Stop,
 }
 
+pub struct RateReport {
+    pub counters: ModelCounters,
+    pub observed_at: Instant,
+    revision: u64,
+}
+
 pub enum Update {
     Lifetime(ModelReport),
     RecentModels(RecentModelReports),
@@ -1014,7 +1074,7 @@ pub enum Update {
     PriceRefresh(Result<(), &'static str>),
     Reset,
     Cached(Snapshot),
-    Data(Snapshot, Option<DailyTotal>),
+    Data(Snapshot, Option<DailyTotal>, Option<RateReport>),
     History(History),
     HistoryError(&'static str),
     Detail {
@@ -1036,11 +1096,12 @@ pub struct Collector {
     detail_revision: Arc<AtomicU64>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
+    rate_revision: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Collector {
-    pub fn start(config: Config, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(config: Config, live_rate: bool, wake: impl Fn() + Send + 'static) -> Self {
         let (requests, incoming) = mpsc::channel();
         let (publish, updates) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -1053,6 +1114,9 @@ impl Collector {
         let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
         let watch_titles = Arc::clone(&watching_sessions);
+        // Even revisions have live rate disabled.
+        let rate_revision = Arc::new(AtomicU64::new(u64::from(live_rate)));
+        let rate_requested = Arc::clone(&rate_revision);
         let forward = requests.clone();
         let worker = {
             thread::spawn(move || {
@@ -1208,7 +1272,9 @@ impl Collector {
                             );
                         }
                         let key = scanner_key(&config);
-                        let update = scan_today(&config, calendar, &stop_worker);
+                        let revision = rate_requested.load(Ordering::Relaxed);
+                        let enabled = revision % 2 == 1;
+                        let update = scan_today(&config, calendar, &stop_worker, enabled);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -1216,11 +1282,16 @@ impl Collector {
                             continue;
                         }
                         match update {
-                            Ok(snapshot) => {
+                            Ok((snapshot, counters)) => {
+                                let rate = enabled.then_some(RateReport {
+                                    counters,
+                                    observed_at: Instant::now(),
+                                    revision,
+                                });
                                 let archived = store.record(&snapshot).ok();
                                 let cached = key
                                     .is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
-                                send(Update::Data(snapshot, archived));
+                                send(Update::Data(snapshot, archived, rate));
                                 if first_today {
                                     send(Update::History(store.history(calendar.day)));
                                     first_today = false;
@@ -1438,13 +1509,15 @@ impl Collector {
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
-                        Ok(Request::Refresh) => {
+                        Ok(Request::Refresh { today_only }) => {
                             refresh_worker.store(false, Ordering::Relaxed);
                             next_today = Instant::now();
-                            next_history = next_today;
-                            next_lifetime = next_today;
-                            next_recent = next_lifetime;
-                            next_detail = next_today;
+                            if !today_only {
+                                next_history = next_today;
+                                next_lifetime = next_today;
+                                next_recent = next_lifetime;
+                                next_detail = next_today;
+                            }
                         }
                         Ok(Request::Detail { revision, view }) => {
                             active_revision = revision;
@@ -1490,6 +1563,7 @@ impl Collector {
             detail_revision,
             turn_revision,
             watching_sessions,
+            rate_revision,
             worker: Some(worker),
         }
     }
@@ -1499,8 +1573,27 @@ impl Collector {
     }
 
     pub fn refresh(&self) {
+        self.request_refresh(false);
+    }
+
+    fn request_refresh(&self, today_only: bool) {
         self.refresh_pending.store(true, Ordering::Relaxed);
-        let _ = self.requests.send(Request::Refresh);
+        let _ = self.requests.send(Request::Refresh { today_only });
+    }
+
+    pub fn set_live_rate(&self, enabled: bool) {
+        let revision = self.rate_revision.load(Ordering::Relaxed);
+        if (revision % 2 == 1) != enabled {
+            self.rate_revision
+                .store(revision.wrapping_add(1), Ordering::Relaxed);
+            if enabled {
+                self.request_refresh(true);
+            }
+        }
+    }
+
+    pub fn is_current_rate(&self, report: &RateReport) -> bool {
+        self.rate_revision.load(Ordering::Relaxed) == report.revision
     }
 
     pub fn watch_detail(&self, view: Option<DetailView>) -> u64 {
@@ -1836,12 +1929,24 @@ mod tests {
           "groupBy":"client,session,model",
           "entries":[
             {"client":"claude","sessionId":"same","model":"a","input":150,"output":60,"cacheRead":0,"cacheWrite":10,"reasoning":7},
-            {"client":"codex","sessionId":"same","model":"b","input":90,"output":30,"cacheRead":10,"cacheWrite":0,"reasoning":10},
+            {"client":"codex","sessionId":"same","model":"b","input":90,"output":30,"cacheRead":10,"cacheWrite":0,"reasoning":10,
+             "performance":{"timedTokens":70,"timedOutputTokens":25,"timedReasoningTokens":10,"totalDurationMs":2000}},
             {"client":"codex","sessionId":"same","model":"c","input":2,"output":1,"cacheRead":3,"cacheWrite":0,"reasoning":0}
           ],
           "sessions":[{"client":"codex","sessionId":"same","lastActiveMs":42}]
         }"#;
-        let usage = parse_report(data, day).unwrap();
+        let (usage, counters) = parse_report(data, day, false).unwrap();
+        assert!(counters.is_empty());
+        let (enabled, counters) = parse_report(data, day, true).unwrap();
+        assert_eq!(enabled.total, usage.total);
+        assert_eq!(
+            counters.into_values().collect::<Vec<_>>(),
+            [Counters {
+                timed_tokens: 70,
+                timed_output_tokens: 35,
+                total_duration_ms: 2000,
+            }]
+        );
         assert_eq!(usage.total, 366);
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].tool, Tool::Codex);
@@ -1860,9 +1965,9 @@ mod tests {
             {"client":"claude","sessionId":"same","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0}
           ]
         }"#;
-        assert!(parse_report(data, day).is_err());
+        assert!(parse_report(data, day, false).is_err());
         let report = serde_json::from_slice(data).unwrap();
-        let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP).unwrap();
+        let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP, None).unwrap();
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].models["a"].total(), 63);
         assert_eq!(

@@ -1,0 +1,46 @@
+# Live token rate on Windows
+
+Open **Settings → Home**, check **Show live token rate**, and save the layout. The Home card shows output tokens per second and total tokens per minute for Codex and Claude Code. It starts hidden on new and existing profiles until enabled.
+
+![Windows Home showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
+
+The card uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, Home combines their latest samples using the reported durations. Each sample expires after eight seconds. Usage without matching timing still appears in the normal totals.
+
+Turning the setting on refreshes Today to establish a baseline. After that, the card uses the regular Today scans. The rate stays on Windows and is recomputed from fresh reports after restart.
+
+## Compare with Javis
+
+I ran the packaged Javis v0.108.0 build and the Rust build against the same timed Codex and Claude Code logs. On the first launch, both started idle, showed the same readings, and went idle again after about eight seconds. Repeating the Codex record did not extend the active reading.
+
+| Fixture | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Codex output | 20 tok/s | 20 tok/s |
+| Codex total | 4,200 tok/min | 4,200 tok/min |
+| Claude Code output | 15 tok/s | 15 tok/s |
+| Claude Code total | 3,150 tok/min | 3,150 tok/min |
+
+I reopened both apps without writing any new logs. Rust stayed idle through the first fresh scan. Javis briefly published about 16.67 tok/s and 3,500 tok/min from the existing records, then settled back to idle.
+
+[Javis live rate calculation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/tokenRatePresentation.js) · [Timed replay output](../benchmarks/windows_live_rate_results.json)
+
+```powershell
+foreach ($engine in 'electron', 'rust') {
+    uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_live_rate.py $engine `
+        --output "$env:TEMP\live-rate-$engine.json"
+    if ($LASTEXITCODE -ne 0) { throw "$engine live rate replay failed" }
+}
+```
+
+## Large Windows replay
+
+I repeated the 3,160-session benchmark on Windows 11 build 26300 with the same pinned Tokscale scanner. Both apps completed eight fresh starts, eight starts with saved profiles, and sixteen live updates. All Today totals matched. Rust also checked Yesterday, This Month, and Last 30 Days. The live rate was off in both apps for this standard replay.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.82 s | 3.37 s |
+| Existing profile to Today | 1.94 s | 0.23 s |
+| New turn to Today | 2.73 s | 1.98 s |
+| Private memory, open | 758 MiB | 124 MiB |
+| Private memory, hidden | 631 MiB | 125 MiB |
+
+Open memory includes child processes with the Javis dashboard or Rust Home visible. The slowest update took 2.78 s on Javis and 2.30 s on Rust. Javis used 0.99 and 0.89 CPU-seconds per minute in the two 20-second hidden samples. Rust used 6.65 and 6.21. [Javis run data](../benchmarks/windows_live_rate_electron_results.json) · [Rust run data](../benchmarks/windows_live_rate_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
