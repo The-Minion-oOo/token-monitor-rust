@@ -1,3 +1,4 @@
+use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{Session, Tool, month_start};
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use std::fmt::Write;
@@ -52,12 +53,13 @@ pub struct IndexedSession {
     pub session: Session,
     pub title: String,
     pub activity: String,
+    pub transcript: Option<Transcript>,
     day: Option<NaiveDate>,
     haystack: String,
 }
 
 impl IndexedSession {
-    fn new(session: Session) -> Self {
+    fn new(session: Session, source: SessionSource) -> Self {
         let timestamp = session
             .last_active_ms
             .filter(|&ms| ms > 0)
@@ -73,17 +75,21 @@ impl IndexedSession {
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
         }
-        let title = session.projects.first().map_or_else(
-            || {
-                let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
-                format!("{} · {}", session.tool.name(), id)
-            },
-            |project| format!("{} · {}", session.tool.name(), project),
-        );
+        let title = source.title.unwrap_or_else(|| {
+            session.projects.first().map_or_else(
+                || {
+                    let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
+                    format!("{} · {}", session.tool.name(), id)
+                },
+                |project| format!("{} · {}", session.tool.name(), project),
+            )
+        });
+        let _ = writeln!(metadata, "{title}");
         Self {
             session,
             title,
             activity,
+            transcript: source.transcript,
             day,
             haystack: metadata.to_lowercase(),
         }
@@ -92,12 +98,22 @@ impl IndexedSession {
 
 pub struct SessionIndex {
     pub rows: Vec<IndexedSession>,
+    pub more_titles: bool,
 }
 
 impl SessionIndex {
-    pub fn new(sessions: Vec<Session>) -> Self {
+    pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
         Self {
-            rows: sessions.into_iter().map(IndexedSession::new).collect(),
+            more_titles: false,
+            rows: sessions
+                .into_iter()
+                .map(|session| {
+                    let source = sources
+                        .remove(&(session.tool, session.id.clone()))
+                        .unwrap_or_default();
+                    IndexedSession::new(session, source)
+                })
+                .collect(),
         }
     }
 
@@ -147,32 +163,43 @@ mod tests {
         };
         let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
         unknown_time.last_active_ms = Some(0);
-        let index = SessionIndex::new(vec![
-            make(
-                Tool::Codex,
-                "shared-id",
-                "Café",
-                "gpt-5.4",
-                Some("2027-01-02"),
-            ),
-            make(
-                Tool::Claude,
-                "shared-id",
-                "Café Tools",
-                "sonnet",
-                Some("2027-01-01"),
-            ),
-            make(
-                Tool::Codex,
-                "archived",
-                "Café",
-                "gpt-5.4",
-                Some("2026-12-31"),
-            ),
-            unknown_time,
-        ]);
+        let index = SessionIndex::new(
+            vec![
+                make(
+                    Tool::Codex,
+                    "shared-id",
+                    "Café",
+                    "gpt-5.4",
+                    Some("2027-01-02"),
+                ),
+                make(
+                    Tool::Claude,
+                    "shared-id",
+                    "Café Tools",
+                    "sonnet",
+                    Some("2027-01-01"),
+                ),
+                make(
+                    Tool::Codex,
+                    "archived",
+                    "Café",
+                    "gpt-5.4",
+                    Some("2026-12-31"),
+                ),
+                unknown_time,
+            ],
+            [(
+                (Tool::Codex, "shared-id".into()),
+                SessionSource {
+                    title: Some("Renew the café labels".into()),
+                    transcript: None,
+                },
+            )]
+            .into(),
+        );
         let find = |query, tool, range| index.search(query, tool, range, today);
         assert_eq!(find("CAFÉ GPT", None, SessionRange::AllDates), [0, 2]);
+        assert_eq!(find("RENEW Labels", None, SessionRange::AllDates), [0]);
         assert_eq!(find("shared-id", None, SessionRange::AllDates), [0, 1]);
         assert_eq!(
             find(

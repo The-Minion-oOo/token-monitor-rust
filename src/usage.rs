@@ -1,6 +1,7 @@
 use crate::history::{self, DailyTotal, History, Store};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::SessionIndex;
+use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use chrono::{Datelike, Local, NaiveDate};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -278,7 +279,7 @@ impl ModelUsage {
 pub const OTHER_MODELS: &str = "Other models";
 const MAX_NAMED_MODELS: usize = 128;
 
-fn shared_model_label(model: &str) -> &str {
+pub(crate) fn shared_model_label(model: &str) -> &str {
     if model.len() > 96 {
         return OTHER_MODELS;
     }
@@ -609,6 +610,7 @@ fn scan_today(
 fn scan_sessions(
     config: &Config,
     calendar: &Calendar,
+    titles: &mut TitleCache,
     cancelled: impl Fn() -> bool,
 ) -> Result<SessionIndex, &'static str> {
     let bytes = run_report(
@@ -616,12 +618,15 @@ fn scan_sessions(
         &calendar.zone,
         SESSION_WORKSPACE_GROUP,
         std::iter::empty::<&str>(),
-        cancelled,
+        &cancelled,
     )?;
     let report: Report = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable session history.")?;
     let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP)?;
-    Ok(SessionIndex::new(snapshot.sessions))
+    let catalog = titles.scan(config, config.roots(), &snapshot.sessions, cancelled);
+    let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
+    index.more_titles = catalog.more_titles;
+    Ok(index)
 }
 
 fn read_projects(
@@ -992,6 +997,11 @@ enum Request {
         revision: u64,
         view: Option<DetailView>,
     },
+    Turns {
+        revision: u64,
+        transcript: Transcript,
+    },
+    Titles,
     Changed,
     Stop,
 }
@@ -1011,6 +1021,10 @@ pub enum Update {
         revision: u64,
         result: Result<DetailReport, &'static str>,
     },
+    Turns {
+        revision: u64,
+        result: Result<Turns, &'static str>,
+    },
     Error(&'static str),
 }
 
@@ -1020,6 +1034,8 @@ pub struct Collector {
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
     detail_revision: Arc<AtomicU64>,
+    turn_revision: Arc<AtomicU64>,
+    watching_sessions: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -1033,6 +1049,10 @@ impl Collector {
         let refresh_worker = Arc::clone(&refresh_pending);
         let detail_revision = Arc::new(AtomicU64::new(0));
         let detail_revision_worker = Arc::clone(&detail_revision);
+        let turn_revision = Arc::new(AtomicU64::new(0));
+        let turn_revision_worker = Arc::clone(&turn_revision);
+        let watching_sessions = Arc::new(AtomicBool::new(false));
+        let watch_titles = Arc::clone(&watching_sessions);
         let forward = requests.clone();
         let worker = {
             thread::spawn(move || {
@@ -1041,11 +1061,29 @@ impl Collector {
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
                 let roots = config.roots();
+                let codex_db_dir = config.codex_home.join("sqlite");
+                let title_dir = codex_db_dir.clone();
                 let event_roots = roots.clone();
+                let codex_home = config.codex_home.clone();
+                let title_pending = Arc::new(AtomicBool::new(false));
+                let title_event = Arc::clone(&title_pending);
                 let mut watcher =
                     notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                         let relevant = match event {
                             Ok(event) => {
+                                if matches!(event.kind, EventKind::Access(_)) {
+                                    return;
+                                }
+                                if !event.paths.is_empty()
+                                    && event.paths.iter().all(|path| title_file(&codex_home, path))
+                                {
+                                    if watch_titles.load(Ordering::Relaxed)
+                                        && !title_event.swap(true, Ordering::Relaxed)
+                                    {
+                                        let _ = forward.send(Request::Titles);
+                                    }
+                                    return;
+                                }
                                 let topology = matches!(
                                     event.kind,
                                     EventKind::Create(CreateKind::Folder | CreateKind::Any)
@@ -1057,13 +1095,13 @@ impl Collector {
                                 if topology {
                                     reset_event.store(true, Ordering::Relaxed);
                                 }
-                                !matches!(event.kind, EventKind::Access(_))
-                                    && (event.paths.is_empty()
-                                        || event.paths.iter().any(|path| {
-                                            event_roots.iter().any(|root| {
+                                event.paths.is_empty()
+                                    || event.paths.iter().any(|path| {
+                                        path == &title_dir
+                                            || event_roots.iter().any(|root| {
                                                 path.starts_with(root) || root.starts_with(path)
                                             })
-                                        }))
+                                    })
                             }
                             Err(_) => {
                                 reset_event.store(true, Ordering::Relaxed);
@@ -1091,6 +1129,8 @@ impl Collector {
                 let mut next_recent = next_today;
                 let mut next_detail = next_today;
                 let mut detail = None;
+                let mut titles = TitleCache::default();
+                let mut turns_request = None;
                 let mut active_revision = 0;
                 let mut open_detail_scan = false;
                 let mut refresh_prices = false;
@@ -1116,6 +1156,15 @@ impl Collector {
                                     detail = view;
                                     open_detail_scan = view.is_some();
                                     next_detail = now;
+                                }
+                                Ok(Request::Turns {
+                                    revision,
+                                    transcript,
+                                }) => {
+                                    turns_request = Some((revision, transcript));
+                                }
+                                Ok(Request::Titles) => {
+                                    title_pending.store(false, Ordering::Relaxed)
                                 }
                                 _ => {}
                             }
@@ -1153,6 +1202,7 @@ impl Collector {
                             update_watches(
                                 watcher,
                                 &roots,
+                                &codex_db_dir,
                                 &mut watched,
                                 reset.swap(false, Ordering::Relaxed),
                             );
@@ -1198,6 +1248,19 @@ impl Collector {
                     let detail_changed =
                         || detail_revision_worker.load(Ordering::Relaxed) != active_revision;
                     let background_interrupted = || interrupted() || detail_changed();
+                    if let Some((revision, transcript)) = turns_request.take() {
+                        let cancelled = || {
+                            stop_worker.load(Ordering::Relaxed)
+                                || turn_revision_worker.load(Ordering::Relaxed) != revision
+                        };
+                        if !cancelled() {
+                            let result = transcripts::read_turns(&transcript, cancelled);
+                            if !cancelled() {
+                                send(Update::Turns { revision, result });
+                            }
+                        }
+                        continue;
+                    }
                     if refresh_prices && event_limit.is_none() && !interrupted() {
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
@@ -1225,8 +1288,10 @@ impl Collector {
                                 || (!explicit && interrupted())
                         };
                         let result = match view {
-                            DetailView::Sessions => scan_sessions(&config, calendar, cancelled)
-                                .map(DetailReport::Sessions),
+                            DetailView::Sessions => {
+                                scan_sessions(&config, calendar, &mut titles, cancelled)
+                                    .map(DetailReport::Sessions)
+                            }
                             DetailView::Projects(range) => {
                                 scan_projects(&config, calendar, range, cancelled)
                                     .map(DetailReport::Projects)
@@ -1251,6 +1316,9 @@ impl Collector {
                                     | Ok(DetailReport::Activity {
                                         warning: Some(_), ..
                                     }) => HISTORY_RETRY,
+                                    Ok(DetailReport::Sessions(index)) if index.more_titles => {
+                                        HISTORY_QUIET
+                                    }
                                     Ok(_) => RECONCILE,
                                 };
                                 send(Update::Detail {
@@ -1384,6 +1452,18 @@ impl Collector {
                             open_detail_scan = view.is_some();
                             next_detail = Instant::now();
                         }
+                        Ok(Request::Turns {
+                            revision,
+                            transcript,
+                        }) => {
+                            turns_request = Some((revision, transcript));
+                        }
+                        Ok(Request::Titles) => {
+                            title_pending.store(false, Ordering::Relaxed);
+                            if detail == Some(DetailView::Sessions) {
+                                next_detail = next_detail.min(Instant::now() + DEBOUNCE);
+                            }
+                        }
                         Ok(Request::Changed) => {
                             pending.store(false, Ordering::Relaxed);
                             let now = Instant::now();
@@ -1408,6 +1488,8 @@ impl Collector {
             stopping,
             refresh_pending,
             detail_revision,
+            turn_revision,
+            watching_sessions,
             worker: Some(worker),
         }
     }
@@ -1422,6 +1504,8 @@ impl Collector {
     }
 
     pub fn watch_detail(&self, view: Option<DetailView>) -> u64 {
+        self.watching_sessions
+            .store(view == Some(DetailView::Sessions), Ordering::Relaxed);
         let revision = self
             .detail_revision
             .fetch_add(1, Ordering::Relaxed)
@@ -1429,6 +1513,38 @@ impl Collector {
         let _ = self.requests.send(Request::Detail { revision, view });
         revision
     }
+
+    pub fn watch_turns(&self, transcript: Option<Transcript>) -> u64 {
+        let revision = self
+            .turn_revision
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if let Some(transcript) = transcript {
+            let _ = self.requests.send(Request::Turns {
+                revision,
+                transcript,
+            });
+        }
+        revision
+    }
+}
+
+fn title_file(home: &std::path::Path, path: &std::path::Path) -> bool {
+    if !path
+        .parent()
+        .is_some_and(|parent| parent == home || parent == home.join("sqlite"))
+    {
+        return false;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "session_index.jsonl"
+                || (name.starts_with("state_")
+                    && [".sqlite", ".sqlite-wal", ".sqlite-shm"]
+                        .iter()
+                        .any(|suffix| name.ends_with(suffix)))
+        })
 }
 
 fn scanner_key(config: &Config) -> Option<String> {
@@ -1445,6 +1561,7 @@ fn scanner_key(config: &Config) -> Option<String> {
 fn update_watches(
     watcher: &mut notify::RecommendedWatcher,
     roots: &[PathBuf],
+    codex_db_dir: &std::path::Path,
     watched: &mut BTreeMap<PathBuf, RecursiveMode>,
     reset: bool,
 ) {
@@ -1458,6 +1575,11 @@ fn update_watches(
         if root.is_dir() {
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
+    }
+    if codex_db_dir.is_dir() {
+        desired
+            .entry(codex_db_dir.to_path_buf())
+            .or_insert(RecursiveMode::NonRecursive);
     }
     watched.retain(|path, mode| {
         if !reset && desired.get(path) == Some(mode) {

@@ -1,5 +1,7 @@
 # Searchable session history on Windows
 
+For saved title search and the **Turns** tab, see [Windows session details](WINDOWS_SESSION_DETAILS.md). The results below are from the first session history release.
+
 Open **Sessions** from the usage window or **Session history** from the tray menu. Search by project, model, session ID, or local date. A search matches every word regardless of case. Use **All tools** and **All dates** to narrow the results when you know which tool ran or when the session was last active.
 
 Open a result to see its ID, projects, models, and token breakdown. The date filter uses the session’s last activity. The token breakdown covers the whole session.

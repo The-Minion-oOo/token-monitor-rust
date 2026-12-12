@@ -7,6 +7,7 @@ use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
+use crate::transcripts::{Transcript, Turn, Turns};
 use crate::usage::{
     Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
     RecentModelReports, Session, Snapshot, Tool, Update, month_start,
@@ -44,6 +45,7 @@ enum Action {
     Activity,
     Projects(ProjectRange),
     SearchSessions(String),
+    OpenSession(String),
     Hide,
     Refresh,
     Quit,
@@ -318,6 +320,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("open-session ") => {
+                    Action::OpenSession(line["open-session ".len()..].to_owned())
+                }
                 _ => {
                     let Some(query) = line.strip_prefix("search ") else {
                         continue;
@@ -348,6 +353,10 @@ enum BenchmarkEvent {
     },
     Sessions {
         matches: usize,
+    },
+    Turns {
+        rows: Vec<Turn>,
+        complete: bool,
     },
     Dashboard {
         days: usize,
@@ -696,6 +705,11 @@ struct SessionView {
     error: Option<&'static str>,
     focus_search: bool,
     reset_scroll: bool,
+    select_first: bool,
+    show_turns: bool,
+    turn_source: Option<Transcript>,
+    turn_revision: u64,
+    turns: Option<Result<Turns, &'static str>>,
 }
 
 impl SessionView {
@@ -715,11 +729,33 @@ impl SessionView {
         self.selected = None;
         self.filtered_day = None;
         self.error = None;
+        self.turns = None;
     }
 
     fn load(&mut self) {
         self.loading = true;
         self.error = None;
+    }
+
+    fn watch_turns(&mut self, collector: &Collector, active: bool) {
+        let source = if active && self.show_turns {
+            self.selected.as_ref().and_then(|selected| {
+                self.index
+                    .as_ref()?
+                    .rows
+                    .iter()
+                    .find(|row| row.session.tool == selected.0 && row.session.id == selected.1)?
+                    .transcript
+                    .clone()
+            })
+        } else {
+            None
+        };
+        if source != self.turn_source {
+            self.turn_revision = collector.watch_turns(source.clone());
+            self.turn_source = source;
+            self.turns = None;
+        }
     }
 
     fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate) -> Option<usize> {
@@ -728,7 +764,7 @@ impl SessionView {
             let width = (ui.available_width() - 49.0).max(100.0);
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search project, model, ID, or date")
+                    .hint_text("Search title, project, model, ID, or date")
                     .desired_width(width)
                     .char_limit(256),
             );
@@ -783,10 +819,20 @@ impl SessionView {
         }
 
         let index = self.index.as_ref()?;
+        if index.more_titles && !self.loading {
+            ui.label("Reading saved session titles…");
+        }
         let changed = self.filtered_day != Some(today);
         if changed {
             self.matches = index.search(&self.query, self.tool, self.range, today);
             self.filtered_day = Some(today);
+        }
+        if std::mem::take(&mut self.select_first)
+            && let Some(&position) = self.matches.first()
+        {
+            let session = &index.rows[position].session;
+            self.selected = Some((session.tool, session.id.clone()));
+            self.show_turns = true;
         }
         ui.label(
             RichText::new(format!(
@@ -820,23 +866,46 @@ impl SessionView {
                                 format_tokens(row.session.tokens.total())
                             ));
                         });
-                        egui::ScrollArea::vertical()
-                            .id_salt("session-details")
-                            .max_height(145.0)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(&row.session.id).monospace());
-                                if !row.session.projects.is_empty() {
-                                    ui.label(
-                                        row.session
-                                            .projects
-                                            .iter()
-                                            .map(String::as_str)
-                                            .collect::<Vec<_>>()
-                                            .join(", "),
-                                    );
+                        ui.label(RichText::new(&row.title).strong());
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.show_turns, false, "Summary");
+                            ui.selectable_value(&mut self.show_turns, true, "Turns");
+                        });
+                        if self.show_turns {
+                            if row.transcript.is_none() {
+                                ui.label("Session transcript is unavailable.");
+                            } else if self.turn_source.as_ref() != row.transcript.as_ref()
+                                || self.turns.is_none()
+                            {
+                                ui.label("Reading turn usage…");
+                            } else {
+                                match self.turns.as_ref() {
+                                    Some(Ok(turns)) => show_turns(ui, turns, &row.session),
+                                    Some(Err(error)) => {
+                                        ui.label(*error);
+                                    }
+                                    None => (),
                                 }
-                                session_usage(ui, &row.session);
-                            });
+                            }
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("session-details")
+                                .max_height(145.0)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(&row.session.id).monospace());
+                                    if !row.session.projects.is_empty() {
+                                        ui.label(
+                                            row.session
+                                                .projects
+                                                .iter()
+                                                .map(String::as_str)
+                                                .collect::<Vec<_>>()
+                                                .join(", "),
+                                        );
+                                    }
+                                    session_usage(ui, &row.session);
+                                });
+                        }
                     });
                 if close {
                     self.selected = None;
@@ -865,10 +934,12 @@ impl SessionView {
                             [width, 35.0],
                             egui::Button::new(&row.title).selected(selected).truncate(),
                         )
+                        .on_hover_text(&row.title)
                         .clicked()
                     {
                         self.selected =
                             (!selected).then(|| (row.session.tool, row.session.id.clone()));
+                        self.show_turns = true;
                     }
                     ui.vertical(|ui| {
                         ui.small(&row.activity);
@@ -1091,6 +1162,9 @@ impl TrayApp {
             self.detail_view = detail;
             self.refresh_detail();
         }
+        if detail != Some(DetailView::Sessions) {
+            self.session_view.watch_turns(&self.collector, false);
+        }
     }
 
     fn refresh_detail(&mut self) {
@@ -1124,6 +1198,10 @@ impl TrayApp {
         {
             emit_benchmark(BenchmarkEvent::Sessions { matches });
         }
+        self.session_view.watch_turns(
+            &self.collector,
+            self.detail_view == Some(DetailView::Sessions),
+        );
     }
 
     fn dashboard_ui(&mut self, ui: &mut Ui) {
@@ -1666,6 +1744,19 @@ impl eframe::App for TrayApp {
                         }
                     }
                 }
+                Update::Turns { revision, result } => {
+                    if self.session_view.turn_revision == revision {
+                        if self.benchmark
+                            && let Ok(turns) = &result
+                        {
+                            emit_benchmark(BenchmarkEvent::Turns {
+                                rows: turns.rows.clone(),
+                                complete: turns.complete,
+                            });
+                        }
+                        self.session_view.turns = Some(result);
+                    }
+                }
                 Update::Lifetime(lifetime) => {
                     publish_hub = true;
                     self.lifetime = Some(lifetime);
@@ -1728,6 +1819,14 @@ impl eframe::App for TrayApp {
                     self.session_view.query = query;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
+                }
+                Action::OpenSession(query) => {
+                    self.set_page(Page::Sessions, ctx);
+                    self.set_visible(ctx, true);
+                    self.session_view.query = query;
+                    self.session_view.filtered_day = None;
+                    self.session_view.reset_scroll = true;
+                    self.session_view.select_first = true;
                 }
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
@@ -2185,6 +2284,59 @@ fn session_usage(ui: &mut Ui, session: &Session) {
     if session.tokens.reasoning != 0 {
         usage_row(ui, "Reasoning", session.tokens.reasoning);
     }
+}
+
+fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session) {
+    if turns.rows.is_empty() {
+        ui.label("No turn usage recorded.");
+    }
+    if !turns.complete {
+        ui.label("Some turn records could not be read.");
+    } else if turns.total != u128::from(session.tokens.total()) {
+        ui.label("Recorded turns do not add up to the session total.");
+    }
+    let row_height = 70.0;
+    egui::ScrollArea::vertical()
+        .id_salt(("session-turns", session.tool.name(), &session.id))
+        .max_height(220.0)
+        .show_rows(ui, row_height, turns.rows.len(), |ui, visible| {
+            for index in visible {
+                let turn = &turns.rows[index];
+                ui.allocate_ui(egui::vec2(ui.available_width(), row_height), |ui| {
+                    ui.set_min_height(row_height);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Turn {}", index + 1));
+                        if let Some(time) = turn.time {
+                            ui.small(
+                                time.with_timezone(&Local)
+                                    .format("%Y-%m-%d %H:%M")
+                                    .to_string(),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.strong(format!("{} tokens", format_tokens(turn.total())));
+                        });
+                    });
+                    if let Some(model) = &turn.model {
+                        ui.small(model);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, count) in [
+                            ("Input", turn.input),
+                            ("Output", turn.output),
+                            ("Cache read", turn.cache_read),
+                            ("Cache write", turn.cache_write),
+                            ("Reasoning (in output)", turn.reasoning),
+                        ] {
+                            if count != 0 {
+                                ui.small(format!("{label} {}", format_tokens(count)));
+                            }
+                        }
+                    });
+                });
+            }
+        });
 }
 
 fn format_tokens(tokens: impl std::fmt::Display) -> String {

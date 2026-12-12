@@ -15,6 +15,8 @@ mod projects;
 #[cfg(windows)]
 mod session_history;
 #[cfg(windows)]
+mod transcripts;
+#[cfg(windows)]
 mod usage;
 #[cfg(windows)]
 mod windows;

@@ -1,0 +1,730 @@
+mod sqlite;
+
+use crate::usage::{Config, Session, Tool, shared_model_label};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+const REPARSE_POINT: u32 = 0x400;
+const FILE_LIMIT: u64 = 128 * 1024 * 1024;
+const LINE_LIMIT: u64 = 4 * 1024 * 1024;
+const TURN_LIMIT: usize = 10_000;
+
+fn ordinary(meta: &Metadata) -> bool {
+    meta.file_attributes() & REPARSE_POINT == 0
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Transcript {
+    pub tool: Tool,
+    path: PathBuf,
+    root: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl Transcript {
+    fn open(&self) -> io::Result<File> {
+        let path = self.path.canonicalize()?;
+        if !path.starts_with(&self.root) || path != self.path {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        open_local(&path)
+    }
+}
+
+fn open_local(path: &Path) -> io::Result<File> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || !ordinary(&meta) || meta.len() > FILE_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    File::open(path)
+}
+
+#[derive(Default)]
+pub struct SessionSource {
+    pub title: Option<String>,
+    pub transcript: Option<Transcript>,
+}
+
+pub type Sources = BTreeMap<(Tool, String), SessionSource>;
+
+pub struct Catalog {
+    pub sources: Sources,
+    pub more_titles: bool,
+}
+
+#[derive(Default)]
+struct ClaudeTitle {
+    next: u64,
+    done: bool,
+    custom: Option<String>,
+    generated: Option<String>,
+}
+
+#[derive(Default)]
+pub struct TitleCache {
+    claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
+    codex: CodexTitles,
+}
+
+#[derive(Default)]
+struct CodexTitles {
+    stamp: Option<(Option<SystemTime>, u64)>,
+    next: u64,
+    done: bool,
+    names: BTreeMap<String, String>,
+}
+
+impl TitleCache {
+    pub fn scan(
+        &mut self,
+        config: &Config,
+        roots: [PathBuf; 4],
+        sessions: &[Session],
+        cancelled: impl Fn() -> bool,
+    ) -> Catalog {
+        let sources: Sources = sessions
+            .iter()
+            .map(|s| ((s.tool, s.id.clone()), SessionSource::default()))
+            .collect();
+        let mut catalog = Catalog {
+            sources,
+            more_titles: false,
+        };
+        let sources = &mut catalog.sources;
+        catalog.more_titles = self.codex.scan(&config.codex_home, sources, &cancelled);
+        let mut title_deadline = None;
+        for (index, dir) in roots.iter().enumerate() {
+            let tool = if index < 2 { Tool::Codex } else { Tool::Claude };
+            if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
+                continue;
+            }
+            let Ok(root) = dir.canonicalize() else {
+                continue;
+            };
+            let mut directories = vec![(root.clone(), 0)];
+            while let Some((dir, depth)) = directories.pop() {
+                let Ok(entries) = fs::read_dir(dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if cancelled() {
+                        return catalog;
+                    }
+                    let Ok(meta) = entry.metadata() else { continue };
+                    if !ordinary(&meta) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if meta.is_dir() && depth < 6 {
+                        directories.push((path, depth + 1));
+                    } else if meta.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                        && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                    {
+                        let mut key = (tool, stem.to_owned());
+                        if tool == Tool::Codex && !sources.contains_key(&key) {
+                            key.1 = transcript_id(tool, stem).to_owned();
+                        }
+                        if let Some(source) = sources.get_mut(&key)
+                            && source.transcript.is_none()
+                        {
+                            let transcript = Transcript {
+                                tool,
+                                path,
+                                root: root.clone(),
+                                modified: meta.modified().ok(),
+                                len: meta.len(),
+                            };
+                            if tool == Tool::Claude {
+                                let (title, pending) =
+                                    self.claude_title(&transcript, &mut title_deadline, &cancelled);
+                                source.title = title;
+                                catalog.more_titles |= pending;
+                            }
+                            source.transcript = Some(transcript);
+                        }
+                    }
+                }
+            }
+        }
+        let retained: BTreeSet<_> = sources
+            .values()
+            .filter_map(|row| row.transcript.as_ref().map(|t| &t.path))
+            .collect();
+        self.claude.retain(|path, _| retained.contains(path));
+        catalog
+    }
+
+    fn claude_title(
+        &mut self,
+        source: &Transcript,
+        deadline: &mut Option<Instant>,
+        cancelled: impl Fn() -> bool,
+    ) -> (Option<String>, bool) {
+        let (stamp, state) = self
+            .claude
+            .entry(source.path.clone())
+            .or_insert_with(|| (source.clone(), ClaudeTitle::default()));
+        if stamp != source {
+            *stamp = source.clone();
+            *state = ClaudeTitle::default();
+        }
+        if state.done {
+            return (
+                state.custom.clone().or_else(|| state.generated.clone()),
+                false,
+            );
+        }
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
+        if Instant::now() < deadline {
+            if let Ok(file) = source.open() {
+                let result = for_lines(file, state.next, &cancelled, |line| {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    // Skip ordinary message records without parsing their content.
+                    if line
+                        .split(|&byte| byte == b'"')
+                        .any(|part| matches!(part, b"custom-title" | b"ai-title"))
+                        && let Ok(value) = serde_json::from_slice::<Value>(line)
+                    {
+                        let slot = match value["type"].as_str() {
+                            Some("custom-title") => Some((&mut state.custom, "customTitle")),
+                            Some("ai-title") => Some((&mut state.generated, "aiTitle")),
+                            _ => None,
+                        };
+                        if let Some((slot, key)) = slot
+                            && let Some(title) = value[key].as_str().and_then(clean_title)
+                        {
+                            *slot = Some(title);
+                        }
+                    }
+                    true
+                });
+                if let Ok(scan) = result {
+                    state.next = scan.next;
+                    state.done = scan.done;
+                }
+            } else {
+                state.done = true;
+            }
+        }
+        (
+            state.custom.clone().or_else(|| state.generated.clone()),
+            !state.done,
+        )
+    }
+}
+
+impl CodexTitles {
+    fn scan(&mut self, home: &Path, sources: &mut Sources, cancelled: impl Fn() -> bool) -> bool {
+        let mut ids: BTreeMap<_, Option<String>> = sources
+            .keys()
+            .filter(|(tool, _)| *tool == Tool::Codex)
+            .map(|(tool, id)| (transcript_id(*tool, id).to_owned(), None))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let path = home.join("session_index.jsonl");
+        if let Ok(file) = open_local(&path)
+            && let Ok(meta) = file.metadata()
+        {
+            let stamp = Some((meta.modified().ok(), meta.len()));
+            if self.stamp != stamp {
+                *self = Self {
+                    stamp,
+                    ..Self::default()
+                };
+            }
+            if !self.done {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let scan = for_lines(file, self.next, &cancelled, |line| {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    if let Ok(value) = serde_json::from_slice::<Value>(line)
+                        && let Some(id) = value["id"].as_str()
+                        && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
+                    {
+                        self.names.insert(id.to_owned(), title);
+                    }
+                    true
+                });
+                if let Ok(scan) = scan {
+                    self.next = scan.next;
+                    self.done = scan.done;
+                }
+            }
+        } else {
+            *self = Self {
+                done: true,
+                ..Self::default()
+            };
+        }
+        for (id, title) in &mut ids {
+            *title = self.names.get(id).cloned();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let stopped = || cancelled() || Instant::now() >= deadline;
+        for dir in [home.to_path_buf(), home.join("sqlite")] {
+            if stopped() || ids.values().all(Option::is_some) {
+                break;
+            }
+            if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            let mut databases: Vec<_> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let version: u64 = name
+                        .to_str()?
+                        .strip_prefix("state_")?
+                        .strip_suffix(".sqlite")?
+                        .parse()
+                        .ok()?;
+                    let meta = entry.metadata().ok()?;
+                    (meta.is_file() && ordinary(&meta)).then(|| (Reverse(version), entry.path()))
+                })
+                .collect();
+            databases.sort_unstable();
+            for (_, path) in databases {
+                let pending: Vec<_> = ids
+                    .iter()
+                    .filter(|(_, title)| title.is_none())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if stopped() || pending.is_empty() {
+                    break;
+                }
+                sqlite::titles(&path, &pending, stopped, |id, title| {
+                    if let Some(slot) = ids.get_mut(id) {
+                        *slot = clean_title(title);
+                    }
+                });
+            }
+        }
+        for ((tool, id), source) in sources {
+            if *tool == Tool::Codex {
+                source.title = ids.get(transcript_id(*tool, id)).cloned().flatten();
+            }
+        }
+        !self.done
+    }
+}
+
+fn transcript_id(tool: Tool, stem: &str) -> &str {
+    if tool == Tool::Codex
+        && stem.starts_with("rollout-")
+        && let Some(id) = stem
+            .len()
+            .checked_sub(36)
+            .and_then(|start| stem.get(start..))
+        && id.bytes().enumerate().all(|(i, ch)| {
+            if [8, 13, 18, 23].contains(&i) {
+                ch == b'-'
+            } else {
+                ch.is_ascii_hexdigit()
+            }
+        })
+    {
+        return id;
+    }
+    stem
+}
+
+fn clean_title(title: &str) -> Option<String> {
+    let normalized = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars().filter(|ch| !ch.is_control());
+    let mut label: String = chars.by_ref().take(96).collect();
+    if chars.next().is_some() {
+        label.pop();
+        label.push('…');
+    }
+    (!label.is_empty()).then_some(label)
+}
+
+struct LineScan {
+    next: u64,
+    done: bool,
+    complete: bool,
+}
+
+// Keep one bounded buffer even if a tool writes a large image record.
+fn for_lines(
+    mut file: File,
+    mut next: u64,
+    cancelled: impl Fn() -> bool,
+    mut consume: impl FnMut(&[u8]) -> bool,
+) -> io::Result<LineScan> {
+    file.seek(SeekFrom::Start(next))?;
+    let mut reader = BufReader::new(file.take(FILE_LIMIT - next));
+    let mut line = Vec::new();
+    let mut complete = true;
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        line.clear();
+        if (&mut reader)
+            .take(LINE_LIMIT + 1)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(LineScan {
+                next,
+                done: true,
+                complete,
+            });
+        }
+        if !line.ends_with(b"\n") {
+            if line.len() as u64 <= LINE_LIMIT {
+                let accepted = consume(&line);
+                return Ok(LineScan {
+                    next,
+                    done: accepted,
+                    complete: complete && accepted,
+                });
+            }
+            complete = false;
+            next += (line.len() + reader.skip_until(b'\n')?) as u64;
+            continue;
+        }
+        if !consume(&line) {
+            return Ok(LineScan {
+                next,
+                done: false,
+                complete: false,
+            });
+        }
+        next += line.len() as u64;
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub time: Option<DateTime<Utc>>,
+    pub model: Option<String>,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+}
+
+impl Turn {
+    pub fn total(&self) -> u128 {
+        [self.input, self.output, self.cache_read, self.cache_write]
+            .into_iter()
+            .map(u128::from)
+            .sum()
+    }
+}
+
+pub struct Turns {
+    pub rows: Vec<Turn>,
+    pub complete: bool,
+    pub total: u128,
+}
+
+#[derive(Default)]
+struct TurnParser {
+    model: Option<String>,
+    codex_totals: Option<[u64; 4]>,
+    claude_rows: HashMap<(bool, String), usize>,
+}
+
+fn model_name(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(shared_model_label)
+        .map(str::to_owned)
+}
+
+fn codex_counts(usage: &Value) -> [u64; 4] {
+    let mut counts = [
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "reasoning_output_tokens",
+    ]
+    .map(|key| usage[key].as_u64().unwrap_or_default());
+    counts[2] = counts[2].max(
+        usage["cache_read_input_tokens"]
+            .as_u64()
+            .unwrap_or_default(),
+    );
+    counts
+}
+
+impl TurnParser {
+    fn codex(&mut self, value: &Value) -> Option<Turn> {
+        let payload = &value["payload"];
+        if value["type"] == "turn_context" {
+            self.model = model_name(&payload["model"]);
+            return None;
+        }
+        if value["type"] != "event_msg" || payload["type"] != "token_count" {
+            return None;
+        }
+        let info = &payload["info"];
+        let last = &info["last_token_usage"];
+        let total = &info["total_token_usage"];
+        let last = last.is_object().then(|| codex_counts(last));
+        let total = total.is_object().then(|| codex_counts(total));
+        if (last.is_none() && total.is_none())
+            || last == Some([0; 4])
+            || (last.is_none() && total == Some([0; 4]))
+        {
+            return None;
+        }
+        let previous = self.codex_totals;
+        if let Some(total) = total {
+            if previous == Some(total) {
+                return None;
+            }
+            if let (Some(previous), Some(last)) = (previous, last)
+                && total.iter().zip(previous).any(|(&now, old)| now < old)
+            {
+                let sum = |row: [u64; 4]| row.into_iter().map(u128::from).sum::<u128>();
+                let (now, old, last) = (sum(total), sum(previous), sum(last));
+                if now > 0
+                    && old > 0
+                    && last > 0
+                    && (now * 100 >= old * 98 || now + 2 * last >= old)
+                {
+                    return None;
+                }
+            }
+            self.codex_totals = Some(total);
+        } else if let (Some(previous), Some(last)) = (previous, last) {
+            self.codex_totals = Some(std::array::from_fn(|i| previous[i].saturating_add(last[i])));
+        } else {
+            self.codex_totals = last;
+        }
+        let [input, output, cache_read, reasoning] = if let Some(last) = last {
+            last
+        } else {
+            let total = total?;
+            if let Some(previous) = previous {
+                let [a, b, c, d] = std::array::from_fn(|i| total[i].checked_sub(previous[i]));
+                [a?, b?, c?, d?]
+            } else {
+                total
+            }
+        };
+        let cache_read = cache_read.min(input);
+        Some(Turn {
+            input: input - cache_read,
+            output,
+            cache_read,
+            reasoning: reasoning.min(output),
+            model: self.model.clone(),
+            ..Turn::default()
+        })
+    }
+
+    fn claude(value: &Value) -> Option<Turn> {
+        if value["type"] != "assistant" {
+            return None;
+        }
+        let message = &value["message"];
+        let usage = message["usage"].as_object()?;
+        let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+        Some(Turn {
+            input: count("input_tokens"),
+            output: count("output_tokens"),
+            cache_read: count("cache_read_input_tokens"),
+            cache_write: count("cache_creation_input_tokens"),
+            model: model_name(&message["model"]),
+            ..Turn::default()
+        })
+    }
+
+    fn push(&mut self, tool: Tool, value: &Value, rows: &mut Vec<Turn>) {
+        let turn = match tool {
+            Tool::Codex => self.codex(value),
+            Tool::Claude => Self::claude(value),
+        };
+        let Some(mut turn) = turn else { return };
+        turn.time = value["timestamp"]
+            .as_str()
+            .and_then(|time| time.parse().ok());
+        if tool == Tool::Claude {
+            let key = value["message"]["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(|id| (true, id.to_owned()))
+                .or_else(|| {
+                    value["uuid"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| (false, id.to_owned()))
+                });
+            if let Some(key) = key {
+                match self.claude_rows.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        let row = &mut rows[*entry.get()];
+                        row.input = row.input.max(turn.input);
+                        row.output = row.output.max(turn.output);
+                        row.cache_read = row.cache_read.max(turn.cache_read);
+                        row.cache_write = row.cache_write.max(turn.cache_write);
+                        if row.model.is_none() {
+                            row.model = turn.model;
+                        }
+                        return;
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(rows.len());
+                    }
+                }
+            }
+        }
+        rows.push(turn);
+    }
+}
+
+pub fn read_turns(
+    source: &Transcript,
+    cancelled: impl Fn() -> bool,
+) -> Result<Turns, &'static str> {
+    let file = source
+        .open()
+        .map_err(|_| "Session transcript is unavailable.")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut parser = TurnParser::default();
+    let mut rows = Vec::new();
+    let mut records_valid = true;
+    let scan = for_lines(file, 0, &cancelled, |line| {
+        if rows.len() >= TURN_LIMIT || Instant::now() >= deadline {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            records_valid &= line.iter().all(u8::is_ascii_whitespace);
+            return true;
+        };
+        parser.push(source.tool, &value, &mut rows);
+        true
+    })
+    .map_err(|_| "Could not read the session transcript.")?;
+    rows.retain(|row| row.total() != 0);
+    let total = rows.iter().map(Turn::total).sum();
+    Ok(Turns {
+        rows,
+        complete: scan.complete && records_valid,
+        total,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_keeps_reasoning_in_output_and_skips_repeated_counters() {
+        let mut parser = TurnParser::default();
+        parser.codex(&json!({"type":"turn_context","payload":{"model":"gpt-5.4"}}));
+        let usage = json!({"input_tokens":120,"cached_input_tokens":20,
+                           "output_tokens":40,"reasoning_output_tokens":8});
+        let record = json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":usage,"total_token_usage":usage
+        }}});
+        let turn = parser.codex(&record).unwrap();
+        assert_eq!(
+            (
+                turn.input,
+                turn.cache_read,
+                turn.output,
+                turn.reasoning,
+                turn.total()
+            ),
+            (100, 20, 40, 8, 160)
+        );
+        assert_eq!(turn.model.as_deref(), Some("gpt-5.4"));
+        assert!(
+            parser
+                .codex(&json!({"type":"event_msg","payload":{"type":"token_count","info":null}}))
+                .is_none()
+        );
+        assert!(parser.codex(&record).is_none());
+    }
+
+    #[test]
+    fn codex_keeps_a_baseline_across_last_only_and_total_only_records() {
+        let mut parser = TurnParser::default();
+        let mut event = json!({"type":"event_msg","payload":{"type":"token_count","info":{}}});
+        let usage = |total, last| json!({"total_token_usage":total, "last_token_usage":last});
+        event["payload"]["info"] =
+            usage(json!({"input_tokens":90,"output_tokens":10}), Value::Null);
+        assert_eq!(parser.codex(&event).unwrap().total(), 100);
+        event["payload"]["info"] = usage(Value::Null, json!({"input_tokens":15,"output_tokens":5}));
+        assert_eq!(parser.codex(&event).unwrap().total(), 20);
+        event["payload"]["info"] = usage(
+            json!({"input_tokens":120,"output_tokens":25,"cache_read_input_tokens":10}),
+            Value::Null,
+        );
+        let turn = parser.codex(&event).unwrap();
+        assert_eq!((turn.input, turn.cache_read, turn.total()), (5, 10, 25));
+    }
+
+    #[test]
+    fn claude_counts_a_split_response_once_and_keeps_cache_tokens_separate() {
+        let mut parser = TurnParser::default();
+        let mut record = json!({"type":"assistant","uuid":"first","message":{
+            "id":"reply-1","model":"claude-sonnet-4-6","usage":{
+                "input_tokens":75,"output_tokens":35,"cache_read_input_tokens":12,
+                "cache_creation_input_tokens":8
+            }
+        }});
+        let mut rows = Vec::new();
+        parser.push(Tool::Claude, &record, &mut rows);
+        let turn = &rows[0];
+        assert_eq!(
+            (turn.input, turn.cache_read, turn.cache_write, turn.total()),
+            (75, 12, 8, 130)
+        );
+        parser.push(Tool::Claude, &record, &mut rows);
+        record["uuid"] = json!("second block");
+        record["message"]["usage"]["output_tokens"] = json!(300);
+        parser.push(Tool::Claude, &record, &mut rows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].output, 300);
+    }
+
+    #[test]
+    fn a_missing_transcript_is_a_recoverable_error() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let source = Transcript {
+            tool: Tool::Codex,
+            path: root.join(format!(
+                "token-monitor-missing-{}.jsonl",
+                std::process::id()
+            )),
+            root,
+            modified: None,
+            len: 0,
+        };
+        assert_eq!(
+            read_turns(&source, || false).err(),
+            Some("Session transcript is unavailable.")
+        );
+    }
+}
