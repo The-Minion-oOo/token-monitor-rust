@@ -1,51 +1,38 @@
-<h1 align="center">Token Monitor Rust</h1>
+# Token Monitor Rust
 
-<p align="center">
-  <a href="docs/WINDOWS_PORTABLE.md">Windows preview</a> ·
-  <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="docs/PARITY_CHECKLIST.md">Parity checklist</a> ·
-  <a href="docs/WINDOWS_PROTOTYPE.md">Windows prototype</a> ·
-  <a href="docs/WINDOWS_HISTORY.md">Usage history</a> ·
-  <a href="docs/ANDROID_HUB.md">Android Hub</a> ·
-  <a href="docs/WINDOWS_BASELINE.md">Desktop baseline</a> ·
-  <a href="https://github.com/The-Minion-oOo/token-monitor-rust/issues">Project issues</a> ·
-  <a href="https://github.com/The-Minion-oOo/token-monitor-android">Android companion</a>
-</p>
+Track Codex and Claude Code token usage and estimated costs from the Windows tray. Pair the optional Hub with the Android companion to check the same totals on your phone.
 
-## Token Monitor for the desktop, in Rust
+**[Download Windows x64 Preview 4](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
 
-I use Javis’s Token Monitor every day and built the Android companion to check it from my phone. This project is my attempt to rebuild the desktop app in Rust, keep those workflows, and measure how much faster and lighter it can be.
+## Try the Windows preview
 
-The first Windows prototype shows today’s Codex and Claude Code usage from the tray. You can open a recent session to see its models and token breakdown. The comparison uses the same Tokscale build and synthetic source files as the released desktop baseline. [Windows prototype and measurements](docs/WINDOWS_PROTOTYPE.md)
+Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and open the app. Use the **Token Monitor Rust** tray icon to check usage. The ZIP is portable and unsigned. [Setup, upgrades, and checksum](docs/WINDOWS_PORTABLE.md)
 
-## Project status
+Preview 4 shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from **Settings → Android Sync**. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](docs/WINDOWS_HISTORY.md) · [Preview 4 release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)
 
-The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract the ZIP and open `token-monitor-rust.exe`. [Windows preview setup](docs/WINDOWS_PORTABLE.md) · [Preview benchmark](docs/WINDOWS_PORTABLE_BENCHMARK.md)
+## In development on `main`
 
-Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The All Time view shows lifetime token counts and estimated cost from the Codex and Claude Code logs still available to Tokscale. [Usage history and cost](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
+These features are in the source tree and will be available in a later Windows preview.
 
-Open **Sessions** to find a Codex or Claude Code session by title, project, model, ID, or date. Open **Turns** for the token breakdown of each turn. [Session titles and turn details](docs/WINDOWS_SESSION_DETAILS.md)
+- **Explore your usage.** Search sessions by title and inspect token counts by turn. Review daily trends, projects, models, and streaks. [Session search](docs/WINDOWS_SESSION_DETAILS.md) · [Dashboard](docs/WINDOWS_DASHBOARD.md) · [Activity calendar](docs/WINDOWS_ACTIVITY.md)
+- **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Open Today, recent sessions, or local Codex quota from the Edge Dock. [Windows Home](docs/WINDOWS_HOME.md) · [Appearance](docs/WINDOWS_APPEARANCE.md) · [Tray](docs/WINDOWS_TRAY_READOUTS.md) · [Edge Dock](docs/WINDOWS_EDGE_DOCK.md)
+- **Manage usage and costs.** Choose which local folders to scan, set model prices and display currency, and save CSV or JSON exports manually or on a schedule. [Collection](docs/WINDOWS_COLLECTION.md) · [Model pricing](docs/WINDOWS_MODEL_PRICING.md) · [Display currency](docs/WINDOWS_DISPLAY_CURRENCY.md) · [Manual exports](docs/WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
 
-Open **Dashboard** for daily usage trends by tool or model and searchable project totals. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md) · [Model trends and weekly ranges](docs/WINDOWS_MODEL_TRENDS.md)
+![Windows activity calendar showing daily Codex and Claude Code totals from generated usage data.](docs/assets/windows-activity-calendar.jpg)
 
-Open **Dashboard → Activity** for the usage calendar, streaks, and daily totals. [Windows activity calendar](docs/WINDOWS_ACTIVITY.md)
+## How the preview compares
 
-Open **Settings → Home** to choose the default usage range, arrange sections, or show the live token rate for Codex and Claude Code. [Windows Home](docs/WINDOWS_HOME.md) · [Live token rate](docs/WINDOWS_LIVE_RATE.md)
+I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.
 
-Open **Settings → Appearance** to choose a theme and text size or arrange the tool rows in Home and Dashboard summaries. [Windows appearance and tool rows](docs/WINDOWS_APPEARANCE.md)
+| Median | Javis v0.108.0 | Rust Preview 4 |
+| --- | ---: | ---: |
+| Fresh launch to Today | 4.61 s | 3.33 s |
+| Saved-profile launch to Today | 1.69 s | 0.21 s |
+| New turn to updated total | 2.62 s | 1.92 s |
+| Private memory with the window open | 770 MiB | 117 MiB |
 
-Open **Settings → Tray** to pick the usage range and choose which token, cost, and local Codex quota readouts appear in the Windows tray. [Windows tray readouts](docs/WINDOWS_TRAY_READOUTS.md)
+Rust used more CPU in both 20-second hidden-window samples. The report includes those readings, sample counts, and raw results. [Preview 4 benchmark](docs/WINDOWS_PREVIEW_4.md)
 
-Open **Settings → Edge Dock** for a left or right screen rail with hover cards for Today, recent sessions, and local Codex quota. [Windows Edge Dock](docs/WINDOWS_EDGE_DOCK.md)
+## Why I started this
 
-Open **Settings → Models** to give a model a display name or set its own token rates. The Windows cost views and Android Hub use the updated estimates. [Windows model pricing](docs/WINDOWS_MODEL_PRICING.md)
-
-Open **Settings → Currency** to show estimated costs in your preferred currency. Use the downloaded rate or enter your own. [Windows display currency](docs/WINDOWS_DISPLAY_CURRENCY.md)
-
-Open **Settings → Collection** to add Codex and Claude Code source folders, choose when Windows checks them, or pause the local archive. [Windows collection settings](docs/WINDOWS_COLLECTION.md)
-
-Use **Data export** on the same tab to save a usage range as CSV or JSON. [Windows usage exports](docs/WINDOWS_MANUAL_EXPORTS.md)
-
-Use **Scheduled export** to keep both files up to date in a folder while Token Monitor runs. [Windows scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
-
-Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)
+I use Javis’s Token Monitor every day and built the Android companion so I could check my usage from my phone. I started this Rust rewrite to keep those workflows and see how startup time, memory, and background CPU compare. Windows is the first target. [Original Token Monitor](https://github.com/Javis603/token-monitor) · [Android companion](https://github.com/The-Minion-oOo/token-monitor-android) · [Roadmap](docs/ROADMAP.md) · [Issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
