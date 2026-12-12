@@ -1,6 +1,7 @@
-use crate::android_sync::AndroidSync;
 mod activity;
+mod home;
 
+use crate::android_sync::AndroidSync;
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
 use crate::projects::{ProjectRange, ProjectReport};
@@ -212,7 +213,7 @@ fn make_tray(
     ctx: &Context,
     sender: &Sender<Action>,
 ) -> Result<TrayIcon, Box<dyn std::error::Error + Send + Sync>> {
-    let open = MenuItem::new("Open usage", true, None);
+    let open = MenuItem::new("Open Home", true, None);
     let sessions = MenuItem::new("Session history", true, None);
     let dashboard = MenuItem::new("Dashboard", true, None);
     let settings = MenuItem::new("Settings", true, None);
@@ -366,7 +367,8 @@ fn emit_benchmark(event: BenchmarkEvent) {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 enum Period {
     Today,
     Yesterday,
@@ -377,6 +379,14 @@ enum Period {
 }
 
 impl Period {
+    const HOME: [Self; 5] = [
+        Self::Today,
+        Self::Yesterday,
+        Self::Month,
+        Self::Last30,
+        Self::AllTime,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             Self::Today => "Today",
@@ -481,6 +491,12 @@ enum DashboardTab {
     Trends,
     Activity,
     Projects,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Home,
+    Android,
 }
 
 #[derive(Default)]
@@ -846,6 +862,8 @@ struct TrayApp {
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
+    home_settings: home::Settings,
+    settings_tab: SettingsTab,
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
@@ -899,10 +917,13 @@ impl TrayApp {
             listen_for_benchmark(sender, ctx.clone());
         }
         let wake = ctx.clone();
+        let state_root = options.config.state_root();
+        let home_settings = home::Settings::open(&state_root);
+        let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings)?))
         } else {
-            let (settings, hub) = AndroidSync::open(&options.config.state_root());
+            let (settings, hub) = AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
         let collector = Collector::start(options.config, move || wake.request_repaint());
@@ -911,6 +932,8 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
+            home_settings,
+            settings_tab: SettingsTab::Home,
             page: Page::Usage,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Trends,
@@ -933,7 +956,7 @@ impl TrayApp {
             recent_models_error: None,
             refreshing_prices: false,
             price_message: None,
-            period: Period::Today,
+            period: default_range,
             message: None,
             expanded: None,
             visible: true,
@@ -972,6 +995,12 @@ impl TrayApp {
         self.collector.refresh();
     }
 
+    fn open_home(&mut self, ctx: &Context) {
+        self.period = self.home_settings.default_range();
+        self.set_page(Page::Usage, ctx);
+        self.set_visible(ctx, true);
+    }
+
     fn set_page(&mut self, page: Page, ctx: &Context) {
         if self.page == page && page != Page::Settings {
             return;
@@ -994,7 +1023,10 @@ impl TrayApp {
     }
 
     fn sync_detail_visibility(&mut self, ctx: &Context) {
-        let detail = if self.visible && ctx.input(|input| input.viewport().minimized != Some(true))
+        let detail = if self.visible
+            && !self.tray_start
+            && !self.hide_after_frame
+            && ctx.input(|input| input.viewport().minimized != Some(true))
         {
             match (self.page, self.dashboard_tab) {
                 (Page::Sessions, _) => Some(DetailView::Sessions),
@@ -1002,6 +1034,14 @@ impl TrayApp {
                     Some(DetailView::Projects(self.project_view.range))
                 }
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
+                (Page::Usage, _)
+                    if self
+                        .home_settings
+                        .sections()
+                        .any(|s| s == home::Section::Activity) =>
+                {
+                    Some(DetailView::Activity)
+                }
                 _ => None,
             }
         } else {
@@ -1027,7 +1067,7 @@ impl TrayApp {
         ui.horizontal(|ui| {
             ui.heading("Session history");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to usage").clicked() {
+                if ui.button("Back to Home").clicked() {
                     self.set_page(Page::Usage, ui.ctx());
                 }
                 if ui.button("Refresh").clicked() {
@@ -1046,7 +1086,7 @@ impl TrayApp {
         ui.horizontal(|ui| {
             ui.heading("Dashboard");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to usage").clicked() {
+                if ui.button("Back to Home").clicked() {
                     self.set_page(Page::Usage, ui.ctx());
                 }
                 if ui.button("Refresh").clicked() {
@@ -1093,8 +1133,18 @@ impl TrayApp {
             .as_ref()
             .filter(|history| history.through == today);
         if self.dashboard_tab == DashboardTab::Activity {
-            self.activity_view
-                .ui(ui, today, history, self.snapshot.as_ref(), self.benchmark);
+            egui::ScrollArea::vertical()
+                .id_salt("activity-calendar")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.activity_view.ui(
+                        ui,
+                        today,
+                        history,
+                        self.snapshot.as_ref(),
+                        self.benchmark,
+                    );
+                });
             return;
         }
         ui.horizontal(|ui| {
@@ -1148,19 +1198,231 @@ impl TrayApp {
         }
     }
 
+    fn home_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Home");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Refresh").clicked() {
+                    self.refresh();
+                    if self.detail_view == Some(DetailView::Activity) {
+                        self.refresh_detail();
+                    }
+                }
+                if ui.button("Settings").clicked() {
+                    self.set_page(Page::Settings, ui.ctx());
+                }
+                if ui.button("Sessions").clicked() {
+                    self.set_page(Page::Sessions, ui.ctx());
+                }
+            });
+        });
+        if let Some(hub) = &self.hub {
+            ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(SECONDARY));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Dashboard").clicked() {
+                self.set_page(Page::Dashboard, ui.ctx());
+            }
+            for period in Period::HOME {
+                ui.selectable_value(&mut self.period, period, period.label());
+            }
+        });
+        ui.add_space(6.0);
+
+        let today = Local::now().date_naive();
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.day == today);
+        let history = self
+            .history
+            .as_ref()
+            .filter(|history| history.through == today);
+        let recent = self.recent_models.as_ref().filter(|reports| {
+            snapshot.is_some_and(|snapshot| reports.today.matches_today(snapshot))
+        });
+        let lifetime = self
+            .lifetime
+            .as_ref()
+            .filter(|report| snapshot.is_some_and(|snapshot| report.covers_today(snapshot)));
+        let sections = self.home_settings.sections();
+        let trend_range = match self.period {
+            Period::Today | Period::AllTime => Period::Last7,
+            period => period,
+        };
+        let uses_history = trend_range == self.period
+            || self
+                .home_settings
+                .sections()
+                .any(|section| section == home::Section::Trends);
+        let days = history
+            .filter(|_| uses_history)
+            .map(|history| chart_days(trend_range, today, Some(history), snapshot));
+        let range_totals = days.as_deref().and_then(range_totals);
+        let totals = match self.period {
+            Period::Today => snapshot.map(|snapshot| snapshot_totals(snapshot).map(u128::from)),
+            Period::AllTime => lifetime.map(|report| {
+                [Tool::Codex, Tool::Claude].map(|tool| {
+                    u128::from(
+                        report
+                            .tools
+                            .get(&tool)
+                            .copied()
+                            .unwrap_or_default()
+                            .tokens
+                            .total(),
+                    )
+                })
+            }),
+            _ => range_totals,
+        };
+        let report = match self.period {
+            Period::Today => recent.map(|reports| &reports.today),
+            Period::Month => recent
+                .map(|reports| &reports.month)
+                .filter(|report| totals.is_some_and(|totals| report.matches_totals(today, totals))),
+            Period::AllTime => lifetime,
+            _ => None,
+        };
+
+        if self.period != Period::Yesterday {
+            if self.snapshot_saved && snapshot.is_some() {
+                ui.label(RichText::new("Showing saved usage for today.").color(SECONDARY));
+            }
+            if let Some(message) = self.message {
+                ui.label(RichText::new(message).color(SECONDARY));
+            }
+        }
+        if uses_history && let Some(error) = self.history_error {
+            ui.label(error);
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("home")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for section in sections {
+                    match section {
+                        home::Section::Summary => {
+                            if let Some(totals) = totals {
+                                summary_card(ui, totals);
+                            } else if self.period == Period::Today {
+                                ui.label("Reading local usage…");
+                            } else if self.period == Period::AllTime {
+                                ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
+                            } else if let Some(days) = &days {
+                                show_range_summary(ui, days, None);
+                            } else if self.history_error.is_none() {
+                                ui.label("Reading daily history…");
+                            }
+                            if matches!(
+                                self.period,
+                                Period::Today | Period::Month | Period::AllTime
+                            ) {
+                                if self.period == Period::AllTime {
+                                    if let Some(report) = report {
+                                        show_estimated_cost(ui, report);
+                                    }
+                                } else {
+                                    show_recent_pricing(
+                                        ui,
+                                        report,
+                                        self.recent_models.as_ref(),
+                                        self.recent_models_error,
+                                    );
+                                }
+                                price_refresh(
+                                    ui,
+                                    &self.collector,
+                                    &mut self.refreshing_prices,
+                                    &mut self.price_message,
+                                );
+                            }
+                        }
+                        home::Section::Models => {
+                            if let Some(report) = report {
+                                show_models(ui, report);
+                            } else {
+                                ui.heading("Usage by model");
+                                ui.label(match self.period {
+                                    Period::Today | Period::Month => recent_model_status(
+                                        self.recent_models.as_ref(),
+                                        self.recent_models_error,
+                                    ),
+                                    Period::AllTime => {
+                                        self.lifetime_error.unwrap_or("Reading model usage…")
+                                    }
+                                    _ => "Available for Today, This Month, and All Time.",
+                                });
+                            }
+                        }
+                        home::Section::Trends => {
+                            if let Some(days) = &days {
+                                show_history(ui, days, range_totals.is_some(), false);
+                            } else {
+                                ui.heading("Daily tokens");
+                                if self.history_error.is_none() {
+                                    ui.label("Reading daily history…");
+                                }
+                            }
+                        }
+                        home::Section::Activity => {
+                            self.activity_view
+                                .ui(ui, today, history, snapshot, self.benchmark);
+                        }
+                    }
+                    ui.add_space(10.0);
+                }
+                if self.period == Period::Today
+                    && let Some(snapshot) = snapshot
+                {
+                    ui.heading("Recent sessions");
+                    if snapshot.sessions.is_empty() {
+                        ui.label("No sessions today.");
+                    } else {
+                        for session in snapshot.sessions.iter().take(40) {
+                            show_session(ui, session, &mut self.expanded);
+                        }
+                    }
+                }
+                if self.home_settings.sections().next().is_none() {
+                    ui.label("Choose sections under Settings → Home.");
+                }
+            });
+        if self.benchmark
+            && self.period == Period::Today
+            && let Some(snapshot) = snapshot
+            && self.drawn_total != Some(snapshot.total)
+        {
+            self.drawn_total = Some(snapshot.total);
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn settings_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading("Settings");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Back to usage").clicked() {
+                if ui.button("Back to Home").clicked() {
                     self.set_page(Page::Usage, ui.ctx());
                 }
             });
         });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
+        });
         ui.separator();
         let mut started = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(settings) = &mut self.android_sync {
+            if self.settings_tab == SettingsTab::Home {
+                if let Some(settings) = &mut self.android_sync {
+                    settings.conceal();
+                }
+                if let Some(range) = self.home_settings.ui(ui) {
+                    self.period = range;
+                }
+            } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
             } else if let Some(hub) = &self.hub {
                 ui.heading("Android Sync");
@@ -1338,12 +1600,13 @@ impl eframe::App for TrayApp {
             match action {
                 Action::Toggle => {
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
-                    self.set_visible(ctx, !self.visible || minimized);
+                    if self.visible && !minimized {
+                        self.set_visible(ctx, false);
+                    } else {
+                        self.open_home(ctx);
+                    }
                 }
-                Action::Show => {
-                    self.set_page(Page::Usage, ctx);
-                    self.set_visible(ctx, true);
-                }
+                Action::Show => self.open_home(ctx),
                 Action::Settings => {
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
@@ -1437,173 +1700,7 @@ impl eframe::App for TrayApp {
                 }
                 Page::Usage => (),
             }
-            ui.horizontal(|ui| {
-                ui.heading("Usage");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Refresh").clicked() {
-                        self.refresh();
-                    }
-                    if ui.button("Settings").clicked() {
-                        self.set_page(Page::Settings, ui.ctx());
-                    }
-                    if ui.button("Sessions").clicked() {
-                        self.set_page(Page::Sessions, ui.ctx());
-                    }
-                });
-            });
-            if let Some(hub) = &self.hub {
-                ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(SECONDARY));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Dashboard").clicked() {
-                    self.set_page(Page::Dashboard, ui.ctx());
-                }
-                for period in [
-                    Period::Today,
-                    Period::Yesterday,
-                    Period::Month,
-                    Period::Last30,
-                    Period::AllTime,
-                ] {
-                    ui.selectable_value(&mut self.period, period, period.label());
-                }
-            });
-            ui.add_space(6.0);
-            let today = Local::now().date_naive();
-            if self.period == Period::AllTime {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let lifetime = self.lifetime.as_ref().filter(|lifetime| {
-                            self.snapshot.as_ref().is_some_and(|snapshot| {
-                                snapshot.day == today && lifetime.covers_today(snapshot)
-                            })
-                        });
-                        if let Some(lifetime) = lifetime {
-                            show_lifetime(ui, lifetime);
-                        } else {
-                            ui.label(self.lifetime_error.unwrap_or("Reading All Time usage…"));
-                        }
-                        price_refresh(
-                            ui,
-                            &self.collector,
-                            &mut self.refreshing_prices,
-                            &mut self.price_message,
-                        );
-                        if let Some(lifetime) = lifetime {
-                            show_models(ui, lifetime);
-                        }
-                    });
-                return;
-            }
-            if self.period != Period::Yesterday {
-                if self.snapshot_saved && self.snapshot.as_ref().is_some_and(|s| s.day == today) {
-                    ui.label(RichText::new("Showing saved usage for today.").color(SECONDARY));
-                }
-                if let Some(message) = self.message {
-                    ui.label(RichText::new(message).color(SECONDARY));
-                }
-            }
-            if self.period != Period::Today {
-                if let Some(error) = self.history_error {
-                    ui.label(error);
-                }
-                if let Some(history) = self.history.as_ref().filter(|h| h.through == today) {
-                    let days =
-                        chart_days(self.period, today, Some(history), self.snapshot.as_ref());
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let totals = range_totals(&days);
-                            show_range_summary(ui, &days, totals);
-                            if self.period == Period::Month {
-                                let report = self
-                                    .recent_models
-                                    .as_ref()
-                                    .filter(|reports| {
-                                        self.snapshot.as_ref().is_some_and(|snapshot| {
-                                            reports.today.matches_today(snapshot)
-                                        })
-                                    })
-                                    .map(|reports| &reports.month)
-                                    .filter(|report| {
-                                        totals.is_some_and(|totals| {
-                                            report.matches_totals(today, totals)
-                                        })
-                                    });
-                                show_recent_pricing(
-                                    ui,
-                                    report,
-                                    self.recent_models.as_ref(),
-                                    self.recent_models_error,
-                                );
-                                price_refresh(
-                                    ui,
-                                    &self.collector,
-                                    &mut self.refreshing_prices,
-                                    &mut self.price_message,
-                                );
-                                if let Some(report) = report {
-                                    show_models(ui, report);
-                                }
-                            }
-                            show_history(ui, &days, totals.is_some(), false);
-                        });
-                } else if self.history_error.is_none() {
-                    ui.label("Reading daily history…");
-                }
-                return;
-            }
-            let Some(snapshot) = &self.snapshot else {
-                if self.message.is_none() {
-                    ui.label("Reading local usage…");
-                }
-                return;
-            };
-            if snapshot.day != today {
-                ui.label("Waiting for today’s usage…");
-                return;
-            }
-            let totals = snapshot_totals(snapshot).map(u128::from);
-            egui::ScrollArea::vertical()
-                .id_salt("today-usage")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    summary_card(ui, totals);
-                    let report = self
-                        .recent_models
-                        .as_ref()
-                        .map(|reports| &reports.today)
-                        .filter(|report| report.matches_today(snapshot));
-                    show_recent_pricing(
-                        ui,
-                        report,
-                        self.recent_models.as_ref(),
-                        self.recent_models_error,
-                    );
-                    price_refresh(
-                        ui,
-                        &self.collector,
-                        &mut self.refreshing_prices,
-                        &mut self.price_message,
-                    );
-                    if let Some(report) = report {
-                        show_models(ui, report);
-                    }
-                    ui.add_space(18.0);
-                    ui.heading("Recent sessions");
-                    if snapshot.sessions.is_empty() {
-                        ui.label("No sessions today.");
-                    } else {
-                        for session in snapshot.sessions.iter().take(40) {
-                            show_session(ui, session, &mut self.expanded);
-                        }
-                    }
-                });
-            if self.benchmark && self.drawn_total != Some(snapshot.total) {
-                self.drawn_total = Some(snapshot.total);
-                ui.ctx().request_repaint();
-            }
+            self.home_ui(ui);
         });
     }
 }
@@ -1646,13 +1743,6 @@ fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
     });
 }
 
-fn show_lifetime(ui: &mut Ui, lifetime: &ModelReport) {
-    let usage = [Tool::Codex, Tool::Claude]
-        .map(|tool| lifetime.tools.get(&tool).copied().unwrap_or_default());
-    summary_card(ui, usage.map(|usage| u128::from(usage.tokens.total())));
-    show_estimated_cost(ui, lifetime);
-}
-
 fn show_estimated_cost(ui: &mut Ui, report: &ModelReport) {
     let total: u128 = report
         .tools
@@ -1682,13 +1772,20 @@ fn show_recent_pricing(
     if let Some(report) = report {
         show_estimated_cost(ui, report);
     } else {
-        let message = error.unwrap_or(if recent.is_some() {
-            "Model details unavailable for these totals."
-        } else {
-            "Reading model usage…"
-        });
+        let message = recent_model_status(recent, error);
         ui.label(RichText::new(message).color(SECONDARY));
     }
+}
+
+fn recent_model_status(
+    recent: Option<&RecentModelReports>,
+    error: Option<&'static str>,
+) -> &'static str {
+    error.unwrap_or(if recent.is_some() {
+        "Model details unavailable for these totals."
+    } else {
+        "Reading model usage…"
+    })
 }
 
 fn price_refresh(
