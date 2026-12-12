@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 353" width="780" height="353" role="img" aria-labelledby="title desc">
+  <title id="title">Windows dashboard and project views</title>
+  <desc id="desc">On the 3,160-session fixture, the last seven days add up to 137,200 tokens, and the last 30 days add up to 553,000. Today the Claude Code benchmark project has 16,800 tokens and the Codex synthetic-project has 11,200.</desc>
+  <style>
+    text { font: 15px system-ui, sans-serif; fill: #e9f1f4; }
+    .title { font-size: 27px; font-weight: 700; }
+    .heading { font-size: 18px; font-weight: 650; }
+    .number { font-size: 32px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .muted { fill: #b9c6d0; font-size: 13px; }
+    .panel { fill: #1b2630; stroke: #354653; }
+  </style>
+  <rect width="780" height="353" rx="18" fill="#111a22"/>
+  <text class="title" x="37" y="52">Windows dashboard and project views</text>
+  <rect class="panel" x="37" y="79" width="342" height="217" rx="12"/>
+  <text class="heading" x="58" y="113">Last 7 days</text>
+  <text class="number" x="58" y="157">137,200 <tspan class="muted">tokens</tspan></text>
+  <rect x="58" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="58" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="97" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="97" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="136" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="136" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="175" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="175" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="214" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="214" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="253" y="195.5" width="27" height="45.5" rx="2" fill="#dea366"/>
+  <rect x="253" y="222.8" width="27" height="18.2" fill="#84e3af"/>
+  <rect x="292" y="171" width="27" height="70" rx="2" fill="#dea366"/>
+  <rect x="292" y="213" width="27" height="28" fill="#84e3af"/>
+  <text class="muted" x="58" y="271">Last 30 days · 553,000 tokens</text>
+  <rect class="panel" x="401" y="79" width="342" height="217" rx="12"/>
+  <text class="heading" x="422" y="113">Today by project</text>
+  <text x="422" y="153">benchmark</text>
+  <text x="721" y="153" text-anchor="end">16,800</text>
+  <rect x="422" y="167" width="284" height="11" rx="3" fill="#dea366"/>
+  <text class="muted" x="422" y="195">Claude Code · 80 sessions</text>
+  <text x="422" y="229">synthetic-project</text>
+  <text x="721" y="229" text-anchor="end">11,200</text>
+  <rect x="422" y="243" width="189.3" height="11" rx="3" fill="#84e3af"/>
+  <text class="muted" x="422" y="271">Codex · 80 sessions</text>
+  <rect x="38" y="319" width="10" height="10" rx="2" fill="#84e3af"/>
+  <text class="muted" x="55" y="329">Codex</text>
+  <rect x="121" y="319" width="10" height="10" rx="2" fill="#dea366"/>
+  <text class="muted" x="138" y="329">Claude Code</text>
+  <text class="muted" x="743" y="329" text-anchor="end">3,160 generated sessions · Windows replay</text>
+</svg>

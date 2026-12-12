@@ -1,10 +1,11 @@
 use crate::android_sync::AndroidSync;
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
+use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::usage::{
-    Collector, Config, ModelReport, OTHER_MODELS, RecentModelReports, Session, Snapshot, Tool,
-    Update, month_start,
+    Collector, Config, DetailReport, DetailView, ModelReport, OTHER_MODELS, RecentModelReports,
+    Session, Snapshot, Tool, Update, month_start,
 };
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
@@ -23,12 +24,15 @@ const ACCENT: Color32 = Color32::from_rgb(132, 227, 175);
 const CARD: Color32 = Color32::from_rgb(27, 35, 40);
 const TEXT: Color32 = Color32::from_rgb(235, 242, 239);
 const SECONDARY: Color32 = Color32::from_rgb(163, 180, 180);
+const CLAUDE_COLOR: Color32 = Color32::from_rgb(222, 163, 102);
 
 enum Action {
     Toggle,
     Show,
     Settings,
     Sessions,
+    Dashboard(Option<Period>),
+    Projects(ProjectRange),
     SearchSessions(String),
     Hide,
     Refresh,
@@ -206,13 +210,15 @@ fn make_tray(
 ) -> Result<TrayIcon, Box<dyn std::error::Error + Send + Sync>> {
     let open = MenuItem::new("Open usage", true, None);
     let sessions = MenuItem::new("Session history", true, None);
+    let dashboard = MenuItem::new("Dashboard", true, None);
     let settings = MenuItem::new("Settings", true, None);
     let refresh = MenuItem::new("Refresh", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    let menu = Menu::with_items(&[&open, &sessions, &settings, &refresh, &quit])?;
+    let menu = Menu::with_items(&[&open, &dashboard, &sessions, &settings, &refresh, &quit])?;
     let open = open.id().clone();
     let settings = settings.id().clone();
     let sessions = sessions.id().clone();
+    let dashboard = dashboard.id().clone();
     let refresh = refresh.id().clone();
     let quit = quit.id().clone();
     let menu_ctx = ctx.clone();
@@ -224,6 +230,8 @@ fn make_tray(
             Action::Settings
         } else if event.id == sessions {
             Action::Sessions
+        } else if event.id == dashboard {
+            Action::Dashboard(None)
         } else if event.id == refresh {
             Action::Refresh
         } else if event.id == quit {
@@ -286,6 +294,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "sessions" => Action::Sessions,
+                "dashboard" => Action::Dashboard(Some(Period::Last30)),
+                "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
+                "projects-today" => Action::Projects(ProjectRange::Today),
+                "projects-last7" => Action::Projects(ProjectRange::Last7),
+                "projects-month" => Action::Projects(ProjectRange::Month),
+                "projects-last30" => Action::Projects(ProjectRange::Last30),
+                "projects-all" => Action::Projects(ProjectRange::AllTime),
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
@@ -320,6 +335,16 @@ enum BenchmarkEvent {
     Sessions {
         matches: usize,
     },
+    Dashboard {
+        days: usize,
+        codex: u128,
+        claude: u128,
+    },
+    Projects {
+        groups: usize,
+        codex: u128,
+        claude: u128,
+    },
 }
 
 fn emit_benchmark(event: BenchmarkEvent) {
@@ -336,6 +361,7 @@ enum Period {
     Month,
     Last30,
     AllTime,
+    Last7,
 }
 
 impl Period {
@@ -346,6 +372,7 @@ impl Period {
             Self::Month => "This Month",
             Self::Last30 => "Last 30 Days",
             Self::AllTime => "All Time",
+            Self::Last7 => "Last 7 days",
         }
     }
 
@@ -357,6 +384,7 @@ impl Period {
                 (yesterday, yesterday)
             }
             Self::Month => (month_start(today), today),
+            Self::Last7 => (today - Days::new(6), today),
             Self::Last30 => (today - Days::new(29), today),
             Self::AllTime => return None,
         })
@@ -394,7 +422,7 @@ impl ChartDay {
 fn chart_days(
     period: Period,
     today: NaiveDate,
-    history: &History,
+    history: Option<&History>,
     snapshot: Option<&Snapshot>,
 ) -> Vec<ChartDay> {
     let Some((first, last)) = period.dates(today) else {
@@ -408,8 +436,8 @@ fn chart_days(
                 snapshot.filter(|s| s.day == today).map(snapshot_totals)
             } else {
                 history
-                    .days
-                    .iter()
+                    .into_iter()
+                    .flat_map(|history| history.days.iter())
                     .find(|d| d.day == date)
                     .map(|d| [d.codex, d.claude])
             };
@@ -429,7 +457,172 @@ fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
 enum Page {
     Usage,
     Sessions,
+    Dashboard,
     Settings,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum DashboardTab {
+    #[default]
+    Trends,
+    Projects,
+}
+
+#[derive(Default)]
+struct ProjectView {
+    range: ProjectRange,
+    report: Option<ProjectReport>,
+    search: String,
+    matches: Vec<usize>,
+    selected: Option<usize>,
+    loading: bool,
+    dirty: bool,
+    error: Option<&'static str>,
+}
+
+impl ProjectView {
+    fn load(&mut self) {
+        self.loading = true;
+        self.error = None;
+    }
+
+    fn update(&mut self, result: Result<ProjectReport, &'static str>) {
+        self.loading = false;
+        self.error = result
+            .map(|report| {
+                self.selected = self
+                    .report
+                    .as_ref()
+                    .filter(|previous| previous.range == report.range)
+                    .zip(self.selected)
+                    .and_then(|(previous, index)| previous.rows.get(index))
+                    .and_then(|old| report.rows.iter().position(|row| row.key == old.key));
+                self.report = Some(report);
+                self.dirty = true;
+            })
+            .err();
+    }
+
+    fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate) -> Option<(usize, [u128; 2])> {
+        if let Some(error) = self.error {
+            ui.label(error);
+        } else if self.loading {
+            ui.label("Reading project usage…");
+        }
+        let report = self
+            .report
+            .as_ref()
+            .filter(|report| report.range == self.range && report.day == today)?;
+        if self.error.is_some() {
+            ui.label(RichText::new("Showing the last project results.").color(SECONDARY));
+        }
+        let changed = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Find a project")
+                    .desired_width(f32::INFINITY)
+                    .char_limit(256),
+            )
+            .changed();
+        if changed || self.dirty {
+            let query = self.search.to_lowercase();
+            self.matches = report
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, project)| project.matches(&query).then_some(i))
+                .collect();
+            if self
+                .selected
+                .is_some_and(|selected| !self.matches.contains(&selected))
+            {
+                self.selected = None;
+            }
+        }
+        let totals = report.totals;
+        ui.label(
+            RichText::new(format!(
+                "{} of {} project groups · {} tokens in available logs",
+                format_tokens(self.matches.len()),
+                format_tokens(report.rows.len()),
+                format_tokens(totals[0] + totals[1])
+            ))
+            .color(SECONDARY),
+        );
+        if self.matches.is_empty() {
+            ui.label("No matching projects.");
+        }
+        if let Some(project) = self.selected.and_then(|index| report.rows.get(index)) {
+            egui::Frame::new()
+                .fill(CARD)
+                .inner_margin(10)
+                .corner_radius(8)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Close details").clicked() {
+                            self.selected = None;
+                        }
+                        ui.label(RichText::new(&project.name).strong());
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("project-details")
+                        .max_height(170.0)
+                        .show(ui, |ui| {
+                            if let Some(key) = &project.key
+                                && key != &project.name
+                            {
+                                ui.small(key);
+                            }
+                            ui.label(format!(
+                                "{} tokens · {} sessions",
+                                format_tokens(project.tokens.total()),
+                                format_tokens(project.session_count())
+                            ));
+                            for (tool, tokens) in &project.tools {
+                                ui.horizontal(|ui| {
+                                    ui.strong(tool.name());
+                                    ui.label(format!("{} tokens", format_tokens(tokens.total())));
+                                });
+                                for (model, tokens) in &project.models[tool] {
+                                    usage_row(ui, model, tokens.total());
+                                }
+                            }
+                        });
+                });
+        }
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("project-results")
+            .auto_shrink([false, false]);
+        if changed {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        list.show_rows(ui, 31.0, self.matches.len(), |ui, visible| {
+            for position in visible {
+                let index = self.matches[position];
+                let project = &report.rows[index];
+                ui.horizontal(|ui| {
+                    let selected = self.selected == Some(index);
+                    let width = (ui.available_width() - 118.0).max(100.0);
+                    let row = ui.add_sized(
+                        [width, 31.0],
+                        egui::Button::new(&project.name)
+                            .selected(selected)
+                            .truncate(),
+                    );
+                    if row.clicked() {
+                        self.selected = (!selected).then_some(index);
+                    }
+                    if let Some(key) = &project.key
+                        && key != &project.name
+                    {
+                        row.on_hover_text(key);
+                    }
+                    ui.label(format!("{} tokens", format_tokens(project.tokens.total())));
+                });
+            }
+        });
+        std::mem::take(&mut self.dirty).then_some((report.rows.len(), totals))
+    }
 }
 
 #[derive(Default)]
@@ -640,7 +833,12 @@ struct TrayApp {
     android_sync: Option<AndroidSync>,
     page: Page,
     session_view: SessionView,
-    sessions_active: bool,
+    dashboard_tab: DashboardTab,
+    dashboard_period: Period,
+    project_view: ProjectView,
+    detail_view: Option<DetailView>,
+    detail_revision: u64,
+    reported_dashboard: Option<(usize, [u128; 2])>,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     actions: Receiver<Action>,
@@ -699,7 +897,12 @@ impl TrayApp {
             android_sync,
             page: Page::Usage,
             session_view: SessionView::default(),
-            sessions_active: false,
+            dashboard_tab: DashboardTab::Trends,
+            dashboard_period: Period::Last30,
+            project_view: ProjectView::default(),
+            detail_view: None,
+            detail_revision: 0,
+            reported_dashboard: None,
             hub_observed_at: None,
             hub_stale: false,
             actions,
@@ -743,7 +946,7 @@ impl TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        self.sync_session_visibility(ctx);
+        self.sync_detail_visibility(ctx);
         ctx.request_repaint();
     }
 
@@ -766,21 +969,39 @@ impl TrayApp {
         if page == Page::Sessions {
             self.session_view.focus_search = true;
         }
-        self.sync_session_visibility(ctx);
+        if page == Page::Dashboard {
+            self.reported_dashboard = None;
+        }
+        self.sync_detail_visibility(ctx);
         ctx.request_repaint();
     }
 
-    fn sync_session_visibility(&mut self, ctx: &Context) {
-        let active = self.page == Page::Sessions
-            && self.visible
-            && ctx.input(|input| input.viewport().minimized != Some(true));
-        if active != self.sessions_active {
-            self.sessions_active = active;
-            self.collector.watch_sessions(active);
-            if active {
-                self.session_view.load();
+    fn sync_detail_visibility(&mut self, ctx: &Context) {
+        let detail = if self.visible && ctx.input(|input| input.viewport().minimized != Some(true))
+        {
+            match (self.page, self.dashboard_tab) {
+                (Page::Sessions, _) => Some(DetailView::Sessions),
+                (Page::Dashboard, DashboardTab::Projects) => {
+                    Some(DetailView::Projects(self.project_view.range))
+                }
+                _ => None,
             }
+        } else {
+            None
+        };
+        if detail != self.detail_view {
+            self.detail_view = detail;
+            self.refresh_detail();
         }
+    }
+
+    fn refresh_detail(&mut self) {
+        match self.detail_view {
+            Some(DetailView::Sessions) => self.session_view.load(),
+            Some(DetailView::Projects(_)) => self.project_view.load(),
+            None => (),
+        }
+        self.detail_revision = self.collector.watch_detail(self.detail_view);
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
@@ -791,8 +1012,7 @@ impl TrayApp {
                     self.set_page(Page::Usage, ui.ctx());
                 }
                 if ui.button("Refresh").clicked() {
-                    self.session_view.load();
-                    self.collector.watch_sessions(true);
+                    self.refresh_detail();
                 }
             });
         });
@@ -800,6 +1020,89 @@ impl TrayApp {
             && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::Sessions { matches });
+        }
+    }
+
+    fn dashboard_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Dashboard");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Back to usage").clicked() {
+                    self.set_page(Page::Usage, ui.ctx());
+                }
+                if ui.button("Refresh").clicked() {
+                    if self.dashboard_tab == DashboardTab::Projects {
+                        self.refresh_detail();
+                    } else {
+                        self.refresh();
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Trends, "Trends");
+            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Projects, "Projects");
+        });
+        ui.separator();
+        let today = Local::now().date_naive();
+        if self.dashboard_tab == DashboardTab::Projects {
+            egui::ComboBox::from_id_salt("project-range")
+                .selected_text(self.project_view.range.label())
+                .show_ui(ui, |ui| {
+                    for range in ProjectRange::ALL {
+                        ui.selectable_value(&mut self.project_view.range, range, range.label());
+                    }
+                });
+            self.sync_detail_visibility(ui.ctx());
+            if let Some((groups, [codex, claude])) = self.project_view.results_ui(ui, today)
+                && self.benchmark
+            {
+                emit_benchmark(BenchmarkEvent::Projects {
+                    groups,
+                    codex,
+                    claude,
+                });
+            }
+            return;
+        }
+
+        self.sync_detail_visibility(ui.ctx());
+        ui.horizontal(|ui| {
+            for period in [Period::Last7, Period::Last30] {
+                ui.selectable_value(&mut self.dashboard_period, period, period.label());
+            }
+        });
+        let history = self
+            .history
+            .as_ref()
+            .filter(|history| history.through == today);
+        let days = chart_days(
+            self.dashboard_period,
+            today,
+            history,
+            self.snapshot.as_ref(),
+        );
+        let totals = range_totals(&days);
+        egui::ScrollArea::vertical()
+            .id_salt("dashboard-trends")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(error) = self.history_error.or(self.message) {
+                    ui.label(error);
+                }
+                show_range_summary(ui, &days, totals);
+                show_history(ui, &days, totals.is_some(), true);
+            });
+        let rendered = totals.map(|totals| (days.len(), totals));
+        if self.benchmark && rendered != self.reported_dashboard {
+            self.reported_dashboard = rendered;
+            if let Some((days, [codex, claude])) = rendered {
+                emit_benchmark(BenchmarkEvent::Dashboard {
+                    days,
+                    codex,
+                    claude,
+                });
+            }
         }
     }
 
@@ -856,7 +1159,7 @@ impl TrayApp {
         }
         let [Some(yesterday), Some(month), Some(last30)] =
             [Period::Yesterday, Period::Month, Period::Last30].map(|period| {
-                range_totals(&chart_days(period, today, history, Some(snapshot)))
+                range_totals(&chart_days(period, today, Some(history), Some(snapshot)))
                     .map(|[codex, claude]| codex + claude)
             })
         else {
@@ -910,9 +1213,15 @@ impl eframe::App for TrayApp {
                     self.drawn_total = None;
                     self.reported_total = None;
                     self.reported_history = None;
+                    self.reported_dashboard = None;
                     self.session_view.reset();
-                    if self.sessions_active {
-                        self.session_view.load();
+                    self.project_view.report = None;
+                    self.project_view.selected = None;
+                    self.project_view.error = None;
+                    match self.detail_view {
+                        Some(DetailView::Sessions) => self.session_view.load(),
+                        Some(DetailView::Projects(_)) => self.project_view.load(),
+                        None => (),
                     }
                 }
                 Update::Data(snapshot) => {
@@ -934,7 +1243,25 @@ impl eframe::App for TrayApp {
                     self.history_error = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
-                Update::SessionHistory(result) => self.session_view.update(result),
+                Update::Detail { revision, result } => {
+                    if revision == self.detail_revision {
+                        match result {
+                            Ok(DetailReport::Sessions(index)) => {
+                                self.session_view.update(Ok(index))
+                            }
+                            Ok(DetailReport::Projects(report)) => {
+                                self.project_view.update(Ok(report))
+                            }
+                            Err(error) => match self.detail_view {
+                                Some(DetailView::Sessions) => self.session_view.update(Err(error)),
+                                Some(DetailView::Projects(_)) => {
+                                    self.project_view.update(Err(error))
+                                }
+                                None => (),
+                            },
+                        }
+                    }
+                }
                 Update::Lifetime(lifetime) => {
                     publish_hub = true;
                     self.lifetime = Some(lifetime);
@@ -997,6 +1324,21 @@ impl eframe::App for TrayApp {
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
                 }
+                Action::Dashboard(period) => {
+                    self.dashboard_tab = DashboardTab::Trends;
+                    if let Some(period) = period {
+                        self.dashboard_period = period;
+                    }
+                    self.reported_dashboard = None;
+                    self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::Projects(range) => {
+                    self.dashboard_tab = DashboardTab::Projects;
+                    self.project_view.range = range;
+                    self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::Hide => self.set_visible(ctx, false),
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
@@ -1009,7 +1351,7 @@ impl eframe::App for TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.set_visible(ctx, false);
         }
-        self.sync_session_visibility(ctx);
+        self.sync_detail_visibility(ctx);
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;
@@ -1049,6 +1391,10 @@ impl eframe::App for TrayApp {
                     self.session_history_ui(ui);
                     return;
                 }
+                Page::Dashboard => {
+                    self.dashboard_ui(ui);
+                    return;
+                }
                 Page::Usage => (),
             }
             ui.horizontal(|ui| {
@@ -1069,6 +1415,9 @@ impl eframe::App for TrayApp {
                 ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(SECONDARY));
             }
             ui.horizontal_wrapped(|ui| {
+                if ui.button("Dashboard").clicked() {
+                    self.set_page(Page::Dashboard, ui.ctx());
+                }
                 for period in [
                     Period::Today,
                     Period::Yesterday,
@@ -1120,7 +1469,8 @@ impl eframe::App for TrayApp {
                     ui.label(error);
                 }
                 if let Some(history) = self.history.as_ref().filter(|h| h.through == today) {
-                    let days = chart_days(self.period, today, history, self.snapshot.as_ref());
+                    let days =
+                        chart_days(self.period, today, Some(history), self.snapshot.as_ref());
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -1157,7 +1507,7 @@ impl eframe::App for TrayApp {
                                     show_models(ui, report);
                                 }
                             }
-                            show_history(ui, &days, totals.is_some());
+                            show_history(ui, &days, totals.is_some(), false);
                         });
                 } else if self.history_error.is_none() {
                     ui.label("Reading daily history…");
@@ -1384,7 +1734,7 @@ fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>)
     }
 }
 
-fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool) {
+fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, stacked: bool) {
     ui.add_space(12.0);
     ui.heading("Daily tokens");
     let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
@@ -1400,7 +1750,13 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool) {
     } else if complete {
         ui.label("No tokens recorded in this period.");
     }
-    daily_bars(ui, days, peak);
+    if stacked {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Codex").color(ACCENT));
+            ui.label(RichText::new("Claude Code").color(CLAUDE_COLOR));
+        });
+    }
+    daily_bars(ui, days, peak, stacked);
     if days.iter().any(|day| day.total() == Some(0)) {
         ui.small("Dots mark days with zero tokens.");
     }
@@ -1414,9 +1770,12 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool) {
     });
 }
 
-fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128) {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 82.0), egui::Sense::hover());
+fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, stacked: bool) {
+    let chart_height = if stacked { 126.0 } else { 82.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), chart_height),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter_at(rect);
     let slot = rect.width() / days.len() as f32;
     let width = (slot * 0.7).min(34.0);
@@ -1434,6 +1793,17 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128) {
                     egui::pos2(x + width / 2.0, baseline),
                 );
                 painter.rect_filled(bar, 1.0, ACCENT);
+                if stacked
+                    && let Some([_, claude]) = day.tokens
+                    && claude > 0
+                {
+                    let portion = height * (claude as f32 / n as f32);
+                    let claude_bar = egui::Rect::from_min_max(
+                        bar.min,
+                        egui::pos2(bar.right(), bar.top() + portion),
+                    );
+                    painter.rect_filled(claude_bar, 0.0, CLAUDE_COLOR);
+                }
             }
             None => {
                 let center = egui::pos2(x, baseline - 1.0);
@@ -1533,6 +1903,10 @@ mod tests {
         let february = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();
         assert_eq!(Period::Yesterday.dates(march), Some((leap_day, leap_day)));
         assert_eq!(Period::Month.dates(march), Some((march, march)));
+        assert_eq!(
+            Period::Last7.dates(march),
+            Some((march - Days::new(6), march))
+        );
         assert_eq!(Period::Last30.dates(march), Some((february, march)));
         let first = NaiveDate::from_ymd_opt(2024, 12, 1).unwrap();
         let last = first + Days::new(30);
@@ -1575,7 +1949,7 @@ mod tests {
             .into(),
             sessions: Vec::new(),
         };
-        let days = chart_days(Period::Month, today, &history, Some(&snapshot));
+        let days = chart_days(Period::Month, today, Some(&history), Some(&snapshot));
         assert_eq!(days.len(), 3);
         assert_eq!(days[0].tokens, None);
         assert_eq!(days[1].total(), Some(0));
@@ -1583,7 +1957,7 @@ mod tests {
         assert_eq!(range_totals(&days), None);
         assert_eq!(range_totals(&days[1..]), Some([0, 32]));
         snapshot.day = today - Days::new(1);
-        let days = chart_days(Period::Month, today, &history, Some(&snapshot));
+        let days = chart_days(Period::Month, today, Some(&history), Some(&snapshot));
         assert_eq!(days[1].total(), Some(0));
         assert_eq!(days[2].tokens, None);
     }

@@ -2,7 +2,7 @@
 
 I want the Rust app to cover the same daily workflows as Token Monitor and work with the existing Android companion. I’ll start on Windows and use the published desktop app to compare responsiveness and resource use with both apps doing the same work.
 
-[Desktop parity checklist](PARITY_CHECKLIST.md) tracks what’s built, what’s left, and when I’ll need a device or account check.
+[Desktop parity checklist](PARITY_CHECKLIST.md) tracks completed features, remaining work, and the results used to verify each milestone.
 
 ## Reference versions
 
