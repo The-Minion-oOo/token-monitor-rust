@@ -1,6 +1,6 @@
 # Desktop parity checklist
 
-**6 of 18 milestones complete · 12 open**
+**7 of 18 milestones complete · 11 open**
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. I check off a milestone once its behavior has been tested and the results are linked here. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -15,7 +15,7 @@ I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting w
 
 ## Windows daily driver
 
-- [ ] **7. Main dashboard, sessions, and projects.** Windows has a configurable Home, daily trends by tool and model, fixed weekly and rolling ranges, local project views, a 370-day activity calendar with streaks, searchable session titles, and per-turn token counts. Live token rate is still open. [Windows Home](WINDOWS_HOME.md) · [Windows model trends](WINDOWS_MODEL_TRENDS.md) · [Windows dashboard and projects](WINDOWS_DASHBOARD.md) · [Windows activity calendar](WINDOWS_ACTIVITY.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
+- [x] **7. Main dashboard, sessions, and projects.** Windows has a configurable Home, daily trends by tool and model, fixed weekly and rolling ranges, local project views, a 370-day activity calendar with streaks, searchable session titles, per-turn token counts, and an optional live token rate. [Windows Home](WINDOWS_HOME.md) · [Windows model trends](WINDOWS_MODEL_TRENDS.md) · [Windows dashboard and projects](WINDOWS_DASHBOARD.md) · [Windows activity calendar](WINDOWS_ACTIVITY.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md) · [Live token rate](WINDOWS_LIVE_RATE.md)
 - [ ] **8. Collection, pricing, and export settings.** Add model aliases, custom prices, currency and exchange rates, extra source folders, cadence and retention controls, and matching CSV and JSON exports, including scheduled exports. Verify restarts, deleted logs, and migration of the saved history format.
 - [ ] **9. Windows desktop surfaces.** Add Edge Dock, floating bubble, richer tray readouts, layout customization, appearance settings, tool ordering, global shortcuts, and launch at sign-in. Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen behavior.
 - [ ] **10. Limits and subscriptions for the first two tools.** Add Codex and Claude limits, reset windows, account and quota history, explicit Codex account switching, subscription renewals and top-ups, and supported proxy handling. Verify account isolation and work through the flow with test accounts.

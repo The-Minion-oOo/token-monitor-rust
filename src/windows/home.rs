@@ -33,6 +33,8 @@ struct Layout {
     order: [Section; 4],
     hidden: [bool; 4],
     default_range: Period,
+    #[serde(default)]
+    show_live_rate: bool,
 }
 
 impl Default for Layout {
@@ -46,6 +48,7 @@ impl Default for Layout {
             ],
             hidden: [false, false, false, true],
             default_range: Period::Today,
+            show_live_rate: false,
         }
     }
 }
@@ -127,6 +130,10 @@ impl Settings {
         self.saved.visible()
     }
 
+    pub(super) fn show_live_rate(&self) -> bool {
+        self.saved.show_live_rate
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft;
@@ -141,6 +148,7 @@ impl Settings {
                     }
                 });
         });
+        ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(SECONDARY));
         let mut move_to = None;
@@ -231,15 +239,25 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let path = root.join("home-layout.json");
         assert_eq!(Settings::open(&root).default_range(), Period::Today);
+        fs::write(
+            &path,
+            r#"{"order":["summary","models","trends","activity"],"hidden":[false,false,false,true],"defaultRange":"today"}"#,
+        )
+        .unwrap();
+        let previous_layout = Settings::open(&root);
+        assert!(!previous_layout.unreadable);
+        assert!(!previous_layout.show_live_rate());
         let mut draft = Layout::default();
         draft.move_row(3, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
         draft.hidden[0] = false;
         draft.hidden[2] = true;
         draft.default_range = Period::Month;
+        draft.show_live_rate = true;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
+        assert!(reopened.show_live_rate());
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [Section::Activity, Section::Models, Section::Summary]

@@ -30,6 +30,6 @@ Open **Dashboard** for daily usage trends by tool or model and searchable projec
 
 Open **Dashboard → Activity** for the usage calendar, streaks, and daily totals. [Windows activity calendar](docs/WINDOWS_ACTIVITY.md)
 
-Open **Settings → Home** to choose the default usage range and which sections appear. [Windows Home](docs/WINDOWS_HOME.md)
+Open **Settings → Home** to choose the default usage range, arrange sections, or show the live token rate for Codex and Claude Code. [Windows Home](docs/WINDOWS_HOME.md) · [Live token rate](docs/WINDOWS_LIVE_RATE.md)
 
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)

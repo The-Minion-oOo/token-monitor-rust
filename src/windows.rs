@@ -5,6 +5,7 @@ mod model_chart;
 use crate::android_sync::AndroidSync;
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
+use crate::live_rate;
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns};
@@ -23,6 +24,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 use std::{env, thread};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -343,6 +345,14 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    LiveRate {
+        active: bool,
+        speed: f64,
+        burn: f64,
+    },
+    RateScan {
+        active: bool,
+    },
     Render {
         tokens: u64,
     },
@@ -961,6 +971,8 @@ struct TrayApp {
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
     home_settings: home::Settings,
+    live_rate: live_rate::Tracker,
+    reported_rate: Option<(bool, f64, f64)>,
     settings_tab: SettingsTab,
     page: Page,
     session_view: SessionView,
@@ -1028,13 +1040,18 @@ impl TrayApp {
             let (settings, hub) = AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
-        let collector = Collector::start(options.config, move || wake.request_repaint());
+        let collector =
+            Collector::start(options.config, home_settings.show_live_rate(), move || {
+                wake.request_repaint()
+            });
         Ok(Self {
             _tray: tray,
             collector,
             hub,
             android_sync,
             home_settings,
+            live_rate: live_rate::Tracker::default(),
+            reported_rate: None,
             settings_tab: SettingsTab::Home,
             page: Page::Usage,
             session_view: SessionView::default(),
@@ -1370,6 +1387,63 @@ impl TrayApp {
         }
     }
 
+    fn live_rate_ui(&mut self, ui: &mut Ui) {
+        let now = Instant::now();
+        let reading = self.live_rate.reading(now);
+        if let Some(reading) = reading {
+            ui.ctx()
+                .request_repaint_after(reading.expires.saturating_duration_since(now));
+        }
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(10)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("Live token rate").color(SECONDARY))
+                    .on_hover_text(
+                        "Rates use the timing reported with new usage in the local logs.",
+                    );
+                if let Some(reading) = reading {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} tok/s",
+                                format_rate(reading.tokens_per_second)
+                            ))
+                            .strong()
+                            .color(ACCENT),
+                        )
+                        .on_hover_text("Output tokens per second");
+                        ui.label(
+                            RichText::new(format!(
+                                "{} tok/min",
+                                format_rate(reading.tokens_per_minute)
+                            ))
+                            .strong(),
+                        )
+                        .on_hover_text("Total tokens per minute");
+                    });
+                } else {
+                    ui.label("Idle");
+                }
+            });
+        ui.add_space(6.0);
+        if self.benchmark {
+            let (active, speed, burn) = reading.map_or((false, 0.0, 0.0), |reading| {
+                (true, reading.tokens_per_second, reading.tokens_per_minute)
+            });
+            if self.reported_rate != Some((active, speed, burn)) {
+                self.reported_rate = Some((active, speed, burn));
+                emit_benchmark(BenchmarkEvent::LiveRate {
+                    active,
+                    speed,
+                    burn,
+                });
+            }
+        }
+    }
+
     fn home_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.heading("Home");
@@ -1400,6 +1474,9 @@ impl TrayApp {
             }
         });
         ui.add_space(6.0);
+        if self.home_settings.show_live_rate() {
+            self.live_rate_ui(ui);
+        }
 
         let today = Local::now().date_naive();
         let snapshot = self
@@ -1591,8 +1668,15 @@ impl TrayApp {
                 if let Some(settings) = &mut self.android_sync {
                     settings.conceal();
                 }
+                let previous_live_rate = self.home_settings.show_live_rate();
                 if let Some(range) = self.home_settings.ui(ui) {
                     self.period = range;
+                }
+                let show_live_rate = self.home_settings.show_live_rate();
+                if show_live_rate != previous_live_rate {
+                    self.live_rate = live_rate::Tracker::default();
+                    self.reported_rate = None;
+                    self.collector.set_live_rate(show_live_rate);
                 }
             } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
@@ -1654,6 +1738,7 @@ impl eframe::App for TrayApp {
             updated = true;
             match update {
                 Update::Reset => {
+                    self.live_rate = live_rate::Tracker::default();
                     self.hub_observed_at = None;
                     self.hub_stale = false;
                     if let Some(hub) = &self.hub {
@@ -1690,7 +1775,17 @@ impl eframe::App for TrayApp {
                         None => (),
                     }
                 }
-                Update::Data(snapshot, archived) => {
+                Update::Data(snapshot, archived, rate) => {
+                    if let Some(rate) = rate
+                        && self.collector.is_current_rate(&rate)
+                    {
+                        self.live_rate.observe(rate.counters, rate.observed_at);
+                        if self.benchmark {
+                            emit_benchmark(BenchmarkEvent::RateScan {
+                                active: self.live_rate.reading(Instant::now()).is_some(),
+                            });
+                        }
+                    }
                     self.hub_observed_at = Some(Utc::now());
                     self.hub_stale = false;
                     publish_hub = true;
@@ -1927,6 +2022,16 @@ fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
     };
     // The window handle is valid for the lifetime of this frame borrow.
     Some(unsafe { IsWindowVisible(handle.hwnd.get() as _) } != 0)
+}
+
+fn format_rate(value: f64) -> String {
+    if value > 0.0 && value < 0.1 {
+        "<0.1".to_owned()
+    } else if value < 100.0 {
+        format!("{value:.1}")
+    } else {
+        format_tokens(value.round() as u128)
+    }
 }
 
 fn summary_card(ui: &mut Ui, totals: [u128; 2]) {
