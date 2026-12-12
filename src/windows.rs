@@ -1,6 +1,7 @@
 use crate::android_sync::AndroidSync;
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
+use crate::session_history::{SessionIndex, SessionRange};
 use crate::usage::{
     Collector, Config, ModelReport, OTHER_MODELS, RecentModelReports, Session, Snapshot, Tool,
     Update, month_start,
@@ -27,6 +28,8 @@ enum Action {
     Toggle,
     Show,
     Settings,
+    Sessions,
+    SearchSessions(String),
     Hide,
     Refresh,
     Quit,
@@ -202,12 +205,14 @@ fn make_tray(
     sender: &Sender<Action>,
 ) -> Result<TrayIcon, Box<dyn std::error::Error + Send + Sync>> {
     let open = MenuItem::new("Open usage", true, None);
+    let sessions = MenuItem::new("Session history", true, None);
     let settings = MenuItem::new("Settings", true, None);
     let refresh = MenuItem::new("Refresh", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    let menu = Menu::with_items(&[&open, &settings, &refresh, &quit])?;
+    let menu = Menu::with_items(&[&open, &sessions, &settings, &refresh, &quit])?;
     let open = open.id().clone();
     let settings = settings.id().clone();
+    let sessions = sessions.id().clone();
     let refresh = refresh.id().clone();
     let quit = quit.id().clone();
     let menu_ctx = ctx.clone();
@@ -217,6 +222,8 @@ fn make_tray(
             Action::Show
         } else if event.id == settings {
             Action::Settings
+        } else if event.id == sessions {
+            Action::Sessions
         } else if event.id == refresh {
             Action::Refresh
         } else if event.id == quit {
@@ -278,10 +285,16 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let action = match line.as_str() {
                 "show" => Action::Show,
+                "sessions" => Action::Sessions,
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
-                _ => continue,
+                _ => {
+                    let Some(query) = line.strip_prefix("search ") else {
+                        continue;
+                    };
+                    Action::SearchSessions(query.to_owned())
+                }
             };
             let quit = matches!(action, Action::Quit);
             dispatch(&sender, &ctx, action);
@@ -303,6 +316,9 @@ enum BenchmarkEvent {
         yesterday: u128,
         month: u128,
         last30: u128,
+    },
+    Sessions {
+        matches: usize,
     },
 }
 
@@ -409,12 +425,222 @@ fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Usage,
+    Sessions,
+    Settings,
+}
+
+#[derive(Default)]
+struct SessionView {
+    index: Option<SessionIndex>,
+    query: String,
+    tool: Option<Tool>,
+    range: SessionRange,
+    matches: Vec<usize>,
+    selected: Option<(Tool, String)>,
+    filtered_day: Option<NaiveDate>,
+    loading: bool,
+    error: Option<&'static str>,
+    focus_search: bool,
+    reset_scroll: bool,
+}
+
+impl SessionView {
+    fn update(&mut self, result: Result<SessionIndex, &'static str>) {
+        self.loading = false;
+        self.error = result
+            .map(|index| {
+                self.index = Some(index);
+                self.filtered_day = None;
+            })
+            .err();
+    }
+
+    fn reset(&mut self) {
+        self.index = None;
+        self.matches.clear();
+        self.selected = None;
+        self.filtered_day = None;
+        self.error = None;
+    }
+
+    fn load(&mut self) {
+        self.loading = true;
+        self.error = None;
+    }
+
+    fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate) -> Option<usize> {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 49.0).max(100.0);
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search project, model, ID, or date")
+                    .desired_width(width)
+                    .char_limit(256),
+            );
+            if std::mem::take(&mut self.focus_search) {
+                search.request_focus();
+            }
+            let clear = ui
+                .add_enabled(!self.query.is_empty(), egui::Button::new("Clear"))
+                .clicked();
+            if clear {
+                self.query.clear();
+            }
+            if search.changed() || clear {
+                self.filtered_day = None;
+                self.reset_scroll = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let tool = self.tool;
+            let range = self.range;
+            egui::ComboBox::from_id_salt("session-tool")
+                .selected_text(tool.map_or("All tools", Tool::name))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.tool, None, "All tools");
+                    for tool in [Tool::Codex, Tool::Claude] {
+                        ui.selectable_value(&mut self.tool, Some(tool), tool.name());
+                    }
+                });
+            egui::ComboBox::from_id_salt("session-last-active")
+                .selected_text(range.label())
+                .show_ui(ui, |ui| {
+                    for range in SessionRange::OPTIONS {
+                        ui.selectable_value(&mut self.range, range, range.label());
+                    }
+                });
+            if self.tool != tool || self.range != range {
+                self.filtered_day = None;
+                self.reset_scroll = true;
+            }
+        });
+        if let Some(error) = self.error {
+            ui.label(error);
+            if self.index.is_some() {
+                ui.label(RichText::new("Showing the last session results.").color(SECONDARY));
+            }
+        } else if self.loading {
+            ui.label(if self.index.is_some() {
+                "Refreshing session history…"
+            } else {
+                "Reading session history…"
+            });
+        }
+
+        let index = self.index.as_ref()?;
+        let changed = self.filtered_day != Some(today);
+        if changed {
+            self.matches = index.search(&self.query, self.tool, self.range, today);
+            self.filtered_day = Some(today);
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} of {} sessions · Last active",
+                format_tokens(self.matches.len()),
+                format_tokens(index.rows.len())
+            ))
+            .color(SECONDARY),
+        );
+        if self.matches.is_empty() {
+            ui.label("No matching sessions.");
+        }
+
+        if let Some(selected) = &self.selected {
+            if let Some(row) = self
+                .matches
+                .iter()
+                .map(|&i| &index.rows[i])
+                .find(|row| row.session.tool == selected.0 && row.session.id == selected.1)
+            {
+                let mut close = false;
+                egui::Frame::new()
+                    .fill(CARD)
+                    .inner_margin(10)
+                    .corner_radius(8)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            close = ui.small_button("Close details").clicked();
+                            ui.strong(format!(
+                                "{} tokens",
+                                format_tokens(row.session.tokens.total())
+                            ));
+                        });
+                        egui::ScrollArea::vertical()
+                            .id_salt("session-details")
+                            .max_height(145.0)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(&row.session.id).monospace());
+                                if !row.session.projects.is_empty() {
+                                    ui.label(
+                                        row.session
+                                            .projects
+                                            .iter()
+                                            .map(String::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join(", "),
+                                    );
+                                }
+                                session_usage(ui, &row.session);
+                            });
+                    });
+                if close {
+                    self.selected = None;
+                }
+            } else {
+                self.selected = None;
+            }
+        }
+
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("session-results")
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.reset_scroll) {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        list.show_rows(ui, 35.0, self.matches.len(), |ui, visible| {
+            for position in visible {
+                let row = &index.rows[self.matches[position]];
+                ui.horizontal(|ui| {
+                    let selected = self.selected.as_ref().is_some_and(|(tool, id)| {
+                        *tool == row.session.tool && *id == row.session.id
+                    });
+                    let width = (ui.available_width() - 126.0).max(100.0);
+                    if ui
+                        .add_sized(
+                            [width, 35.0],
+                            egui::Button::new(&row.title).selected(selected).truncate(),
+                        )
+                        .clicked()
+                    {
+                        self.selected =
+                            (!selected).then(|| (row.session.tool, row.session.id.clone()));
+                    }
+                    ui.vertical(|ui| {
+                        ui.small(&row.activity);
+                        ui.small(format!(
+                            "{} tokens",
+                            format_tokens(row.session.tokens.total())
+                        ));
+                    });
+                });
+            }
+        });
+        changed.then_some(self.matches.len())
+    }
+}
+
 struct TrayApp {
     _tray: TrayIcon,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
-    show_settings: bool,
+    page: Page,
+    session_view: SessionView,
+    sessions_active: bool,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     actions: Receiver<Action>,
@@ -471,7 +697,9 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
-            show_settings: false,
+            page: Page::Usage,
+            session_view: SessionView::default(),
+            sessions_active: false,
             hub_observed_at: None,
             hub_stale: false,
             actions,
@@ -515,6 +743,7 @@ impl TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        self.sync_session_visibility(ctx);
         ctx.request_repaint();
     }
 
@@ -523,13 +752,54 @@ impl TrayApp {
         self.collector.refresh();
     }
 
-    fn show_settings(&mut self, show: bool) {
-        self.show_settings = show;
+    fn set_page(&mut self, page: Page, ctx: &Context) {
+        if self.page == page && page != Page::Settings {
+            return;
+        }
+        self.page = page;
         if let Some(settings) = &mut self.android_sync {
             settings.conceal();
-            if show {
+            if page == Page::Settings {
                 settings.refresh_addresses();
             }
+        }
+        if page == Page::Sessions {
+            self.session_view.focus_search = true;
+        }
+        self.sync_session_visibility(ctx);
+        ctx.request_repaint();
+    }
+
+    fn sync_session_visibility(&mut self, ctx: &Context) {
+        let active = self.page == Page::Sessions
+            && self.visible
+            && ctx.input(|input| input.viewport().minimized != Some(true));
+        if active != self.sessions_active {
+            self.sessions_active = active;
+            self.collector.watch_sessions(active);
+            if active {
+                self.session_view.load();
+            }
+        }
+    }
+
+    fn session_history_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Session history");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Back to usage").clicked() {
+                    self.set_page(Page::Usage, ui.ctx());
+                }
+                if ui.button("Refresh").clicked() {
+                    self.session_view.load();
+                    self.collector.watch_sessions(true);
+                }
+            });
+        });
+        if let Some(matches) = self.session_view.results_ui(ui, Local::now().date_naive())
+            && self.benchmark
+        {
+            emit_benchmark(BenchmarkEvent::Sessions { matches });
         }
     }
 
@@ -554,7 +824,7 @@ impl TrayApp {
             ui.heading("Settings");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Back to usage").clicked() {
-                    self.show_settings(false);
+                    self.set_page(Page::Usage, ui.ctx());
                 }
             });
         });
@@ -609,7 +879,7 @@ impl eframe::App for TrayApp {
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
-        if self.show_settings
+        if self.page == Page::Settings
             && ctx.input(|input| input.viewport().focused == Some(false))
             && let Some(settings) = &mut self.android_sync
         {
@@ -640,6 +910,10 @@ impl eframe::App for TrayApp {
                     self.drawn_total = None;
                     self.reported_total = None;
                     self.reported_history = None;
+                    self.session_view.reset();
+                    if self.sessions_active {
+                        self.session_view.load();
+                    }
                 }
                 Update::Data(snapshot) => {
                     self.hub_observed_at = Some(Utc::now());
@@ -660,6 +934,7 @@ impl eframe::App for TrayApp {
                     self.history_error = None;
                 }
                 Update::HistoryError(message) => self.history_error = Some(message),
+                Update::SessionHistory(result) => self.session_view.update(result),
                 Update::Lifetime(lifetime) => {
                     publish_hub = true;
                     self.lifetime = Some(lifetime);
@@ -704,12 +979,23 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, !self.visible || minimized);
                 }
                 Action::Show => {
-                    self.show_settings(false);
+                    self.set_page(Page::Usage, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::Settings => {
-                    self.show_settings(true);
+                    self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
+                }
+                Action::Sessions => {
+                    self.set_page(Page::Sessions, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::SearchSessions(query) => {
+                    self.set_page(Page::Sessions, ctx);
+                    self.set_visible(ctx, true);
+                    self.session_view.query = query;
+                    self.session_view.filtered_day = None;
+                    self.session_view.reset_scroll = true;
                 }
                 Action::Hide => self.set_visible(ctx, false),
                 Action::Refresh => self.refresh(),
@@ -723,6 +1009,7 @@ impl eframe::App for TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.set_visible(ctx, false);
         }
+        self.sync_session_visibility(ctx);
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;
@@ -753,9 +1040,16 @@ impl eframe::App for TrayApp {
             return;
         }
         egui::Frame::new().inner_margin(22).show(ui, |ui| {
-            if self.show_settings {
-                self.settings_ui(ui);
-                return;
+            match self.page {
+                Page::Settings => {
+                    self.settings_ui(ui);
+                    return;
+                }
+                Page::Sessions => {
+                    self.session_history_ui(ui);
+                    return;
+                }
+                Page::Usage => (),
             }
             ui.horizontal(|ui| {
                 ui.heading("Usage");
@@ -764,7 +1058,10 @@ impl eframe::App for TrayApp {
                         self.refresh();
                     }
                     if ui.button("Settings").clicked() {
-                        self.show_settings(true);
+                        self.set_page(Page::Settings, ui.ctx());
+                    }
+                    if ui.button("Sessions").clicked() {
+                        self.set_page(Page::Sessions, ui.ctx());
                     }
                 });
             });
@@ -1192,18 +1489,22 @@ fn show_session(ui: &mut Ui, session: &Session, expanded: &mut Option<(Tool, Str
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                for (model, tokens) in &session.models {
-                    usage_row(ui, model, tokens.total());
-                }
-                ui.separator();
-                usage_row(ui, "Input", session.tokens.input);
-                usage_row(ui, "Output", session.tokens.output);
-                usage_row(ui, "Cache read", session.tokens.cache_read);
-                usage_row(ui, "Cache write", session.tokens.cache_write);
-                if session.tokens.reasoning != 0 {
-                    usage_row(ui, "Reasoning", session.tokens.reasoning);
-                }
+                session_usage(ui, session);
             });
+    }
+}
+
+fn session_usage(ui: &mut Ui, session: &Session) {
+    for (model, tokens) in &session.models {
+        usage_row(ui, model, tokens.total());
+    }
+    ui.separator();
+    usage_row(ui, "Input", session.tokens.input);
+    usage_row(ui, "Output", session.tokens.output);
+    usage_row(ui, "Cache read", session.tokens.cache_read);
+    usage_row(ui, "Cache write", session.tokens.cache_write);
+    if session.tokens.reasoning != 0 {
+        usage_row(ui, "Reasoning", session.tokens.reasoning);
     }
 }
 

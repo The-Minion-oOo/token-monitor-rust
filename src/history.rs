@@ -402,6 +402,7 @@ mod tests {
                     tokens,
                     last_active_ms: None,
                     models: BTreeMap::from([("test-model".into(), tokens)]),
+                    projects: Default::default(),
                 });
             }
         }

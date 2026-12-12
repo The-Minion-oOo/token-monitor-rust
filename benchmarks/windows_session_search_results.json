@@ -1,0 +1,417 @@
+{
+  "runs": [
+    {
+      "engine": "electron",
+      "sessions": 3160,
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "exeSha256": "a2b28ba932ddf3ad71b1035b84d784342c0bd05c9bb1141da20f49298fb7ce1d",
+      "runs": [
+        {
+          "open_to_filtered_ms": 4331.14,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 7.97
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 109.78
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 42.56
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 129.86
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 62.6
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 121.99
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 39.26
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 143.57
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 35.99
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 116.18
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 74.0
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 125.66
+            }
+          ]
+        },
+        {
+          "open_to_filtered_ms": 2952.22,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 16.03
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 124.79
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 48.59
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 162.06
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 32.01
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 164.54
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 32.05
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 124.42
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 41.37
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 134.02
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 42.98
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 139.43
+            }
+          ]
+        },
+        {
+          "open_to_filtered_ms": 2073.18,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 3.53
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 63.19
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 5.63
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 78.41
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 7.92
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 64.54
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 8.19
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 73.74
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 8.51
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 70.68
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 7.85
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 76.58
+            }
+          ]
+        }
+      ],
+      "appAsarSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415"
+    },
+    {
+      "engine": "rust",
+      "sessions": 3160,
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "exeSha256": "1c2f3b630d0ff8149bf0bacd742f9d935117331ae45d65d1a3522c9d5a25618c",
+      "runs": [
+        {
+          "open_to_filtered_ms": 604.14,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 0.91
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 1.32
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 11.03
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.9
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.3
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 13.74
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 13.48
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.01
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 13.61
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 12.77
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.98
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 14.13
+            }
+          ]
+        },
+        {
+          "open_to_filtered_ms": 1099.37,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 0.74
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 8.18
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 13.39
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.52
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 24.81
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 2.26
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.14
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 16.36
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 10.06
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 13.67
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.12
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.37
+            }
+          ]
+        },
+        {
+          "open_to_filtered_ms": 480.86,
+          "matches_on_open": 1580,
+          "queries": [
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 0.59
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 0.83
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 3.72
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.69
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 13.52
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 13.59
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.77
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.16
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 13.12
+            },
+            {
+              "query": "sonnet",
+              "matches": 1580,
+              "ms": 13.76
+            },
+            {
+              "query": "unmatched-session-74d3",
+              "matches": 0,
+              "ms": 12.73
+            },
+            {
+              "query": "5.4",
+              "matches": 1580,
+              "ms": 13.94
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

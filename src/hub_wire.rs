@@ -299,6 +299,7 @@ mod tests {
                 last_active_ms: None,
                 tokens,
                 models: BTreeMap::from([("private-model".into(), tokens)]),
+                projects: ["private-project".into()].into(),
             }],
         };
         let history = History {
@@ -355,6 +356,7 @@ mod tests {
             for private in [
                 "private-session",
                 "private-model",
+                "private-project",
                 "\"sessions\"",
                 "\"projects\"",
             ] {

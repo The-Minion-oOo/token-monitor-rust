@@ -1,0 +1,191 @@
+use crate::usage::{Session, Tool, month_start};
+use chrono::{Days, Local, NaiveDate, TimeZone};
+use std::fmt::Write;
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum SessionRange {
+    #[default]
+    AllDates,
+    Today,
+    Yesterday,
+    ThisMonth,
+    Last30Days,
+}
+
+impl SessionRange {
+    pub const OPTIONS: [Self; 5] = [
+        Self::AllDates,
+        Self::Today,
+        Self::Yesterday,
+        Self::ThisMonth,
+        Self::Last30Days,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllDates => "All dates",
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::ThisMonth => "This month",
+            Self::Last30Days => "Last 30 days",
+        }
+    }
+
+    fn includes(self, today: NaiveDate, date: Option<NaiveDate>) -> bool {
+        let Some(date) = date else {
+            return self == Self::AllDates;
+        };
+        match self {
+            Self::AllDates => true,
+            Self::Today => date == today,
+            Self::Yesterday => Some(date) == today.pred_opt(),
+            Self::ThisMonth => (month_start(today)..=today).contains(&date),
+            Self::Last30Days => (today
+                .checked_sub_days(Days::new(29))
+                .unwrap_or(NaiveDate::MIN)..=today)
+                .contains(&date),
+        }
+    }
+}
+
+pub struct IndexedSession {
+    pub session: Session,
+    pub title: String,
+    pub activity: String,
+    day: Option<NaiveDate>,
+    haystack: String,
+}
+
+impl IndexedSession {
+    fn new(session: Session) -> Self {
+        let timestamp = session
+            .last_active_ms
+            .filter(|&ms| ms > 0)
+            .and_then(|ms| Local.timestamp_millis_opt(ms).single());
+        let day = timestamp.as_ref().map(|time| time.date_naive());
+        let activity = timestamp
+            .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "No activity date".to_owned());
+        let mut metadata = format!("{}\n{}\n", session.tool.name(), session.id);
+        if let Some(day) = day {
+            let _ = writeln!(metadata, "{day}");
+        }
+        for label in session.projects.iter().chain(session.models.keys()) {
+            let _ = writeln!(metadata, "{label}");
+        }
+        let title = session.projects.first().map_or_else(
+            || {
+                let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
+                format!("{} · {}", session.tool.name(), id)
+            },
+            |project| format!("{} · {}", session.tool.name(), project),
+        );
+        Self {
+            session,
+            title,
+            activity,
+            day,
+            haystack: metadata.to_lowercase(),
+        }
+    }
+}
+
+pub struct SessionIndex {
+    pub rows: Vec<IndexedSession>,
+}
+
+impl SessionIndex {
+    pub fn new(sessions: Vec<Session>) -> Self {
+        Self {
+            rows: sessions.into_iter().map(IndexedSession::new).collect(),
+        }
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        tool: Option<Tool>,
+        range: SessionRange,
+        today: NaiveDate,
+    ) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(position, row)| {
+                (tool.is_none_or(|tool| row.session.tool == tool)
+                    && range.includes(today, row.day)
+                    && terms.iter().all(|term| row.haystack.contains(term)))
+                .then_some(position)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combines_search_terms_with_tool_and_local_activity_filters() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let make = |tool, id: &str, project: &str, model: &str, date: Option<&str>| Session {
+            tool,
+            id: id.into(),
+            last_active_ms: date.map(|value| {
+                let date = value.parse::<NaiveDate>().unwrap();
+                Local
+                    .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
+                    .single()
+                    .unwrap()
+                    .timestamp_millis()
+            }),
+            tokens: Default::default(),
+            models: [(model.into(), Default::default())].into(),
+            projects: [project.into()].into(),
+        };
+        let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
+        unknown_time.last_active_ms = Some(0);
+        let index = SessionIndex::new(vec![
+            make(
+                Tool::Codex,
+                "shared-id",
+                "Café",
+                "gpt-5.4",
+                Some("2027-01-02"),
+            ),
+            make(
+                Tool::Claude,
+                "shared-id",
+                "Café Tools",
+                "sonnet",
+                Some("2027-01-01"),
+            ),
+            make(
+                Tool::Codex,
+                "archived",
+                "Café",
+                "gpt-5.4",
+                Some("2026-12-31"),
+            ),
+            unknown_time,
+        ]);
+        let find = |query, tool, range| index.search(query, tool, range, today);
+        assert_eq!(find("CAFÉ GPT", None, SessionRange::AllDates), [0, 2]);
+        assert_eq!(find("shared-id", None, SessionRange::AllDates), [0, 1]);
+        assert_eq!(
+            find(
+                " shared-id SONNET ",
+                Some(Tool::Claude),
+                SessionRange::Yesterday
+            ),
+            [1]
+        );
+        assert_eq!(find("2027-01", None, SessionRange::ThisMonth), [0, 1]);
+        assert_eq!(find("gpt", None, SessionRange::Last30Days), [0, 2]);
+        assert_eq!(find("", None, SessionRange::Today), [0]);
+        assert_eq!(find("", None, SessionRange::AllDates), [0, 1, 2, 3]);
+        assert_eq!(index.rows[3].activity, "No activity date");
+    }
+}
