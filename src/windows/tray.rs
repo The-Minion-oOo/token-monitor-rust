@@ -79,16 +79,7 @@ impl Layout {
         if self.quota {
             let mut row = String::from("Codex quota (local)");
             for window in quota {
-                let minutes = window.window_minutes;
-                let duration = if minutes.is_multiple_of(1440) {
-                    format!("{}d", minutes / 1440)
-                } else if minutes.is_multiple_of(60) {
-                    format!("{}h", minutes / 60)
-                } else {
-                    format!("{minutes}m")
-                };
-                let remaining = 100.0 - window.used_percent;
-                let _ = write!(row, " · {duration} {remaining:.0}% left");
+                let _ = write!(row, " · {}", window.remaining_label());
             }
             if row == "Codex quota (local)" {
                 row.push_str(" · Unavailable");
@@ -221,7 +212,6 @@ pub(super) struct Surface {
     readouts: [MenuItem; 3],
     separator: PredefinedMenuItem,
     settings: Settings,
-    quota: Option<Observation>,
     last_currency: Option<currency::Display>,
     expiry: Option<Instant>,
     tooltip_retry: Option<Instant>,
@@ -287,7 +277,6 @@ impl Surface {
             readouts,
             separator,
             settings: Settings::open(root),
-            quota: None,
             last_currency: None,
             expiry: None,
             tooltip_retry: None,
@@ -320,21 +309,11 @@ impl Surface {
             self.invalidate();
             ui.ctx().request_repaint();
         }
-        if quota && !self.shows_quota() {
-            self.quota = None;
-        }
         quota != self.shows_quota()
     }
 
     pub(super) fn shows_quota(&self) -> bool {
         self.settings.saved.quota
-    }
-
-    pub(super) fn observe_quota(&mut self, reading: Option<Observation>) {
-        if self.shows_quota() {
-            self.quota = reading;
-            self.invalidate();
-        }
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -345,6 +324,7 @@ impl Surface {
         &mut self,
         ctx: &Context,
         currency: currency::Display,
+        quota: Option<Observation>,
         usage: impl FnOnce() -> UsageView<'a>,
     ) -> bool {
         let now = Instant::now();
@@ -365,10 +345,14 @@ impl Surface {
             return false;
         }
         let layout = self.settings.saved;
-        let (windows, expiry) = self.quota.as_ref().map_or((None, None), |quota| {
-            let (windows, expiry) = quota.current(Utc::now());
-            (Some(windows), expiry)
-        });
+        let (windows, expiry) =
+            quota
+                .as_ref()
+                .filter(|_| layout.quota)
+                .map_or((None, None), |quota| {
+                    let (windows, expiry) = quota.current(Utc::now());
+                    (Some(windows), expiry)
+                });
         if let Some(delay) = expiry {
             ctx.request_repaint_after(delay);
         }

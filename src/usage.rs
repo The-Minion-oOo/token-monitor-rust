@@ -1329,8 +1329,7 @@ impl Collector {
                                 Ok(Request::RefreshPrices) => refresh_prices = true,
                                 Ok(Request::TrayQuota(enabled)) => {
                                     show_quota = enabled;
-                                    read_quota = true;
-                                    quota_sources.set_enabled(enabled);
+                                    read_quota |= quota_sources.set_enabled(enabled);
                                 }
                                 Ok(Request::PricingChanged) => {
                                     next_lifetime = Some(now);
@@ -1685,8 +1684,7 @@ impl Collector {
                     match incoming.recv_timeout(wait) {
                         Ok(Request::TrayQuota(enabled)) => {
                             show_quota = enabled;
-                            read_quota = true;
-                            quota_sources.set_enabled(enabled);
+                            read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;

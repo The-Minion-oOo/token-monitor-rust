@@ -1,16 +1,16 @@
 # Desktop parity checklist
 
-**8 of 18 milestones complete · 25 steps done · 65 planned PRs left**
+**8 of 18 milestones complete · 26 steps done · 64 planned PRs left**
 
-**Next is 9.3, Edge Dock.** [Milestone 9](#9-windows-desktop-surfaces)
+**Next is 9.4, floating bubble.** [Milestone 9](#9-windows-desktop-surfaces)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
-Each unchecked step is a planned PR. I use the step number in the issue and PR, then check it off and link the result when the work is merged and verified. A milestone is complete when all its steps are done. Larger steps may split as testing exposes more work. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
+Each unchecked step is a planned PR. I put the step number in the issue title and PR description, then check the step off and link the result when it is merged and verified. A milestone is complete when all its steps are done. Larger steps may split as testing exposes more work. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
 
 Before starting each step, I scan the Rust codebase built so far for duplicated logic and check whether the new feature can reuse existing code. I simplify code where it makes the app easier to maintain and verify that existing behavior, visuals, and performance hold up. If a larger cleanup deserves its own review, I track it separately.
 
-Each PR records what I simplified and how I checked it. If the review turns up nothing worth changing, I record that too.
+Each PR records what I simplified and how I checked it. I include the measurements in the PR description with the test setup, sample counts, and a link to the raw results. If the review turns up nothing worth changing, I record that too.
 
 [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
 
@@ -69,7 +69,7 @@ Each PR records what I simplified and how I checked it. If the review turns up n
 
 - [x] **9.1 Tray readouts and layout.** Choose the usage range and combined or per-tool views. Show tokens, estimated cost, and recent local Codex quota in the Windows tray. [Issue #48](https://github.com/The-Minion-oOo/token-monitor-rust/issues/48) · [Results](WINDOWS_TRAY_READOUTS.md)
 - [x] **9.2 Appearance and tool order.** Choose Dark, Light, or Follow Windows and adjust text size. Save which tool rows appear in Home and Dashboard summaries and in what order. [Issue #50](https://github.com/The-Minion-oOo/token-monitor-rust/issues/50) · [Results](WINDOWS_APPEARANCE.md)
-- [ ] **9.3 Edge Dock.** Test screen edges, auto-hide, and hover cards on single and multiple monitors.
+- [x] **9.3 Edge Dock.** Check left and right edges, auto-hide, and usage, session, and local quota cards on one and two displays. [Issue #52](https://github.com/The-Minion-oOo/token-monitor-rust/issues/52) · [Results](WINDOWS_EDGE_DOCK.md)
 - [ ] **9.4 Floating bubble.** Verify positioning, quick access, and fullscreen behavior.
 - [ ] **9.5 Global shortcuts and launch at sign-in.** Verify shortcut conflicts, persistence, and the tray startup path.
 - [ ] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces.

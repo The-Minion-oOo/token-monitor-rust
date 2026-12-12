@@ -1,0 +1,53 @@
+# Windows Edge Dock
+
+Open **Settings → Edge Dock**, enable the dock, and pick a screen edge and display. With auto-hide on, a small handle stays at the edge. Hover over it to reveal the rail and a card. With auto-hide off, the rail stays visible while the cards still close after you leave. Click Today or Quota for Home, or Sessions for Session history.
+
+The dock uses the same usage and pricing reports as Home. The quota card shows recent local Codex readings and follows the tray's expiration rules. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
+
+![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
+
+## Compare with Javis
+
+I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
+
+Javis also offers a configurable rail, floating placement, and a fullscreen visibility mode. The Rust dock covers left and right docking, auto-hide or always visible, and three fixed cards.
+
+## Windows display results
+
+I tested one active display and two extended displays on the same Windows desktop. Each panel was 2560 × 1440 at 100% scaling. The dock stayed within the usable screen area and preserved focus in all seven scripted placement cases. With the main window hidden, every case picked up a new Claude Code turn and moved from 400 tokens and $0.003 USD to 660 tokens and $0.00476 USD. The cards also showed two recent sessions and both local Codex quota windows.
+
+| Setup | Placement cases | Hover reveal | Collapse after leaving |
+| --- | ---: | ---: | ---: |
+| One active display | 3/3 | 131 ms | 323 ms |
+| Two extended displays | 4/4 | 142 ms | 327 ms |
+
+I took one pointer timing sample per setup, from the native pointer event to the dock window placement. Javis configures 140 ms to reveal and 320 ms to collapse. I also saved the second display in Settings, switched Windows to one active display, and verified the dock moved to the primary display. When I restored the original extended layout, the dock returned to the saved display. [Focused replay and pointer data](../benchmarks/windows_edge_dock_results.json)
+
+```powershell
+uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_edge_dock.py electron --output "$env:TEMP\edge-dock-javis.json"
+uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_edge_dock.py rust --display-count 2 --output "$env:TEMP\edge-dock-rust.json"
+```
+
+Use `--display-count 1` for a single active display and `--secondary-display` if Windows uses a different display name for the extended display.
+
+## Code cleanup
+
+I scanned the 29 Rust source files already in the build. The dock and tray now share the same quota observation and remaining-window formatter. They use one local quota reader even when both surfaces are enabled. The dock also uses the saved Windows appearance, current usage and pricing reports, and the existing settings writer. The dock window is created only when enabled.
+
+## Large Windows replay
+
+I repeated the 3,160-session replay on Windows build 26300 using the same pinned Tokscale scanner. Today totals matched at all 16 live updates in each app. Rust also checked Yesterday, This Month, and Last 30 Days. The large replay used the default settings with the Edge Dock off. The monitor checks above ran with it enabled.
+
+| Measure per app | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today, median of 8 | 4.55 s | 3.33 s |
+| Existing profile to Today, median of 8 | 1.73 s | 0.23 s |
+| New turn to Today, median of 16 | 2.63 s | 1.94 s |
+| Fresh profile to history, median of 8 | — | 9.97 s |
+| Existing profile to history, median of 8 | — | 0.23 s |
+| Private memory, open, median of 2 runs | 747 MiB | 123 MiB |
+| Private memory, hidden, median of 2 runs | 594 MiB | 126 MiB |
+| Open CPU, both 20-second samples | 0.188 / 0.188 CPU-s/min | 0.141 / 0.141 CPU-s/min |
+| Hidden CPU, both 20-second samples | 0.941 / 1.129 CPU-s/min | 5.035 / 5.610 CPU-s/min |
+
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. [Javis run data](../benchmarks/windows_edge_dock_electron_results.json) · [Rust run data](../benchmarks/windows_edge_dock_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

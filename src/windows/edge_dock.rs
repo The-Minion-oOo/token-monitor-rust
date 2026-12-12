@@ -1,0 +1,297 @@
+mod display_id;
+mod geometry;
+mod native;
+
+use super::{
+    Action,
+    appearance::{TextSize, muted},
+    currency, dispatch, format_tokens, profile_json, snapshot_totals,
+};
+use crate::tray_quota::Observation;
+use crate::usage::{ModelReport, Snapshot};
+use chrono::{Local, Utc};
+use eframe::egui::{self, Context, RichText, Ui};
+use geometry::{Card, Edge};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Layout {
+    enabled: bool,
+    edge: Edge,
+    display: Option<String>,
+    auto_hide: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            edge: Edge::Right,
+            display: None,
+            auto_hide: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Readouts {
+    rail: [String; 3],
+    cards: [Vec<String>; 3],
+    dark: bool,
+    text_size: TextSize,
+}
+
+fn compact(tokens: u64) -> String {
+    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
+        if tokens as f64 >= size {
+            return format!("{:.1}{unit}", tokens as f64 / size);
+        }
+    }
+    tokens.to_string()
+}
+
+type Usage<'a> = (
+    Option<&'a Snapshot>,
+    Option<&'a ModelReport>,
+    Option<Observation>,
+);
+
+pub(super) struct Dock {
+    path: PathBuf,
+    saved: Layout,
+    draft: Layout,
+    unreadable: bool,
+    message: Option<&'static str>,
+    unavailable: bool,
+    displays: Option<Vec<native::Display>>,
+    window: Option<native::Window>,
+    sender: Sender<Action>,
+    last_style: Option<(bool, TextSize, currency::Display)>,
+    expiry: Option<Instant>,
+    dirty: bool,
+    benchmark: bool,
+}
+
+impl Dock {
+    pub(super) fn open(root: &Path, sender: Sender<Action>, benchmark: bool) -> Self {
+        let path = root.join("edge-dock.json");
+        let (saved, unreadable) = match profile_json::read::<Layout>(&path) {
+            Ok(layout) => (layout, false),
+            Err(_) => (Layout::default(), true),
+        };
+        Self {
+            path,
+            draft: saved.clone(),
+            saved,
+            unreadable,
+            message: None,
+            unavailable: false,
+            displays: None,
+            window: None,
+            sender,
+            last_style: None,
+            expiry: None,
+            dirty: true,
+            benchmark,
+        }
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.saved.enabled
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
+        let enabled = self.enabled();
+        ui.heading("Edge Dock");
+        ui.checkbox(&mut self.draft.enabled, "Enable Edge Dock");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Screen edge");
+            for edge in [Edge::Left, Edge::Right] {
+                ui.selectable_value(&mut self.draft.edge, edge, edge.label());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Display");
+            let monitors = self.displays.get_or_insert_with(native::displays);
+            let name = self.draft.display.as_deref().map_or_else(
+                || "Primary display".into(),
+                |name| {
+                    monitors
+                        .iter()
+                        .find(|display| display.matches(name))
+                        .map_or_else(
+                            || "Saved display unavailable".into(),
+                            native::Display::label,
+                        )
+                },
+            );
+            egui::ComboBox::from_id_salt("edge-dock-display")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    *monitors = native::displays();
+                    ui.selectable_value(&mut self.draft.display, None, "Primary display");
+                    for monitor in monitors {
+                        ui.selectable_value(
+                            &mut self.draft.display,
+                            Some(monitor.preferred_id().to_owned()),
+                            monitor.label(),
+                        );
+                    }
+                });
+        });
+        ui.checkbox(
+            &mut self.draft.auto_hide,
+            "Auto-hide to a small edge handle",
+        );
+        ui.label(RichText::new("Hover over the edge handle or rail for Today, recent sessions, and local Codex quota.").color(muted(ui)));
+        if ui
+            .add_enabled(
+                self.draft != self.saved || self.unreadable,
+                egui::Button::new("Save Edge Dock"),
+            )
+            .clicked()
+        {
+            self.message = Some(match profile_json::write(&self.path, &self.draft) {
+                Ok(()) => {
+                    self.saved = self.draft.clone();
+                    self.unreadable = false;
+                    self.unavailable = false;
+                    self.invalidate();
+                    ui.ctx().request_repaint();
+                    "Edge Dock saved."
+                }
+                Err(_) => "Could not save Edge Dock settings.",
+            });
+        }
+        if let Some(message) = if self.unavailable {
+            Some("Could not open the Edge Dock window.")
+        } else {
+            self.message.or(self
+                .unreadable
+                .then_some("Could not read saved Edge Dock settings."))
+        } {
+            ui.label(message);
+        }
+        self.enabled() != enabled
+    }
+
+    pub(super) fn update<'a>(
+        &mut self,
+        ctx: &Context,
+        currency: currency::Display,
+        text_size: TextSize,
+        usage: impl FnOnce() -> Usage<'a>,
+    ) {
+        if !self.enabled() {
+            self.window = None;
+            self.expiry = None;
+            return;
+        }
+        let now = Instant::now();
+        let dark = ctx.theme() == egui::Theme::Dark;
+        let style = (dark, text_size, currency);
+        if !self.dirty
+            && self.last_style == Some(style)
+            && self.expiry.is_none_or(|when| now < when)
+        {
+            if let Some(when) = self.expiry {
+                ctx.request_repaint_after(when - now);
+            }
+            return;
+        }
+        self.dirty = false;
+        self.last_style = Some(style);
+        let (snapshot, model_report, quota) = usage();
+        let snapshot = snapshot.filter(|snapshot| snapshot.day == Local::now().date_naive());
+        let (windows, expiration) = quota.as_ref().map_or((None, None), |quota| {
+            let (windows, expiration) = quota.current(Utc::now());
+            (Some(windows), expiration)
+        });
+        self.expiry = expiration.map(|delay| now + delay);
+        if let Some(delay) = expiration {
+            ctx.request_repaint_after(delay);
+        }
+        let mut cards = [vec![], vec![], vec![]];
+        let mut rail = ["—".into(), "—".into(), "—".into()];
+        if let Some(snapshot) = snapshot {
+            let [codex, claude] = snapshot_totals(snapshot);
+            rail[0] = compact(snapshot.total);
+            cards[0].extend([
+                format!("{} tokens", format_tokens(snapshot.total)),
+                format!("Codex · {} tokens", format_tokens(codex)),
+                format!("Claude Code · {} tokens", format_tokens(claude)),
+            ]);
+            if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
+                let (label, unpriced) = super::estimated_cost(report, currency);
+                cards[0].push(if unpriced > 0 && unpriced < u128::from(snapshot.total) {
+                    format!("{label} (partial)")
+                } else {
+                    label
+                });
+            }
+            rail[1] = snapshot.sessions.len().to_string();
+            for session in snapshot.sessions.iter().take(3) {
+                let time = session
+                    .last_active_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|time| format!("{} · ", time.with_timezone(&Local).format("%H:%M")))
+                    .unwrap_or_default();
+                cards[1].push(format!(
+                    "{time}{} · {} tokens",
+                    session.tool.name(),
+                    format_tokens(session.tokens.total())
+                ));
+            }
+            if cards[1].is_empty() {
+                cards[1].push("No sessions today".into());
+            }
+        } else {
+            cards[0].push("Usage unavailable".into());
+            cards[1].push("Sessions unavailable".into());
+        }
+        let mut lowest: Option<f64> = None;
+        for window in windows.into_iter().flatten() {
+            let remaining = 100.0 - window.used_percent;
+            lowest = Some(lowest.map_or(remaining, |old| old.min(remaining)));
+            cards[2].push(window.remaining_label());
+        }
+        if let Some(lowest) = lowest {
+            rail[2] = format!("{lowest:.0}%");
+        } else {
+            cards[2].push("No recent local quota reading".into());
+        }
+
+        if self.window.is_none() && !self.unavailable {
+            let wake = ctx.clone();
+            let sender = self.sender.clone();
+            self.window = native::Window::new(self.benchmark, move |card| {
+                let action = if card == Card::Sessions {
+                    Action::Sessions
+                } else {
+                    Action::Show
+                };
+                dispatch(&sender, &wake, action);
+            });
+            self.unavailable = self.window.is_none();
+        }
+        if let Some(window) = &mut self.window {
+            window.update(
+                &self.saved,
+                Readouts {
+                    rail,
+                    cards,
+                    dark,
+                    text_size,
+                },
+            );
+        }
+    }
+}

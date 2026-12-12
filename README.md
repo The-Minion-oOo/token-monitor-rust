@@ -36,6 +36,8 @@ Open **Settings → Appearance** to choose a theme and text size or arrange the 
 
 Open **Settings → Tray** to pick the usage range and choose which token, cost, and local Codex quota readouts appear in the Windows tray. [Windows tray readouts](docs/WINDOWS_TRAY_READOUTS.md)
 
+Open **Settings → Edge Dock** for a left or right screen rail with hover cards for Today, recent sessions, and local Codex quota. [Windows Edge Dock](docs/WINDOWS_EDGE_DOCK.md)
+
 Open **Settings → Models** to give a model a display name or set its own token rates. The Windows cost views and Android Hub use the updated estimates. [Windows model pricing](docs/WINDOWS_MODEL_PRICING.md)
 
 Open **Settings → Currency** to show estimated costs in your preferred currency. Use the downloaded rate or enter your own. [Windows display currency](docs/WINDOWS_DISPLAY_CURRENCY.md)

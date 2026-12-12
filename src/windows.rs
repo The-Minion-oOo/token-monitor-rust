@@ -3,6 +3,7 @@ mod appearance;
 mod atomic_file;
 mod collection_settings;
 mod currency;
+mod edge_dock;
 mod export;
 mod home;
 mod model_chart;
@@ -18,6 +19,7 @@ use crate::live_rate;
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns};
+use crate::tray_quota::Observation;
 use crate::usage::{
     Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
     RecentModelReports, Session, Snapshot, Tool, Update, month_start,
@@ -319,6 +321,27 @@ enum BenchmarkEvent {
     TrayReadouts {
         rows: Vec<String>,
     },
+    DockReadouts {
+        rail: [String; 3],
+        cards: [Vec<String>; 3],
+    },
+    DockPlacement {
+        bounds: [i32; 4],
+        work_area: [i32; 4],
+        displays: usize,
+        dpi: u32,
+        primary: bool,
+        edge: &'static str,
+        card: Option<&'static str>,
+        focus_preserved: bool,
+    },
+    DockCard {
+        card: &'static str,
+    },
+    DockTransition {
+        kind: &'static str,
+        elapsed_ms: u128,
+    },
     Appearance {
         dark: bool,
         text_size: TextSize,
@@ -579,6 +602,7 @@ enum SettingsTab {
     Home,
     Appearance,
     Tray,
+    EdgeDock,
     Models,
     Currency,
     Collection,
@@ -1014,6 +1038,8 @@ impl SessionView {
 
 struct TrayApp {
     tray: tray::Surface,
+    edge_dock: edge_dock::Dock,
+    quota: Option<Observation>,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1080,6 +1106,7 @@ impl TrayApp {
         let state_root = options.config.state_root();
         let appearance = appearance::Settings::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
+        let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
@@ -1101,11 +1128,13 @@ impl TrayApp {
             home_settings.show_live_rate(),
             move || wake.request_repaint(),
         );
-        if tray.shows_quota() {
+        if tray.shows_quota() || edge_dock.enabled() {
             collector.set_tray_quota(true);
         }
         Ok(Self {
             tray,
+            edge_dock,
+            quota: None,
             collector,
             hub,
             android_sync,
@@ -1738,6 +1767,7 @@ impl TrayApp {
                 "Appearance",
             );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Tray, "Tray");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::EdgeDock, "Edge Dock");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
             ui.selectable_value(
@@ -1770,7 +1800,11 @@ impl TrayApp {
                 self.appearance.ui(ui);
             } else if self.settings_tab == SettingsTab::Tray {
                 if self.tray.settings_ui(ui) {
-                    self.collector.set_tray_quota(self.tray.shows_quota());
+                    self.sync_quota_sources();
+                }
+            } else if self.settings_tab == SettingsTab::EdgeDock {
+                if self.edge_dock.ui(ui) {
+                    self.sync_quota_sources();
                 }
             } else if self.settings_tab == SettingsTab::Models {
                 let reports = self
@@ -1795,10 +1829,8 @@ impl TrayApp {
                         self.home_settings.show_live_rate(),
                         move || wake.request_repaint(),
                     );
-                    if self.tray.shows_quota() {
-                        self.tray.observe_quota(None);
-                        self.collector.set_tray_quota(true);
-                    }
+                    self.quota = None;
+                    self.sync_quota_sources();
                 }
                 ui.add_space(10.0);
                 ui.separator();
@@ -1829,6 +1861,7 @@ impl TrayApp {
 
     fn refresh_model_costs(&mut self) {
         self.tray.invalidate();
+        self.edge_dock.invalidate();
         self.collector.reprice();
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
@@ -1841,6 +1874,7 @@ impl TrayApp {
 
     fn reset_collection(&mut self) {
         self.tray.invalidate();
+        self.edge_dock.invalidate();
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
@@ -1879,6 +1913,16 @@ impl TrayApp {
             Some(DetailView::Activity) => self.activity_view.load(),
             Some(DetailView::ModelTrends) | None => (),
         }
+    }
+
+    fn sync_quota_sources(&mut self) {
+        let enabled = self.tray.shows_quota() || self.edge_dock.enabled();
+        if !enabled {
+            self.quota = None;
+        }
+        self.tray.invalidate();
+        self.edge_dock.invalidate();
+        self.collector.set_tray_quota(enabled);
     }
 
     fn report_history(&mut self, today: NaiveDate) {
@@ -1953,7 +1997,7 @@ impl eframe::App for TrayApp {
                         publish_hub = true;
                     }
                 }
-                Update::TrayQuota(reading) => self.tray.observe_quota(reading),
+                Update::TrayQuota(reading) => self.quota = reading,
                 Update::Reset => {
                     self.reset_collection();
                     publish_hub = false;
@@ -2211,14 +2255,25 @@ impl eframe::App for TrayApp {
         }
         if updated {
             self.tray.invalidate();
+            self.edge_dock.invalidate();
         }
         let currency = self.currency.display();
-        if self.tray.update(ctx, currency, || {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| !self.snapshot_saved && !self.hub_stale);
+        self.edge_dock
+            .update(ctx, currency, self.appearance.text_size(), || {
+                (
+                    snapshot,
+                    self.recent_models.as_ref().map(|reports| &reports.today),
+                    self.quota,
+                )
+            });
+        if self.tray.update(ctx, currency, self.quota, || {
             UsageView::current(
                 Local::now().date_naive(),
-                self.snapshot
-                    .as_ref()
-                    .filter(|_| !self.snapshot_saved && !self.hub_stale),
+                snapshot,
                 self.history
                     .as_ref()
                     .filter(|_| self.history_reconciled && self.history_error.is_none()),
