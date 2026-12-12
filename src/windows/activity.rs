@@ -76,83 +76,74 @@ impl ActivityView {
             .selected
             .filter(|day| *day >= first && *day <= today)
             .unwrap_or(today);
-        egui::ScrollArea::vertical()
-            .id_salt("activity-calendar")
-            .auto_shrink([false, false])
+        ui.heading("Activity calendar");
+        ui.label(
+            RichText::new(format!(
+                "{} – {}",
+                first.format("%b %-d, %Y"),
+                today.format("%b %-d, %Y")
+            ))
+            .color(SECONDARY),
+        );
+        ui.add_space(9.0);
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(8)
+            .inner_margin(10)
             .show(ui, |ui| {
-                ui.heading("Activity calendar");
-                ui.label(
-                    RichText::new(format!(
-                        "{} – {}",
-                        first.format("%b %-d, %Y"),
-                        today.format("%b %-d, %Y")
-                    ))
-                    .color(SECONDARY),
-                );
-                ui.add_space(9.0);
-                egui::Frame::new()
-                    .fill(CARD)
-                    .corner_radius(8)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.columns(3, |columns| {
-                            for (column, (label, value)) in columns.iter_mut().zip([
-                                ("Current streak", current),
-                                ("Longest streak", longest),
-                                ("Active days", active),
-                            ]) {
-                                column.label(RichText::new(label).size(11.0).color(SECONDARY));
-                                column.label(RichText::new(value.to_string()).size(20.0).strong());
-                            }
-                        });
-                    });
-                if let Some(warning) = self.warning {
-                    ui.label(RichText::new(warning).color(CLAUDE_COLOR));
-                }
-                if self.loading {
-                    ui.label(RichText::new("Checking activity…").color(SECONDARY));
-                }
-                ui.add_space(9.0);
-                activity_grid(ui, &days, &mut selected);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Less").small().color(SECONDARY));
-                    for &color in &ACTIVITY_COLORS {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 2.0, color);
+                ui.columns(3, |columns| {
+                    for (column, (label, value)) in columns.iter_mut().zip([
+                        ("Current streak", current),
+                        ("Longest streak", longest),
+                        ("Active days", active),
+                    ]) {
+                        column.label(RichText::new(label).size(11.0).color(SECONDARY));
+                        column.label(RichText::new(value.to_string()).size(20.0).strong());
                     }
-                    ui.label(RichText::new("More").small().color(SECONDARY));
                 });
-                ui.add_space(8.0);
-                let index = (selected - first).num_days() as usize;
-                egui::Frame::new()
-                    .fill(CARD)
-                    .corner_radius(8)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+            });
+        if let Some(warning) = self.warning {
+            ui.label(RichText::new(warning).color(CLAUDE_COLOR));
+        }
+        if self.loading {
+            ui.label(RichText::new("Checking activity…").color(SECONDARY));
+        }
+        ui.add_space(9.0);
+        activity_grid(ui, &days, &mut selected);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Less").small().color(SECONDARY));
+            for &color in &ACTIVITY_COLORS {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, color);
+            }
+            ui.label(RichText::new("More").small().color(SECONDARY));
+        });
+        ui.add_space(8.0);
+        let index = (selected - first).num_days() as usize;
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong());
+                if let Some([codex, claude]) = days[index].tokens {
+                    ui.label(format!(
+                        "{} tokens",
+                        format_tokens(u128::from(codex) + u128::from(claude))
+                    ));
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong(),
+                            RichText::new(format!("Codex {}", format_tokens(codex))).color(ACCENT),
                         );
-                        if let Some([codex, claude]) = days[index].tokens {
-                            ui.label(format!(
-                                "{} tokens",
-                                format_tokens(u128::from(codex) + u128::from(claude))
-                            ));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("Codex {}", format_tokens(codex)))
-                                        .color(ACCENT),
-                                );
-                                ui.label(
-                                    RichText::new(format!("Claude Code {}", format_tokens(claude)))
-                                        .color(CLAUDE_COLOR),
-                                );
-                            });
-                        } else {
-                            ui.label(RichText::new("No recorded usage").color(SECONDARY));
-                        }
+                        ui.label(
+                            RichText::new(format!("Claude Code {}", format_tokens(claude)))
+                                .color(CLAUDE_COLOR),
+                        );
                     });
+                } else {
+                    ui.label(RichText::new("No recorded usage").color(SECONDARY));
+                }
             });
         self.selected = (selected != today).then_some(selected);
         if benchmark && saved.is_some() && !self.loading && self.warning.is_none() && !self.reported

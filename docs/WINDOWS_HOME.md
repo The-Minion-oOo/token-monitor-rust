@@ -1,0 +1,27 @@
+# Windows Home
+
+Open **Settings → Home** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
+
+![Windows Home settings after a restart, with Last 30 Days selected, Usage trends first, and Model breakdown hidden.](assets/windows-home-settings.jpg)
+
+The usage summary, model breakdown, and trends are enabled on a fresh profile. The activity calendar is optional. Model breakdowns are available for Today, This Month, and All Time. Trends shows the selected date range, with a seven-day chart on Today and All Time. The activity calendar covers the last 370 days.
+
+## Compare with Javis
+
+I set the order and visibility in a separate profile of Javis v0.108.0 and restarted it. Its Home sections came back in the saved order. The range setting changed the middle tab to Last 30 Days, and the app reopened on the previously viewed Today range. Javis puts its chart and heatmap in one Activity section. [Javis settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#settings)
+
+In Rust I put Usage trends first, hid Model breakdown, enabled Activity calendar, and saved Last 30 Days as the default. I switched to Today, quit, and started the app again. Home opened on Last 30 Days with the saved sections. Both apps showed 38,780 tokens for that range on the same generated logs. [Activity fixture](../benchmarks/windows_activity.py)
+
+## Large Windows replay
+
+I repeated the 3,160-session benchmark on Windows 11 build 26300 using fresh profiles and the pinned Tokscale scanner. Rust used its default Home layout. Both apps completed eight fresh starts, eight starts with saved profiles, and sixteen live updates. All Today totals matched the fixture. The Rust replay also checked Yesterday, This Month, and Last 30 Days.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.68 s | 3.41 s |
+| Existing profile to Today | 1.95 s | 0.24 s |
+| New turn to Today | 2.69 s | 1.97 s |
+| Private memory, open | 736 MiB | 123 MiB |
+| Private memory, hidden | 598 MiB | 125 MiB |
+
+The open sample compares the Javis dashboard and Rust Home, including child processes. In two 20-second hidden samples, Javis used 1.36 and 0.75 CPU-seconds per minute. Rust used 5.83 and 6.54. [Javis run data](../benchmarks/windows_home_electron_results.json) · [Rust run data](../benchmarks/windows_home_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
