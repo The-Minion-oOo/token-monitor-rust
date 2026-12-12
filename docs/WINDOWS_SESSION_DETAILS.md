@@ -1,0 +1,42 @@
+# Windows session titles and turn details
+
+Open **Sessions** and type part of a Codex or Claude Code session title. The same search field still accepts project, model, ID, and local date. Open a result and use **Summary** for the session totals or **Turns** for the model and token counts for each turn.
+
+![Windows Session history filtered to Warehouse count audit, with two Codex turns totaling 240 tokens.](assets/windows-session-details.jpg)
+
+Turns show input, output, and cache reads. Claude Code also shows cache writes when present. Codex reasoning is included in output. If the local JSONL transcript is missing or only partly available, the session summary still shows the totals reported by Tokscale. Titles and turns stay on Windows.
+
+## Compare with Javis
+
+I ran Javis v0.108.0 and the Rust build against the same synthetic Codex archive and live Claude Code logs. I also checked that Rust could find a Codex title saved only in its state database and pick up changes to saved titles while the session view was open.
+
+| Fixture | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Archived Codex | 2 turns, 240 tokens | 2 turns, 240 tokens |
+| Claude Code before append | 2 turns, 290 tokens | 2 turns, 290 tokens |
+| Claude Code after live append | 3 turns, 355 tokens | 3 turns, 355 tokens |
+| Codex after repeating the same usage record | 3 turns, 320 tokens | 2 turns, 240 tokens |
+
+In the last case, the repeated record carries the same cumulative counters. The pinned Tokscale scanner still reports 240 tokens for that session. [Turn replay output](../benchmarks/windows_session_details_results.json)
+
+```powershell
+foreach ($engine in 'electron', 'rust') {
+    uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_session_details.py $engine `
+        --output "$env:TEMP\session-details-$engine.json"
+    if ($LASTEXITCODE -ne 0) { throw "$engine session details replay failed" }
+}
+```
+
+## Large Windows replay
+
+I repeated the 3,160-session benchmark on Windows 11 build 26300 with the pinned Tokscale scanner. Both apps completed eight fresh starts, eight starts with saved profiles, and sixteen live updates. All Today totals matched the fixture. The Rust run also checked Yesterday, This Month, and Last 30 Days. Sessions stayed closed during this replay.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.84 s | 3.37 s |
+| Existing profile to Today | 1.99 s | 0.21 s |
+| New turn to Today | 2.75 s | 1.98 s |
+| Private memory, open | 744 MiB | 121 MiB |
+| Private memory, hidden | 617 MiB | 123 MiB |
+
+Open memory includes child processes with the Javis dashboard or Rust Home visible. The slowest update took 2.82 s on Javis and 2.14 s on Rust. Javis used 0.94 and 0.94 CPU-seconds per minute in the two 20-second hidden samples. Rust used 7.39 and 6.83. [Javis run data](../benchmarks/windows_session_details_electron_results.json) · [Rust run data](../benchmarks/windows_session_details_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

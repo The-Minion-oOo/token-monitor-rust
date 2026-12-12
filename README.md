@@ -24,7 +24,7 @@ The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract
 
 Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The All Time view shows lifetime token counts and estimated cost from the Codex and Claude Code logs still available to Tokscale. [Usage history and cost](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
 
-Open **Sessions** to find a Codex or Claude Code session by project, model, ID, or date and see its token breakdown. [Searchable session history](docs/WINDOWS_SESSIONS.md)
+Open **Sessions** to find a Codex or Claude Code session by title, project, model, ID, or date. Open **Turns** for the token breakdown of each turn. [Session titles and turn details](docs/WINDOWS_SESSION_DETAILS.md)
 
 Open **Dashboard** for daily usage trends by tool or model and searchable project totals. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md) · [Model trends and weekly ranges](docs/WINDOWS_MODEL_TRENDS.md)
 
