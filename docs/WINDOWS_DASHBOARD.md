@@ -1,0 +1,48 @@
+# Windows dashboard and project views
+
+Open **Dashboard** from the usage window or the tray menu. **Trends** shows the last 7 or 30 days of Codex and Claude Code usage. The daily bars use a color for each tool. Hover a bar or open **Daily details** to read the exact counts. Dots mark zero-token days, and crosses mark days whose usage is unavailable.
+
+Choose **Projects** to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Today, Last 7 days, This month, Last 30 days, or All time. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
+
+Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
+
+![Last seven days by tool and today’s two fixture projects.](assets/windows-dashboard-projects.svg)
+
+## Compare with Javis
+
+Javis v0.108.0 includes a dedicated dashboard with year-long trends and a heatmap. Its project view groups usage and cost across tools and devices. This first Rust slice adds local trends and project token breakdowns for Codex and Claude Code. Javis combines project rows by their project label. Rust keeps the scanner’s workspace key so two local folders with the same name can be opened separately. [Javis dashboard and project views](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#usage-dashboard) · [Javis project grouping](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/projectRows.js)
+
+## Dashboard and project check
+
+I replayed the 3,160-session fixture with explicit working directories for both tools. The Javis dashboard history and the Rust Trends view agreed over both ranges. Both Today project views attributed the same counts to the same projects.
+
+| Fixture result | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Last 7 days | 137,200 | 137,200 |
+| Last 30 days | 553,000 | 553,000 |
+| Today · `benchmark` · Claude Code | 16,800 | 16,800 |
+| Today · `synthetic-project` · Codex | 11,200 | 11,200 |
+
+In the Rust window, I opened the Claude Code project and checked its 80 sessions and 16,800-token Sonnet row. The Rust replay also checked the project totals under Last 7 days, This month, and Last 30 days. Fixture tests cover two workspace roots with the same name, a session split across multiple workspaces, and unassigned usage. [Dashboard and project run data](../benchmarks/windows_dashboard_projects_results.json)
+
+```powershell
+foreach ($engine in 'electron', 'rust') {
+    uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_dashboard_projects.py $engine `
+        --output "$env:TEMP\dashboard-$engine.json"
+    if ($LASTEXITCODE -ne 0) { throw "$engine dashboard check failed" }
+}
+```
+
+## Large Windows replay
+
+I repeated the standard Windows benchmark with the new Dashboard closed. Both apps used the same pinned Tokscale scanner and the 3,160-session fixture on Windows build 26300. Each app completed eight fresh starts, eight starts with a saved profile, and sixteen scripted live updates. Every Today total matched the fixture. The Rust replay also checked Yesterday, This Month, and Last 30 Days.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.73 s | 3.36 s |
+| Existing profile to Today | 1.89 s | 0.21 s |
+| New turn to Today | 2.67 s | 1.99 s |
+| Private memory, open | 772 MiB | 118 MiB |
+| Private memory, hidden | 595 MiB | 124 MiB |
+
+Memory covers each app and its child processes. The open sample compares the Javis dashboard with the Rust Today window. In two 20-second hidden samples, Javis used 0.99 and 1.36 CPU-seconds per minute. Rust used 4.18 and 6.49. [Javis run data](../benchmarks/windows_dashboard_electron_results.json) · [Rust run data](../benchmarks/windows_dashboard_rust_results.json) · [Large replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

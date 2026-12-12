@@ -26,4 +26,6 @@ Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage cha
 
 Open **Sessions** to find a Codex or Claude Code session by project, model, ID, or date and see its token breakdown. [Searchable session history](docs/WINDOWS_SESSIONS.md)
 
+Open **Dashboard** for daily usage trends and searchable project totals by tool and model. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md)
+
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)

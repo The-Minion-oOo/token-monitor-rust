@@ -1,0 +1,78 @@
+{
+  "runs": [
+    {
+      "engine": "electron",
+      "date": "2026-12-11",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "exeSha256": "a2b28ba932ddf3ad71b1035b84d784342c0bd05c9bb1141da20f49298fb7ce1d",
+      "trends": {
+        "last7": {
+          "days": 7,
+          "tokens": 137200
+        },
+        "last30": {
+          "days": 30,
+          "tokens": 553000
+        }
+      },
+      "todayProjects": [
+        {
+          "label": "benchmark",
+          "tokens": 16800,
+          "clients": {
+            "claude": 16800
+          }
+        },
+        {
+          "label": "synthetic-project",
+          "tokens": 11200,
+          "clients": {
+            "codex": 11200
+          }
+        }
+      ]
+    },
+    {
+      "engine": "rust",
+      "date": "2026-12-11",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "exeSha256": "1c6497982ed9c1c50e19846d43a63631baa3c57c5974eb8ed645463d8c5d6af2",
+      "trends": {
+        "last30": {
+          "days": 30,
+          "tokens": 553000
+        },
+        "last7": {
+          "days": 7,
+          "tokens": 137200
+        }
+      },
+      "projects": {
+        "today": {
+          "groups": 2,
+          "codex": 11200,
+          "claude": 16800,
+          "readyMs": 441
+        },
+        "last7": {
+          "groups": 2,
+          "codex": 54880,
+          "claude": 82320,
+          "readyMs": 409
+        },
+        "month": {
+          "groups": 2,
+          "codex": 84000,
+          "claude": 126000,
+          "readyMs": 411
+        },
+        "last30": {
+          "groups": 2,
+          "codex": 221200,
+          "claude": 331800,
+          "readyMs": 435
+        }
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 **6 of 18 milestones complete · 12 open**
 
-I’m using Javis’s v0.108.0 release as the finish line for this rewrite. For a milestone to count, the Rust app needs to cover the same workflows, reporting, and compatibility on the platforms that release supports. Each milestone can take several PRs. The milestone gets checked after its verification is linked. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. I check off a milestone once its behavior has been tested and the results are linked here. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
 ## Built and verified
 
@@ -15,7 +15,7 @@ I’m using Javis’s v0.108.0 release as the finish line for this rewrite. For 
 
 ## Windows daily driver
 
-- [ ] **7. Main dashboard, sessions, and projects.** Add configurable Home, a dedicated dashboard, project views, heatmap, streaks, per-tool and per-model trends, live token rate, and the rest of the fixed ranges. Extend session detail to titles and per-turn token breakdowns from local transcripts. Check displayed totals against the same logs in Javis.
+- [ ] **7. Main dashboard, sessions, and projects.** The first Windows slice covers 7- and 30-day trends and local project views. Next are configurable Home, heatmap, streaks, per-model trends, live token rate, and the rest of the fixed ranges. Extend session detail to titles and per-turn token breakdowns from local transcripts. [Windows dashboard and projects](WINDOWS_DASHBOARD.md) · [First slice issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/23)
 - [ ] **8. Collection, pricing, and export settings.** Add model aliases, custom prices, currency and exchange rates, extra source folders, cadence and retention controls, and matching CSV and JSON exports, including scheduled exports. Verify restarts, deleted logs, and migration of the saved history format.
 - [ ] **9. Windows desktop surfaces.** Add Edge Dock, floating bubble, richer tray readouts, layout customization, appearance settings, tool ordering, global shortcuts, and launch at sign-in. Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen behavior.
 - [ ] **10. Limits and subscriptions for the first two tools.** Add Codex and Claude limits, reset windows, account and quota history, explicit Codex account switching, subscription renewals and top-ups, and supported proxy handling. Verify account isolation and work through the flow with test accounts.
@@ -31,16 +31,6 @@ I’m using Javis’s v0.108.0 release as the finish line for this rewrite. For 
 - [ ] **17. Existing plugins.** Test representative Javis plugins with both UI and a backend. Decide how to keep legacy compatibility in the native app, then verify placement, configuration, and lifecycle. Record any plugin classes that still need support.
 - [ ] **18. Migration and release acceptance.** Verify installation, signing, upgrades and rollback, localization, and import from the existing app. Run the parity matrix and the final Windows, macOS, and Linux performance checks on comparable builds.
 
-## Check-ins and timing
+## Testing a preview
 
-Routine issues, benchmarks, and PRs can be batched by milestone. I’d plan for **about five check-ins** that need your input.
-
-| Check-in | What I’ll need from you |
-| --- | --- |
-| Windows daily use | Try the dashboard, exports, and desktop controls with your normal workflow. |
-| Accounts and phone | Use separate test accounts where needed and run the physical Android pairing test. The phone test can happen as soon as the device is available. |
-| macOS and Linux | Confirm which real machines or runners are available for platform checks. |
-| Plugins and distribution | Decide what legacy plugin runtime is acceptable and arrange signing access if needed. |
-| Final acceptance | Review the remaining parity gaps and try migration before the stable release. |
-
-At a steady development cadence, I’d budget **roughly 4–8 active development weeks for the Windows daily-driver milestones** and **3–6+ months for the full checklist**. These are planning estimates. Provider access, hardware testing, plugin compatibility, and signing can extend the timeline. I’ll revise the estimate after the Windows daily-driver check.
+If a workflow behaves differently in the Rust preview, open an issue with the preview version, operating system, and steps to reproduce it. The links above point to the checks and benchmarks for work already shipped. [Windows preview](WINDOWS_PORTABLE.md) · [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)

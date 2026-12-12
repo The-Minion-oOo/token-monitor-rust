@@ -1,4 +1,5 @@
 use crate::history::{self, History, Store};
+use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::SessionIndex;
 use chrono::{Datelike, Local, NaiveDate};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
@@ -10,7 +11,7 @@ use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -66,7 +67,7 @@ impl Tokens {
         .fold(0, u64::saturating_add)
     }
 
-    fn add(&mut self, other: Self) -> Result<(), &'static str> {
+    pub(crate) fn add(&mut self, other: Self) -> Result<(), &'static str> {
         self.total()
             .checked_add(other.total())
             .ok_or("The scanner returned a token total beyond the supported range.")?;
@@ -113,7 +114,7 @@ struct ReportEntry {
     client: Tool,
     session_id: Option<String>,
     model: String,
-    workspace_key: Option<serde::de::IgnoredAny>,
+    workspace_key: Option<String>,
     workspace_label: Option<String>,
     input: u64,
     output: u64,
@@ -129,6 +130,19 @@ struct SessionTime {
     client: Tool,
     session_id: String,
     last_active_ms: Option<i64>,
+}
+
+impl ReportEntry {
+    fn tokens(&self) -> Result<Tokens, &'static str> {
+        ScannerTokens {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            reasoning: self.reasoning,
+        }
+        .counts(self.client)
+    }
 }
 
 fn parse_report(bytes: &[u8], day: NaiveDate) -> Result<Snapshot, &'static str> {
@@ -158,30 +172,10 @@ fn read_usage(
     let mut tools: BTreeMap<Tool, Tokens> = BTreeMap::new();
     let mut total = 0_u64;
     for row in report.entries {
-        // In the pinned report, Codex emits reasoning separately from output.
-        let counts = [
-            row.input,
-            row.output,
-            row.cache_read,
-            row.cache_write,
-            if row.client == Tool::Codex {
-                row.reasoning
-            } else {
-                0
-            },
-        ];
-        total = counts
-            .into_iter()
-            .try_fold(total, u64::checked_add)
+        let tokens = row.tokens()?;
+        total = total
+            .checked_add(tokens.total())
             .ok_or("The scanner returned a token total beyond the supported range.")?;
-        let [input, output, cache_read, cache_write, reasoning] = counts;
-        let tokens = Tokens {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            reasoning,
-        };
         tools.entry(row.client).or_default().add(tokens)?;
         if let Some(id) = row.session_id.filter(|id| !id.is_empty()) {
             let key = (row.client, id);
@@ -623,6 +617,75 @@ fn scan_sessions(
     Ok(SessionIndex::new(snapshot.sessions))
 }
 
+fn read_projects(
+    report: Report,
+    day: NaiveDate,
+    range: ProjectRange,
+) -> Result<ProjectReport, &'static str> {
+    if report.group_by != SESSION_WORKSPACE_GROUP {
+        return Err("The scanner did not return project usage.");
+    }
+    let mut projects = BTreeMap::new();
+    let mut totals = [0_u128; 2];
+    for row in report.entries {
+        let tokens = row.tokens()?;
+        let tool = match row.client {
+            Tool::Codex => 0,
+            Tool::Claude => 1,
+        };
+        totals[tool] += u128::from(tokens.total());
+        let key = row.workspace_key.filter(|key| !key.trim().is_empty());
+        let project = projects.entry(key.clone()).or_insert_with(|| {
+            let name = match key.as_deref() {
+                Some(key) => row
+                    .workspace_label
+                    .as_deref()
+                    .and_then(project_label)
+                    .or_else(|| project_label(key))
+                    .unwrap_or("Unnamed project"),
+                None => "Unassigned",
+            };
+            let name = name.to_owned();
+            Project::new(key, name)
+        });
+        project.add(row.client, row.model, row.session_id, tokens)?;
+    }
+    let mut rows: Vec<_> = projects.into_values().collect();
+    rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
+    Ok(ProjectReport {
+        day,
+        range,
+        rows,
+        totals,
+    })
+}
+
+fn scan_projects(
+    config: &Config,
+    calendar: &Calendar,
+    range: ProjectRange,
+    cancelled: impl Fn() -> bool,
+) -> Result<ProjectReport, &'static str> {
+    let arguments = range.start(calendar.day).map(|start| {
+        [
+            "--since".into(),
+            start.to_string(),
+            "--until".into(),
+            calendar.day.to_string(),
+        ]
+    });
+    let bytes = run_report(
+        config,
+        &calendar.zone,
+        SESSION_WORKSPACE_GROUP,
+        arguments.into_iter().flatten(),
+        cancelled,
+    )?;
+    let report = serde_json::from_slice(&bytes)
+        .map_err(|_| "The scanner returned unreadable project usage.")?;
+    read_projects(report, calendar.day, range)
+}
+
 fn past_dates(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
     history::window_start(today)
         .iter_days()
@@ -809,10 +872,24 @@ fn run_scanner(
     Ok(bytes)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailView {
+    Sessions,
+    Projects(ProjectRange),
+}
+
+pub enum DetailReport {
+    Sessions(SessionIndex),
+    Projects(ProjectReport),
+}
+
 enum Request {
     RefreshPrices,
     Refresh,
-    SessionHistory,
+    Detail {
+        revision: u64,
+        view: Option<DetailView>,
+    },
     Changed,
     Stop,
 }
@@ -828,7 +905,10 @@ pub enum Update {
     Data(Snapshot),
     History(History),
     HistoryError(&'static str),
-    SessionHistory(Result<SessionIndex, &'static str>),
+    Detail {
+        revision: u64,
+        result: Result<DetailReport, &'static str>,
+    },
     Error(&'static str),
 }
 
@@ -837,8 +917,7 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
-    sessions_open: Arc<AtomicBool>,
-    sessions_requested: Arc<AtomicBool>,
+    detail_revision: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -850,360 +929,371 @@ impl Collector {
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_worker = Arc::clone(&refresh_pending);
-        let sessions_open = Arc::new(AtomicBool::new(false));
-        let sessions_open_worker = Arc::clone(&sessions_open);
-        let sessions_requested = Arc::new(AtomicBool::new(false));
-        let sessions_requested_worker = Arc::clone(&sessions_requested);
+        let detail_revision = Arc::new(AtomicU64::new(0));
+        let detail_revision_worker = Arc::clone(&detail_revision);
         let forward = requests.clone();
-        let worker = thread::spawn(move || {
-            let pending = Arc::new(AtomicBool::new(false));
-            let pending_event = Arc::clone(&pending);
-            let reset = Arc::new(AtomicBool::new(false));
-            let reset_event = Arc::clone(&reset);
-            let roots = config.roots();
-            let event_roots = roots.clone();
-            let mut watcher =
-                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    let relevant = match event {
-                        Ok(event) => {
-                            let topology = matches!(
-                                event.kind,
-                                EventKind::Create(CreateKind::Folder | CreateKind::Any)
-                                    | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
-                                    | EventKind::Modify(ModifyKind::Name(_))
-                            ) && event
-                                .paths
-                                .iter()
-                                .any(|path| event_roots.iter().any(|root| root.starts_with(path)));
-                            if topology {
+        let worker =
+            thread::spawn(move || {
+                let pending = Arc::new(AtomicBool::new(false));
+                let pending_event = Arc::clone(&pending);
+                let reset = Arc::new(AtomicBool::new(false));
+                let reset_event = Arc::clone(&reset);
+                let roots = config.roots();
+                let event_roots = roots.clone();
+                let mut watcher =
+                    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                        let relevant = match event {
+                            Ok(event) => {
+                                let topology = matches!(
+                                    event.kind,
+                                    EventKind::Create(CreateKind::Folder | CreateKind::Any)
+                                        | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
+                                        | EventKind::Modify(ModifyKind::Name(_))
+                                ) && event.paths.iter().any(|path| {
+                                    event_roots.iter().any(|root| root.starts_with(path))
+                                });
+                                if topology {
+                                    reset_event.store(true, Ordering::Relaxed);
+                                }
+                                !matches!(event.kind, EventKind::Access(_))
+                                    && (event.paths.is_empty()
+                                        || event.paths.iter().any(|path| {
+                                            event_roots.iter().any(|root| {
+                                                path.starts_with(root) || root.starts_with(path)
+                                            })
+                                        }))
+                            }
+                            Err(_) => {
                                 reset_event.store(true, Ordering::Relaxed);
+                                true
                             }
-                            !matches!(event.kind, EventKind::Access(_))
-                                && (event.paths.is_empty()
-                                    || event.paths.iter().any(|path| {
-                                        event_roots.iter().any(|root| {
-                                            path.starts_with(root) || root.starts_with(path)
-                                        })
-                                    }))
+                        };
+                        if relevant && !pending_event.swap(true, Ordering::Relaxed) {
+                            let _ = forward.send(Request::Changed);
                         }
-                        Err(_) => {
-                            reset_event.store(true, Ordering::Relaxed);
-                            true
-                        }
-                    };
-                    if relevant && !pending_event.swap(true, Ordering::Relaxed) {
-                        let _ = forward.send(Request::Changed);
-                    }
-                })
-                .ok();
-            let mut watched = BTreeMap::new();
-            let source_paths: Vec<_> = roots
-                .iter()
-                .chain([&config.home, &config.cache])
-                .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
-                .collect();
-            let source_key =
-                serde_json::to_string(&source_paths).expect("source paths encode as integers");
-            let state_root = config.state_root();
-            let mut active: Option<(Calendar, Store)> = None;
-            let mut next_today = Instant::now();
-            let mut next_history = next_today;
-            let mut next_lifetime = next_today;
-            let mut next_recent = next_today;
-            let mut next_sessions = next_today;
-            let mut open_session_scan = false;
-            let mut refresh_prices = false;
-            let mut first_today = true;
-            let mut event_limit = None;
-            let send = |update| {
-                if publish.send(update).is_ok() {
-                    wake();
-                }
-            };
-            while !stop_worker.load(Ordering::Relaxed) {
-                let now = Instant::now();
-                let calendar = match Calendar::read() {
-                    Ok(calendar) => calendar,
-                    Err(message) => {
-                        send(Update::Error(message));
-                        // A user-requested stop can wake the retry wait.
-                        match incoming.recv_timeout(RETRY) {
-                            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-                            Ok(Request::RefreshPrices) => refresh_prices = true,
-                            Ok(Request::SessionHistory) => {
-                                sessions_requested_worker.store(false, Ordering::Relaxed);
-                                open_session_scan = sessions_open_worker.load(Ordering::Relaxed);
-                            }
-                            _ => {}
-                        }
-                        pending.store(false, Ordering::Relaxed);
-                        refresh_worker.store(false, Ordering::Relaxed);
-                        continue;
+                    })
+                    .ok();
+                let mut watched = BTreeMap::new();
+                let source_paths: Vec<_> = roots
+                    .iter()
+                    .chain([&config.home, &config.cache])
+                    .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
+                    .collect();
+                let source_key =
+                    serde_json::to_string(&source_paths).expect("source paths encode as integers");
+                let state_root = config.state_root();
+                let mut active: Option<(Calendar, Store)> = None;
+                let mut next_today = Instant::now();
+                let mut next_history = next_today;
+                let mut next_lifetime = next_today;
+                let mut next_recent = next_today;
+                let mut next_detail = next_today;
+                let mut detail = None;
+                let mut active_revision = 0;
+                let mut open_detail_scan = false;
+                let mut refresh_prices = false;
+                let mut first_today = true;
+                let mut event_limit = None;
+                let send = |update| {
+                    if publish.send(update).is_ok() {
+                        wake();
                     }
                 };
-                if active
-                    .as_ref()
-                    .is_none_or(|(previous, _)| previous != &calendar)
-                {
-                    if active.is_some() {
-                        send(Update::Reset);
-                    }
-                    let mut store = Store::new(&state_root, &source_key, &calendar.zone);
-                    if let Some(key) = scanner_key(&config)
-                        && let Some(cached) = store.load_today(calendar.day, &key)
-                    {
-                        send(Update::Cached(cached));
-                    }
-                    send(Update::History(store.history(calendar.day)));
-                    active = Some((calendar, store));
-                    next_today = now;
-                    next_history = now;
-                    next_lifetime = now;
-                    next_recent = next_lifetime;
-                    next_sessions = now;
-                    first_today = true;
-                }
-                let (calendar, store) =
-                    active.as_mut().expect("the active calendar is initialized");
-                if now >= next_today {
-                    if let Some(watcher) = watcher.as_mut() {
-                        update_watches(
-                            watcher,
-                            &roots,
-                            &mut watched,
-                            reset.swap(false, Ordering::Relaxed),
-                        );
-                    }
-                    let key = scanner_key(&config);
-                    let update = scan_today(&config, calendar, &stop_worker);
-                    if stop_worker.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
-                        continue;
-                    }
-                    match update {
-                        Ok(snapshot) => {
-                            let archived = store.record(&snapshot).is_ok();
-                            let cached =
-                                key.is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
-                            send(Update::Data(snapshot));
-                            if first_today {
-                                send(Update::History(store.history(calendar.day)));
-                                first_today = false;
-                            }
-                            if !archived || !cached {
-                                send(Update::HistoryError(
-                                    "Could not save usage to the local history.",
-                                ));
-                            }
-                            next_today = Instant::now() + RECONCILE;
-                        }
+                while !stop_worker.load(Ordering::Relaxed) {
+                    let now = Instant::now();
+                    let calendar = match Calendar::read() {
+                        Ok(calendar) => calendar,
                         Err(message) => {
                             send(Update::Error(message));
-                            next_today = Instant::now() + RETRY;
-                        }
-                    }
-                    event_limit = None;
-                    continue;
-                }
-                let interrupted = || {
-                    stop_worker.load(Ordering::Relaxed)
-                        || pending.load(Ordering::Relaxed)
-                        || refresh_worker.load(Ordering::Relaxed)
-                };
-                let sessions_open = || sessions_open_worker.load(Ordering::Relaxed);
-                let sessions_requested = || sessions_requested_worker.load(Ordering::Relaxed);
-                let background_interrupted = || interrupted() || sessions_requested();
-                if refresh_prices && event_limit.is_none() && !interrupted() {
-                    let mut command = Command::new(&config.scanner);
-                    command.args(["pricing", "refresh", "--json", "--no-spinner"]);
-                    let result = run_scanner(&config, command, interrupted);
-                    send(Update::PriceRefresh(result.map(|_| ()).map_err(
-                        |_| "Could not finish refreshing pricing catalogs. Try again.",
-                    )));
-                    refresh_prices = false;
-                    next_lifetime = Instant::now();
-                    next_recent = next_lifetime;
-                    continue;
-                }
-                if sessions_open()
-                    && !sessions_requested()
-                    && now >= next_sessions
-                    && (open_session_scan || (event_limit.is_none() && !interrupted()))
-                {
-                    // Opening or refreshing the view gets one bounded attempt
-                    // even during source activity. A queued change schedules a
-                    // follow-up scan after Today catches up.
-                    let explicit = std::mem::take(&mut open_session_scan);
-                    let cancelled = || {
-                        stop_worker.load(Ordering::Relaxed)
-                            || !sessions_open()
-                            || sessions_requested()
-                            || (!explicit && interrupted())
-                    };
-                    let result = scan_sessions(&config, calendar, cancelled);
-                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
-                        continue;
-                    }
-                    next_sessions = Instant::now()
-                        + if cancelled() {
-                            HISTORY_QUIET
-                        } else {
-                            let delay = if result.is_ok() {
-                                RECONCILE
-                            } else {
-                                HISTORY_RETRY
-                            };
-                            send(Update::SessionHistory(result));
-                            delay
-                        };
-                    continue;
-                }
-                if !first_today
-                    && event_limit.is_none()
-                    && now >= next_lifetime.min(next_recent)
-                    && !background_interrupted()
-                {
-                    let recent = next_recent <= next_lifetime;
-                    let (deadline, result) = if recent {
-                        (
-                            &mut next_recent,
-                            scan_recent_models(&config, calendar, background_interrupted)
-                                .map(Update::RecentModels)
-                                .map_err(Update::RecentModelsError),
-                        )
-                    } else {
-                        (
-                            &mut next_lifetime,
-                            scan_lifetime(&config, calendar, background_interrupted)
-                                .map(Update::Lifetime)
-                                .map_err(Update::LifetimeError),
-                        )
-                    };
-                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
-                        continue;
-                    }
-                    *deadline = Instant::now()
-                        + if background_interrupted() {
-                            HISTORY_QUIET
-                        } else {
-                            match result {
-                                Ok(update) => {
-                                    send(update);
-                                    RECONCILE
+                            // A user-requested stop can wake the retry wait.
+                            match incoming.recv_timeout(RETRY) {
+                                Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                                Ok(Request::RefreshPrices) => refresh_prices = true,
+                                Ok(Request::Detail { revision, view }) => {
+                                    active_revision = revision;
+                                    detail = view;
+                                    open_detail_scan = view.is_some();
+                                    next_detail = now;
                                 }
-                                Err(error) => {
-                                    send(error);
-                                    HISTORY_RETRY
-                                }
+                                _ => {}
                             }
-                        };
-                    continue;
-                }
-                if !first_today
-                    && event_limit.is_none()
-                    && now >= next_history
-                    && !background_interrupted()
-                {
-                    let history = scan_history(&config, calendar, background_interrupted);
-                    if stop_worker.load(Ordering::Relaxed) {
-                        break;
+                            pending.store(false, Ordering::Relaxed);
+                            refresh_worker.store(false, Ordering::Relaxed);
+                            continue;
+                        }
+                    };
+                    if active
+                        .as_ref()
+                        .is_none_or(|(previous, _)| previous != &calendar)
+                    {
+                        if active.is_some() {
+                            send(Update::Reset);
+                        }
+                        let mut store = Store::new(&state_root, &source_key, &calendar.zone);
+                        if let Some(key) = scanner_key(&config)
+                            && let Some(cached) = store.load_today(calendar.day, &key)
+                        {
+                            send(Update::Cached(cached));
+                        }
+                        send(Update::History(store.history(calendar.day)));
+                        active = Some((calendar, store));
+                        next_today = now;
+                        next_history = now;
+                        next_lifetime = now;
+                        next_recent = next_lifetime;
+                        next_detail = now;
+                        first_today = true;
                     }
-                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
-                        continue;
-                    }
-                    if background_interrupted() {
-                        next_history = Instant::now() + HISTORY_QUIET;
-                    } else {
-                        match history {
-                            Ok(days) => {
-                                let mut saved = true;
-                                for day in days {
-                                    if background_interrupted() {
-                                        break;
-                                    }
-                                    saved &= store.record(&day).is_ok();
+                    let (calendar, store) =
+                        active.as_mut().expect("the active calendar is initialized");
+                    if now >= next_today {
+                        if let Some(watcher) = watcher.as_mut() {
+                            update_watches(
+                                watcher,
+                                &roots,
+                                &mut watched,
+                                reset.swap(false, Ordering::Relaxed),
+                            );
+                        }
+                        let key = scanner_key(&config);
+                        let update = scan_today(&config, calendar, &stop_worker);
+                        if stop_worker.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                            continue;
+                        }
+                        match update {
+                            Ok(snapshot) => {
+                                let archived = store.record(&snapshot).is_ok();
+                                let cached = key
+                                    .is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
+                                send(Update::Data(snapshot));
+                                if first_today {
+                                    send(Update::History(store.history(calendar.day)));
+                                    first_today = false;
                                 }
-                                if stop_worker.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                if background_interrupted() {
-                                    next_history = Instant::now() + HISTORY_QUIET;
-                                    continue;
-                                }
-                                send(Update::History(store.history(calendar.day)));
-                                if !saved {
+                                if !archived || !cached {
                                     send(Update::HistoryError(
-                                        "Some history days could not be saved.",
+                                        "Could not save usage to the local history.",
                                     ));
                                 }
-                                next_history =
-                                    Instant::now() + if saved { RECONCILE } else { HISTORY_RETRY };
+                                next_today = Instant::now() + RECONCILE;
                             }
                             Err(message) => {
-                                send(Update::HistoryError(message));
-                                next_history = Instant::now() + HISTORY_RETRY;
+                                send(Update::Error(message));
+                                next_today = Instant::now() + RETRY;
                             }
                         }
+                        event_limit = None;
+                        continue;
                     }
-                    continue;
-                }
-                let mut wake_at = if first_today || event_limit.is_some() {
-                    next_today
-                } else {
-                    next_today
-                        .min(next_history)
-                        .min(next_lifetime)
-                        .min(next_recent)
-                };
-                if event_limit.is_none() && sessions_open() {
-                    wake_at = wake_at.min(next_sessions);
-                }
-                let wait = wake_at
-                    .saturating_duration_since(Instant::now())
-                    .min(CLOCK_CHECK);
-                match incoming.recv_timeout(wait) {
-                    Ok(Request::RefreshPrices) => {
-                        refresh_prices = true;
-                    }
-                    Ok(Request::Refresh) => {
-                        refresh_worker.store(false, Ordering::Relaxed);
-                        next_today = Instant::now();
-                        next_history = next_today;
-                        next_lifetime = next_today;
+                    let interrupted = || {
+                        stop_worker.load(Ordering::Relaxed)
+                            || pending.load(Ordering::Relaxed)
+                            || refresh_worker.load(Ordering::Relaxed)
+                    };
+                    let detail_changed =
+                        || detail_revision_worker.load(Ordering::Relaxed) != active_revision;
+                    let background_interrupted = || interrupted() || detail_changed();
+                    if refresh_prices && event_limit.is_none() && !interrupted() {
+                        let mut command = Command::new(&config.scanner);
+                        command.args(["pricing", "refresh", "--json", "--no-spinner"]);
+                        let result = run_scanner(&config, command, interrupted);
+                        send(Update::PriceRefresh(result.map(|_| ()).map_err(
+                            |_| "Could not finish refreshing pricing catalogs. Try again.",
+                        )));
+                        refresh_prices = false;
+                        next_lifetime = Instant::now();
                         next_recent = next_lifetime;
-                        next_sessions = next_today;
+                        continue;
                     }
-                    Ok(Request::SessionHistory) => {
-                        sessions_requested_worker.store(false, Ordering::Relaxed);
-                        open_session_scan = sessions_open();
-                        next_sessions = Instant::now();
-                    }
-                    Ok(Request::Changed) => {
-                        pending.store(false, Ordering::Relaxed);
-                        let now = Instant::now();
-                        let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
-                        next_today = (now + DEBOUNCE).min(limit);
-                        next_lifetime = next_today + HISTORY_QUIET;
-                        next_recent = next_lifetime;
-                        next_sessions = next_lifetime;
-                        if next_history <= now {
-                            next_history = next_today + HISTORY_QUIET;
+                    if let Some(view) = detail
+                        && !detail_changed()
+                        && now >= next_detail
+                        && (open_detail_scan || (event_limit.is_none() && !interrupted()))
+                    {
+                        // Opening or refreshing the view gets one bounded attempt
+                        // even during source activity. A queued change schedules a
+                        // follow-up scan after Today catches up.
+                        let explicit = std::mem::take(&mut open_detail_scan);
+                        let cancelled = || {
+                            stop_worker.load(Ordering::Relaxed)
+                                || detail_changed()
+                                || (!explicit && interrupted())
+                        };
+                        let result = match view {
+                            DetailView::Sessions => scan_sessions(&config, calendar, cancelled)
+                                .map(DetailReport::Sessions),
+                            DetailView::Projects(range) => {
+                                scan_projects(&config, calendar, range, cancelled)
+                                    .map(DetailReport::Projects)
+                            }
+                        };
+                        if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                            continue;
                         }
+                        next_detail = Instant::now()
+                            + if cancelled() {
+                                HISTORY_QUIET
+                            } else {
+                                let delay = if result.is_ok() {
+                                    RECONCILE
+                                } else {
+                                    HISTORY_RETRY
+                                };
+                                send(Update::Detail {
+                                    revision: active_revision,
+                                    result,
+                                });
+                                delay
+                            };
+                        continue;
                     }
-                    Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => (),
+                    if !first_today
+                        && event_limit.is_none()
+                        && now >= next_lifetime.min(next_recent)
+                        && !background_interrupted()
+                    {
+                        let recent = next_recent <= next_lifetime;
+                        let (deadline, result) = if recent {
+                            (
+                                &mut next_recent,
+                                scan_recent_models(&config, calendar, background_interrupted)
+                                    .map(Update::RecentModels)
+                                    .map_err(Update::RecentModelsError),
+                            )
+                        } else {
+                            (
+                                &mut next_lifetime,
+                                scan_lifetime(&config, calendar, background_interrupted)
+                                    .map(Update::Lifetime)
+                                    .map_err(Update::LifetimeError),
+                            )
+                        };
+                        if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                            continue;
+                        }
+                        *deadline = Instant::now()
+                            + if background_interrupted() {
+                                HISTORY_QUIET
+                            } else {
+                                match result {
+                                    Ok(update) => {
+                                        send(update);
+                                        RECONCILE
+                                    }
+                                    Err(error) => {
+                                        send(error);
+                                        HISTORY_RETRY
+                                    }
+                                }
+                            };
+                        continue;
+                    }
+                    if !first_today
+                        && event_limit.is_none()
+                        && now >= next_history
+                        && !background_interrupted()
+                    {
+                        let history = scan_history(&config, calendar, background_interrupted);
+                        if stop_worker.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                            continue;
+                        }
+                        if background_interrupted() {
+                            next_history = Instant::now() + HISTORY_QUIET;
+                        } else {
+                            match history {
+                                Ok(days) => {
+                                    let mut saved = true;
+                                    for day in days {
+                                        if background_interrupted() {
+                                            break;
+                                        }
+                                        saved &= store.record(&day).is_ok();
+                                    }
+                                    if stop_worker.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    if background_interrupted() {
+                                        next_history = Instant::now() + HISTORY_QUIET;
+                                        continue;
+                                    }
+                                    send(Update::History(store.history(calendar.day)));
+                                    if !saved {
+                                        send(Update::HistoryError(
+                                            "Some history days could not be saved.",
+                                        ));
+                                    }
+                                    next_history = Instant::now()
+                                        + if saved { RECONCILE } else { HISTORY_RETRY };
+                                }
+                                Err(message) => {
+                                    send(Update::HistoryError(message));
+                                    next_history = Instant::now() + HISTORY_RETRY;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let mut wake_at = if first_today || event_limit.is_some() {
+                        next_today
+                    } else {
+                        next_today
+                            .min(next_history)
+                            .min(next_lifetime)
+                            .min(next_recent)
+                    };
+                    if event_limit.is_none() && detail.is_some() {
+                        wake_at = wake_at.min(next_detail);
+                    }
+                    let wait = wake_at
+                        .saturating_duration_since(Instant::now())
+                        .min(CLOCK_CHECK);
+                    match incoming.recv_timeout(wait) {
+                        Ok(Request::RefreshPrices) => {
+                            refresh_prices = true;
+                        }
+                        Ok(Request::Refresh) => {
+                            refresh_worker.store(false, Ordering::Relaxed);
+                            next_today = Instant::now();
+                            next_history = next_today;
+                            next_lifetime = next_today;
+                            next_recent = next_lifetime;
+                            next_detail = next_today;
+                        }
+                        Ok(Request::Detail { revision, view }) => {
+                            active_revision = revision;
+                            detail = view;
+                            open_detail_scan = view.is_some();
+                            next_detail = Instant::now();
+                        }
+                        Ok(Request::Changed) => {
+                            pending.store(false, Ordering::Relaxed);
+                            let now = Instant::now();
+                            let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
+                            next_today = (now + DEBOUNCE).min(limit);
+                            next_lifetime = next_today + HISTORY_QUIET;
+                            next_recent = next_lifetime;
+                            next_detail = next_lifetime;
+                            if next_history <= now {
+                                next_history = next_today + HISTORY_QUIET;
+                            }
+                        }
+                        Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => (),
+                    }
                 }
-            }
-        });
+            });
         Self {
             requests,
             updates,
             stopping,
             refresh_pending,
-            sessions_open,
-            sessions_requested,
+            detail_revision,
             worker: Some(worker),
         }
     }
@@ -1217,10 +1307,13 @@ impl Collector {
         let _ = self.requests.send(Request::Refresh);
     }
 
-    pub fn watch_sessions(&self, open: bool) {
-        self.sessions_open.store(open, Ordering::Relaxed);
-        self.sessions_requested.store(open, Ordering::Relaxed);
-        let _ = self.requests.send(Request::SessionHistory);
+    pub fn watch_detail(&self, view: Option<DetailView>) -> u64 {
+        let revision = self
+            .detail_revision
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let _ = self.requests.send(Request::Detail { revision, view });
+        revision
     }
 }
 
@@ -1545,5 +1638,49 @@ mod tests {
         let cached = serde_json::to_string(&usage).unwrap();
         assert!(!cached.contains("projects"));
         assert!(!cached.contains("C:/one"));
+    }
+
+    #[test]
+    fn projects_keep_workspace_identity_and_count_only_each_workspace_share() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let data = br#"{
+          "groupBy":"client,workspace,session,model",
+          "entries":[
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one/work","workspaceLabel":"work","input":20,"output":1,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","sessionId":"same","model":"b","workspaceKey":"C:/one/work","workspaceLabel":"work","input":9,"output":0,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/work","workspaceLabel":"work","input":40,"output":2,"cacheRead":0,"cacheWrite":0},
+            {"client":"claude","sessionId":"same","model":"c","workspaceKey":"C:/one/work","workspaceLabel":"work","input":50,"output":0,"cacheRead":0,"cacheWrite":0},
+            {"client":"claude","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0}
+          ]
+        }"#;
+        let report = read_projects(
+            serde_json::from_slice(data).unwrap(),
+            day,
+            ProjectRange::Last7,
+        )
+        .unwrap();
+        assert_eq!(report.rows.len(), 3);
+        assert_eq!(report.totals, [72, 123]);
+        let first = &report.rows[0];
+        assert_eq!(first.key.as_deref(), Some("C:/one/work"));
+        assert_eq!(first.tokens.total(), 80);
+        assert_eq!(first.models[&Tool::Codex]["a"].total(), 21);
+        assert_eq!(first.session_count(), 2);
+        assert!(first.matches("one work"));
+        let unassigned = &report.rows[1];
+        assert_eq!(unassigned.name, "Unassigned");
+        assert_eq!(unassigned.tokens.total(), 73);
+        assert_eq!(unassigned.session_count(), 0);
+        assert_eq!(report.rows[2].name, first.name);
+        assert_eq!(report.rows[2].tokens.total(), 42);
+        assert_eq!(
+            ProjectRange::Month.start(day).unwrap().to_string(),
+            "2027-01-01"
+        );
+        assert_eq!(
+            ProjectRange::Last7.start(day).unwrap().to_string(),
+            "2026-12-27"
+        );
+        assert_eq!(ProjectRange::AllTime.start(day), None);
     }
 }
