@@ -40,4 +40,6 @@ Open **Settings → Collection** to add Codex and Claude Code source folders, ch
 
 Use **Data export** on the same tab to save a usage range as CSV or JSON. [Windows usage exports](docs/WINDOWS_MANUAL_EXPORTS.md)
 
+Use **Scheduled export** to keep both files up to date in a folder while Token Monitor runs. [Windows scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
+
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)

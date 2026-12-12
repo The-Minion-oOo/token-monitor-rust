@@ -1,0 +1,44 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "initial": {
+      "tokens": 400,
+      "costUsd": 0.003
+    },
+    "afterNewTurn": {
+      "tokens": 660,
+      "costUsd": 0.00476
+    },
+    "restartRewroteFiles": true
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "000ea603825b8d538d6b56e9dc631220eaede5e9bc249181c86c802ca7efdbdc",
+    "initial": {
+      "tokens": 400,
+      "costUsd": 0.003
+    },
+    "afterNewTurn": {
+      "tokens": 660,
+      "costUsd": 0.00476
+    },
+    "manualBytesMatched": true,
+    "idleTickUnchangedWhileHidden": true,
+    "restartKeptFileStamps": true,
+    "csvLockReported": true,
+    "jsonLockReported": true,
+    "failedWritesKeptBothFiles": true,
+    "retrySucceededWhileHidden": true
+  },
+  "windowsSettings": {
+    "range": "month",
+    "tokens": 660,
+    "costUsd": 0.00476,
+    "intervalSeconds": 30,
+    "savedInWindowsSettings": true,
+    "csvMatchedJson": true
+  }
+}

@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**7 of 18 milestones complete · 22 steps done · 68 planned PRs left**
+**8 of 18 milestones complete · 23 steps done · 67 planned PRs left**
 
-**Next is 8.5, scheduled exports.** [Milestone 8](#8-collection-pricing-and-export-settings)
+**Next is 9.1, tray readouts and layout.** [Milestone 9](#9-windows-desktop-surfaces)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -63,7 +63,7 @@ Each PR records what I simplified and how I checked it. If the review turns up n
 - [x] **8.2 Display currency and exchange rates.** Choose a display currency and use a downloaded or manual rate. Check restart and rounding against Javis and verify USD costs through the Android Hub. [Issue #40](https://github.com/The-Minion-oOo/token-monitor-rust/issues/40) · [Results](WINDOWS_DISPLAY_CURRENCY.md)
 - [x] **8.3 Collection and retention settings.** Add custom source folders, collection frequency, and a local archive switch. Verify overlapping folders, a settings change while running, and deleted logs. [Issue #42](https://github.com/The-Minion-oOo/token-monitor-rust/issues/42) · [Results](WINDOWS_COLLECTION.md)
 - [x] **8.4 Manual CSV and JSON exports.** Save the selected range and check the counts and USD costs against Windows and Javis. Verify retained usage and a failed write. [Issue #44](https://github.com/The-Minion-oOo/token-monitor-rust/issues/44) · [Results](WINDOWS_MANUAL_EXPORTS.md)
-- [ ] **8.5 Scheduled exports.** Reuse the manual export and verify that a saved schedule resumes after restart and reports write failures.
+- [x] **8.5 Scheduled exports.** Save a folder, range, and interval. Verify unchanged files, restart, and retries after a failed write. [Issue #46](https://github.com/The-Minion-oOo/token-monitor-rust/issues/46) · [Results](WINDOWS_SCHEDULED_EXPORTS.md)
 
 ### 9. Windows desktop surfaces
 
