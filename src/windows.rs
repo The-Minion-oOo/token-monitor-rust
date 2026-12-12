@@ -1,3 +1,4 @@
+use crate::android_sync::AndroidSync;
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
 use crate::usage::{
@@ -25,6 +26,7 @@ const SECONDARY: Color32 = Color32::from_rgb(163, 180, 180);
 enum Action {
     Toggle,
     Show,
+    Settings,
     Hide,
     Refresh,
     Quit,
@@ -200,10 +202,12 @@ fn make_tray(
     sender: &Sender<Action>,
 ) -> Result<TrayIcon, Box<dyn std::error::Error + Send + Sync>> {
     let open = MenuItem::new("Open usage", true, None);
+    let settings = MenuItem::new("Settings", true, None);
     let refresh = MenuItem::new("Refresh", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    let menu = Menu::with_items(&[&open, &refresh, &quit])?;
+    let menu = Menu::with_items(&[&open, &settings, &refresh, &quit])?;
     let open = open.id().clone();
+    let settings = settings.id().clone();
     let refresh = refresh.id().clone();
     let quit = quit.id().clone();
     let menu_ctx = ctx.clone();
@@ -211,6 +215,8 @@ fn make_tray(
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let action = if event.id == open {
             Action::Show
+        } else if event.id == settings {
+            Action::Settings
         } else if event.id == refresh {
             Action::Refresh
         } else if event.id == quit {
@@ -407,6 +413,8 @@ struct TrayApp {
     _tray: TrayIcon,
     collector: Collector,
     hub: Option<Hub>,
+    android_sync: Option<AndroidSync>,
+    show_settings: bool,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     actions: Receiver<Action>,
@@ -451,12 +459,19 @@ impl TrayApp {
             listen_for_benchmark(sender, ctx.clone());
         }
         let wake = ctx.clone();
-        let hub = options.hub.map(Hub::start).transpose()?;
+        let (android_sync, hub) = if let Some(settings) = options.hub {
+            (None, Some(Hub::start(settings)?))
+        } else {
+            let (settings, hub) = AndroidSync::open(&options.config.state_root());
+            (Some(settings), hub)
+        };
         let collector = Collector::start(options.config, move || wake.request_repaint());
         Ok(Self {
             _tray: tray,
             collector,
             hub,
+            android_sync,
+            show_settings: false,
             hub_observed_at: None,
             hub_stale: false,
             actions,
@@ -486,6 +501,9 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        if !visible && let Some(settings) = &mut self.android_sync {
+            settings.conceal();
+        }
         self.tray_start = false;
         self.hide_after_frame = false;
         self.visible = visible;
@@ -503,6 +521,57 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = Some("Refreshing usage…");
         self.collector.refresh();
+    }
+
+    fn show_settings(&mut self, show: bool) {
+        self.show_settings = show;
+        if let Some(settings) = &mut self.android_sync {
+            settings.conceal();
+            if show {
+                settings.refresh_addresses();
+            }
+        }
+    }
+
+    fn publish_hub(&self) {
+        if let Some(hub) = &self.hub
+            && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
+            && !self.snapshot_saved
+        {
+            hub.publish(
+                snapshot,
+                observed,
+                self.history.as_ref(),
+                self.lifetime.as_ref(),
+                self.recent_models.as_ref(),
+                self.hub_stale,
+            );
+        }
+    }
+
+    fn settings_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Settings");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Back to usage").clicked() {
+                    self.show_settings(false);
+                }
+            });
+        });
+        ui.separator();
+        let mut started = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(settings) = &mut self.android_sync {
+                started = settings.ui(ui, &mut self.hub);
+            } else if let Some(hub) = &self.hub {
+                ui.heading("Android Sync");
+                ui.label("This Hub was started from the command line.");
+                ui.monospace(format!("http://{}", hub.address));
+            }
+        });
+        if started {
+            self.publish_hub();
+        }
     }
 
     fn report_history(&mut self, today: NaiveDate) {
@@ -540,6 +609,12 @@ impl eframe::App for TrayApp {
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
+        if self.show_settings
+            && ctx.input(|input| input.viewport().focused == Some(false))
+            && let Some(settings) = &mut self.android_sync
+        {
+            settings.conceal();
+        }
         let mut updated = false;
         let mut publish_hub = false;
         while let Ok(update) = self.collector.updates.try_recv() {
@@ -567,9 +642,7 @@ impl eframe::App for TrayApp {
                     self.reported_history = None;
                 }
                 Update::Data(snapshot) => {
-                    if self.hub.is_some() {
-                        self.hub_observed_at = Some(Utc::now());
-                    }
+                    self.hub_observed_at = Some(Utc::now());
                     self.hub_stale = false;
                     publish_hub = true;
                     self.snapshot = Some(snapshot);
@@ -621,18 +694,8 @@ impl eframe::App for TrayApp {
                 }
             }
         }
-        if publish_hub
-            && let Some(hub) = &self.hub
-            && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
-        {
-            hub.publish(
-                snapshot,
-                observed,
-                self.history.as_ref(),
-                self.lifetime.as_ref(),
-                self.recent_models.as_ref(),
-                self.hub_stale,
-            );
+        if publish_hub {
+            self.publish_hub();
         }
         while let Ok(action) = self.actions.try_recv() {
             match action {
@@ -640,7 +703,14 @@ impl eframe::App for TrayApp {
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
                     self.set_visible(ctx, !self.visible || minimized);
                 }
-                Action::Show => self.set_visible(ctx, true),
+                Action::Show => {
+                    self.show_settings(false);
+                    self.set_visible(ctx, true);
+                }
+                Action::Settings => {
+                    self.show_settings(true);
+                    self.set_visible(ctx, true);
+                }
                 Action::Hide => self.set_visible(ctx, false),
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
@@ -683,11 +753,18 @@ impl eframe::App for TrayApp {
             return;
         }
         egui::Frame::new().inner_margin(22).show(ui, |ui| {
+            if self.show_settings {
+                self.settings_ui(ui);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.heading("Usage");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Refresh").clicked() {
                         self.refresh();
+                    }
+                    if ui.button("Settings").clicked() {
+                        self.show_settings(true);
                     }
                 });
             });

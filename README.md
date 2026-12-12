@@ -23,4 +23,4 @@ The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract
 
 Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The All Time view shows lifetime token counts and estimated cost from the Codex and Claude Code logs still available to Tokscale. [Usage history and cost](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
 
-The optional Rust Hub serves local Windows totals and live updates to the existing Android companion. [Android Hub setup](docs/ANDROID_HUB.md)
+Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)
