@@ -289,12 +289,24 @@ impl ModelReport {
     }
 
     pub fn matches_totals(&self, day: NaiveDate, totals: [u128; 2]) -> bool {
-        self.day == day
-            && [Tool::Codex, Tool::Claude].map(|tool| {
-                self.tools
-                    .get(&tool)
-                    .map_or(0, |row| u128::from(row.tokens.total()))
-            }) == totals
+        self.day == day && self.tool_totals() == totals
+    }
+
+    pub fn tool_totals(&self) -> [u128; 2] {
+        [Tool::Codex, Tool::Claude].map(|tool| {
+            self.tools
+                .get(&tool)
+                .map_or(0, |row| u128::from(row.tokens.total()))
+        })
+    }
+
+    pub fn pricing_totals(&self) -> (f64, u128) {
+        self.tools.values().fold((0.0, 0), |(cost, unpriced), row| {
+            (
+                cost + row.cost_usd,
+                unpriced + u128::from(row.unpriced_tokens),
+            )
+        })
     }
 
     pub fn covers_today(&self, today: &Snapshot) -> bool {
