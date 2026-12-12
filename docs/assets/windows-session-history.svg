@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 483" width="780" height="483" role="img" aria-labelledby="title description">
+  <title id="title">Searchable Windows session history</title>
+  <desc id="description">A query for older-project sonnet finds the Claude Code session and opens its 210-token breakdown. On the 3,160-session replay, Javis opened the first filtered list in 2.95 seconds and Rust in 0.60 seconds. Loaded matching filters took 123.2 milliseconds and 13.6 milliseconds.</desc>
+  <style>
+    text { font: 15px system-ui, sans-serif; fill: #eaf1f4; }
+    .title { font-size: 27px; font-weight: 680; }
+    .heading { font-size: 17px; font-weight: 650; }
+    .muted { fill: #b7c4cf; font-size: 13px; }
+    .reading { font-size: 14px; font-variant-numeric: tabular-nums; }
+    .panel { fill: #1b262f; stroke: #364755; }
+  </style>
+  <rect width="780" height="483" rx="18" fill="#111a21"/>
+  <text class="title" x="38" y="52">Searchable session history</text>
+  <rect class="panel" x="37" y="76" width="380" height="128" rx="12"/>
+  <text class="heading" x="59" y="109">Session search</text>
+  <rect x="59" y="122" width="335" height="27" rx="5" fill="#121c24" stroke="#5a8d7c"/>
+  <text x="69" y="141">older-project sonnet</text>
+  <text x="59" y="176">Claude Code · older-project</text>
+  <text class="muted" x="59" y="195">October 7, 2026 · 210 tokens</text>
+  <rect class="panel" x="437" y="76" width="306" height="128" rx="12"/>
+  <text class="heading" x="459" y="109">Session details</text>
+  <text x="459" y="143">claude-sonnet-4-6</text>
+  <text x="459" y="173">150 input · 60 output</text>
+  <circle cx="43" cy="243" r="5" fill="#7ba4fc"/>
+  <text class="muted" x="56" y="248">Javis v0.108.0</text>
+  <circle cx="215" cy="243" r="5" fill="#66d6aa"/>
+  <text class="muted" x="228" y="248">Rust with session history</text>
+  <rect class="panel" x="37" y="270" width="343" height="155" rx="12"/>
+  <text class="heading" x="59" y="303">First filtered list</text>
+  <text class="muted" x="59" y="325">Seconds from opening the view</text>
+  <rect x="59" y="348" width="235.0" height="12" rx="4" fill="#7ba4fc"/>
+  <text class="reading" x="358" y="359" text-anchor="end">2.95 s</text>
+  <rect x="59" y="375" width="48.1" height="12" rx="4" fill="#66d6aa"/>
+  <text class="reading" x="358" y="386" text-anchor="end">0.60 s</text>
+  <rect class="panel" x="400" y="270" width="343" height="155" rx="12"/>
+  <text class="heading" x="422" y="303">Loaded matching query</text>
+  <text class="muted" x="422" y="325">Milliseconds to the result count</text>
+  <rect x="422" y="348" width="235.0" height="12" rx="4" fill="#7ba4fc"/>
+  <text class="reading" x="721" y="359" text-anchor="end">123.2 ms</text>
+  <rect x="422" y="375" width="25.9" height="12" rx="4" fill="#66d6aa"/>
+  <text class="reading" x="721" y="386" text-anchor="end">13.6 ms</text>
+  <text class="muted" x="37" y="455">3,160 sessions · Median of 3 openings and 18 matching queries per app</text>
+</svg>

@@ -3,6 +3,7 @@
 <p align="center">
   <a href="docs/WINDOWS_PORTABLE.md">Windows preview</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="docs/PARITY_CHECKLIST.md">Parity checklist</a> ·
   <a href="docs/WINDOWS_PROTOTYPE.md">Windows prototype</a> ·
   <a href="docs/WINDOWS_HISTORY.md">Usage history</a> ·
   <a href="docs/ANDROID_HUB.md">Android Hub</a> ·
@@ -22,5 +23,7 @@ The first Windows prototype shows today’s Codex and Claude Code usage from the
 The portable Windows x64 preview comes with the pinned Tokscale scanner. Extract the ZIP and open `token-monitor-rust.exe`. [Windows preview setup](docs/WINDOWS_PORTABLE.md) · [Preview benchmark](docs/WINDOWS_PORTABLE_BENCHMARK.md)
 
 Windows includes Yesterday, This Month, and Last 30 Days, with a daily usage chart and saved totals. The All Time view shows lifetime token counts and estimated cost from the Codex and Claude Code logs still available to Tokscale. [Usage history and cost](docs/WINDOWS_HISTORY.md) · [Roadmap](docs/ROADMAP.md)
+
+Open **Sessions** to find a Codex or Claude Code session by project, model, ID, or date and see its token breakdown. [Searchable session history](docs/WINDOWS_SESSIONS.md)
 
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)

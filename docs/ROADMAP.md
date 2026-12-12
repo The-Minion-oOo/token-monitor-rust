@@ -2,6 +2,8 @@
 
 I want the Rust app to cover the same daily workflows as Token Monitor and work with the existing Android companion. I’ll start on Windows and use the published desktop app to compare responsiveness and resource use with both apps doing the same work.
 
+[Desktop parity checklist](PARITY_CHECKLIST.md) tracks what’s built, what’s left, and when I’ll need a device or account check.
+
 ## Reference versions
 
 - **Desktop.** Use the packaged Windows release v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its installer is 136,173,544 bytes. Record installer, portable, and installed sizes separately. [Release and assets](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Pinned source](https://github.com/Javis603/token-monitor/tree/ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4)

@@ -1,9 +1,10 @@
 use crate::history::{self, History, Store};
+use crate::session_history::SessionIndex;
 use chrono::{Datelike, Local, NaiveDate};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
@@ -24,6 +25,8 @@ const HISTORY_RETRY: Duration = Duration::from_secs(30);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const SESSION_GROUP: &str = "client,session,model";
+const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +86,8 @@ pub struct Session {
     pub last_active_ms: Option<i64>,
     pub tokens: Tokens,
     pub models: BTreeMap<String, Tokens>,
+    #[serde(skip)]
+    pub projects: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -108,6 +113,8 @@ struct ReportEntry {
     client: Tool,
     session_id: Option<String>,
     model: String,
+    workspace_key: Option<serde::de::IgnoredAny>,
+    workspace_label: Option<String>,
     input: u64,
     output: u64,
     cache_read: u64,
@@ -131,7 +138,15 @@ fn parse_report(bytes: &[u8], day: NaiveDate) -> Result<Snapshot, &'static str> 
 }
 
 fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
-    if report.group_by != "client,session,model" {
+    read_usage(report, day, SESSION_GROUP)
+}
+
+fn read_usage(
+    report: Report,
+    day: NaiveDate,
+    expected_group: &str,
+) -> Result<Snapshot, &'static str> {
+    if report.group_by != expected_group {
         return Err("The scanner did not return session usage.");
     }
     let times: BTreeMap<_, _> = report
@@ -176,9 +191,15 @@ fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
                 last_active_ms: times.get(&key).copied().flatten(),
                 tokens: Tokens::default(),
                 models: BTreeMap::new(),
+                projects: BTreeSet::new(),
             });
             session.tokens.add(tokens)?;
             session.models.entry(row.model).or_default().add(tokens)?;
+            if row.workspace_key.is_some()
+                && let Some(project) = row.workspace_label.as_deref().and_then(project_label)
+            {
+                session.projects.insert(project.to_owned());
+            }
         }
     }
     let mut sessions: Vec<_> = by_session.into_values().collect();
@@ -189,6 +210,13 @@ fn read_day(report: Report, day: NaiveDate) -> Result<Snapshot, &'static str> {
         tools,
         sessions,
     })
+}
+
+fn project_label(label: &str) -> Option<&str> {
+    let label = label.trim().trim_end_matches(['/', '\\']);
+    let name = label.rsplit(['/', '\\']).next()?.trim();
+    (!name.is_empty() && !matches!(name, "." | "..") && !name.chars().any(char::is_control))
+        .then_some(name)
 }
 
 #[derive(Debug)]
@@ -570,10 +598,29 @@ fn scan_today(
     let bytes = run_report(
         config,
         &calendar.zone,
+        SESSION_GROUP,
         ["--since", &date, "--until", &date],
         || stopping.load(Ordering::Relaxed),
     )?;
     parse_report(&bytes, calendar.day)
+}
+
+fn scan_sessions(
+    config: &Config,
+    calendar: &Calendar,
+    cancelled: impl Fn() -> bool,
+) -> Result<SessionIndex, &'static str> {
+    let bytes = run_report(
+        config,
+        &calendar.zone,
+        SESSION_WORKSPACE_GROUP,
+        std::iter::empty::<&str>(),
+        cancelled,
+    )?;
+    let report: Report = serde_json::from_slice(&bytes)
+        .map_err(|_| "The scanner returned unreadable session history.")?;
+    let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP)?;
+    Ok(SessionIndex::new(snapshot.sessions))
 }
 
 fn past_dates(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
@@ -599,7 +646,7 @@ fn scan_history(
         .iter()
         .enumerate()
         .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
-    let bytes = run_report(config, &calendar.zone, arguments, cancelled)?;
+    let bytes = run_report(config, &calendar.zone, SESSION_GROUP, arguments, cancelled)?;
     let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned an unreadable history report.")?;
     if batch.schema_version != 1 || batch.windows.len() != dates.len() {
@@ -621,6 +668,7 @@ fn scan_history(
 fn run_report(
     config: &Config,
     zone: &str,
+    group: &str,
     arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
@@ -632,7 +680,7 @@ fn run_report(
         "--client",
         "codex,claude",
         "--group-by",
-        "client,session,model",
+        group,
         "--no-spinner",
     ];
     let mut command = Command::new(&config.scanner);
@@ -764,6 +812,7 @@ fn run_scanner(
 enum Request {
     RefreshPrices,
     Refresh,
+    SessionHistory,
     Changed,
     Stop,
 }
@@ -779,6 +828,7 @@ pub enum Update {
     Data(Snapshot),
     History(History),
     HistoryError(&'static str),
+    SessionHistory(Result<SessionIndex, &'static str>),
     Error(&'static str),
 }
 
@@ -787,6 +837,8 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
+    sessions_open: Arc<AtomicBool>,
+    sessions_requested: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -798,6 +850,10 @@ impl Collector {
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_worker = Arc::clone(&refresh_pending);
+        let sessions_open = Arc::new(AtomicBool::new(false));
+        let sessions_open_worker = Arc::clone(&sessions_open);
+        let sessions_requested = Arc::new(AtomicBool::new(false));
+        let sessions_requested_worker = Arc::clone(&sessions_requested);
         let forward = requests.clone();
         let worker = thread::spawn(move || {
             let pending = Arc::new(AtomicBool::new(false));
@@ -854,6 +910,8 @@ impl Collector {
             let mut next_history = next_today;
             let mut next_lifetime = next_today;
             let mut next_recent = next_today;
+            let mut next_sessions = next_today;
+            let mut open_session_scan = false;
             let mut refresh_prices = false;
             let mut first_today = true;
             let mut event_limit = None;
@@ -872,6 +930,10 @@ impl Collector {
                         match incoming.recv_timeout(RETRY) {
                             Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                             Ok(Request::RefreshPrices) => refresh_prices = true,
+                            Ok(Request::SessionHistory) => {
+                                sessions_requested_worker.store(false, Ordering::Relaxed);
+                                open_session_scan = sessions_open_worker.load(Ordering::Relaxed);
+                            }
                             _ => {}
                         }
                         pending.store(false, Ordering::Relaxed);
@@ -898,6 +960,7 @@ impl Collector {
                     next_history = now;
                     next_lifetime = now;
                     next_recent = next_lifetime;
+                    next_sessions = now;
                     first_today = true;
                 }
                 let (calendar, store) =
@@ -949,6 +1012,9 @@ impl Collector {
                         || pending.load(Ordering::Relaxed)
                         || refresh_worker.load(Ordering::Relaxed)
                 };
+                let sessions_open = || sessions_open_worker.load(Ordering::Relaxed);
+                let sessions_requested = || sessions_requested_worker.load(Ordering::Relaxed);
+                let background_interrupted = || interrupted() || sessions_requested();
                 if refresh_prices && event_limit.is_none() && !interrupted() {
                     let mut command = Command::new(&config.scanner);
                     command.args(["pricing", "refresh", "--json", "--no-spinner"]);
@@ -961,23 +1027,56 @@ impl Collector {
                     next_recent = next_lifetime;
                     continue;
                 }
+                if sessions_open()
+                    && !sessions_requested()
+                    && now >= next_sessions
+                    && (open_session_scan || (event_limit.is_none() && !interrupted()))
+                {
+                    // Opening or refreshing the view gets one bounded attempt
+                    // even during source activity. A queued change schedules a
+                    // follow-up scan after Today catches up.
+                    let explicit = std::mem::take(&mut open_session_scan);
+                    let cancelled = || {
+                        stop_worker.load(Ordering::Relaxed)
+                            || !sessions_open()
+                            || sessions_requested()
+                            || (!explicit && interrupted())
+                    };
+                    let result = scan_sessions(&config, calendar, cancelled);
+                    if Calendar::read().as_ref().ok() != Some(&*calendar) {
+                        continue;
+                    }
+                    next_sessions = Instant::now()
+                        + if cancelled() {
+                            HISTORY_QUIET
+                        } else {
+                            let delay = if result.is_ok() {
+                                RECONCILE
+                            } else {
+                                HISTORY_RETRY
+                            };
+                            send(Update::SessionHistory(result));
+                            delay
+                        };
+                    continue;
+                }
                 if !first_today
                     && event_limit.is_none()
                     && now >= next_lifetime.min(next_recent)
-                    && !interrupted()
+                    && !background_interrupted()
                 {
                     let recent = next_recent <= next_lifetime;
                     let (deadline, result) = if recent {
                         (
                             &mut next_recent,
-                            scan_recent_models(&config, calendar, interrupted)
+                            scan_recent_models(&config, calendar, background_interrupted)
                                 .map(Update::RecentModels)
                                 .map_err(Update::RecentModelsError),
                         )
                     } else {
                         (
                             &mut next_lifetime,
-                            scan_lifetime(&config, calendar, interrupted)
+                            scan_lifetime(&config, calendar, background_interrupted)
                                 .map(Update::Lifetime)
                                 .map_err(Update::LifetimeError),
                         )
@@ -986,7 +1085,7 @@ impl Collector {
                         continue;
                     }
                     *deadline = Instant::now()
-                        + if interrupted() {
+                        + if background_interrupted() {
                             HISTORY_QUIET
                         } else {
                             match result {
@@ -1002,22 +1101,26 @@ impl Collector {
                         };
                     continue;
                 }
-                if !first_today && event_limit.is_none() && now >= next_history && !interrupted() {
-                    let history = scan_history(&config, calendar, interrupted);
+                if !first_today
+                    && event_limit.is_none()
+                    && now >= next_history
+                    && !background_interrupted()
+                {
+                    let history = scan_history(&config, calendar, background_interrupted);
                     if stop_worker.load(Ordering::Relaxed) {
                         break;
                     }
                     if Calendar::read().as_ref().ok() != Some(&*calendar) {
                         continue;
                     }
-                    if interrupted() {
+                    if background_interrupted() {
                         next_history = Instant::now() + HISTORY_QUIET;
                     } else {
                         match history {
                             Ok(days) => {
                                 let mut saved = true;
                                 for day in days {
-                                    if interrupted() {
+                                    if background_interrupted() {
                                         break;
                                     }
                                     saved &= store.record(&day).is_ok();
@@ -1025,7 +1128,7 @@ impl Collector {
                                 if stop_worker.load(Ordering::Relaxed) {
                                     break;
                                 }
-                                if interrupted() {
+                                if background_interrupted() {
                                     next_history = Instant::now() + HISTORY_QUIET;
                                     continue;
                                 }
@@ -1046,7 +1149,7 @@ impl Collector {
                     }
                     continue;
                 }
-                let wake_at = if first_today || event_limit.is_some() {
+                let mut wake_at = if first_today || event_limit.is_some() {
                     next_today
                 } else {
                     next_today
@@ -1054,6 +1157,9 @@ impl Collector {
                         .min(next_lifetime)
                         .min(next_recent)
                 };
+                if event_limit.is_none() && sessions_open() {
+                    wake_at = wake_at.min(next_sessions);
+                }
                 let wait = wake_at
                     .saturating_duration_since(Instant::now())
                     .min(CLOCK_CHECK);
@@ -1067,6 +1173,12 @@ impl Collector {
                         next_history = next_today;
                         next_lifetime = next_today;
                         next_recent = next_lifetime;
+                        next_sessions = next_today;
+                    }
+                    Ok(Request::SessionHistory) => {
+                        sessions_requested_worker.store(false, Ordering::Relaxed);
+                        open_session_scan = sessions_open();
+                        next_sessions = Instant::now();
                     }
                     Ok(Request::Changed) => {
                         pending.store(false, Ordering::Relaxed);
@@ -1075,6 +1187,7 @@ impl Collector {
                         next_today = (now + DEBOUNCE).min(limit);
                         next_lifetime = next_today + HISTORY_QUIET;
                         next_recent = next_lifetime;
+                        next_sessions = next_lifetime;
                         if next_history <= now {
                             next_history = next_today + HISTORY_QUIET;
                         }
@@ -1089,6 +1202,8 @@ impl Collector {
             updates,
             stopping,
             refresh_pending,
+            sessions_open,
+            sessions_requested,
             worker: Some(worker),
         }
     }
@@ -1100,6 +1215,12 @@ impl Collector {
     pub fn refresh(&self) {
         self.refresh_pending.store(true, Ordering::Relaxed);
         let _ = self.requests.send(Request::Refresh);
+    }
+
+    pub fn watch_sessions(&self, open: bool) {
+        self.sessions_open.store(open, Ordering::Relaxed);
+        self.sessions_requested.store(open, Ordering::Relaxed);
+        let _ = self.requests.send(Request::SessionHistory);
     }
 }
 
@@ -1397,5 +1518,32 @@ mod tests {
         assert_eq!(usage.sessions[0].tool, Tool::Codex);
         assert_eq!(usage.sessions[0].models.len(), 2);
         assert_eq!(usage.sessions[0].tokens.total(), 146);
+    }
+
+    #[test]
+    fn joins_workspace_rows_for_each_session_and_skips_unknown_workspace_labels() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let data = br#"{
+          "groupBy":"client,workspace,session,model",
+          "entries":[
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one","workspaceLabel":"C:/one","input":20,"output":1,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"two","workspaceLabel":"two","input":40,"output":2,"cacheRead":0,"cacheWrite":0},
+            {"client":"claude","sessionId":"same","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0}
+          ]
+        }"#;
+        assert!(parse_report(data, day).is_err());
+        let report = serde_json::from_slice(data).unwrap();
+        let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP).unwrap();
+        assert_eq!(usage.sessions.len(), 2);
+        assert_eq!(usage.sessions[0].models["a"].total(), 63);
+        assert_eq!(
+            usage.sessions[0].projects,
+            BTreeSet::from(["one".to_owned(), "two".to_owned()])
+        );
+        assert_eq!(usage.sessions[1].tokens.total(), 73);
+        assert!(usage.sessions[1].projects.is_empty());
+        let cached = serde_json::to_string(&usage).unwrap();
+        assert!(!cached.contains("projects"));
+        assert!(!cached.contains("C:/one"));
     }
 }
