@@ -1,7 +1,9 @@
 mod activity;
+mod currency;
 mod home;
 mod model_chart;
 mod model_settings;
+mod profile_json;
 
 use crate::android_sync::AndroidSync;
 use crate::history::History;
@@ -355,6 +357,9 @@ enum BenchmarkEvent {
     RateScan {
         active: bool,
     },
+    Currency {
+        amount: String,
+    },
     Render {
         tokens: u64,
     },
@@ -545,6 +550,7 @@ enum TrendBreakdown {
 enum SettingsTab {
     Home,
     Models,
+    Currency,
     Android,
 }
 
@@ -980,6 +986,7 @@ struct TrayApp {
     android_sync: Option<AndroidSync>,
     home_settings: home::Settings,
     model_settings: model_settings::Settings,
+    currency: currency::Settings,
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
     settings_tab: SettingsTab,
@@ -1021,6 +1028,7 @@ struct TrayApp {
     drawn_total: Option<u64>,
     reported_total: Option<u64>,
     reported_history: Option<(NaiveDate, [u128; 3])>,
+    reported_currency: Option<String>,
 }
 
 impl TrayApp {
@@ -1043,6 +1051,7 @@ impl TrayApp {
         let state_root = options.config.state_root();
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
+        let currency = currency::Settings::open(&state_root);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings)?))
@@ -1061,6 +1070,7 @@ impl TrayApp {
             android_sync,
             home_settings,
             model_settings,
+            currency,
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
             settings_tab: SettingsTab::Home,
@@ -1102,6 +1112,7 @@ impl TrayApp {
             drawn_total: None,
             reported_total: None,
             reported_history: None,
+            reported_currency: None,
         })
     }
 
@@ -1554,6 +1565,7 @@ impl TrayApp {
             Period::AllTime => lifetime,
             _ => None,
         };
+        let currency = self.currency.display();
 
         if self.period != Period::Yesterday {
             if self.snapshot_saved && snapshot.is_some() {
@@ -1567,6 +1579,7 @@ impl TrayApp {
             ui.label(error);
         }
 
+        let mut displayed_cost = None;
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
@@ -1590,15 +1603,15 @@ impl TrayApp {
                                 Period::Today | Period::Month | Period::AllTime
                             ) {
                                 if self.period == Period::AllTime {
-                                    if let Some(report) = report {
-                                        show_estimated_cost(ui, report);
-                                    }
+                                    displayed_cost = report
+                                        .map(|report| show_estimated_cost(ui, report, currency));
                                 } else {
-                                    show_recent_pricing(
+                                    displayed_cost = show_recent_pricing(
                                         ui,
                                         report,
                                         self.recent_models.as_ref(),
                                         self.recent_models_error,
+                                        currency,
                                     );
                                 }
                                 price_refresh(
@@ -1611,7 +1624,7 @@ impl TrayApp {
                         }
                         home::Section::Models => {
                             if let Some(report) = report {
-                                show_models(ui, report, &self.model_settings.aliases);
+                                show_models(ui, report, &self.model_settings.aliases, currency);
                             } else {
                                 ui.heading("Usage by model");
                                 ui.label(match self.period {
@@ -1672,6 +1685,14 @@ impl TrayApp {
             self.drawn_total = Some(snapshot.total);
             ui.ctx().request_repaint();
         }
+        if self.benchmark
+            && currency.is_converted()
+            && let Some(amount) = displayed_cost
+            && self.reported_currency.as_ref() != Some(&amount)
+        {
+            self.reported_currency = Some(amount.clone());
+            emit_benchmark(BenchmarkEvent::Currency { amount });
+        }
     }
 
     fn settings_ui(&mut self, ui: &mut Ui) {
@@ -1686,6 +1707,7 @@ impl TrayApp {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
         });
         ui.separator();
@@ -1718,6 +1740,11 @@ impl TrayApp {
                     model_settings::Change::Alias => self.session_view.filtered_day = None,
                     model_settings::Change::Price => self.refresh_model_costs(),
                 }
+            } else if self.settings_tab == SettingsTab::Currency {
+                if let Some(settings) = &mut self.android_sync {
+                    settings.conceal();
+                }
+                self.currency.ui(ui);
             } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
             } else if let Some(hub) = &self.hub {
@@ -1772,6 +1799,7 @@ impl TrayApp {
 
 impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.currency.poll(ctx);
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
@@ -2111,7 +2139,7 @@ fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
     });
 }
 
-fn show_estimated_cost(ui: &mut Ui, report: &ModelReport) {
+fn estimated_cost(report: &ModelReport, currency: currency::Display) -> (String, u128) {
     let total: u128 = report
         .tools
         .values()
@@ -2123,12 +2151,18 @@ fn show_estimated_cost(ui: &mut Ui, report: &ModelReport) {
         .map(|usage| u128::from(usage.unpriced_tokens))
         .sum();
     let cost: f64 = report.tools.values().map(|usage| usage.cost_usd).sum();
+    (currency.cost(cost, total, unpriced), unpriced)
+}
+
+fn show_estimated_cost(ui: &mut Ui, report: &ModelReport, currency: currency::Display) -> String {
+    let (label, unpriced) = estimated_cost(report, currency);
     ui.add_space(12.0);
     ui.heading("Estimated cost");
-    ui.label(cost_label(cost, total, unpriced));
+    ui.label(&label).on_hover_text(currency.source_label());
     if unpriced > 0 {
         ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
     }
+    label
 }
 
 fn show_recent_pricing(
@@ -2136,12 +2170,14 @@ fn show_recent_pricing(
     report: Option<&ModelReport>,
     recent: Option<&RecentModelReports>,
     error: Option<&'static str>,
-) {
+    currency: currency::Display,
+) -> Option<String> {
     if let Some(report) = report {
-        show_estimated_cost(ui, report);
+        Some(show_estimated_cost(ui, report, currency))
     } else {
         let message = recent_model_status(recent, error);
         ui.label(RichText::new(message).color(SECONDARY));
+        None
     }
 }
 
@@ -2177,19 +2213,12 @@ fn price_refresh(
     }
 }
 
-fn cost_label(cost: f64, tokens: u128, unpriced: u128) -> String {
-    match cost {
-        0.0 if unpriced > 0 && unpriced == tokens => "No pricing available".into(),
-        cost if cost > 0.0 && cost < 0.000001 => "Less than $0.000001 USD".into(),
-        cost if cost > 0.0 && cost < 0.01 => {
-            let amount = format!("{cost:.6}");
-            format!("${} USD", amount.trim_end_matches('0'))
-        }
-        cost => format!("${cost:.2} USD"),
-    }
-}
-
-fn show_models(ui: &mut Ui, lifetime: &ModelReport, aliases: &Aliases) {
+fn show_models(
+    ui: &mut Ui,
+    lifetime: &ModelReport,
+    aliases: &Aliases,
+    currency: currency::Display,
+) {
     ui.add_space(16.0);
     ui.heading("Usage by model");
     if lifetime.models.values().all(|models| models.is_empty()) {
@@ -2216,7 +2245,7 @@ fn show_models(ui: &mut Ui, lifetime: &ModelReport, aliases: &Aliases) {
                 .on_hover_text(model);
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} tokens", format_tokens(tokens)));
-                ui.label(cost_label(usage.cost_usd, tokens.into(), missing.into()));
+                ui.label(currency.cost(usage.cost_usd, tokens.into(), missing.into()));
                 if missing > 0 {
                     ui.label(
                         RichText::new(format!("{} unpriced tokens", format_tokens(missing)))
