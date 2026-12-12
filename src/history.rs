@@ -11,6 +11,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RETAIN_DAYS: u64 = 400;
+pub const ACTIVITY_DAYS: u64 = 370;
+
+pub fn activity_start(through: NaiveDate) -> NaiveDate {
+    through
+        .checked_sub_days(Days::new(ACTIVITY_DAYS - 1))
+        .unwrap_or(NaiveDate::MIN)
+}
 
 pub fn window_start(through: NaiveDate) -> NaiveDate {
     let rolling = through
@@ -288,17 +295,27 @@ impl Store {
     }
 
     pub fn history(&mut self, through: NaiveDate) -> History {
+        self.history_since(window_start(through), through)
+    }
+
+    pub fn activity(&mut self, through: NaiveDate) -> History {
+        self.history_since(activity_start(through), through)
+    }
+
+    fn history_since(&mut self, start: NaiveDate, through: NaiveDate) -> History {
         if !self.dir.is_dir() {
             return History {
                 through,
                 days: Arc::from([]),
             };
         }
-        let start = window_start(through);
-        self.totals
-            .retain(|day, _| *day >= start && *day <= through);
         if self.pruned != Some(through) && self.prune(through).is_ok() {
             self.pruned = Some(through);
+            let first = through
+                .checked_sub_days(Days::new(RETAIN_DAYS - 1))
+                .unwrap_or(NaiveDate::MIN);
+            self.totals
+                .retain(|day, _| *day >= first && *day <= through);
         }
         let mut days = Vec::new();
         for day in start.iter_days().take_while(|day| *day <= through) {
@@ -502,6 +519,34 @@ mod tests {
         assert_eq!(month.through, "2026-12-31".parse::<NaiveDate>().unwrap());
         assert_eq!((month.days[0].codex, month.days[0].claude), (0, 0));
         assert_eq!(days(month), ["2026-12-01", "2026-12-31"]);
+    }
+
+    #[test]
+    fn activity_reopens_the_rolling_window_without_expanding_regular_history() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let today = "2026-12-31".parse().unwrap();
+        let first = activity_start(today);
+        for day in [first.pred_opt().unwrap(), first, today] {
+            store
+                .record(&snapshot(
+                    &day.to_string(),
+                    &[(Tool::Codex, Some("seen"), 42)],
+                ))
+                .unwrap();
+        }
+        let mut reopened = temp.store();
+        assert_eq!(reopened.history(today).days.len(), 1);
+        assert_eq!(
+            reopened
+                .activity(today)
+                .days
+                .iter()
+                .map(|d| (d.day, d.codex))
+                .collect::<Vec<_>>(),
+            [(first, 42), (today, 42)]
+        );
+        assert_eq!(reopened.history(today).days.len(), 1);
     }
 
     #[test]

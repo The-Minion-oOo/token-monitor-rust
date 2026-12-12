@@ -28,4 +28,6 @@ Open **Sessions** to find a Codex or Claude Code session by project, model, ID, 
 
 Open **Dashboard** for daily usage trends and searchable project totals by tool and model. [Windows dashboard and projects](docs/WINDOWS_DASHBOARD.md)
 
+Open **Dashboard → Activity** for the usage calendar, streaks, and daily totals. [Windows activity calendar](docs/WINDOWS_ACTIVITY.md)
+
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)
