@@ -17,7 +17,7 @@ const FILE_LIMIT: u64 = 128 * 1024 * 1024;
 const LINE_LIMIT: u64 = 4 * 1024 * 1024;
 const TURN_LIMIT: usize = 10_000;
 
-fn ordinary(meta: &Metadata) -> bool {
+pub(crate) fn ordinary(meta: &Metadata) -> bool {
     meta.file_attributes() & REPARSE_POINT == 0
 }
 

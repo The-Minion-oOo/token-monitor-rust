@@ -1,8 +1,6 @@
 mod schedule;
 
-use super::{
-    ChartDay, Period, RangeUsage, SECONDARY, UsageView, atomic_file, format_tokens, range_totals,
-};
+use super::{ChartDay, Period, RangeUsage, SECONDARY, UsageView, atomic_file, format_tokens};
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{self, Context, RichText, Ui};
@@ -63,12 +61,6 @@ enum Dimension {
     Tool,
     Model,
     Day,
-}
-
-fn selected_range(data: UsageView<'_>, period: Period) -> (Vec<ChartDay>, RangeUsage<'_>) {
-    let days = data.days(period);
-    let range = data.range(period, range_totals(&days));
-    (days, range)
 }
 
 impl Dimension {
@@ -412,7 +404,7 @@ impl Settings {
     }
 
     pub(super) fn benchmark(&mut self, req: BenchmarkRequest, data: UsageView<'_>, ctx: &Context) {
-        let (days, range) = selected_range(data, req.period);
+        let (days, range) = data.selected_range(req.period);
         if self.pending.is_none()
             && let Some(export) = UsageExport::new(req.period, data.today, &days, range)
         {
@@ -444,7 +436,7 @@ impl Settings {
             && data.snapshot.is_some()
             && (data.recent.is_some() || !matches!(period, Period::Today | Period::Month));
         if current {
-            let (days, range) = selected_range(data, period);
+            let (days, range) = data.selected_range(period);
             if let Some(export) = UsageExport::new(period, data.today, &days, range) {
                 self.write(export, Destination::Scheduled(folder.to_owned()), ctx);
                 return;
@@ -474,7 +466,7 @@ impl Settings {
                 self.message = None;
             }
         }
-        let (days, range) = selected_range(data, selected);
+        let (days, range) = data.selected_range(selected);
         if let Some(totals) = range.totals {
             let tokens = totals.into_iter().sum::<u128>();
             let has_price = range.pricing.is_some_and(|report| {
@@ -595,6 +587,7 @@ fn save_path(
 
 #[cfg(test)]
 mod tests {
+    use super::super::range_totals;
     use super::*;
     use crate::usage::{ModelReport, Snapshot, Tokens};
     use std::collections::BTreeMap;

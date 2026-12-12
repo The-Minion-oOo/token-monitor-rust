@@ -30,7 +30,7 @@ const CURRENCIES: [Currency; 14] = [
     Currency::new("TWD", "NT$", 31.5, 2),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Currency {
     code: &'static str,
     symbol: &'static str,
@@ -100,7 +100,7 @@ impl Default for Profile {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Source {
     Usd,
     Manual,
@@ -108,7 +108,7 @@ enum Source {
     Initial,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Display {
     currency: Currency,
     rate: f64,

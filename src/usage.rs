@@ -4,7 +4,8 @@ use crate::live_rate::{Counters, ModelCounters};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::SessionIndex;
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
-use chrono::{Datelike, Local, NaiveDate};
+use crate::tray_quota::{self, Observation};
+use chrono::{Datelike, Local, NaiveDate, Utc};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -1102,6 +1103,7 @@ fn scan_activity(
 enum Request {
     RefreshPrices,
     PricingChanged,
+    TrayQuota(bool),
     Refresh {
         today_only: bool,
     },
@@ -1130,6 +1132,7 @@ pub enum Update {
     PriceRefresh(Result<(), &'static str>),
     Reset,
     SourceIdle,
+    TrayQuota(Option<Observation>),
     Cached(Snapshot),
     Data(Snapshot, Option<DailyTotal>, Option<RateReport>),
     History {
@@ -1215,6 +1218,10 @@ impl Collector {
                 let reset_event = Arc::clone(&reset);
                 let roots: Vec<_> = config.roots().map(|(_, path)| path).collect();
                 let codex_db_dir = config.codex_home.join("sqlite");
+                let codex_sessions = config.codex_home.join("sessions");
+                let quota_sources = Arc::new(tray_quota::Sources::default());
+                let quota_events = Arc::clone(&quota_sources);
+                let quota_root = codex_sessions.clone();
                 let title_dir = codex_db_dir.clone();
                 let event_roots = roots.clone();
                 let codex_home = config.codex_home.clone();
@@ -1230,6 +1237,7 @@ impl Collector {
                                     if matches!(event.kind, EventKind::Access(_)) {
                                         return;
                                     }
+                                    quota_events.note_changes(&quota_root, &event.paths);
                                     if !event.paths.is_empty()
                                         && event
                                             .paths
@@ -1301,6 +1309,9 @@ impl Collector {
                 let mut force_today = true;
                 let mut smart_dirty = false;
                 let mut event_limit = None;
+                let mut show_quota = false;
+                let mut read_quota = false;
+                let mut last_quota = None;
                 let send = |update| {
                     if publish.send(update).is_ok() {
                         wake();
@@ -1316,6 +1327,11 @@ impl Collector {
                             match incoming.recv_timeout(RETRY) {
                                 Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                                 Ok(Request::RefreshPrices) => refresh_prices = true,
+                                Ok(Request::TrayQuota(enabled)) => {
+                                    show_quota = enabled;
+                                    read_quota = true;
+                                    quota_sources.set_enabled(enabled);
+                                }
                                 Ok(Request::PricingChanged) => {
                                     next_lifetime = Some(now);
                                     next_recent = Some(now);
@@ -1373,6 +1389,15 @@ impl Collector {
                     }
                     let (calendar, store) =
                         active.as_mut().expect("the active calendar is initialized");
+                    if std::mem::take(&mut read_quota) || (show_quota && now >= next_today) {
+                        let reading = show_quota
+                            .then(|| quota_sources.read(&codex_sessions, Utc::now()))
+                            .flatten();
+                        if reading != last_quota {
+                            last_quota = reading;
+                            send(Update::TrayQuota(reading));
+                        }
+                    }
                     if now >= next_today {
                         let stable_watches = watcher.as_mut().is_some_and(|watcher| {
                             update_watches(
@@ -1658,6 +1683,11 @@ impl Collector {
                         .saturating_duration_since(Instant::now())
                         .min(CLOCK_CHECK);
                     match incoming.recv_timeout(wait) {
+                        Ok(Request::TrayQuota(enabled)) => {
+                            show_quota = enabled;
+                            read_quota = true;
+                            quota_sources.set_enabled(enabled);
+                        }
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
@@ -1750,6 +1780,10 @@ impl Collector {
 
     pub fn refresh(&self) {
         self.request_refresh(false);
+    }
+
+    pub fn set_tray_quota(&self, enabled: bool) {
+        let _ = self.requests.send(Request::TrayQuota(enabled));
     }
 
     fn request_refresh(&self, today_only: bool) {

@@ -1,0 +1,46 @@
+# Windows tray readouts
+
+Open **Settings → Tray** to show Today, This Month, or All Time in the Windows tray. Choose tokens, estimated cost, or both, and show Codex and Claude Code together or on separate rows. Costs use the currency selected in Settings. Clear all three readout options for the icon alone. The saved layout reopens with the app.
+
+Hover over the tray icon for a quick view. Right-click for all the rows and the usual tray actions. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
+
+![Windows Tray settings with saved per-tool token and cost rows and a local Codex quota sample.](assets/windows-tray-readouts.jpg)
+
+**Show Codex quota from local sessions** is optional. It shows remaining percentages from the latest supported record the app can find. Each window expires at its reset or after 15 minutes. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. This reads local logs without account sign-in. The full Codex and Claude Code account integrations are tracked in milestone 10. [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
+
+## Compare with Javis
+
+I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)
+
+| Today | Tokens in both apps | Estimated USD in both apps |
+| --- | ---: | ---: |
+| Initial fixture | 400 | $0.00300 |
+| After a new Claude Code turn | 660 | $0.00476 |
+
+The Rust replay checks per-tool rows, This Month and All Time, startup with saved settings, and hidden-window updates. It also expires one quota window while leaving the other visible, receives a quota update from a resumed older rollout, and withholds old usage after a failed scan. I saved a separate layout through Windows Settings for the screenshot. The Rust replay reads the rows reported by the app after it updates its tray menu. [Focused replay data](../benchmarks/windows_tray_readouts_results.json)
+
+```powershell
+foreach ($engine in 'electron', 'rust') {
+    uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_tray_readouts.py $engine `
+        --output "$env:TEMP\windows-tray-readouts-$engine.json"
+    if ($LASTEXITCODE -ne 0) { throw "$engine tray replay failed" }
+}
+```
+
+## Code cleanup
+
+I scanned the 25 Rust source files already in the build. The tray shares the app’s usage reports, cost formatter, and profile writer. Tray and export now use the same range selection. The tray keeps its native menu commands and updates the text in place as the reports change.
+
+## Large Windows replay
+
+I repeated the 3,160-session replay on Windows build 26300 with the same pinned Tokscale scanner. Each app ran eight fresh launches, eight launches with saved profiles, and two runs of eight live updates. Today totals matched at every update. The Rust run also checked Yesterday, This Month, and Last 30 Days. Optional quota reads were off in the large replay and on in the focused replay above.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.63 s | 3.33 s |
+| Existing profile to Today | 1.72 s | 0.23 s |
+| New turn to Today | 2.64 s | 1.93 s |
+| Private memory, open | 776 MiB | 125 MiB |
+| Private memory, hidden | 605 MiB | 125 MiB |
+
+Open memory covers the whole app process tree with the Javis dashboard or Rust Home visible. The two hidden samples used 0.894 and 1.175 CPU-seconds per minute on Javis and 4.573 and 5.159 on Rust. [Javis run data](../benchmarks/windows_tray_electron_results.json) · [Rust run data](../benchmarks/windows_tray_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
