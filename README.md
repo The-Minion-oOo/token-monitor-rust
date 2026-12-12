@@ -34,4 +34,6 @@ Open **Settings → Home** to choose the default usage range, arrange sections, 
 
 Open **Settings → Models** to give a model a display name or set its own token rates. The Windows cost views and Android Hub use the updated estimates. [Windows model pricing](docs/WINDOWS_MODEL_PRICING.md)
 
+Open **Settings → Currency** to show estimated costs in your preferred currency. Use the downloaded rate or enter your own. [Windows display currency](docs/WINDOWS_DISPLAY_CURRENCY.md)
+
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)
