@@ -38,4 +38,6 @@ Open **Settings → Currency** to show estimated costs in your preferred currenc
 
 Open **Settings → Collection** to add Codex and Claude Code source folders, choose when Windows checks them, or pause the local archive. [Windows collection settings](docs/WINDOWS_COLLECTION.md)
 
+Use **Data export** on the same tab to save a usage range as CSV or JSON. [Windows usage exports](docs/WINDOWS_MANUAL_EXPORTS.md)
+
 Open **Settings → Android Sync** from the Windows tray to pair with the existing Android companion. The optional Rust Hub serves local Windows totals and live updates. [Android Hub setup](docs/ANDROID_HUB.md)

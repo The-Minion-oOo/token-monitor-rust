@@ -1,6 +1,8 @@
 mod activity;
+mod atomic_file;
 mod collection_settings;
 mod currency;
+mod export;
 mod home;
 mod model_chart;
 mod model_settings;
@@ -33,6 +35,7 @@ use std::time::Instant;
 use std::{env, thread};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 const TITLE: &str = "Token Monitor Rust";
@@ -53,6 +56,7 @@ enum Action {
     Projects(ProjectRange),
     SearchSessions(String),
     OpenSession(String),
+    Export(export::BenchmarkRequest),
     Hide,
     Refresh,
     Quit,
@@ -333,6 +337,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 line if line.starts_with("open-session ") => {
                     Action::OpenSession(line["open-session ".len()..].to_owned())
                 }
+                line if line.starts_with("export ") => {
+                    let Ok(request) = serde_json::from_str(&line["export ".len()..]) else {
+                        continue;
+                    };
+                    Action::Export(request)
+                }
                 _ => {
                     let Some(query) = line.strip_prefix("search ") else {
                         continue;
@@ -363,6 +373,9 @@ enum BenchmarkEvent {
     },
     Currency {
         amount: String,
+    },
+    Export {
+        saved: bool,
     },
     Render {
         tokens: u64,
@@ -476,6 +489,63 @@ fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<[u64; 2]> 
 struct ChartDay {
     date: NaiveDate,
     tokens: Option<[u64; 2]>,
+}
+
+#[derive(Clone, Copy)]
+struct UsageView<'a> {
+    today: NaiveDate,
+    snapshot: Option<&'a Snapshot>,
+    history: Option<&'a History>,
+    recent: Option<&'a RecentModelReports>,
+    lifetime: Option<&'a ModelReport>,
+}
+
+impl<'a> UsageView<'a> {
+    fn current(
+        today: NaiveDate,
+        snapshot: Option<&'a Snapshot>,
+        history: Option<&'a History>,
+        recent: Option<&'a RecentModelReports>,
+        lifetime: Option<&'a ModelReport>,
+    ) -> Self {
+        let snapshot = snapshot.filter(|snapshot| snapshot.day == today);
+        Self {
+            today,
+            snapshot,
+            history: history.filter(|history| history.through == today),
+            recent: recent.filter(|reports| {
+                snapshot.is_some_and(|snapshot| reports.today.matches_today(snapshot))
+            }),
+            lifetime: lifetime
+                .filter(|report| snapshot.is_some_and(|snapshot| report.covers_today(snapshot))),
+        }
+    }
+
+    fn days(self, period: Period) -> Vec<ChartDay> {
+        chart_days(period, self.today, self.history, self.snapshot)
+    }
+
+    fn range(self, period: Period, daily_totals: Option<[u128; 2]>) -> RangeUsage<'a> {
+        let totals = match period {
+            Period::Today => self.snapshot.map(|s| snapshot_totals(s).map(u128::from)),
+            Period::AllTime => self.lifetime.map(ModelReport::tool_totals),
+            _ => self.history.and(daily_totals),
+        };
+        let pricing = match period {
+            Period::Today => self.recent.map(|reports| &reports.today),
+            Period::Month => self.recent.map(|reports| &reports.month).filter(|report| {
+                totals.is_some_and(|totals| report.matches_totals(self.today, totals))
+            }),
+            Period::AllTime => self.lifetime,
+            _ => None,
+        };
+        RangeUsage { totals, pricing }
+    }
+}
+
+struct RangeUsage<'a> {
+    totals: Option<[u128; 2]>,
+    pricing: Option<&'a ModelReport>,
 }
 
 impl ChartDay {
@@ -993,6 +1063,7 @@ struct TrayApp {
     model_settings: model_settings::Settings,
     currency: currency::Settings,
     collection_settings: collection_settings::Settings,
+    export: export::Settings,
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
     settings_tab: SettingsTab,
@@ -1058,6 +1129,7 @@ impl TrayApp {
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
+        let export = export::Settings::new(options.config.home.clone());
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -1080,6 +1152,7 @@ impl TrayApp {
             model_settings,
             currency,
             collection_settings,
+            export,
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
             settings_tab: SettingsTab::Home,
@@ -1521,21 +1594,14 @@ impl TrayApp {
         }
 
         let today = Local::now().date_naive();
-        let snapshot = self
-            .snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.day == today);
-        let history = self
-            .history
-            .as_ref()
-            .filter(|history| history.through == today);
-        let recent = self.recent_models.as_ref().filter(|reports| {
-            snapshot.is_some_and(|snapshot| reports.today.matches_today(snapshot))
-        });
-        let lifetime = self
-            .lifetime
-            .as_ref()
-            .filter(|report| snapshot.is_some_and(|snapshot| report.covers_today(snapshot)));
+        let data = UsageView::current(
+            today,
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let snapshot = data.snapshot;
         let sections = self.home_settings.sections();
         let trend_range = match self.period {
             Period::Today | Period::AllTime => Period::Last7,
@@ -1546,35 +1612,12 @@ impl TrayApp {
                 .home_settings
                 .sections()
                 .any(|section| section == home::Section::Trends);
-        let days = history
-            .filter(|_| uses_history)
-            .map(|history| chart_days(trend_range, today, Some(history), snapshot));
+        let days = (uses_history && data.history.is_some()).then(|| data.days(trend_range));
         let range_totals = days.as_deref().and_then(range_totals);
-        let totals = match self.period {
-            Period::Today => snapshot.map(|snapshot| snapshot_totals(snapshot).map(u128::from)),
-            Period::AllTime => lifetime.map(|report| {
-                [Tool::Codex, Tool::Claude].map(|tool| {
-                    u128::from(
-                        report
-                            .tools
-                            .get(&tool)
-                            .copied()
-                            .unwrap_or_default()
-                            .tokens
-                            .total(),
-                    )
-                })
-            }),
-            _ => range_totals,
-        };
-        let report = match self.period {
-            Period::Today => recent.map(|reports| &reports.today),
-            Period::Month => recent
-                .map(|reports| &reports.month)
-                .filter(|report| totals.is_some_and(|totals| report.matches_totals(today, totals))),
-            Period::AllTime => lifetime,
-            _ => None,
-        };
+        let RangeUsage {
+            totals,
+            pricing: report,
+        } = data.range(self.period, range_totals);
         let currency = self.currency.display();
 
         if self.period != Period::Yesterday {
@@ -1660,8 +1703,13 @@ impl TrayApp {
                             }
                         }
                         home::Section::Activity => {
-                            self.activity_view
-                                .ui(ui, today, history, snapshot, self.benchmark);
+                            self.activity_view.ui(
+                                ui,
+                                today,
+                                data.history,
+                                snapshot,
+                                self.benchmark,
+                            );
                         }
                     }
                     ui.add_space(10.0);
@@ -1705,7 +1753,7 @@ impl TrayApp {
         }
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui) {
+    fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         ui.horizontal(|ui| {
             ui.heading("Settings");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1728,10 +1776,12 @@ impl TrayApp {
         ui.separator();
         let mut started = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.settings_tab != SettingsTab::Android
+                && let Some(settings) = &mut self.android_sync
+            {
+                settings.conceal();
+            }
             if self.settings_tab == SettingsTab::Home {
-                if let Some(settings) = &mut self.android_sync {
-                    settings.conceal();
-                }
                 let previous_live_rate = self.home_settings.show_live_rate();
                 if let Some(range) = self.home_settings.ui(ui) {
                     self.period = range;
@@ -1743,9 +1793,6 @@ impl TrayApp {
                     self.collector.set_live_rate(show_live_rate);
                 }
             } else if self.settings_tab == SettingsTab::Models {
-                if let Some(settings) = &mut self.android_sync {
-                    settings.conceal();
-                }
                 let reports = self
                     .lifetime
                     .iter()
@@ -1756,14 +1803,8 @@ impl TrayApp {
                     model_settings::Change::Price => self.refresh_model_costs(),
                 }
             } else if self.settings_tab == SettingsTab::Currency {
-                if let Some(settings) = &mut self.android_sync {
-                    settings.conceal();
-                }
                 self.currency.ui(ui);
             } else if self.settings_tab == SettingsTab::Collection {
-                if let Some(settings) = &mut self.android_sync {
-                    settings.conceal();
-                }
                 if self.collection_settings.ui(ui) {
                     let wake = ui.ctx().clone();
                     self.refreshing_prices = false;
@@ -1775,6 +1816,20 @@ impl TrayApp {
                         move || wake.request_repaint(),
                     );
                 }
+                ui.add_space(10.0);
+                ui.separator();
+                self.export.ui(
+                    ui,
+                    frame_window(frame).unwrap_or_default(),
+                    self.period,
+                    UsageView::current(
+                        Local::now().date_naive(),
+                        self.snapshot.as_ref(),
+                        self.history.as_ref(),
+                        self.recent_models.as_ref(),
+                        self.lifetime.as_ref(),
+                    ),
+                );
             } else if let Some(settings) = &mut self.android_sync {
                 started = settings.ui(ui, &mut self.hub);
             } else if let Some(hub) = &self.hub {
@@ -1868,6 +1923,11 @@ impl TrayApp {
 impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.currency.poll(ctx);
+        if let Some(saved) = self.export.poll()
+            && self.benchmark
+        {
+            emit_benchmark(BenchmarkEvent::Export { saved });
+        }
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
@@ -2069,6 +2129,17 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Hide => self.set_visible(ctx, false),
+                Action::Export(request) => self.export.benchmark(
+                    request,
+                    UsageView::current(
+                        Local::now().date_naive(),
+                        self.snapshot.as_ref(),
+                        self.history.as_ref(),
+                        self.recent_models.as_ref(),
+                        self.lifetime.as_ref(),
+                    ),
+                    ctx,
+                ),
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
                     self.quitting = true;
@@ -2100,7 +2171,7 @@ impl eframe::App for TrayApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if std::mem::take(&mut self.tray_start) {
             // eframe shows the root after its first paint. Hide it on the next pass.
             self.hide_after_frame = true;
@@ -2113,7 +2184,7 @@ impl eframe::App for TrayApp {
         egui::Frame::new().inner_margin(22).show(ui, |ui| {
             match self.page {
                 Page::Settings => {
-                    self.settings_ui(ui);
+                    self.settings_ui(ui, frame);
                     return;
                 }
                 Page::Sessions => {
@@ -2131,13 +2202,18 @@ impl eframe::App for TrayApp {
     }
 }
 
-fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
+fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
     let handle = frame.window_handle().ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return None;
     };
+    Some(handle.hwnd.get() as HWND)
+}
+
+fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
+    let handle = frame_window(frame)?;
     // The window handle is valid for the lifetime of this frame borrow.
-    Some(unsafe { IsWindowVisible(handle.hwnd.get() as _) } != 0)
+    Some(unsafe { IsWindowVisible(handle) } != 0)
 }
 
 fn format_rate(value: f64) -> String {
@@ -2180,17 +2256,8 @@ fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
 }
 
 fn estimated_cost(report: &ModelReport, currency: currency::Display) -> (String, u128) {
-    let total: u128 = report
-        .tools
-        .values()
-        .map(|usage| u128::from(usage.tokens.total()))
-        .sum();
-    let unpriced: u128 = report
-        .tools
-        .values()
-        .map(|usage| u128::from(usage.unpriced_tokens))
-        .sum();
-    let cost: f64 = report.tools.values().map(|usage| usage.cost_usd).sum();
+    let total = report.tool_totals().into_iter().sum();
+    let (cost, unpriced) = report.pricing_totals();
     (currency.cost(cost, total, unpriced), unpriced)
 }
 

@@ -1,0 +1,49 @@
+# Manual usage exports on Windows
+
+Open **Settings → Collection** and go to **Data export**. It defaults to the Home range. Choose a range and click **Export CSV** or **Export JSON**, then save the file where you want it.
+
+![Windows Data export with This Month selected and a saved JSON file for the 660-token fixture.](assets/windows-manual-exports.jpg)
+
+Both formats contain the same usage rows. The total and tool rows summarize the selected range. Model rows appear when the breakdown is available, and day rows show tokens by tool for bounded ranges. Estimated costs always use USD. A blank CSV cost or `null` in JSON means the estimate is unavailable. A zero can represent a free rate. The files use the original model IDs and contain aggregate usage with no session text or local paths.
+
+CSV uses UTF-8 with a byte-order mark and opens in Excel. JSON includes a schema version and the selected range. All Time covers the available logs, so its date bounds are empty.
+
+## Compare with Javis
+
+I saved real exports from both Windows apps using the same generated Codex and Claude Code logs and custom prices. Javis writes a set of files with several ranges. I compared the matching rows from those files with the individual Rust exports. [Javis export format](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/export.md)
+
+| Range | Tokens in both apps | Estimated USD in both apps |
+| --- | ---: | ---: |
+| Today | 400 | $0.00300 |
+| This Month | 660 | $0.00476 |
+| All Time | 660 | $0.00476 |
+
+Rust’s CSV and JSON agreed across all seven Home ranges. The native **Save As** dialogs also produced matching This Month files with EUR selected on Home. After deleting yesterday’s log, the month export kept all 660 tokens and omitted the unavailable cost. A failed save left an existing locked file intact, and retrying after unlocking it wrote the export. [Export replay output](../benchmarks/windows_exports_results.json)
+
+```powershell
+foreach ($engine in 'electron', 'rust') {
+    uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_exports.py $engine `
+        --output "$env:TEMP\windows-exports-$engine.json"
+    if ($LASTEXITCODE -ne 0) { throw "$engine export replay failed" }
+}
+```
+
+When the Javis dialog opens, select the temporary folder printed by the replay.
+
+## Code cleanup
+
+I reviewed the 22 Rust source files already in the build before adding exports. Home and exports now share the same range and pricing checks. Home layout, profile settings, and exports also share an atomic file writer. The existing Home layout tests and new export tests check the paths that use them.
+
+## Large Windows replay
+
+I repeated the 3,160-session fixture on Windows 11 build 26300 with the pinned Tokscale scanner. Both apps completed eight fresh launches, eight launches with saved profiles, and sixteen live updates. Today’s totals matched on every update. Rust also checked Yesterday, This Month, and Last 30 Days.
+
+| Median | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today | 4.49 s | 3.39 s |
+| Existing profile to Today | 1.71 s | 0.23 s |
+| New turn to Today | 2.63 s | 1.94 s |
+| Private memory, open | 772 MiB | 124 MiB |
+| Private memory, hidden | 603 MiB | 125 MiB |
+
+Open memory includes the entire app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 2.657 s on Javis and 1.979 s on Rust. In the two 20-second hidden samples, Javis used 1.130 and 0.754 CPU-seconds per minute and Rust used 5.787 and 4.883. [Javis run data](../benchmarks/windows_exports_electron_results.json) · [Rust run data](../benchmarks/windows_exports_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

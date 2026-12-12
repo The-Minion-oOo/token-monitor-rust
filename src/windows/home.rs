@@ -1,8 +1,7 @@
-use super::{Period, SECONDARY};
+use super::{Period, SECONDARY, atomic_file, profile_json};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE_LIMIT: u64 = 8 * 1024;
@@ -55,13 +54,7 @@ impl Default for Layout {
 
 impl Layout {
     fn read(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let mut bytes = Vec::new();
-        file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let layout: Self = serde_json::from_slice(&bytes)?;
+        let layout: Self = profile_json::read_limited(path, FILE_LIMIT)?;
         if !Self::default()
             .order
             .iter()
@@ -74,15 +67,7 @@ impl Layout {
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
-        // The process holds the profile lock, so another writer cannot
-        // replace the staging file or the settings during this save.
-        let staging = path.with_extension("tmp");
-        let mut file = File::create(&staging)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(staging, path)
+        atomic_file::write(path, &serde_json::to_vec(self)?)
     }
 
     fn visible(self) -> impl Iterator<Item = Section> {
@@ -225,6 +210,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn older_profile_starts_with_defaults_and_reopens_a_saved_layout() {

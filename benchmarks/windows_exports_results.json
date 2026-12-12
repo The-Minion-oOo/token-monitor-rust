@@ -1,0 +1,170 @@
+{
+  "electron": {
+    "engine": "electron",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "periods": {
+      "today": {
+        "tokens": 400,
+        "costUsd": 0.003,
+        "tools": {
+          "claude": 260,
+          "codex": 140
+        },
+        "models": {
+          "claude-sonnet-4-6": 260,
+          "gpt-5.4": 140
+        },
+        "csvMatchedJson": true
+      },
+      "month": {
+        "tokens": 660,
+        "costUsd": 0.00476,
+        "tools": {
+          "claude": 520,
+          "codex": 140
+        },
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "csvMatchedJson": true
+      },
+      "allTime": {
+        "tokens": 660,
+        "costUsd": 0.00476,
+        "tools": {
+          "claude": 520,
+          "codex": 140
+        },
+        "models": {
+          "claude-sonnet-4-6": 520,
+          "gpt-5.4": 140
+        },
+        "csvMatchedJson": true
+      }
+    },
+    "yesterdayDailyTokens": 260
+  },
+  "rust": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "b1720faa0f77e059e20a485de06176ae80f863c52fe9aad3036991122bce42de",
+    "periods": {
+      "today": {
+        "tokens": 400,
+        "costUsd": 0.003,
+        "tools": {
+          "codex": 140,
+          "claude": 260
+        },
+        "models": {
+          "gpt-5.4": 140,
+          "claude-sonnet-4-6": 260
+        },
+        "csvMatchedJson": true
+      },
+      "yesterday": {
+        "tokens": 260,
+        "costUsd": null,
+        "tools": {
+          "codex": 0,
+          "claude": 260
+        },
+        "models": {},
+        "csvMatchedJson": true
+      },
+      "week": {
+        "tokens": 660,
+        "costUsd": null,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {},
+        "csvMatchedJson": true
+      },
+      "last7": {
+        "tokens": 660,
+        "costUsd": null,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {},
+        "csvMatchedJson": true
+      },
+      "month": {
+        "tokens": 660,
+        "costUsd": 0.00476,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {
+          "gpt-5.4": 140,
+          "claude-sonnet-4-6": 520
+        },
+        "csvMatchedJson": true
+      },
+      "last30": {
+        "tokens": 660,
+        "costUsd": null,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {},
+        "csvMatchedJson": true
+      },
+      "allTime": {
+        "tokens": 660,
+        "costUsd": 0.00476,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {
+          "gpt-5.4": 140,
+          "claude-sonnet-4-6": 520
+        },
+        "csvMatchedJson": true
+      }
+    },
+    "lockedDestinationUnchanged": true,
+    "overwriteAfterUnlock": true,
+    "afterLogRemoval": {
+      "retained": {
+        "tokens": 660,
+        "costUsd": null,
+        "tools": {
+          "codex": 140,
+          "claude": 520
+        },
+        "models": {},
+        "csvMatchedJson": true
+      },
+      "allTime": {
+        "tokens": 400,
+        "costUsd": 0.003,
+        "tools": {
+          "codex": 140,
+          "claude": 260
+        },
+        "models": {
+          "gpt-5.4": 140,
+          "claude-sonnet-4-6": 260
+        },
+        "csvMatchedJson": true
+      }
+    }
+  },
+  "windowsSettings": {
+    "range": "month",
+    "tokens": 660,
+    "costUsd": 0.00476,
+    "displayCurrency": "EUR",
+    "csvMatchedJson": true,
+    "nativeSaveDialogs": 2
+  }
+}
