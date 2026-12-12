@@ -1,4 +1,6 @@
 use crate::android_sync::AndroidSync;
+mod activity;
+
 use crate::history::History;
 use crate::hub::{self, Hub, HubSettings};
 use crate::projects::{ProjectRange, ProjectReport};
@@ -7,6 +9,7 @@ use crate::usage::{
     Collector, Config, DetailReport, DetailView, ModelReport, OTHER_MODELS, RecentModelReports,
     Session, Snapshot, Tool, Update, month_start,
 };
+use activity::ActivityView;
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -32,6 +35,7 @@ enum Action {
     Settings,
     Sessions,
     Dashboard(Option<Period>),
+    Activity,
     Projects(ProjectRange),
     SearchSessions(String),
     Hide,
@@ -296,6 +300,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "sessions" => Action::Sessions,
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
+                "activity" => Action::Activity,
                 "projects-today" => Action::Projects(ProjectRange::Today),
                 "projects-last7" => Action::Projects(ProjectRange::Last7),
                 "projects-month" => Action::Projects(ProjectRange::Month),
@@ -339,6 +344,13 @@ enum BenchmarkEvent {
         days: usize,
         codex: u128,
         claude: u128,
+    },
+    Activity {
+        first: NaiveDate,
+        through: NaiveDate,
+        current: usize,
+        longest: usize,
+        active: Vec<(NaiveDate, [u64; 2])>,
     },
     Projects {
         groups: usize,
@@ -395,6 +407,12 @@ fn snapshot_totals(snapshot: &Snapshot) -> [u64; 2] {
     [Tool::Codex, Tool::Claude].map(|tool| snapshot.tools.get(&tool).map_or(0, |t| t.total()))
 }
 
+fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<[u64; 2]> {
+    let days = &history?.days;
+    let row = days[days.binary_search_by_key(&date, |d| d.day).ok()?];
+    Some([row.codex, row.claude])
+}
+
 struct ChartDay {
     date: NaiveDate,
     tokens: Option<[u64; 2]>,
@@ -435,11 +453,7 @@ fn chart_days(
             let tokens = if date == today {
                 snapshot.filter(|s| s.day == today).map(snapshot_totals)
             } else {
-                history
-                    .into_iter()
-                    .flat_map(|history| history.days.iter())
-                    .find(|d| d.day == date)
-                    .map(|d| [d.codex, d.claude])
+                saved_tokens(history, date)
             };
             ChartDay { date, tokens }
         })
@@ -465,6 +479,7 @@ enum Page {
 enum DashboardTab {
     #[default]
     Trends,
+    Activity,
     Projects,
 }
 
@@ -835,6 +850,7 @@ struct TrayApp {
     session_view: SessionView,
     dashboard_tab: DashboardTab,
     dashboard_period: Period,
+    activity_view: ActivityView,
     project_view: ProjectView,
     detail_view: Option<DetailView>,
     detail_revision: u64,
@@ -899,6 +915,7 @@ impl TrayApp {
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Trends,
             dashboard_period: Period::Last30,
+            activity_view: ActivityView::default(),
             project_view: ProjectView::default(),
             detail_view: None,
             detail_revision: 0,
@@ -984,6 +1001,7 @@ impl TrayApp {
                 (Page::Dashboard, DashboardTab::Projects) => {
                     Some(DetailView::Projects(self.project_view.range))
                 }
+                (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
                 _ => None,
             }
         } else {
@@ -999,6 +1017,7 @@ impl TrayApp {
         match self.detail_view {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
+            Some(DetailView::Activity) => self.activity_view.load(),
             None => (),
         }
         self.detail_revision = self.collector.watch_detail(self.detail_view);
@@ -1031,16 +1050,18 @@ impl TrayApp {
                     self.set_page(Page::Usage, ui.ctx());
                 }
                 if ui.button("Refresh").clicked() {
-                    if self.dashboard_tab == DashboardTab::Projects {
-                        self.refresh_detail();
-                    } else {
+                    if self.dashboard_tab != DashboardTab::Projects {
                         self.refresh();
+                    }
+                    if self.dashboard_tab != DashboardTab::Trends {
+                        self.refresh_detail();
                     }
                 }
             });
         });
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Trends, "Trends");
+            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Activity, "Activity");
             ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Projects, "Projects");
         });
         ui.separator();
@@ -1067,15 +1088,20 @@ impl TrayApp {
         }
 
         self.sync_detail_visibility(ui.ctx());
+        let history = self
+            .history
+            .as_ref()
+            .filter(|history| history.through == today);
+        if self.dashboard_tab == DashboardTab::Activity {
+            self.activity_view
+                .ui(ui, today, history, self.snapshot.as_ref(), self.benchmark);
+            return;
+        }
         ui.horizontal(|ui| {
             for period in [Period::Last7, Period::Last30] {
                 ui.selectable_value(&mut self.dashboard_period, period, period.label());
             }
         });
-        let history = self
-            .history
-            .as_ref()
-            .filter(|history| history.through == today);
         let days = chart_days(
             self.dashboard_period,
             today,
@@ -1215,20 +1241,23 @@ impl eframe::App for TrayApp {
                     self.reported_history = None;
                     self.reported_dashboard = None;
                     self.session_view.reset();
+                    self.activity_view = ActivityView::default();
                     self.project_view.report = None;
                     self.project_view.selected = None;
                     self.project_view.error = None;
                     match self.detail_view {
                         Some(DetailView::Sessions) => self.session_view.load(),
                         Some(DetailView::Projects(_)) => self.project_view.load(),
+                        Some(DetailView::Activity) => self.activity_view.load(),
                         None => (),
                     }
                 }
-                Update::Data(snapshot) => {
+                Update::Data(snapshot, archived) => {
                     self.hub_observed_at = Some(Utc::now());
                     self.hub_stale = false;
                     publish_hub = true;
                     self.snapshot = Some(snapshot);
+                    self.activity_view.update_today(archived);
                     self.snapshot_saved = false;
                     self.message = None;
                 }
@@ -1252,10 +1281,16 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Projects(report)) => {
                                 self.project_view.update(Ok(report))
                             }
+                            Ok(DetailReport::Activity { history, warning }) => {
+                                self.activity_view.update(history, warning);
+                            }
                             Err(error) => match self.detail_view {
                                 Some(DetailView::Sessions) => self.session_view.update(Err(error)),
                                 Some(DetailView::Projects(_)) => {
                                     self.project_view.update(Err(error))
+                                }
+                                Some(DetailView::Activity) => {
+                                    self.activity_view.fail(error);
                                 }
                                 None => (),
                             },
@@ -1330,6 +1365,11 @@ impl eframe::App for TrayApp {
                         self.dashboard_period = period;
                     }
                     self.reported_dashboard = None;
+                    self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::Activity => {
+                    self.dashboard_tab = DashboardTab::Activity;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }

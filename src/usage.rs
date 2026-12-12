@@ -1,4 +1,4 @@
-use crate::history::{self, History, Store};
+use crate::history::{self, DailyTotal, History, Store};
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::SessionIndex;
 use chrono::{Datelike, Local, NaiveDate};
@@ -686,12 +686,6 @@ fn scan_projects(
     read_projects(report, calendar.day, range)
 }
 
-fn past_dates(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
-    history::window_start(today)
-        .iter_days()
-        .take_while(move |day| *day < today)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowBatch<R> {
@@ -702,9 +696,13 @@ struct WindowBatch<R> {
 fn scan_history(
     config: &Config,
     calendar: &Calendar,
+    first: NaiveDate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Snapshot>, &'static str> {
-    let dates: Vec<_> = past_dates(calendar.day).collect();
+    let dates: Vec<_> = first
+        .iter_days()
+        .take_while(|day| *day < calendar.day)
+        .collect();
     let arguments = dates
         .iter()
         .enumerate()
@@ -876,11 +874,50 @@ fn run_scanner(
 pub enum DetailView {
     Sessions,
     Projects(ProjectRange),
+    Activity,
 }
 
 pub enum DetailReport {
     Sessions(SessionIndex),
     Projects(ProjectReport),
+    Activity {
+        history: History,
+        warning: Option<&'static str>,
+    },
+}
+
+fn scan_activity(
+    config: &Config,
+    calendar: &Calendar,
+    store: &mut Store,
+    cancelled: impl Fn() -> bool,
+) -> Result<DetailReport, &'static str> {
+    let first = history::activity_start(calendar.day);
+    let warning = scan_history(config, calendar, first, &cancelled)
+        .and_then(|days| {
+            // Empty days need no new file. Saved session totals survive log removal.
+            let mut saved = true;
+            for day in days
+                .into_iter()
+                .filter(|day| day.total > 0 || !day.sessions.is_empty())
+            {
+                if cancelled() {
+                    break;
+                }
+                saved &= store.record(&day).is_ok();
+            }
+            saved
+                .then_some(())
+                .ok_or("Some activity days could not be saved.")
+        })
+        .err();
+    if cancelled() {
+        return Err("Activity check stopped.");
+    }
+    Ok(DetailReport::Activity {
+        history: store.activity(calendar.day),
+        warning,
+    })
 }
 
 enum Request {
@@ -902,7 +939,7 @@ pub enum Update {
     PriceRefresh(Result<(), &'static str>),
     Reset,
     Cached(Snapshot),
-    Data(Snapshot),
+    Data(Snapshot, Option<DailyTotal>),
     History(History),
     HistoryError(&'static str),
     Detail {
@@ -932,7 +969,7 @@ impl Collector {
         let detail_revision = Arc::new(AtomicU64::new(0));
         let detail_revision_worker = Arc::clone(&detail_revision);
         let forward = requests.clone();
-        let worker =
+        let worker = {
             thread::spawn(move || {
                 let pending = Arc::new(AtomicBool::new(false));
                 let pending_event = Arc::clone(&pending);
@@ -1065,15 +1102,15 @@ impl Collector {
                         }
                         match update {
                             Ok(snapshot) => {
-                                let archived = store.record(&snapshot).is_ok();
+                                let archived = store.record(&snapshot).ok();
                                 let cached = key
                                     .is_some_and(|key| store.save_today(&snapshot, &key).is_ok());
-                                send(Update::Data(snapshot));
+                                send(Update::Data(snapshot, archived));
                                 if first_today {
                                     send(Update::History(store.history(calendar.day)));
                                     first_today = false;
                                 }
-                                if !archived || !cached {
+                                if archived.is_none() || !cached {
                                     send(Update::HistoryError(
                                         "Could not save usage to the local history.",
                                     ));
@@ -1129,6 +1166,9 @@ impl Collector {
                                 scan_projects(&config, calendar, range, cancelled)
                                     .map(DetailReport::Projects)
                             }
+                            DetailView::Activity => {
+                                scan_activity(&config, calendar, store, cancelled)
+                            }
                         };
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
@@ -1137,10 +1177,12 @@ impl Collector {
                             + if cancelled() {
                                 HISTORY_QUIET
                             } else {
-                                let delay = if result.is_ok() {
-                                    RECONCILE
-                                } else {
-                                    HISTORY_RETRY
+                                let delay = match &result {
+                                    Err(_)
+                                    | Ok(DetailReport::Activity {
+                                        warning: Some(_), ..
+                                    }) => HISTORY_RETRY,
+                                    Ok(_) => RECONCILE,
                                 };
                                 send(Update::Detail {
                                     revision: active_revision,
@@ -1196,7 +1238,9 @@ impl Collector {
                         && now >= next_history
                         && !background_interrupted()
                     {
-                        let history = scan_history(&config, calendar, background_interrupted);
+                        let first = history::window_start(calendar.day);
+                        let history =
+                            scan_history(&config, calendar, first, background_interrupted);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -1287,7 +1331,8 @@ impl Collector {
                         Err(RecvTimeoutError::Timeout) => (),
                     }
                 }
-            });
+            })
+        };
         Self {
             requests,
             updates,
