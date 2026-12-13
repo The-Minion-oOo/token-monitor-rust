@@ -1,0 +1,390 @@
+{
+  "scale": "large",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "app_exe_sha256": "bd2223c3b4adcd57175c592c5f7bea0333eb17a2070e4ab684a038a48b50e718",
+  "windows_build": 26300,
+  "idle_seconds": 20,
+  "sample_target_ms": 50,
+  "runs": [
+    {
+      "kind": "fresh",
+      "startup_ms": 3398,
+      "history_ready_ms": 10294,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 49,
+      "startup_peak_private_bytes": 199163904,
+      "startup_peak_scanner_private_bytes": 74379264,
+      "range_readiness_peak_private_bytes": 199163904,
+      "background_history_peak_scanner_private_bytes": 26988544
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3311,
+      "history_ready_ms": 10171,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 49,
+      "startup_peak_private_bytes": 198868992,
+      "startup_peak_scanner_private_bytes": 74457088,
+      "range_readiness_peak_private_bytes": 198868992,
+      "background_history_peak_scanner_private_bytes": 25903104
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3360,
+      "history_ready_ms": 10349,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 50,
+      "startup_peak_private_bytes": 197160960,
+      "startup_peak_scanner_private_bytes": 73887744,
+      "range_readiness_peak_private_bytes": 197160960,
+      "background_history_peak_scanner_private_bytes": 25944064
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3423,
+      "history_ready_ms": 10414,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 50,
+      "startup_peak_private_bytes": 197459968,
+      "startup_peak_scanner_private_bytes": 74297344,
+      "range_readiness_peak_private_bytes": 197459968,
+      "background_history_peak_scanner_private_bytes": 26972160
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3430,
+      "history_ready_ms": 10558,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 51,
+      "startup_peak_private_bytes": 199860224,
+      "startup_peak_scanner_private_bytes": 76877824,
+      "range_readiness_peak_private_bytes": 199860224,
+      "background_history_peak_scanner_private_bytes": 27275264
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3411,
+      "history_ready_ms": 10317,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 50,
+      "startup_peak_private_bytes": 199086080,
+      "startup_peak_scanner_private_bytes": 74313728,
+      "range_readiness_peak_private_bytes": 199086080,
+      "background_history_peak_scanner_private_bytes": 26259456
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3372,
+      "history_ready_ms": 10304,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 49,
+      "startup_peak_private_bytes": 200851456,
+      "startup_peak_scanner_private_bytes": 76619776,
+      "range_readiness_peak_private_bytes": 200851456,
+      "background_history_peak_scanner_private_bytes": 26222592
+    },
+    {
+      "kind": "fresh",
+      "startup_ms": 3372,
+      "history_ready_ms": 10241,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 50,
+      "startup_peak_private_bytes": 198217728,
+      "startup_peak_scanner_private_bytes": 74084352,
+      "range_readiness_peak_private_bytes": 198217728,
+      "background_history_peak_scanner_private_bytes": 27033600
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 268,
+      "history_ready_ms": 248,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 109174784,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 109174784,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 271,
+      "history_ready_ms": 266,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 109158400,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 109158400,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 264,
+      "history_ready_ms": 259,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 109129728,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 109129728,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 249,
+      "history_ready_ms": 244,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 122077184,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 122077184,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 243,
+      "history_ready_ms": 237,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 121966592,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 121966592,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 256,
+      "history_ready_ms": 251,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 109342720,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 109342720,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 249,
+      "history_ready_ms": 243,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 121176064,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 121176064,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "warm",
+      "startup_ms": 274,
+      "history_ready_ms": 255,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "startup_samples": 4,
+      "startup_peak_private_bytes": 109187072,
+      "startup_peak_scanner_private_bytes": null,
+      "range_readiness_peak_private_bytes": 109187072,
+      "background_history_peak_scanner_private_bytes": null
+    },
+    {
+      "kind": "live",
+      "startup_ms": 3287,
+      "history_ready_ms": 10191,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "updates": [
+        {
+          "source": "codex",
+          "tokens": 28140,
+          "ms": 1961
+        },
+        {
+          "source": "claude",
+          "tokens": 28350,
+          "ms": 1993
+        },
+        {
+          "source": "codex",
+          "tokens": 28490,
+          "ms": 1978
+        },
+        {
+          "source": "claude",
+          "tokens": 28700,
+          "ms": 1963
+        },
+        {
+          "source": "codex",
+          "tokens": 28840,
+          "ms": 1967
+        },
+        {
+          "source": "claude",
+          "tokens": 29050,
+          "ms": 1968
+        },
+        {
+          "source": "codex",
+          "tokens": 29190,
+          "ms": 1968
+        },
+        {
+          "source": "claude",
+          "tokens": 29400,
+          "ms": 1975
+        }
+      ],
+      "initial_tokens": 28000,
+      "startup_samples": 49,
+      "startup_peak_private_bytes": 198053888,
+      "startup_peak_scanner_private_bytes": 74018816,
+      "range_readiness_peak_private_bytes": 198053888,
+      "background_history_peak_scanner_private_bytes": 25608192,
+      "update_peak_private_bytes": 159920128,
+      "update_peak_scanner_private_bytes": 19894272,
+      "dashboard": {
+        "private_bytes": 137981952,
+        "cpu_s_per_minute": 0.0,
+        "samples": 319
+      },
+      "hidden": {
+        "private_bytes": 139563008,
+        "cpu_s_per_minute": 6.577,
+        "samples": 320
+      }
+    },
+    {
+      "kind": "live",
+      "startup_ms": 3337,
+      "history_ready_ms": 10187,
+      "initial_history_tokens": {
+        "yesterday": 18200,
+        "month": 228200,
+        "last30": 553000
+      },
+      "updates": [
+        {
+          "source": "codex",
+          "tokens": 28140,
+          "ms": 1958
+        },
+        {
+          "source": "claude",
+          "tokens": 28350,
+          "ms": 1963
+        },
+        {
+          "source": "codex",
+          "tokens": 28490,
+          "ms": 1989
+        },
+        {
+          "source": "claude",
+          "tokens": 28700,
+          "ms": 1963
+        },
+        {
+          "source": "codex",
+          "tokens": 28840,
+          "ms": 1977
+        },
+        {
+          "source": "claude",
+          "tokens": 29050,
+          "ms": 1967
+        },
+        {
+          "source": "codex",
+          "tokens": 29190,
+          "ms": 1976
+        },
+        {
+          "source": "claude",
+          "tokens": 29400,
+          "ms": 1953
+        }
+      ],
+      "initial_tokens": 28000,
+      "startup_samples": 50,
+      "startup_peak_private_bytes": 197246976,
+      "startup_peak_scanner_private_bytes": 73031680,
+      "range_readiness_peak_private_bytes": 197246976,
+      "background_history_peak_scanner_private_bytes": 25468928,
+      "update_peak_private_bytes": 159682560,
+      "update_peak_scanner_private_bytes": 19959808,
+      "dashboard": {
+        "private_bytes": 138125312,
+        "cpu_s_per_minute": 0.0,
+        "samples": 318
+      },
+      "hidden": {
+        "private_bytes": 139472896,
+        "cpu_s_per_minute": 4.8,
+        "samples": 319
+      }
+    }
+  ]
+}

@@ -92,6 +92,14 @@ pub struct Session {
     pub models: BTreeMap<String, Tokens>,
     #[serde(skip)]
     pub projects: BTreeSet<String>,
+    #[serde(skip)]
+    pub local_cost: SessionCost,
+}
+
+#[derive(Debug, Default)]
+pub struct SessionCost {
+    pub usd: f64,
+    pub unpriced: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -126,6 +134,7 @@ struct ReportEntry {
     #[serde(default)]
     reasoning: u64,
     performance: Option<Performance>,
+    cost: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -239,8 +248,18 @@ fn read_usage(
                 tokens: Tokens::default(),
                 models: BTreeMap::new(),
                 projects: BTreeSet::new(),
+                local_cost: SessionCost::default(),
             });
             session.tokens.add(tokens)?;
+            if expected_group == SESSION_WORKSPACE_GROUP {
+                // Session reports give the amount but omit pricing provenance for zeroes.
+                let priced = row.cost.is_some_and(|cost| {
+                    cost > 0.0 && add_cost(&mut session.local_cost.usd, cost).is_ok()
+                });
+                if !priced {
+                    session.local_cost.unpriced += tokens.total();
+                }
+            }
             session.models.entry(row.model).or_default().add(tokens)?;
             if row.workspace_key.is_some()
                 && let Some(project) = row.workspace_label.as_deref().and_then(project_label)

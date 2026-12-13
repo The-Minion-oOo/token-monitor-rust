@@ -1,0 +1,644 @@
+use super::appearance::Palette;
+use super::currency;
+use super::model_settings::{Aliases, label as model_label};
+use super::{SessionView, format_tokens, session_usage};
+use crate::session_history::{IndexedSession, SessionRange};
+use crate::transcripts::Turns;
+use crate::usage::{Session, Tool};
+use chrono::{Local, NaiveDate};
+use eframe::egui::{self, RichText, Ui};
+use std::cmp::Reverse;
+
+impl SessionView {
+    pub(super) fn footer(&mut self, ui: &mut Ui) -> (bool, bool) {
+        let mut back = false;
+        let mut refresh = false;
+        let palette = Palette::workspace(ui);
+        egui::Panel::bottom("sessions-navigation")
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::symmetric(0, 6)),
+            )
+            .show(ui, |ui| {
+                if self.selected.is_none() {
+                    ui.horizontal(|ui| {
+                        let options = [
+                            (None, "All tools"),
+                            (Some(Tool::Claude), Tool::Claude.name()),
+                            (Some(Tool::Codex), Tool::Codex.name()),
+                        ];
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        let group = options.iter().fold(0.0, |width, (_, label)| {
+                            width
+                                + ui.painter()
+                                    .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
+                                    .size()
+                                    .x
+                                + 2.0 * ui.spacing().button_padding.x
+                                + ui.spacing().item_spacing.x
+                        });
+                        ui.add_space(((ui.available_width() - group) * 0.5).max(0.0));
+                        let old = self.tool;
+                        for (filter, label) in options {
+                            ui.selectable_value(&mut self.tool, filter, label);
+                        }
+                        if old != self.tool {
+                            self.invalidate_results();
+                        }
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.menu_button("Sessions", |ui| {
+                        if ui.button("Back to Home").clicked() {
+                            back = true;
+                            ui.close();
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        refresh = ui.button("Refresh").clicked();
+                    });
+                });
+            });
+        (back, refresh)
+    }
+
+    fn invalidate_results(&mut self) {
+        self.filtered_day = None;
+        self.reset_scroll = true;
+    }
+
+    fn dates(&mut self, ui: &mut Ui) {
+        let common = [
+            SessionRange::Today,
+            SessionRange::ThisMonth,
+            SessionRange::AllDates,
+        ];
+        let old = self.range;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = if common.contains(&self.range) {
+                    "More dates"
+                } else {
+                    self.range.label()
+                };
+                egui::ComboBox::from_id_salt("session-period")
+                    .width(84.0)
+                    .selected_text(more)
+                    .show_ui(ui, |ui| {
+                        for range in SessionRange::OPTIONS
+                            .into_iter()
+                            .filter(|period| !common.contains(period))
+                        {
+                            ui.selectable_value(&mut self.range, range, range.label());
+                        }
+                    });
+                for (range, label) in common.into_iter().zip(["Day", "Month", "Total"]).rev() {
+                    ui.selectable_value(&mut self.range, range, label);
+                }
+            });
+        });
+        if old != self.range {
+            self.invalidate_results();
+        }
+    }
+
+    fn heading(&mut self, ui: &mut Ui, today: NaiveDate, currency: currency::Display) {
+        let palette = Palette::workspace(ui);
+        if let Some(index) = &self.index
+            && !self
+                .range_total
+                .is_some_and(|(day, range, _)| day == today && range == self.range)
+        {
+            self.range_total = Some((today, self.range, index.period_totals(self.range, today)));
+        }
+        ui.label(
+            RichText::new("TOTAL TOKENS")
+                .small()
+                .monospace()
+                .color(palette.secondary),
+        );
+        let amount = self
+            .range_total
+            .map_or_else(|| "—".into(), |(_, _, total)| format_tokens(total.tokens));
+        ui.label(
+            RichText::new(amount)
+                .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
+                .strong(),
+        );
+        if let Some((_, _, total)) = self.range_total
+            && let Some(price) = cost_text(currency, total.cost_usd, total.tokens, total.unpriced)
+        {
+            ui.small(RichText::new(price).monospace().color(palette.secondary));
+        }
+    }
+
+    fn search_controls(&mut self, ui: &mut Ui) {
+        let palette = Palette::workspace(ui);
+        let search_label = ui
+            .horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let search = ui.selectable_label(!self.search_hidden, "Search sessions");
+                    if search.clicked() {
+                        self.search_hidden = !self.search_hidden;
+                        self.focus_search = !self.search_hidden;
+                        if self.search_hidden && !self.query.is_empty() {
+                            self.query.clear();
+                            self.invalidate_results();
+                        }
+                    }
+                    if ui
+                        .button(if self.by_tokens {
+                            "Most tokens"
+                        } else {
+                            "Newest"
+                        })
+                        .clicked()
+                    {
+                        self.by_tokens = !self.by_tokens;
+                        self.invalidate_results();
+                    }
+                    search.id
+                })
+                .inner
+            })
+            .inner;
+        if self.focus_search {
+            self.search_hidden = false;
+        }
+        if !self.search_hidden {
+            ui.horizontal(|ui| {
+                let search = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Search sessions")
+                            .desired_width((ui.available_width() - 56.0).max(100.0))
+                            .char_limit(256),
+                    )
+                    .labelled_by(search_label);
+                if std::mem::take(&mut self.focus_search) {
+                    search.request_focus();
+                }
+                let clear = ui
+                    .add_enabled(!self.query.is_empty(), egui::Button::new("Clear"))
+                    .clicked();
+                if clear {
+                    self.query.clear();
+                }
+                if search.changed() || clear {
+                    self.invalidate_results();
+                }
+            });
+        }
+        if let Some(error) = self.error {
+            ui.label(error);
+            if self.index.is_some() {
+                ui.label(
+                    RichText::new("Showing the last session results.").color(palette.secondary),
+                );
+            }
+        } else if self.loading {
+            ui.label(if self.index.is_some() {
+                "Refreshing session history…"
+            } else {
+                "Reading session history…"
+            });
+        }
+    }
+
+    pub(super) fn results_ui(
+        &mut self,
+        ui: &mut Ui,
+        today: NaiveDate,
+        aliases: &Aliases,
+        currency: currency::Display,
+    ) -> Option<usize> {
+        self.dates(ui);
+        ui.add_space(8.0);
+        self.heading(ui, today, currency);
+        if self.selected.is_none() {
+            self.search_controls(ui);
+        }
+        let index = self.index.as_ref()?;
+        let changed = self.filtered_day != Some(today);
+        if changed {
+            self.matches = index.search(&self.query, self.tool, self.range, today, aliases);
+            if self.by_tokens {
+                self.matches
+                    .sort_unstable_by_key(|&i| (Reverse(index.rows[i].session.tokens.total()), i));
+            }
+            self.max_tokens = self
+                .matches
+                .iter()
+                .map(|&i| index.rows[i].session.tokens.total())
+                .max()
+                .unwrap_or(0);
+            if self.selected.is_some_and(|i| !self.matches.contains(&i)) {
+                self.selected = None;
+                self.focus_details = false;
+            }
+            self.filtered_day = Some(today);
+        }
+        if std::mem::take(&mut self.select_first)
+            && let Some(&position) = self.matches.first()
+        {
+            self.selected = Some(position);
+            self.show_turns = true;
+            self.focus_details = true;
+        }
+        if let Some(position) = self.selected {
+            self.detail(ui, position, aliases, currency);
+        } else {
+            self.list(ui, aliases, currency);
+        }
+        changed.then_some(self.matches.len())
+    }
+
+    fn list(&mut self, ui: &mut Ui, aliases: &Aliases, currency: currency::Display) {
+        let index = self.index.as_ref().expect("session list has an index");
+        let palette = Palette::workspace(ui);
+        if index.more_titles && !self.loading {
+            ui.label("Reading saved session titles…");
+        }
+        if !self.query.is_empty() || self.matches.is_empty() {
+            let label = if self.matches.is_empty() {
+                "No matching sessions.".to_owned()
+            } else {
+                format!("{} matching sessions", format_tokens(self.matches.len()))
+            };
+            ui.small(RichText::new(label).color(palette.secondary));
+        }
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("session-results")
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.reset_scroll) {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        let height = ui.text_style_height(&egui::TextStyle::Body)
+            + 2.0 * ui.text_style_height(&egui::TextStyle::Small)
+            + 16.0;
+        let mut focus_result = self.focus_result.take();
+        list.show_rows(ui, height, self.matches.len(), |ui, visible| {
+            for position in visible {
+                let i = self.matches[position];
+                let row = &index.rows[i];
+                let response = session_row(ui, row, height, self.max_tokens, aliases, currency);
+                if focus_result
+                    .as_ref()
+                    .is_some_and(|(tool, id)| row.session.tool == *tool && row.session.id == *id)
+                {
+                    response.request_focus();
+                    focus_result = None;
+                }
+                if response.clicked() {
+                    self.selected = Some(i);
+                    self.show_turns = false;
+                    self.focus_details = !response.clicked_by(egui::PointerButton::Primary);
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if focus_result.is_some() {
+            self.focus_search = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn detail(
+        &mut self,
+        ui: &mut Ui,
+        position: usize,
+        aliases: &Aliases,
+        currency: currency::Display,
+    ) {
+        let row = &self
+            .index
+            .as_ref()
+            .expect("selected session has an index")
+            .rows[position];
+        let palette = Palette::workspace(ui);
+        let back = ui
+            .button(format!("‹ {}", row.title))
+            .on_hover_text("Back to Sessions");
+        if std::mem::take(&mut self.focus_details) {
+            back.request_focus();
+        }
+        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if !back.clicked_by(egui::PointerButton::Primary) {
+                self.focus_result = Some((row.session.tool, row.session.id.clone()));
+            }
+            self.selected = None;
+            ui.ctx().request_repaint();
+            return;
+        }
+        ui.small(
+            RichText::new(&row.session.id)
+                .monospace()
+                .color(palette.secondary),
+        );
+        ui.small(RichText::new("This device").color(palette.secondary));
+        let turns = self
+            .turns
+            .as_ref()
+            .filter(|_| self.turn_source.as_ref() == row.transcript.as_ref());
+        ui.separator();
+        ui.horizontal(|ui| {
+            let group = ui.selectable_label(self.show_turns, "    (session start)");
+            if group.clicked() {
+                self.show_turns = !self.show_turns;
+            }
+            let center = egui::pos2(group.rect.left() + 8.0, group.rect.center().y);
+            let offsets = if self.show_turns {
+                [(-3.0, -1.5), (0.0, 1.5), (3.0, -1.5)]
+            } else {
+                [(-1.5, -3.0), (1.5, 0.0), (-1.5, 3.0)]
+            };
+            let points = offsets.map(|(x, y)| center + egui::vec2(x, y));
+            ui.painter()
+                .line_segment([points[0], points[1]], (1.0, palette.secondary));
+            ui.painter()
+                .line_segment([points[1], points[2]], (1.0, palette.secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.strong(format_tokens(row.session.tokens.total()));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.small(RichText::new(&row.activity).color(palette.secondary));
+            if let Some(Ok(turns)) = turns {
+                ui.small(
+                    RichText::new(format!("{} turns", format_tokens(turns.rows.len())))
+                        .color(palette.secondary),
+                );
+            }
+            if let Some(price) = session_cost(currency, &row.session) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.small(RichText::new(price).color(palette.secondary));
+                });
+            }
+        });
+        let (area, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+        paint_bar(ui, area, 1.0, tool_color(row.session.tool, palette));
+        if self.show_turns {
+            match turns {
+                Some(Ok(turns)) => show_turns(ui, turns, &row.session, aliases),
+                Some(Err(error)) => {
+                    ui.label(*error);
+                }
+                None if row.transcript.is_none() => {
+                    ui.label("Session transcript is unavailable.");
+                }
+                None => {
+                    ui.label("Reading turn usage…");
+                }
+            }
+        } else {
+            egui::CollapsingHeader::new("Session totals")
+                .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
+                .show(ui, |ui| session_usage(ui, &row.session, aliases));
+        }
+    }
+}
+
+fn cost_text(
+    currency: currency::Display,
+    usd: f64,
+    tokens: u128,
+    unpriced: u128,
+) -> Option<String> {
+    (usd.is_finite() && usd > 0.0).then(|| {
+        let amount = currency.cost(usd, tokens, unpriced);
+        if unpriced == 0 {
+            amount
+        } else {
+            format!("{amount} partial")
+        }
+    })
+}
+
+fn session_cost(currency: currency::Display, session: &Session) -> Option<String> {
+    cost_text(
+        currency,
+        session.local_cost.usd,
+        session.tokens.total().into(),
+        session.local_cost.unpriced.into(),
+    )
+}
+
+fn tool_color(tool: Tool, palette: Palette) -> egui::Color32 {
+    match tool {
+        Tool::Codex => palette.accent,
+        Tool::Claude => palette.claude,
+    }
+}
+
+fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
+    let height = 4.0;
+    let bar = egui::Rect::from_min_size(area.left_top(), egui::vec2(area.width(), height));
+    let palette = Palette::workspace(ui);
+    ui.painter()
+        .rect_filled(bar, 2, palette.secondary.gamma_multiply(0.20));
+    if ratio > 0.0 {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(bar.left_top(), egui::vec2(bar.width() * ratio, height)),
+            2,
+            color,
+        );
+    }
+}
+
+fn session_row(
+    ui: &mut Ui,
+    row: &IndexedSession,
+    height: f32,
+    max: u64,
+    aliases: &Aliases,
+    currency: currency::Display,
+) -> egui::Response {
+    let palette = Palette::workspace(ui);
+    let color = tool_color(row.session.tool, palette);
+    let (area, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    let left = area.left() + 6.0;
+    let right = area.right() - 6.0;
+    let top = area.top() + 3.0;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let amount = format_tokens(row.session.tokens.total());
+    let name = format!(
+        "{} · {} · {} tokens · {}",
+        row.title,
+        row.session.tool.name(),
+        amount,
+        row.activity,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
+    let metrics = ui
+        .painter()
+        .layout_no_wrap(amount, body.clone(), palette.text);
+    if response.hovered() {
+        ui.painter().rect_filled(area, 4, palette.card);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            area.shrink(1.0),
+            4,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let title = egui::WidgetText::from(
+        RichText::new(&row.title)
+            .strong()
+            .monospace()
+            .color(palette.text),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (right - left - metrics.size().x - 26.0).max(1.0),
+        egui::TextStyle::Body,
+    );
+    ui.painter()
+        .circle_filled(egui::pos2(left + 4.0, top + body.size * 0.55), 3.0, color);
+    ui.painter()
+        .galley(egui::pos2(left + 15.0, top), title, palette.text);
+    ui.painter().galley(
+        egui::pos2(right - metrics.size().x, top),
+        metrics,
+        palette.text,
+    );
+    let model = row
+        .session
+        .models
+        .iter()
+        .max_by_key(|(name, tokens)| (tokens.total(), name.as_str()))
+        .map_or_else(
+            || row.session.tool.name(),
+            |(name, _)| model_label(aliases, name),
+        );
+    let price = session_cost(currency, &row.session).map(|amount| {
+        ui.painter()
+            .layout_no_wrap(amount, small.clone(), palette.secondary)
+    });
+    let price_width = price.as_ref().map_or(0.0, |price| price.size().x + 8.0);
+    if let Some(price) = price {
+        ui.painter().galley(
+            egui::pos2(right - price.size().x, top + body.size + 3.0),
+            price,
+            palette.secondary,
+        );
+    }
+    for (offset, text) in [model, row.activity.as_str()].into_iter().enumerate() {
+        let galley = egui::WidgetText::from(
+            RichText::new(text)
+                .small()
+                .monospace()
+                .color(palette.secondary),
+        )
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (right - left - 15.0 - price_width).max(1.0),
+            egui::TextStyle::Small,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                left + 15.0,
+                top + body.size + 3.0 + small.size * 1.12 * offset as f32,
+            ),
+            galley,
+            palette.secondary,
+        );
+    }
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(left, area.bottom() - 7.0),
+        egui::pos2(right, area.bottom()),
+    );
+    paint_bar(
+        ui,
+        bar,
+        row.session.tokens.total() as f32 / max.max(1) as f32,
+        color,
+    );
+    response.on_hover_text(name)
+}
+
+fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) {
+    let palette = Palette::workspace(ui);
+    if turns.rows.is_empty() {
+        ui.label("No turn usage recorded.");
+    }
+    if !turns.complete {
+        ui.label("Some turn records could not be read.");
+    } else if turns.total != u128::from(session.tokens.total()) {
+        ui.label("Recorded turns do not add up to the session total.");
+    }
+    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 14.0;
+    egui::ScrollArea::vertical()
+        .id_salt(("session-turns", session.tool.name(), &session.id))
+        .auto_shrink([false, false])
+        .show_rows(ui, height, turns.rows.len(), |ui, visible| {
+            for index in visible {
+                let turn = &turns.rows[index];
+                let inherited_width = ui.available_width();
+                ui.allocate_ui(egui::vec2(inherited_width, height), |ui| {
+                    ui.set_min_height(height);
+                    ui.indent("reply", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("AI Reply #{}", index + 1));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.strong(format_tokens(turn.total()));
+                                },
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, count) in [
+                                ("in", turn.input),
+                                ("out", turn.output),
+                                ("cache", turn.cache_read),
+                                ("write", turn.cache_write),
+                                ("reason", turn.reasoning),
+                            ] {
+                                if count != 0 {
+                                    let detail = ui.small(
+                                        RichText::new(format!("{label} {}", format_tokens(count)))
+                                            .color(palette.secondary),
+                                    );
+                                    if label == "reason" {
+                                        detail.on_hover_text(
+                                            "Reasoning tokens are included in output.",
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(model) = &turn.model {
+                                ui.small(
+                                    RichText::new(model_label(aliases, model))
+                                        .color(palette.secondary),
+                                );
+                            }
+                            if let Some(time) = turn.time {
+                                ui.small(
+                                    RichText::new(
+                                        time.with_timezone(&Local)
+                                            .format("%Y-%m-%d %H:%M")
+                                            .to_string(),
+                                    )
+                                    .color(palette.secondary),
+                                );
+                            }
+                        });
+                    });
+                });
+            }
+        });
+}

@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 31 steps done · 63 planned PRs left**
+**9 of 18 milestones complete · 32 steps done · 62 planned PRs left**
 
-**Next is the Sessions visual pass.** [Windows visual pass](#windows-visual-pass)
+**Next is the Settings and Limits visual pass.** [Windows visual pass](#windows-visual-pass)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -79,9 +79,9 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 I’m matching the reference app’s visual layout and navigation while keeping the rewrite in Rust. The visual pass comes before Claude Code limits. I’ll compare the same screens at the same size and scaling, rerun the Windows benchmark, and keep earlier test evidence with its original build.
 
 - [x] **Home and Dashboard.** Check navigation, density, date filters, themes, charts, projects, and activity on the same generated usage. [Issue #62](https://github.com/The-Minion-oOo/token-monitor-rust/issues/62) · [Results](WINDOWS_VISUAL_PASS.md)
-- [ ] **Sessions.** Carry the navigation, spacing, and typography into search, session details, and the per-turn view.
+- [x] **Sessions.** Match the list and single-session layout, date controls, tool filters, and reply rows. [Issue #64](https://github.com/The-Minion-oOo/token-monitor-rust/issues/64) · [Results](WINDOWS_SESSIONS_VISUAL.md)
 - [ ] **Settings and Limits.** Apply the same layout rules to Settings and Codex limits and refresh their screenshots.
-- [ ] **Final Windows visual comparison.** Check the remaining differences in window chrome, Home’s limits and activity placement, and Dashboard navigation using matched screenshots.
+- [ ] **Final Windows visual comparison.** Check the remaining differences in window chrome, Home’s limits and activity placement, Dashboard navigation, and the Sessions reply rows using matched screenshots.
 
 ### 10. Limits and subscriptions for the first two tools
 

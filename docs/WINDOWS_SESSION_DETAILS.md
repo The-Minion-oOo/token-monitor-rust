@@ -1,8 +1,10 @@
 # Windows session titles and turn details
 
-Open **Home → Sessions** and type part of a Codex or Claude Code session title. The same search field still accepts project, model, ID, and local date. Open a result and use **Summary** for the session totals or **Turns** for the model and token counts for each turn.
+Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Open a result and expand **(session start)** for the recorded replies. Collapse the group to open **Session totals**. Select the title at the top to return to the results.
 
-![Windows Session history filtered to Warehouse count audit, with two Codex turns totaling 240 tokens.](assets/windows-session-details.jpg)
+![Current Windows session detail for Warehouse count audit, with two replies totaling 240 tokens.](assets/windows-session-details.jpg)
+
+[Current list, compact window, and keyboard capture](WINDOWS_SESSIONS_VISUAL.md)
 
 Turns show input, output, and cache reads. Claude Code also shows cache writes when present. Codex reasoning is included in output. If the local JSONL transcript is missing or only partly available, the session summary still shows the totals reported by Tokscale. Titles and turns stay on Windows.
 

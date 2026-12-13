@@ -453,6 +453,7 @@ mod tests {
                     last_active_ms: None,
                     models: BTreeMap::from([("test-model".into(), tokens)]),
                     projects: Default::default(),
+                    local_cost: Default::default(),
                 });
             }
         }
