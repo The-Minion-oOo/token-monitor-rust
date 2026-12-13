@@ -1,0 +1,76 @@
+# Tool quotas on Windows
+
+Open **Tool quotas** from the Windows page menu, choose a provider and select **Check quota**. For API providers, paste a key for that check. The app sends it to the listed provider over HTTPS, declines redirects and keeps the key off disk. For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt.
+
+The page shows the reported currency, allowance and reset time. A reading expires after five minutes or when the relevant quota window ends. These readings stay on the page. They are not sent to Android or included in account history.
+
+## Checks in this build
+
+| Provider | Connection | Reports |
+| --- | --- | --- |
+| OpenCode Go | Go API key | 5-hour, weekly and monthly usage when provided |
+| Factory Droid | Factory API key | Standard and Droid Core windows, unlimited periods and prepaid balance where returned |
+| DeepSeek | DeepSeek API key | Each currency balance and whether spending is available |
+| MiniMax Token Plan | International Token Plan key | 5-hour and weekly general coding quota |
+| Antigravity | Native `agy.exe` 1.5.22 or later | Available CLI quota pools |
+| Muse Code | Native `muse.exe` 1.4.13 or later | Session and weekly allowance |
+
+[OpenCode Go usage](https://opencode.ai/docs/console/go/#usage) · [Factory organization API](https://docs.factory.com/api-reference/organization) · [DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) · [MiniMax Token Plan](https://platform.minimax.io/subscribe/token-plan) · [Antigravity CLI](https://antigravity.google/docs/cli/reference/) · [Muse reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/muse/limits.js)
+
+## Account work still open
+
+The six connections above have isolated fixtures. Live account checks are still open for each. Additional sign-in and quota routes from Javis’s v0.108.0 remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+
+| Limits ID | Account connection in the reference |
+| --- | --- |
+| `cline` | Cline key or Desktop/CLI sign-in |
+| `commandcode` | Command Code session or local CLI sign-in |
+| `copilot` | GitHub OAuth device flow or Copilot token, scoped to the GitHub host |
+| `cursor` | Cursor dashboard session or Cursor desktop sign-in |
+| `devin` | Devin web session and organization ID |
+| `grok` | Grok CLI billing RPC or web billing |
+| `kimi` | Kimi Code key or complementary web session |
+| `kiro` | Signed-in Kiro CLI |
+| `mimo` | MiMo Console or desktop sign-in |
+| `mistral` | Mistral Admin session, with a Vibe web fallback |
+| `qoder` | Qoder global or CN web session |
+| `workbuddy` | WorkBuddy desktop sign-in or explicit billing token |
+| `zai` | Console or ZCode coding key scoped to the service region |
+| `zaiteam` | Separate GLM Team key |
+| `zed` | Signed-in Zed dashboard session |
+
+The reference also has account sources beyond the six checks here, including OpenCode Zen, regional MiniMax and web Muse. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+
+## Fixture replay
+
+I passed the same six synthetic account responses to the Rust readers and the pinned Javis v0.108.0 readers. The Antigravity replay returns recorded output from a fake process. The API replay uses recorded responses without sending requests or loading real credentials.
+
+| Fixture | Rust | Javis v0.108.0 |
+| --- | --- | --- |
+| OpenCode Go | 30%, 100%, 50% | 30%, 100%, 50% |
+| Factory Droid | Standard 20%, 40%, unlimited; Droid Core 10%, 15%, 25%; USD 12.34 | Standard 20%, 40%, 0%; Core 10%, 15%, 25%; USD 12.34 |
+| DeepSeek | USD 10.123456789012345678 and CNY 12.3400 | CNY 12.34 |
+| MiniMax | 25%, 40% | 25%, 40% |
+| Antigravity | 75%, 50% | 75%, 50% |
+| Muse | 35%, 55% | 35%, 55% |
+
+Factory supplies an explicit unlimited flag. Its uncapped monthly row uses a zero percentage on the wire. DeepSeek supplies separate balances as decimal strings. Rust keeps both strings, including their decimal places. The pinned reader selects one funded row. [Fixture inputs](../benchmarks/tool_quota_fixtures.json) · [Javis replay](../benchmarks/tool_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/tests.rs)
+
+Run the reference replay with Node against v0.108.0 and its locked `undici` dependency available. The Rust checks run with `cargo test --locked tool_limits` on Windows.
+
+
+
+## Windows usage regression
+
+I reran the large history benchmark using build 32fe898e136f6f4704c4e48eb9095a345862a1dd and the pinned Tokscale scanner on Windows build 26300 with a Ryzen 7 9800X3D. The workload used 3,160 synthetic Codex and Claude Code logs. These timings measure Windows usage collection with no account checks running.
+
+| Measurement | Result | Samples |
+| --- | ---: | ---: |
+| Cold usage ready | 3,499.5 ms median | 2 |
+| Warm usage ready | 225.5 ms median | 2 |
+| Live usage update | 1,943.5 ms median | 4 edits |
+| Dashboard private memory | 142.5 MiB | 5-second interval |
+| Hidden private memory | 142.6 MiB | 5-second interval |
+| Hidden CPU | 26.0 CPU seconds per minute | 5-second interval, extrapolated |
+
+The release-mode fixture timing parsed 10,000 batches of the six quota responses in 116.542 ms and produced 180,000 rows in one run. It measures local parsing only. [Raw Windows results](../benchmarks/windows_tool_quotas_legacy_rust_results.json) · [Windows runner](../benchmarks/windows_baseline.py)
