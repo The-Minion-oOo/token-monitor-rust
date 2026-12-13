@@ -1,0 +1,371 @@
+mod display_id;
+
+use eframe::egui::Color32;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::{BOOL, PCWSTR};
+use windows_sys::w;
+
+pub(super) const LAYOUT_CHANGED: u32 = WM_APP + 1;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+impl Rect {
+    fn from_native(bounds: RECT) -> Self {
+        Self {
+            x: bounds.left,
+            y: bounds.top,
+            width: bounds.right - bounds.left,
+            height: bounds.bottom - bounds.top,
+        }
+    }
+
+    pub fn values(self) -> [i32; 4] {
+        [self.x, self.y, self.width, self.height]
+    }
+}
+
+pub(super) fn px(points: i32, dpi: u32) -> i32 {
+    (points * dpi as i32 + 48) / 96
+}
+
+#[derive(Debug)]
+pub(super) struct Display {
+    name: String,
+    ids: BTreeSet<String>,
+    pub primary: bool,
+    pub work: Rect,
+    pub bounds: Rect,
+    pub monitor: HMONITOR,
+}
+
+impl Display {
+    pub fn matches(&self, stored: &str) -> bool {
+        self.name.eq_ignore_ascii_case(stored)
+            || self.ids.iter().any(|id| id.eq_ignore_ascii_case(stored))
+    }
+
+    pub fn preferred_id(&self) -> &str {
+        self.ids.first().map_or(&self.name, String::as_str)
+    }
+
+    pub fn label(&self) -> String {
+        let name = self
+            .name
+            .rsplit_once("DISPLAY")
+            .map_or(self.name.as_str(), |(_, id)| id);
+        format!(
+            "Display {name}{}",
+            if self.primary { " (primary)" } else { "" }
+        )
+    }
+}
+
+pub(super) fn displays() -> Vec<Display> {
+    unsafe extern "system" fn append(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(data as *mut Vec<Display>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
+            let work = info.monitorInfo.rcWork;
+            if work.right > work.left && work.bottom > work.top {
+                let name = display_id::wide_name(&info.szDevice);
+                list.push(Display {
+                    ids: BTreeSet::new(),
+                    name,
+                    primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                    work: Rect::from_native(work),
+                    bounds: Rect::from_native(info.monitorInfo.rcMonitor),
+                    monitor,
+                });
+            }
+        }
+        1
+    }
+    let mut list: Vec<Display> = Vec::new();
+    // Enumeration is synchronous, and owns this mutable access until it returns.
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(append),
+            std::ptr::from_mut(&mut list) as LPARAM,
+        )
+    };
+    let mut targets = display_id::active_targets();
+    for display in &mut list {
+        if let Some(ids) = targets.remove(&display.name) {
+            display.ids = ids;
+        }
+    }
+    list.sort_unstable_by_key(|display| (!display.primary, display.work.x, display.work.y));
+    list
+}
+
+pub(super) fn select_display<'a>(list: &'a [Display], target: Option<&str>) -> Option<&'a Display> {
+    list.iter()
+        .find(|item| target.is_some_and(|target| item.matches(target)))
+        .or_else(|| list.iter().find(|item| item.primary))
+        .or_else(|| list.first())
+}
+
+pub(super) struct Popup<S> {
+    // The state lives through the synchronous DestroyWindow on the UI thread.
+    pub window: HWND,
+    pub state: Box<RefCell<S>>,
+}
+
+impl<S> Popup<S> {
+    pub fn open(
+        registered: &OnceLock<bool>,
+        class_name: PCWSTR,
+        title: PCWSTR,
+        procedure: WNDPROC,
+        capture: bool,
+        state: S,
+    ) -> Option<Self> {
+        let instance = unsafe { GetModuleHandleW(null()) };
+        if !*registered.get_or_init(|| {
+            let class = WNDCLASSW {
+                lpfnWndProc: procedure,
+                hInstance: instance,
+                hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            unsafe { RegisterClassW(&class) != 0 }
+        }) {
+            return None;
+        }
+        let state = Box::new(RefCell::new(state));
+        // The popup is unowned so hiding Home leaves the surface visible.
+        let shell = if capture {
+            WS_EX_APPWINDOW
+        } else {
+            WS_EX_TOOLWINDOW
+        };
+        let window = unsafe {
+            CreateWindowExW(
+                shell | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                class_name,
+                title,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                instance,
+                std::ptr::from_ref(state.as_ref()).cast::<c_void>(),
+            )
+        };
+        (!window.is_null()).then_some(Self { window, state })
+    }
+}
+
+impl<S> Drop for Popup<S> {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.window) };
+    }
+}
+
+/// The caller must supply the same state type used when creating this HWND.
+pub(super) unsafe fn popup_message<S>(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    handle: impl FnOnce(&mut S) -> bool,
+) -> LRESULT {
+    match message {
+        WM_NCCREATE => {
+            let create = unsafe { &*(lparam as *const CREATESTRUCTW) };
+            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize) };
+            return 1;
+        }
+        WM_NCDESTROY => {
+            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
+        }
+        WM_CLOSE => return 0,
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            // SetWindowPos can send WM_DPICHANGED synchronously during reflow.
+            unsafe { PostMessageW(window, LAYOUT_CHANGED, 0, 0) };
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        _ => {
+            let state =
+                unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<S>).as_ref() };
+            if let Some(state) = state
+                && let Ok(mut state) = state.try_borrow_mut()
+                && handle(&mut state)
+            {
+                return 0;
+            }
+        }
+    }
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+pub(super) fn cursor() -> Option<POINT> {
+    let mut point = POINT::default();
+    (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
+}
+
+pub(super) fn invalidate(window: HWND) {
+    unsafe { InvalidateRect(window, null(), 0) };
+}
+
+pub(super) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
+    let mut paint = PAINTSTRUCT::default();
+    let dc = unsafe { BeginPaint(window, &mut paint) };
+    if !dc.is_null() {
+        draw(dc);
+    }
+    unsafe { EndPaint(window, &paint) };
+}
+
+fn colorref(color: Color32) -> COLORREF {
+    u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
+}
+
+pub(super) fn rect(bounds: Rect) -> RECT {
+    RECT {
+        left: bounds.x,
+        top: bounds.y,
+        right: bounds.x + bounds.width,
+        bottom: bounds.y + bounds.height,
+    }
+}
+
+pub(super) fn fill(dc: HDC, bounds: RECT, color: Color32) {
+    unsafe {
+        SetDCBrushColor(dc, colorref(color));
+        FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
+    }
+}
+
+pub(super) struct Font(HFONT);
+
+impl Font {
+    pub fn new(height: i32, weight: i32) -> Self {
+        Self(unsafe {
+            CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.into(),
+                0,
+                0,
+                CLEARTYPE_QUALITY.into(),
+                0,
+                w!("Segoe UI"),
+            )
+        })
+    }
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DeleteObject(self.0);
+            }
+        }
+    }
+}
+
+pub(super) fn text(
+    dc: HDC,
+    font: &Font,
+    mut bounds: RECT,
+    label: &str,
+    color: Color32,
+    center: bool,
+) {
+    let wide: Vec<_> = label.encode_utf16().collect();
+    let align = if center { DT_CENTER } else { DT_LEFT };
+    unsafe {
+        let previous = (!font.0.is_null()).then(|| SelectObject(dc, font.0));
+        SetTextColor(dc, colorref(color));
+        DrawTextW(
+            dc,
+            wide.as_ptr(),
+            wide.len() as i32,
+            &mut bounds,
+            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        if let Some(previous) = previous {
+            SelectObject(dc, previous);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_display_follows_the_target_through_source_renumbering() {
+        let primary = Display {
+            name: "DISPLAY1".into(),
+            ids: BTreeSet::from(["target-a".into()]),
+            primary: true,
+            work: Rect::default(),
+            bounds: Rect::default(),
+            monitor: null_mut(),
+        };
+        assert_eq!(
+            select_display(std::slice::from_ref(&primary), Some("target-b"))
+                .unwrap()
+                .preferred_id(),
+            "target-a"
+        );
+        let moved = Display {
+            name: "DISPLAY3".into(),
+            ids: BTreeSet::from(["target-b".into(), "target-c".into()]),
+            primary: false,
+            work: Rect::default(),
+            bounds: Rect::default(),
+            monitor: null_mut(),
+        };
+        let displays = [primary, moved];
+        for target in ["target-b", "target-c"] {
+            assert_eq!(
+                select_display(&displays, Some(target)).unwrap().name,
+                "DISPLAY3"
+            );
+        }
+    }
+}

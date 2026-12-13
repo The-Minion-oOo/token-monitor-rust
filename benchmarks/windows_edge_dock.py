@@ -34,7 +34,7 @@ def wait_event(process, events, name, check):
         if isinstance(item, Exception):
             raise item
         _, event = item
-        if event['event'] == name:
+        if name is None or event['event'] == name:
             found = event
             if check(event):
                 return event

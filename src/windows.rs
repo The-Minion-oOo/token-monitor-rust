@@ -1,6 +1,7 @@
 mod activity;
 mod appearance;
 mod atomic_file;
+mod bubble;
 mod collection_settings;
 mod currency;
 mod edge_dock;
@@ -10,6 +11,7 @@ mod model_chart;
 mod model_settings;
 mod ordered_rows;
 mod profile_json;
+mod surface;
 mod tray;
 
 use crate::android_sync::AndroidSync;
@@ -46,6 +48,7 @@ const TITLE: &str = "Token Monitor Rust";
 enum Action {
     Toggle,
     Show,
+    MoveBubble(bubble::Position),
     Settings,
     Sessions,
     Dashboard(Option<Period>),
@@ -342,6 +345,26 @@ enum BenchmarkEvent {
         kind: &'static str,
         elapsed_ms: u128,
     },
+    BubbleReadout {
+        show_tokens: bool,
+        tokens: Option<u64>,
+    },
+    BubblePlacement {
+        bounds: [i32; 4],
+        work_area: [i32; 4],
+        displays: usize,
+        primary: bool,
+        dpi: u32,
+    },
+    BubbleVisibility {
+        visible: bool,
+        fullscreen: bool,
+        focus_preserved: bool,
+    },
+    BubbleMoved {
+        saved: bool,
+    },
+    BubbleOpened,
     Appearance {
         dark: bool,
         text_size: TextSize,
@@ -603,6 +626,7 @@ enum SettingsTab {
     Appearance,
     Tray,
     EdgeDock,
+    Bubble,
     Models,
     Currency,
     Collection,
@@ -1039,6 +1063,7 @@ impl SessionView {
 struct TrayApp {
     tray: tray::Surface,
     edge_dock: edge_dock::Dock,
+    bubble: bubble::Bubble,
     quota: Option<Observation>,
     collector: Collector,
     hub: Option<Hub>,
@@ -1107,6 +1132,7 @@ impl TrayApp {
         let appearance = appearance::Settings::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
+        let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
@@ -1134,6 +1160,7 @@ impl TrayApp {
         Ok(Self {
             tray,
             edge_dock,
+            bubble,
             quota: None,
             collector,
             hub,
@@ -1768,6 +1795,11 @@ impl TrayApp {
             );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Tray, "Tray");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::EdgeDock, "Edge Dock");
+            ui.selectable_value(
+                &mut self.settings_tab,
+                SettingsTab::Bubble,
+                "Floating bubble",
+            );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
             ui.selectable_value(
@@ -1806,6 +1838,8 @@ impl TrayApp {
                 if self.edge_dock.ui(ui) {
                     self.sync_quota_sources();
                 }
+            } else if self.settings_tab == SettingsTab::Bubble {
+                self.bubble.ui(ui);
             } else if self.settings_tab == SettingsTab::Models {
                 let reports = self
                     .lifetime
@@ -2136,6 +2170,7 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Action::Show => self.open_home(ctx),
+                Action::MoveBubble(position) => self.bubble.move_to(position),
                 Action::Settings => {
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
@@ -2262,6 +2297,7 @@ impl eframe::App for TrayApp {
             .snapshot
             .as_ref()
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
+        self.bubble.update(ctx, snapshot);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), || {
                 (
@@ -2800,6 +2836,15 @@ fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) 
                 });
             }
         });
+}
+
+fn compact_tokens(tokens: u64) -> String {
+    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
+        if tokens as f64 >= size {
+            return format!("{:.1}{unit}", tokens as f64 / size);
+        }
+    }
+    tokens.to_string()
 }
 
 fn format_tokens(tokens: impl std::fmt::Display) -> String {
