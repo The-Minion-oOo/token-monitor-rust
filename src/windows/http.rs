@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
 
-const RESPONSE_LIMIT: usize = 128 * 1024;
+pub(super) const RESPONSE_LIMIT: usize = 128 * 1024;
 const TIMEOUT_MS: i32 = 4_000;
 
 pub(super) enum Error {
