@@ -14,6 +14,8 @@ MiMo API balance uses a regular key and shows the reported balance and frozen am
 
 WorkBuddy Personal takes an access token for either CN or International and shows the combined credits of active packages. Desktop sign-in and enterprise allowances remain open. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 
+GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -29,11 +31,10 @@ WorkBuddy Personal takes an access token for either CN or International and show
 
 ## Account work still open
 
-Fifteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the six IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Sixteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the five IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `copilot` | GitHub OAuth device flow or Copilot token, scoped to the GitHub host |
 | `cursor` | Cursor dashboard session or Cursor desktop sign-in |
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
