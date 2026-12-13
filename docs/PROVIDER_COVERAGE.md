@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 32 of the 34 quota rows. The two open quota rows represent two limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 33 of the 34 quota rows. TypeSafe is the remaining open quota row. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -42,7 +42,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | WorkBuddy | `~/.workbuddy/projects/` and `~/.workbuddy/workbuddy.db` | `workbuddy` | `workbuddy` | Yes | 11.8, 11.11 | [Usage](WINDOWS_REGIONAL_SOURCES.md) · [Turns](WINDOWS_REGIONAL_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Proma | Agent and SDK sessions and projects under `~/.proma/` or `~/.proma-dev/` | `proma` | — | — | 11.8 | [Usage](WINDOWS_REGIONAL_SOURCES.md) |
 | CatPaw | `catpaw-moon`, `catpaw-overseas` and `catpaw-memory-*.db` in platform app data | `catpaw` | — | — | 11.8 | [Usage](WINDOWS_REGIONAL_SOURCES.md) |
-| Qoder | `~/.qoder/projects/**/*.jsonl` and `~/.qoder-cn/projects/**/*.jsonl` | `qoder`, `qodercn` | `qoder` | — | 11.8, 11.11 | [Usage](WINDOWS_REGIONAL_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
+| Qoder | `~/.qoder/projects/**/*.jsonl` and `~/.qoder-cn/projects/**/*.jsonl` | `qoder`, `qodercn` | `qoder` | — | 11.8, 11.11 | [Usage](WINDOWS_REGIONAL_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Reasonix | Platform state folder with `stats/`, `sessions/` and `projects/*/sessions/`, under roaming app data by default on Windows | `reasonix` | — | Yes | 11.9 | [Usage](WINDOWS_CLI_ARCHIVES.md) · [Turns](WINDOWS_CLI_ARCHIVES.md) |
 | DeepSeek / DeepSeek Harness | `session.jsonl` and `session.jsonl.zstd` under `~/.dsh/sessions/` | `dsh` | `deepseek` | Yes | 11.9, 11.11 | [Usage](WINDOWS_CLI_ARCHIVES.md) · [Turns](WINDOWS_CLI_ARCHIVES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Cherry Studio | `CherryStudio/Data/cherrystudio.sqlite`, `CherryStudio/Data/Agents/.claude/projects/` and legacy `CherryStudio/.claude/projects/` in app data | `cherrystudio` | — | — | 11.7 | [Usage](WINDOWS_DESKTOP_SOURCES.md) |

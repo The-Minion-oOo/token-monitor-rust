@@ -121,7 +121,7 @@ const PROVIDERS: &[Provider] = &[
         "OpenRouter account credits",
         Source::OpenRouterCredits,
     ),
-    Provider::new("qoder", "Qoder", Source::Pending),
+    Provider::new("qoder", "Qoder credits", Source::Web(web::Provider::Qoder)),
     Provider::new(
         "sub2api",
         "Sub2API account",
@@ -479,6 +479,7 @@ impl Limits {
         }
         let provider = &PROVIDERS[self.selected];
         let import_report = provider.source == Source::KiroReport;
+        let qoder_cookie = provider.source == Source::Web(web::Provider::Qoder);
         let mut custom = None;
         let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
@@ -506,10 +507,13 @@ impl Limits {
             }
             Some(mode.key_label())
         } else if let Source::Web(web) = provider.source {
-            ui.label(format!(
-                "Read from {}. The session is used for one check.",
-                web.host()
-            ));
+            if let Some(host) = web.host(&self.workspace) {
+                ui.label(format!(
+                    "Read from {host}. The session is used for one check."
+                ));
+            } else if web == web::Provider::Qoder {
+                ui.label("Use the URL and Cookie from the same Qoder usage request.");
+            }
             if let Some((scope_label, limit)) = web.scope_field() {
                 let label = ui.label(scope_label);
                 if ui
@@ -532,11 +536,7 @@ impl Limits {
             };
             let mut field = edit
                 .id_salt(("tool-quota-key", provider.id))
-                .char_limit(if import_report {
-                    MAX_KEY_LENGTH + 1
-                } else {
-                    MAX_KEY_LENGTH
-                })
+                .char_limit(MAX_KEY_LENGTH + usize::from(import_report || qoder_cookie))
                 .hint_text(label)
                 .show(ui);
             field.state.clear_undoer();
@@ -544,11 +544,15 @@ impl Limits {
             if field.response.changed() {
                 self.discard_check();
             }
-            if import_report {
-                if self.key.len() > MAX_KEY_LENGTH {
-                    ui.label("The usage report exceeds 8 KiB.");
-                }
-                !self.key.trim().is_empty() && self.key.len() <= MAX_KEY_LENGTH
+            if (import_report || qoder_cookie) && self.key.len() > MAX_KEY_LENGTH {
+                ui.label(if import_report {
+                    "The usage report exceeds 8 KiB."
+                } else {
+                    "The Cookie exceeds 8 KiB."
+                });
+                false
+            } else if import_report {
+                !self.key.trim().is_empty()
             } else if let Source::Web(web) = provider.source {
                 web.configured(&self.key, &self.workspace)
             } else {

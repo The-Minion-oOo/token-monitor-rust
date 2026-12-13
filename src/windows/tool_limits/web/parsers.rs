@@ -289,6 +289,58 @@ pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, 
     Ok(rows)
 }
 
+pub(super) fn qoder_credits(body: &Value, team: bool) -> Result<Vec<Reading>, Error> {
+    let payload = body
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(body);
+    let (label, names) = if team {
+        ("Team credits", ["sharedQuota", "shared_quota"])
+    } else {
+        ("Credits", ["totalQuota", "total_quota"])
+    };
+    let summary = field(field(payload, &names), &["quotaSummary", "quota_summary"]);
+    if !summary.is_object()
+        || summary.get("unit").is_some_and(|unit| {
+            !unit.is_null()
+                && !unit
+                    .as_str()
+                    .is_some_and(|unit| unit.eq_ignore_ascii_case("credits"))
+        })
+    {
+        return Err(Error::Invalid);
+    }
+    let used = number(field(summary, &["usedValue", "used_value"]))
+        .filter(|value| *value >= 0.0)
+        .ok_or(Error::Invalid)?;
+    let limit = number(field(summary, &["limitValue", "limit_value"]))
+        .filter(|value| *value >= 0.0)
+        .ok_or(Error::Invalid)?;
+    let remaining = field(summary, &["remainingValue", "remaining_value"]);
+    let remaining = if remaining.is_null() {
+        (limit - used).max(0.0)
+    } else {
+        number(remaining)
+            .filter(|value| (0.0..=limit).contains(value))
+            .ok_or(Error::Invalid)?
+    };
+    if limit == 0.0 {
+        return if used == 0.0 {
+            Ok(Vec::new())
+        } else {
+            Err(Error::Invalid)
+        };
+    }
+
+    let reset = field(payload, &["nextResetAt", "next_reset_at"]);
+    let reset = time(reset).or_else(|| number(reset).and_then(epoch_seconds_or_millis));
+    let mut row = quota(label, used, limit, reset, "credits")?;
+    row.detail = Some(format!(
+        "{used} of {limit} credits used · {remaining} remaining"
+    ));
+    Ok(vec![row])
+}
+
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
     let current = &body["current_usage"];
     if !current.is_object() {
