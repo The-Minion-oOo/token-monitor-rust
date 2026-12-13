@@ -88,7 +88,7 @@ pub(super) fn add_sources(
                         path: path.clone(),
                         modified: meta.modified().ok(),
                         len: meta.len(),
-                        database: Some(DatabaseRevision {
+                        backing: super::Backing::OpenCode(DatabaseRevision {
                             session: session.id.clone(),
                             tokens: session.tokens,
                             last_active_ms: session.last_active_ms,

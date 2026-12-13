@@ -25,6 +25,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
+pub(crate) use source_paths::codebuddy_extension_roots;
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
@@ -68,20 +69,31 @@ pub enum Tool {
     Mimo,
     Muse,
     Unsloth,
+    CodeBuddy,
+    WorkBuddy,
+    Qoder,
+    QoderCn,
+    Proma,
+    CatPaw,
+    Zcode,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
 
+pub fn empty_tool_counts<T: Default>() -> ByTool<T> {
+    std::array::from_fn(|_| T::default())
+}
+
 #[cfg(test)]
 pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
-    let mut counts = [T::default(); Tool::ALL.len()];
+    let mut counts = empty_tool_counts();
     counts[Tool::Codex.index()] = codex;
     counts[Tool::Claude.index()] = claude;
     counts
 }
 
 impl Tool {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 34] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -109,6 +121,13 @@ impl Tool {
         Self::Mimo,
         Self::Muse,
         Self::Unsloth,
+        Self::CodeBuddy,
+        Self::WorkBuddy,
+        Self::Qoder,
+        Self::QoderCn,
+        Self::Proma,
+        Self::CatPaw,
+        Self::Zcode,
     ];
 
     pub const fn index(self) -> usize {
@@ -148,6 +167,13 @@ impl Tool {
             Self::Mimo => "mimo",
             Self::Muse => "muse",
             Self::Unsloth => "unsloth",
+            Self::CodeBuddy => "codebuddy",
+            Self::WorkBuddy => "workbuddy",
+            Self::Qoder => "qoder",
+            Self::QoderCn => "qodercn",
+            Self::Proma => "proma",
+            Self::CatPaw => "catpaw",
+            Self::Zcode => "zcode",
         }
     }
 
@@ -187,6 +213,13 @@ impl Tool {
             Self::Mimo => "MiMo",
             Self::Muse => "Muse Code",
             Self::Unsloth => "Unsloth",
+            Self::CodeBuddy => "CodeBuddy",
+            Self::WorkBuddy => "WorkBuddy",
+            Self::Qoder => "Qoder",
+            Self::QoderCn => "Qoder CN",
+            Self::Proma => "Proma",
+            Self::CatPaw => "CatPaw",
+            Self::Zcode => "ZCode",
         }
     }
 
@@ -206,11 +239,20 @@ impl Tool {
                 | Self::LmStudio
                 | Self::Muse
                 | Self::Unsloth
+                | Self::CodeBuddy
+                | Self::WorkBuddy
+                | Self::Qoder
+                | Self::QoderCn
+                | Self::Zcode
         )
     }
 
     pub(crate) fn uses_pi_transcript(self) -> bool {
         matches!(self, Self::Pi | Self::Omp | Self::Senpi)
+    }
+
+    pub(crate) fn is_buddy(self) -> bool {
+        matches!(self, Self::CodeBuddy | Self::WorkBuddy)
     }
 
     fn model_label(self, model: &str) -> &str {
@@ -277,14 +319,22 @@ fn scanner_tool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Too
     ScannerClient::deserialize(deserializer).map(|client| client.tool)
 }
 
-fn scanner_clients(cursor_ready: bool, antigravity_cache_ready: bool) -> &'static str {
-    static CLIENTS: [std::sync::OnceLock<String>; 4] = [const { std::sync::OnceLock::new() }; 4];
-    let clients = &CLIENTS[usize::from(cursor_ready) + 2 * usize::from(antigravity_cache_ready)];
+fn scanner_clients(
+    cursor_ready: bool,
+    antigravity_cache_ready: bool,
+    catpaw: bool,
+) -> &'static str {
+    static CLIENTS: [std::sync::OnceLock<String>; 8] = [const { std::sync::OnceLock::new() }; 8];
+    let index = usize::from(cursor_ready)
+        + 2 * usize::from(antigravity_cache_ready)
+        + 4 * usize::from(catpaw);
+    let clients = &CLIENTS[index];
     clients.get_or_init(|| {
         Tool::ALL
             .into_iter()
             .filter(|&tool| cursor_ready || tool != Tool::Cursor)
             .filter(|&tool| antigravity_cache_ready || tool != Tool::Antigravity)
+            .filter(|&tool| catpaw || tool != Tool::CatPaw)
             .map(Tool::scanner_id)
             .chain(
                 SCANNER_ALIASES
@@ -397,7 +447,7 @@ struct ReportEntry {
     model: String,
     workspace_key: Option<String>,
     workspace_label: Option<String>,
-    input: u64,
+    input: i64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
@@ -713,7 +763,7 @@ struct ScannerModelRow {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ScannerTokens {
-    input: u64,
+    input: i64,
     output: u64,
     cache_read: u64,
     cache_write: u64,
@@ -722,10 +772,20 @@ struct ScannerTokens {
 
 impl ScannerTokens {
     fn counts(self, tool: Tool) -> Result<Tokens, &'static str> {
+        let mut cache_read = self.cache_read;
+        if self.input < 0 {
+            // Buddy can report more cached tokens than inclusive prompt
+            // tokens. Keep its total while exposing unsigned components.
+            cache_read = tool
+                .is_buddy()
+                .then(|| cache_read.checked_sub(self.input.unsigned_abs()))
+                .flatten()
+                .ok_or("The scanner returned invalid input tokens.")?;
+        }
         let tokens = Tokens {
-            input: self.input,
+            input: self.input.max(0) as u64,
             output: self.output,
-            cache_read: self.cache_read,
+            cache_read,
             cache_write: self.cache_write,
             reasoning: if tool.additive_reasoning() {
                 self.reasoning
@@ -929,6 +989,7 @@ pub struct Config {
     pub antigravity_cache_ready: bool,
     pub amp_exports: PathBuf,
     pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
+    pub catpaw: bool,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
     pub preserve_deleted: bool,
@@ -1083,7 +1144,10 @@ fn scan_sessions(
         })
         .collect();
     let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
-    let roots = config.roots().chain(agents.transcripts.iter().cloned());
+    let roots = config
+        .roots()
+        .chain(agents.transcripts.iter().cloned())
+        .chain(source_paths::buddy_roots(&config.scanner_home));
     let mut catalog = titles.scan(config, roots, &snapshot.sessions, cancelled);
     for (key, title) in reported_titles {
         if let Some(source) = catalog.sources.get_mut(&key) {
@@ -1104,7 +1168,7 @@ fn read_projects(
         return Err("The scanner did not return project usage.");
     }
     let mut projects = BTreeMap::new();
-    let mut totals = ByTool::<u128>::default();
+    let mut totals = empty_tool_counts::<u128>();
     for row in report.entries {
         let tokens = row.tokens()?;
         totals[row.client.index()] += u128::from(tokens.total());
@@ -1353,7 +1417,7 @@ fn scan_with_sources(
     config.amp_mirror.prepare(config)?;
     command.args([
         "--client",
-        scanner_clients(cursor, config.antigravity_cache_ready),
+        scanner_clients(cursor, config.antigravity_cache_ready, config.catpaw),
     ]);
     let result = run_scanner(config, command, cancelled)?;
     config.amp_mirror.verify(config)?;
@@ -1590,7 +1654,10 @@ impl Collector {
                 let mut roots: Vec<_> = config
                     .roots()
                     .map(|(_, path)| path)
-                    .chain(source_paths::watch_roots(&config.scanner_home))
+                    .chain(source_paths::watch_roots(
+                        &config.scanner_home,
+                        config.catpaw,
+                    ))
                     .chain([config.amp_exports.clone()])
                     .chain(
                         config
@@ -1718,6 +1785,7 @@ impl Collector {
                     cursor: cursor_source,
                     antigravity: Some(antigravity_source),
                     amp: Some(amp_source),
+                    catpaw: config.catpaw,
                 };
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
@@ -2308,7 +2376,11 @@ fn scanner_key(config: &Config) -> Option<String> {
         path,
         meta.len(),
         modified.as_nanos(),
-        scanner_clients(config.cursor_ready(), config.antigravity_cache_ready),
+        scanner_clients(
+            config.cursor_ready(),
+            config.antigravity_cache_ready,
+            config.catpaw,
+        ),
         cursor,
         config.antigravity_cache_ready.then(|| {
             config

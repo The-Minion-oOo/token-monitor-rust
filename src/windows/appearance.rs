@@ -59,6 +59,13 @@ impl Palette {
             Tool::Mimo => self.model_colors[0],
             Tool::Muse => self.ide_colors[4],
             Tool::Unsloth => self.extra_model,
+            Tool::CodeBuddy => self.ide_colors[0],
+            Tool::WorkBuddy => self.ide_colors[5],
+            Tool::Qoder => self.model_colors[0],
+            Tool::QoderCn => self.model_colors[1],
+            Tool::Proma => self.model_colors[3],
+            Tool::CatPaw => self.claude,
+            Tool::Zcode => self.ide_colors[2],
         }
     }
 

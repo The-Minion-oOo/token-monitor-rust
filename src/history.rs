@@ -1,4 +1,4 @@
-use crate::usage::{ByTool, Snapshot, Tokens, Tool};
+use crate::usage::{ByTool, Snapshot, Tokens, Tool, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,13 @@ pub struct Sources {
     pub cursor: Option<String>,
     pub antigravity: Option<String>,
     pub amp: Option<String>,
+    pub catpaw: bool,
+}
+
+impl Sources {
+    fn tracks(&self, tool: Tool) -> bool {
+        tool != Tool::CatPaw || self.catpaw
+    }
 }
 
 fn source_day<'day>(
@@ -109,7 +116,7 @@ fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
 
 impl Day {
     fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
-        let mut tokens = ByTool::default();
+        let mut tokens = empty_tool_counts();
         let scoped = [
             (&Tool::Cursor, &sources.cursor, &self.cursor),
             (&Tool::Antigravity, &sources.antigravity, &self.antigravity),
@@ -118,6 +125,9 @@ impl Day {
         .into_iter()
         .filter_map(|(tool, source, days)| Some((tool, days.get(source.as_ref()?)?)));
         for (&tool, counts) in self.tools.iter().chain(scoped) {
+            if !sources.tracks(tool) {
+                continue;
+            }
             tokens[tool.index()] = counts
                 .sessions
                 .values()
@@ -154,6 +164,9 @@ impl Day {
             snapshot.tools.contains_key(&Tool::Amp),
         );
         for session in &snapshot.sessions {
+            if !sources.tracks(session.tool) {
+                continue;
+            }
             let counts = match session.tool {
                 Tool::Cursor => cursor.as_deref_mut(),
                 Tool::Antigravity => antigravity.as_deref_mut(),
@@ -169,7 +182,7 @@ impl Day {
                 changed = true;
             }
         }
-        for tool in Tool::ALL {
+        for tool in Tool::ALL.into_iter().filter(|&tool| sources.tracks(tool)) {
             let total = snapshot
                 .tools
                 .get(&tool)
@@ -347,8 +360,12 @@ impl Store {
 
     pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {
         if let Some(live) = &mut self.live {
-            let mut tokens = ByTool::default();
-            for (&tool, counts) in &snapshot.tools {
+            let mut tokens = empty_tool_counts();
+            for (&tool, counts) in snapshot
+                .tools
+                .iter()
+                .filter(|&(&tool, _)| self.sources.tracks(tool))
+            {
                 tokens[tool.index()] = checked_tokens(counts)?;
             }
             tokens
@@ -582,6 +599,7 @@ mod tests {
             cursor: Some(name.into()),
             antigravity: Some(name.into()),
             amp: Some(name.into()),
+            ..Sources::default()
         };
         temp.store()
             .with_sources(source_config("first"))
@@ -715,7 +733,7 @@ mod tests {
         );
         let month = store.history("2026-12-31".parse().unwrap());
         assert_eq!(month.through, "2026-12-31".parse::<NaiveDate>().unwrap());
-        assert_eq!(month.days[0].tokens, ByTool::<u64>::default());
+        assert_eq!(month.days[0].tokens, empty_tool_counts::<u64>());
         assert_eq!(days(month), ["2026-12-01", "2026-12-31"]);
     }
 

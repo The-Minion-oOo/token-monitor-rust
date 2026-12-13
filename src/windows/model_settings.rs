@@ -162,6 +162,9 @@ impl Settings {
     }
 
     pub(super) fn reply_cost(&self, turn: &Turn) -> Option<f64> {
+        if turn.input_debit > 0 {
+            return None;
+        }
         let prices = self.reply_prices.as_ref()?;
         let model = turn.model.as_ref()?;
         let rules = prices

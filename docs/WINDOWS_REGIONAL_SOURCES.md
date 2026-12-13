@@ -1,0 +1,23 @@
+# Regional and workspace usage on Windows
+
+Windows usage includes CodeBuddy, WorkBuddy, Qoder, Qoder CN, Proma, CatPaw and ZCode. CodeBuddy and WorkBuddy can show replies from their local transcripts. CodeBuddy also opens an extension request by its trace ID.
+
+CatPaw collection is off by default. It can be enabled under Collection in Windows Settings. Turning it off removes CatPaw from active usage and leaves its retained local history available after re-enabling collection. [Coverage matrix](PROVIDER_COVERAGE.md)
+
+## Windows replay
+
+I used generated sessions and the same pinned Tokscale binary in Rust and Javis v0.108.0's normalizer.
+
+| Tool | Javis normalization | Rust |
+| --- | ---: | ---: |
+| CodeBuddy | 174 | 174 |
+| WorkBuddy | 68 | 68 |
+| Qoder | 34 | 34 |
+| Qoder CN | 38 | 38 |
+| Proma | 33 | 33 |
+| CatPaw | 47 | 47 |
+| ZCode | 69 | 69 |
+
+The replay matched four session breakdowns. It covered a CodeBuddy tool call and reply sharing a response ID, a reply with missing token data, one extension request and a WorkBuddy transcript. The WorkBuddy update moved Today from 68 to 83 tokens in 4.65 seconds in one run. CatPaw showed 27 prior-day tokens while enabled and hid them after collection was turned off and the app restarted.
+
+One CodeBuddy record reports −1 input, 2 output and 4 cache-read tokens. Rust preserves the five-token total and the signed detail row. The Hub exposes unsigned components and applies the adjustment to cache reads. The bundled scanner clips negative input in its graph, so that same record can contribute six tokens to a model trend. [Replay script](../benchmarks/windows_regional_sources.py) · [Raw results](../benchmarks/windows_regional_sources_results.json)

@@ -246,6 +246,7 @@ fn options() -> io::Result<Options> {
             antigravity_cache_ready: false,
             amp_exports,
             amp_mirror: Default::default(),
+            catpaw: false,
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
             preserve_deleted: true,
@@ -786,7 +787,10 @@ impl ChartDay {
             return format!("{date} · Usage unavailable");
         };
         let mut label = format!("{date} · {} tokens", format_tokens(total));
-        for (tool, count) in Tool::ALL.into_iter().zip(self.tokens.unwrap_or_default()) {
+        for (tool, count) in Tool::ALL
+            .into_iter()
+            .zip(self.tokens.unwrap_or_else(crate::usage::empty_tool_counts))
+        {
             if tool.is_core() || count > 0 {
                 let _ = write!(label, " · {} {}", tool.name(), format_tokens(count));
             }
@@ -819,13 +823,15 @@ fn chart_days(
 }
 
 fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
-    days.iter()
-        .try_fold(ByTool::<u128>::default(), |mut totals, day| {
+    days.iter().try_fold(
+        crate::usage::empty_tool_counts::<u128>(),
+        |mut totals, day| {
             for (total, count) in totals.iter_mut().zip(day.tokens?) {
                 *total += u128::from(count);
             }
             Some(totals)
-        })
+        },
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

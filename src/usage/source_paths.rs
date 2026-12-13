@@ -1,3 +1,4 @@
+use super::Tool;
 use std::env;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
@@ -85,7 +86,7 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     path
 }
 
-pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
+pub(super) fn watch_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
     let xdg = xdg_data(home);
     let mut roots = vec![xdg.join("opencode")];
     if let Some(path) = opencode_override().and_then(|p| std::path::absolute(p).ok())
@@ -124,13 +125,14 @@ pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
     roots.extend(ide_roots(home, &xdg));
     roots.extend(cli_roots(home, &xdg));
     roots.extend(desktop_roots(home, &xdg));
+    roots.extend(regional_roots(home, catpaw));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
 }
 
-fn desktop_roots(home: &Path, xdg: &Path) -> [PathBuf; 10] {
+fn scanner_app_data(home: &Path) -> PathBuf {
     // An isolated scanner home has its own AppData. The native profile can
     // have a roaming folder redirected to a different drive.
     let same_profile = known_folder(&FOLDERID_Profile).is_some_and(|profile| {
@@ -141,11 +143,14 @@ fn desktop_roots(home: &Path, xdg: &Path) -> [PathBuf; 10] {
                     .is_ok_and(|profile| home.as_os_str().eq_ignore_ascii_case(profile.as_os_str()))
             })
     });
-    let roaming = same_profile
+    same_profile
         .then(roaming_app_data)
         .flatten()
-        .unwrap_or_else(|| home.join("AppData/Roaming"));
-    let cherry = roaming.join("CherryStudio");
+        .unwrap_or_else(|| home.join("AppData/Roaming"))
+}
+
+fn desktop_roots(home: &Path, xdg: &Path) -> [PathBuf; 10] {
+    let cherry = scanner_app_data(home).join("CherryStudio");
     let lm_studio = nonblank_path("LM_STUDIO_HOME").unwrap_or_else(|| home.join(".lmstudio"));
     let unsloth =
         nonblank_path("UNSLOTH_STUDIO_HOME").unwrap_or_else(|| home.join(".unsloth/studio"));
@@ -161,6 +166,72 @@ fn desktop_roots(home: &Path, xdg: &Path) -> [PathBuf; 10] {
         unsloth.join("studio.db"),
         unsloth.join("studio.db-wal"),
     ]
+}
+
+pub(super) fn buddy_roots(home: &Path) -> [(Tool, PathBuf); 3] {
+    [
+        (Tool::CodeBuddy, home.join(".codebuddy/projects")),
+        (Tool::WorkBuddy, home.join(".workbuddy-ai/projects")),
+        (Tool::WorkBuddy, home.join(".workbuddy/projects")),
+    ]
+}
+
+pub(crate) fn codebuddy_extension_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let local = nonblank_path("LOCALAPPDATA");
+    let default = home.join("AppData/Local/CodeBuddyExtension/Data");
+    let override_path = local
+        .map(|local| local.join("CodeBuddyExtension/Data"))
+        .filter(|path| path != &default);
+    std::iter::once(default).chain(override_path)
+}
+
+fn regional_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
+    let qoder = nonblank_path("QODER_CONFIG_DIR")
+        .unwrap_or_else(|| home.join(".qoder"))
+        .join("projects");
+    let qoder_cn = nonblank_path("TOKEN_MONITOR_QODER_CN_PROJECTS_PATH")
+        .or_else(|| nonblank_path("QODERCN_CONFIG_DIR").map(|base| base.join("projects")))
+        .unwrap_or_else(|| home.join(".qoder-cn/projects"));
+    let mut roots = vec![
+        qoder,
+        qoder_cn,
+        home.join(".zcode/projects"),
+        home.join(".zcode/cli/db/db.sqlite"),
+        home.join(".zcode/cli/db/db.sqlite-wal"),
+    ];
+    roots.extend(buddy_roots(home).map(|(_, path)| path));
+    roots.extend(codebuddy_extension_roots(home));
+    for base in [home.join(".workbuddy-ai"), home.join(".workbuddy")] {
+        roots.extend([base.join("workbuddy.db"), base.join("workbuddy.db-wal")]);
+    }
+    for base in [home.join(".proma"), home.join(".proma-dev")] {
+        roots.extend(
+            [
+                "agent-sessions",
+                "sdk-config/sessions",
+                "sdk-config/projects",
+            ]
+            .map(|name| base.join(name)),
+        );
+    }
+    for base in [home.join("AppData/Roaming")]
+        .into_iter()
+        .chain(roaming_app_data())
+    {
+        roots.extend([base.join("CodeBuddy CN/logs"), base.join("Code/logs")]);
+    }
+    for base in [home.join("AppData/Local")]
+        .into_iter()
+        .chain(known_folder(&FOLDERID_LocalAppData))
+    {
+        let logs = base.join("CodeBuddyExtension/Logs");
+        roots.extend([logs.join("CodeBuddyIDE"), logs.join("VSCode")]);
+    }
+    if catpaw {
+        let data = scanner_app_data(home);
+        roots.extend([data.join("catpaw-moon"), data.join("catpaw-overseas")]);
+    }
+    roots
 }
 
 fn cli_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
@@ -277,6 +348,24 @@ pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
+    if root.ends_with("Code/logs") || root.ends_with("CodeBuddy CN/logs") {
+        return relative
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+            && relative
+                .iter()
+                .any(|part| part.eq_ignore_ascii_case("Tencent-Cloud.coding-copilot"));
+    }
+    if root.ends_with("catpaw-moon") || root.ends_with("catpaw-overseas") {
+        return relative.components().count() == 1
+            && relative
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("catpaw-memory-")
+                        && (name.ends_with(".db") || name.ends_with(".db-wal"))
+                });
+    }
     if root.ends_with(".kiro/sessions") && relative.iter().next().is_some_and(|part| part != "cli")
     {
         let mut in_session = false;
