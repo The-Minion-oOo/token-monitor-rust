@@ -63,7 +63,7 @@ In the Usage and Limits columns, identifiers name the registrations in the refer
 
 These registrations check an account allowance, balance, or provider estimate. Dates, reset windows, units and the documented authorization method belong in each provider’s verification. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
-Windows has fixture results for OpenRouter key and credit checks, Ollama Cloud API balances and Volcengine plan quotas through Ark CLI. [Cloud quota evidence](WINDOWS_CLOUD_QUOTAS.md)
+Windows has fixture results for OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and New API, Sub2API and custom balance requests. [Cloud quota evidence](WINDOWS_CLOUD_QUOTAS.md)
 
 | Tool | Reference account source | Usage IDs | Limits IDs | Details | Checklist step |
 | --- | --- | --- | --- | --- | --- |

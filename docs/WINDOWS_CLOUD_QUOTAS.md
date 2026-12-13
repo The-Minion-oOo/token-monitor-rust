@@ -8,10 +8,15 @@ Open **Tool quotas** from the Windows page menu. OpenRouter and Ollama use a key
 | OpenRouter account credits | The remaining credits for the account or organization that the Management key can read. |
 | Ollama Cloud | Legacy session and weekly limits or the current monthly included allowance, plus the separate purchased credit wallet. |
 | Volcengine Ark | Personal Coding Plan and Agent Plan quota windows for the active CLI profile. |
+| New API | Account balance with an access token or token quota with a model key, using the instance’s reported unit conversion. |
+| Sub2API | The signed-in account balance using its access token. |
+| Custom balance API | An HTTPS GET to the configured path with a selected balance field, currency and divisor. |
 
 [OpenRouter key endpoint](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key) · [OpenRouter credits endpoint](https://openrouter.ai/docs/api/api-reference/credits/get-credits) · [Ollama balance endpoint](https://docs.ollama.com/api/balance) · [Ark CLI usage command](https://github.com/volcengine/ark-cli/blob/v1.0.74/skills/arkcli-usage/references/arkcli-usage-plan.md)
 
 A normal OpenRouter key goes to the key usage endpoint. Account credits are a separate check for a Management key. OpenRouter’s daily, weekly and monthly key readings expire at their UTC boundaries. Ollama’s monthly reset applies to the included allowance. Purchased credit is its own balance. Ark runs `arkcli usage plan --format json` from the native Windows CLI. A failed plan leaves a working sibling visible.
+
+For self-hosted instances, enter the HTTPS server address before pasting a key. New API account mode accepts the optional numeric user ID required by older servers. If the server omits its conversion rate, Windows shows the original quota units. Custom mode supports Bearer and X-API-Key headers and optional used and total fields. A check stays at the entered host and port, including when the server sends a redirect. [New API token usage](https://github.com/QuantumNous/new-api-docs/blob/main/docs/api/token-usage.md) · [Sub2API authenticated account route](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/server/routes/auth.go#L252)
 
 ## Fixture replay
 
@@ -25,24 +30,30 @@ I ran the Rust checks and Javis v0.108.0 against the same synthetic responses. T
 | Ollama legacy | 25% session, 60% weekly, USD 0.00 purchased | 25% session, 60% weekly, USD 0.00 purchased |
 | Volcengine Coding Plan | 15% 5-hour, 25% weekly | 15% 5-hour, 25% weekly |
 | Volcengine Agent Plan | 25% 5-hour, 0% monthly | 25% 5-hour, 0% monthly |
+| New API account | USD 2.50 remaining | USD 2.50 remaining |
+| New API model key | USD 1.50 remaining | USD 1.50 remaining |
+| Sub2API account | USD 4.25 remaining | USD 4.25 remaining |
+| Custom balance, divisor 100 | EUR 2.50 remaining | EUR 2.50 remaining |
 
 [Fixture inputs](../benchmarks/cloud_quota_fixtures.json) · [Javis replay](../benchmarks/cloud_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/cloud_tests.rs)
 
-The checks used generated responses. Live account verification belongs to provider acceptance. Volcengine currently runs through Ark CLI profiles. A standalone signed Volcengine API connection and Ollama’s web session remain separate coverage gaps. [Provider acceptance](PARITY_CHECKLIST.md#11-remaining-tool-and-provider-matrix)
+[Third-party fixture inputs](../benchmarks/third_party_quota_fixtures.json) · [Javis third-party replay](../benchmarks/third_party_quota_reference.cjs) · [Rust routing checks](../src/windows/tool_limits/third_party/tests.rs)
+
+The checks used generated responses. Live account verification belongs to provider acceptance. Volcengine currently runs through Ark CLI profiles. A standalone signed Volcengine API connection and Ollama’s web session remain separate coverage gaps. Third-party dashboard spend and Sub2API token renewal remain open. [Provider acceptance](PARITY_CHECKLIST.md#11-remaining-tool-and-provider-matrix)
 
 
 
 ## Windows usage regression
 
-I reran the 3,160-log Codex and Claude Code history benchmark using build f119e060533de7c3920d85acfcb8215c08e21a9c and the pinned Tokscale scanner. The test ran on Windows build 26300 with a Ryzen 7 9800X3D. Account checks were idle during the run.
+I reran the 3,160-log Codex and Claude Code history benchmark using build f131fa3600385e8617f72047642f6c247ba019f3 and the pinned Tokscale scanner. The test ran on Windows build 26300 with a Ryzen 7 9800X3D. Account checks were idle during the run.
 
 | Measurement | Result | Samples |
 | --- | ---: | ---: |
-| Cold usage ready | 3,467.5 ms median | 2 |
-| Warm usage ready | 232.5 ms median | 2 |
-| Live usage update | 1,964 ms median | 4 edits |
-| Dashboard private memory | 141.1 MiB | 5-second interval |
-| Hidden private memory | 142.1 MiB | 5-second interval |
-| Hidden CPU | 21.9 CPU seconds per minute | 5-second interval, extrapolated |
+| Cold usage ready | 3,471.5 ms median | 2 |
+| Warm usage ready | 241.5 ms median | 2 |
+| Live usage update | 1,962.5 ms median | 4 edits |
+| Dashboard private memory | 141.0 MiB | 5-second interval |
+| Hidden private memory | 141.5 MiB | 5-second interval |
+| Hidden CPU | 19.8 CPU seconds per minute | 5-second interval, extrapolated |
 
 [Raw Windows results](../benchmarks/windows_cloud_quotas_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
