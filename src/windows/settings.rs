@@ -11,6 +11,7 @@ enum Section {
     Appearance,
     Collection,
     Limits,
+    Subscriptions,
     Sync,
 }
 
@@ -73,6 +74,11 @@ impl TrayApp {
                 "Sources, models and export",
             ),
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
+            (
+                Section::Subscriptions,
+                "Subscriptions",
+                "Plans and renewal dates",
+            ),
             (
                 Section::Sync,
                 "Multi-device Sync",
@@ -222,6 +228,11 @@ impl TrayApp {
                     ui.heading("Android Sync");
                     ui.label("This Hub was started from the command line.");
                     ui.monospace(format!("http://{}", hub.address));
+                }
+            }
+            Section::Subscriptions => {
+                if ui.button("Open subscriptions").clicked() {
+                    self.set_page(Page::Subscriptions, ui.ctx());
                 }
             }
         }
