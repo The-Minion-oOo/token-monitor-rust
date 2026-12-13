@@ -257,7 +257,7 @@ impl Settings {
         self.display_for(&self.saved.currency)
     }
 
-    pub(super) fn subscription_usd(&self, hundredths: u64, code: &str) -> Option<f64> {
+    pub(super) fn recorded_usd(&self, hundredths: u64, code: &str) -> Option<f64> {
         let _ = price_digits(code)?;
         let value = (hundredths as f64 / 100.0) / self.display_for(code).rate;
         value.is_finite().then_some(value)

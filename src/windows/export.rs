@@ -295,7 +295,7 @@ pub(super) struct Freshness {
 }
 
 impl Freshness {
-    fn covers(&self, period: Period) -> bool {
+    pub(super) fn covers(&self, period: Period) -> bool {
         self.snapshot
             && match period {
                 Period::Today => self.recent,

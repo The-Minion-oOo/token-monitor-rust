@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const MAX_PLANS: usize = 64;
-const MAX_PRICE: u64 = 999_999_999;
+pub(super) const MAX_PRICE: u64 = 999_999_999;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -109,13 +109,13 @@ impl Plan {
     }
 }
 
-fn valid_label(label: &str, optional: bool) -> bool {
+pub(super) fn valid_label(label: &str, optional: bool) -> bool {
     (optional || !label.trim().is_empty())
         && label.chars().count() <= 64
         && !label.chars().any(char::is_control)
 }
 
-fn price(input: &str, digits: u32) -> Option<u64> {
+pub(super) fn amount(input: &str, digits: u32) -> Option<u64> {
     let input = input.trim();
     let (whole, fraction) = input.split_once('.').unwrap_or((input, ""));
     if whole.is_empty() && fraction.is_empty()
@@ -146,10 +146,14 @@ fn price(input: &str, digits: u32) -> Option<u64> {
         fraction
     };
     let hundredths = whole.checked_mul(100)?.checked_add(fraction)?;
-    (1..=MAX_PRICE).contains(&hundredths).then_some(hundredths)
+    (hundredths <= MAX_PRICE).then_some(hundredths)
 }
 
-fn date(input: &str) -> Option<NaiveDate> {
+fn price(input: &str, digits: u32) -> Option<u64> {
+    amount(input, digits).filter(|value| *value > 0)
+}
+
+pub(super) fn date(input: &str) -> Option<NaiveDate> {
     let input = input.trim();
     let date: NaiveDate = input.parse().ok()?;
     (input.len() == 10 && date.year() > 0 && date.to_string() == input).then_some(date)
@@ -284,7 +288,7 @@ impl Draft {
     }
 }
 
-fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
+pub(super) fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
     let label = ui.label(name);
     ui.add(egui::TextEdit::singleline(value).char_limit(length))
         .labelled_by(label.id);
@@ -394,13 +398,21 @@ impl Subscriptions {
         self.persist(plans)
     }
 
-    fn monthly_usd(&self, today: NaiveDate, settings: &currency::Settings) -> Option<f64> {
+    pub fn monthly_usd(
+        &self,
+        today: NaiveDate,
+        settings: &currency::Settings,
+        provider: Option<Tool>,
+    ) -> Option<f64> {
+        if !self.readable || self.reload_needed {
+            return None;
+        }
         self.plans
             .iter()
-            .filter(|plan| plan.active(today))
+            .filter(|plan| plan.active(today) && provider.is_none_or(|tool| plan.tool == tool))
             .try_fold(0.0, |total, plan| {
                 let next = total
-                    + settings.subscription_usd(plan.hundredths, &plan.currency)?
+                    + settings.recorded_usd(plan.hundredths, &plan.currency)?
                         / f64::from(plan.months());
                 next.is_finite().then_some(next)
             })
@@ -421,7 +433,7 @@ impl Subscriptions {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
         ui.heading("Subscriptions");
-        let monthly = self.monthly_usd(today, settings);
+        let monthly = self.monthly_usd(today, settings, None);
         if self.readable {
             let amount = monthly.map(|usd| settings.display().cost(usd, 0, 0));
             ui.label(amount.map_or_else(

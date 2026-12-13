@@ -28,6 +28,60 @@ pub(super) struct Snapshot {
     pub checked: DateTime<Utc>,
     pub windows: Vec<Window>,
     pub account: Option<Account>,
+    pub credits: Option<Credits>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Credits {
+    Balance(f64),
+    Unlimited,
+}
+
+fn normalize_credits(value: &Value) -> Option<Credits> {
+    if value.get("unlimited").and_then(Value::as_bool) == Some(true) {
+        return Some(Credits::Unlimited);
+    }
+    let balance = value.get("balance")?;
+    let balance = balance
+        .as_f64()
+        .or_else(|| balance.as_str()?.trim().parse().ok())?;
+    let has_credits = ["hasCredits", "has_credits"]
+        .into_iter()
+        .any(|key| value.get(key).and_then(Value::as_bool) == Some(true));
+    (balance.is_finite() && balance >= 0.0 && (balance > 0.0 || has_credits))
+        .then_some(Credits::Balance(if balance == 0.0 { 0.0 } else { balance }))
+}
+
+fn credits(value: &Value) -> Option<Credits> {
+    let direct = value.get("rateLimits").or_else(|| value.get("rate_limits"));
+    let buckets = value
+        .get("rateLimitsByLimitId")
+        .or_else(|| value.get("rate_limits_by_limit_id"))
+        .and_then(Value::as_object);
+    let main = buckets.and_then(|buckets| buckets.get("codex"));
+    let direct_quota = direct.filter(|bucket| {
+        ["primary", "secondary"]
+            .into_iter()
+            .any(|key| bucket.get(key).is_some_and(Value::is_object))
+    });
+    if let Some(value) = main
+        .or(direct_quota)
+        .and_then(|bucket| bucket.get("credits"))
+        .or_else(|| value.get("credits"))
+        .or_else(|| direct.and_then(|bucket| bucket.get("credits")))
+    {
+        return normalize_credits(value);
+    }
+    if main.is_some() || direct_quota.is_some() {
+        return None;
+    }
+    let mut legacy = buckets?
+        .values()
+        .map(|bucket| normalize_credits(bucket.get("credits")?));
+    let first = legacy.next().flatten()?;
+    legacy
+        .all(|reading| reading == Some(first))
+        .then_some(first)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,7 +284,13 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         &mut input,
         json!({"id": 2, "method": "account/rateLimits/read"}),
     )?;
-    let windows = parse(response(&mut output, 2, &mut account_changed)?)?;
+    let response = response(&mut output, 2, &mut account_changed)?;
+    let credits = credits(&response);
+    let windows = match parse(response) {
+        Ok(windows) => windows,
+        Err(_) if credits.is_some() => Vec::new(),
+        Err(error) => return Err(error),
+    };
     let checked = Utc::now();
     let account = if before.is_some() && !account_changed {
         let after = read_account(&mut input, &mut output, 4, &mut account_changed)
@@ -244,6 +304,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         checked,
         windows,
         account,
+        credits,
     })
 }
 

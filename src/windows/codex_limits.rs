@@ -355,7 +355,7 @@ impl Limits {
                 State::Idle | State::Reading(_) => "reading",
                 State::Failed(_) => "unavailable",
                 State::Loaded(reading) if !fresh(reading.snapshot.checked, now) => "stale",
-                State::Loaded(reading) if reading.snapshot.windows.is_empty() => "empty",
+                State::Loaded(reading) if reading.snapshot.windows.is_empty() && reading.snapshot.credits.is_none() => "empty",
                 State::Loaded(_) => "current",
             };
             ui.horizontal(|ui| {
@@ -407,6 +407,19 @@ impl Limits {
                         }
                         ui.add_space(6.0);
                         show_windows(ui, &reading.windows, now, palette, benchmark.then_some(&mut rows));
+                        if let Some(credits) = reading.credits {
+                            let label = match credits {
+                                rpc::Credits::Balance(balance) => format!("{balance} credits"),
+                                rpc::Credits::Unlimited => "Unlimited".into(),
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Codex reported credits");
+                                ui.strong(&label);
+                            });
+                            if benchmark {
+                                rows.extend(["Codex reported credits".to_owned(), label]);
+                            }
+                        }
                     }
                     show_history(ui, record);
                 }
