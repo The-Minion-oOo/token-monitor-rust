@@ -1,0 +1,145 @@
+{
+  "default": {
+    "rust": {
+      "today": {
+        "tokens": 42,
+        "cost": 0.25,
+        "output": 5,
+        "cache_read": 5,
+        "models": {
+          "cursor-auto": 37,
+          "grok-bot-fixture": 5
+        }
+      },
+      "prior_day_tokens": 12,
+      "grok_bot_sessions": 2,
+      "after_update": {
+        "tokens": 57,
+        "cost": 0.4,
+        "output": 8,
+        "cache_read": 6,
+        "models": {
+          "cursor-auto": 52,
+          "grok-bot-fixture": 5
+        }
+      },
+      "write_to_updated_hub_ms": 4639.0,
+      "reference_after_update": {
+        "tokens": 57,
+        "output": 8,
+        "cache_read": 6,
+        "cost": 0.4,
+        "models": {
+          "cursor-auto": 52,
+          "grok-bot-fixture": 5
+        },
+        "sessions": [
+          "cursor-account-fixture-2026-12-13T11:00:00Z",
+          "cursor-cli-fixture",
+          "cursor-ide-fixture",
+          "sand-subagent-fixture"
+        ]
+      },
+      "after_restart": {
+        "tokens": 57,
+        "cost": 0.4,
+        "output": 8,
+        "cache_read": 6,
+        "models": {
+          "cursor-auto": 52,
+          "grok-bot-fixture": 5
+        }
+      }
+    },
+    "reference_today": {
+      "tokens": 42,
+      "output": 5,
+      "cache_read": 5,
+      "cost": 0.25,
+      "models": {
+        "cursor-auto": 37,
+        "grok-bot-fixture": 5
+      },
+      "sessions": [
+        "cursor-account-fixture-2026-12-13T11:00:00Z",
+        "cursor-cli-fixture",
+        "cursor-ide-fixture",
+        "sand-subagent-fixture"
+      ]
+    },
+    "reference_prior": {
+      "tokens": 12,
+      "output": 3,
+      "cache_read": 2,
+      "cost": 0.2,
+      "models": {
+        "cursor-auto": 12
+      },
+      "sessions": [
+        "cursor-prior-fixture"
+      ]
+    }
+  },
+  "external_config": {
+    "rust": {
+      "today": {
+        "tokens": 42,
+        "cost": 0.25,
+        "output": 5,
+        "cache_read": 5,
+        "models": {
+          "cursor-auto": 37,
+          "grok-bot-fixture": 5
+        }
+      },
+      "live_conflict_rejected": true,
+      "after_conflict_removed": {
+        "tokens": 42,
+        "cost": 0.25,
+        "output": 5,
+        "cache_read": 5,
+        "models": {
+          "cursor-auto": 37,
+          "grok-bot-fixture": 5
+        }
+      },
+      "startup_conflict_rejected": true
+    },
+    "reference_today": {
+      "tokens": 42,
+      "output": 5,
+      "cache_read": 5,
+      "cost": 0.25,
+      "models": {
+        "cursor-auto": 37,
+        "grok-bot-fixture": 5
+      },
+      "sessions": [
+        "cursor-account-fixture-2026-12-13T11:00:00Z",
+        "cursor-cli-fixture",
+        "cursor-ide-fixture",
+        "sand-subagent-fixture"
+      ]
+    },
+    "reference_prior": {
+      "tokens": 12,
+      "output": 3,
+      "cache_read": 2,
+      "cost": 0.2,
+      "models": {
+        "cursor-auto": 12
+      },
+      "sessions": [
+        "cursor-prior-fixture"
+      ]
+    }
+  },
+  "build": {
+    "rust_exe_sha256": "cae30ec3a8a5ac37e4d66d661f1898167441a7734fee3101bd8d269a9162efed",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_history_blob": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}

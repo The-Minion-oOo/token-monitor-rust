@@ -327,11 +327,11 @@ mod tests {
     fn activity_streaks_break_on_missing_and_zero_days_and_end_today() {
         let first = NaiveDate::from_ymd_opt(2024, 2, 27).unwrap();
         let mut days: Vec<_> = [
-            Some([1, 0, 0, 0, 0]),
-            Some([0, 1, 0, 0, 0]),
-            Some([2, 3, 0, 0, 0]),
+            Some(crate::usage::core_counts(1, 0)),
+            Some(crate::usage::core_counts(0, 1)),
+            Some(crate::usage::core_counts(2, 3)),
             None,
-            Some([4, 0, 0, 0, 0]),
+            Some(crate::usage::core_counts(4, 0)),
         ]
         .into_iter()
         .zip(first.iter_days())

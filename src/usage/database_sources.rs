@@ -1,4 +1,5 @@
 use std::env;
+use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -112,4 +113,32 @@ pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
+}
+
+pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
+    let mut folders = vec![root];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if entry.file_type()?.is_dir() {
+                if !name.eq_ignore_ascii_case("archive") {
+                    folders.push(entry.path());
+                }
+            } else if name.to_str().is_some_and(|name| {
+                name.starts_with("usage.")
+                    && !name.starts_with("usage.backup")
+                    && (name.ends_with(".json") || name.ends_with(".csv"))
+            }) && entry.path().is_file()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

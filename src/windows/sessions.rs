@@ -442,7 +442,7 @@ fn session_row(
     let name = format!(
         "{} · {} · {} tokens · {}",
         row.title,
-        row.session.tool.name(),
+        row.session.provider_name(),
         amount,
         row.activity,
     );
@@ -488,7 +488,7 @@ fn session_row(
         .iter()
         .max_by_key(|(name, tokens)| (tokens.total(), name.as_str()))
         .map_or_else(
-            || row.session.tool.name(),
+            || row.session.provider_name(),
             |(name, _)| model_label(aliases, name),
         );
     let price = session_cost(currency, &row.session).map(|amount| {

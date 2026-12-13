@@ -3,11 +3,49 @@ use crate::collection::Cadence;
 use crate::usage::{Config, Tool};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_FOLDERS_PER_TOOL: usize = 16;
+
+pub(super) fn configure_cursor(config: &Config) -> io::Result<()> {
+    let path = config.cache.join("settings.json");
+    let mut settings: Map<String, Value> = profile_json::read(&path)?;
+    let scanner = settings
+        .entry("scanner")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let sources = scanner
+        .entry("extraScanPaths")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let cursor = serde_json::to_value([&config.cursor_cache])?;
+    if config.uses_private_cursor_cache() {
+        // An explicit scanner config can belong to the caller. The scanner
+        // already discovers this directory without a settings write.
+        return if sources
+            .get(Tool::Cursor.id())
+            .is_none_or(|value| *value == cursor || value.as_array().is_some_and(Vec::is_empty))
+        {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::AlreadyExists.into())
+        };
+    }
+    if config.cursor_conflict()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if sources.get(Tool::Cursor.id()) == Some(&cursor) {
+        return Ok(());
+    }
+    sources.insert(Tool::Cursor.id().into(), cursor);
+    profile_json::write(&path, &settings)
+}
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -132,6 +170,11 @@ impl Settings {
             "Preserve deleted session usage",
         );
         ui.label(RichText::new("The active archive keeps up to 400 days.").color(muted(ui)));
+        ui.label("Cursor account exports")
+            .on_hover_text(self.base.cursor_cache.display().to_string());
+        if let Some(message) = self.base.cursor_error {
+            ui.label(RichText::new(message).color(muted(ui)));
+        }
         ui.add_space(12.0);
         ui.heading("Extra source folders");
         ui.label(

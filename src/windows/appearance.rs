@@ -36,6 +36,7 @@ impl Palette {
             Tool::OpenCode => self.model_colors[1],
             Tool::Hermes => self.model_colors[2],
             Tool::Goose => self.model_colors[3],
+            Tool::Cursor => self.model_colors[0],
         }
     }
 
