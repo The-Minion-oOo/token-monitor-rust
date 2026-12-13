@@ -71,7 +71,7 @@ pub(super) fn parse(
         }
         Source::Copilot
         | Source::KiroReport
-        | Source::Pending
+        | Source::TypeSafeReport
         | Source::ThirdParty(_)
         | Source::Web(_) => {
             return Err(Error::Unavailable);
@@ -85,6 +85,47 @@ pub(super) fn parse(
         observed,
         spending_enabled,
         notices,
+    })
+}
+
+pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, Error> {
+    #[derive(serde::Deserialize)]
+    struct Report {
+        billing: Billing,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Billing {
+        balance: f64,
+        spent: f64,
+        currency: Option<String>,
+    }
+
+    if report.len() > super::MAX_KEY_LENGTH {
+        return Err(Error::TypeSafeReport);
+    }
+    let shape: Value = serde_json::from_str(report).map_err(|_| Error::TypeSafeReport)?;
+    if !shape.get("billing").is_some_and(Value::is_object) {
+        return Err(Error::TypeSafeReport);
+    }
+    let Report { billing } = serde_json::from_str(report).map_err(|_| Error::TypeSafeReport)?;
+    if !billing.balance.is_finite()
+        || !billing.spent.is_finite()
+        || billing
+            .currency
+            .as_deref()
+            .is_some_and(|value| !value.eq_ignore_ascii_case("USD"))
+    {
+        return Err(Error::TypeSafeReport);
+    }
+    Ok(Snapshot {
+        rows: vec![
+            usd("Credit balance", billing.balance),
+            usd("Reported spend", billing.spent),
+        ],
+        observed,
+        spending_enabled: None,
+        notices: vec!["Imported from the pasted TypeSafe billing report."],
     })
 }
 

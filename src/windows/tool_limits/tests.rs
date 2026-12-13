@@ -20,6 +20,62 @@ fn parse(source: Source, body: &Value) -> Result<Snapshot, Error> {
 }
 
 #[test]
+fn typesafe_import_preserves_console_amounts_without_a_quota_or_reset() {
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../benchmarks/typesafe_billing_fixtures.json"
+    ))
+    .unwrap();
+    let observed = "2027-01-03T00:02:00Z".parse().unwrap();
+    for (name, balance, spent) in [
+        ("account", "4.98", "0.01"),
+        ("zero", "0.00", "0.00"),
+        ("adjustment", "-0.12", "1.30"),
+    ] {
+        let result = readings::typesafe_report(&sample[name].to_string(), observed).unwrap();
+        assert_eq!(result.observed, observed);
+        assert_eq!(result.rows.len(), 2);
+        for (row, (label, total)) in result
+            .rows
+            .iter()
+            .zip([("Credit balance", balance), ("Reported spend", spent)])
+        {
+            assert_eq!(row.label, label);
+            assert_eq!(
+                row.amount,
+                Amount::Balance {
+                    currency: "USD".into(),
+                    total: total.into()
+                }
+            );
+            assert_eq!(row.resets_at, None);
+            assert_eq!(row.minutes, None);
+        }
+        assert_eq!(result.spending_enabled, None);
+    }
+}
+
+#[test]
+fn typesafe_import_rejects_incomplete_conflicting_and_oversized_reports() {
+    let from_console = r#"{"billing":{"balance":4.98,"spent":0.01}}"#;
+    let long = format!("{from_console}{}", " ".repeat(MAX_KEY_LENGTH));
+    for report in [
+        "",
+        r#"[[4.98,0.01,"USD"]]"#,
+        r#"{"billing":[4.98,0.01,"USD"]}"#,
+        r#"{"billing":{"balance":5}}"#,
+        r#"{"billing":{"balance":"5.00","spent":0.01}}"#,
+        r#"{"billing":{"balance":5,"balance":10,"spent":0.01}}"#,
+        r#"{"billing":{"balance":5,"spent":0.01,"currency":"EUR"}}"#,
+        &long,
+    ] {
+        assert_eq!(
+            readings::typesafe_report(report, Utc::now()),
+            Err(Error::TypeSafeReport)
+        );
+    }
+}
+
+#[test]
 fn supported_routes_use_the_selected_provider_and_preserve_reported_units() {
     let fixture = fixture();
     for (source, id, host, route) in [
@@ -203,7 +259,7 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
     for (source, key, cancelled) in [
         (Source::OpenCode, "fixture\r\ninject", false),
         (Source::OpenCode, "fixture", true),
-        (Source::Pending, "fixture", false),
+        (Source::TypeSafeReport, "fixture", false),
     ] {
         assert!(
             check_with(
