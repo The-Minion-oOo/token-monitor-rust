@@ -462,7 +462,7 @@ mod tests {
             models: BTreeMap::new(),
         };
         assert_eq!(
-            rows(Some([100, 0, 0, 0, 0]), Some(&priced)),
+            rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),
             ["Today · 100 tokens · $0.05 USD (partial)"]
         );
     }

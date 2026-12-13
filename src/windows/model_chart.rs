@@ -127,7 +127,7 @@ mod tests {
         let date = "2026-12-12".parse().unwrap();
         let day = ChartDay {
             date,
-            tokens: Some([150, 90, 0, 0, 0]),
+            tokens: Some(crate::usage::core_counts(150, 90)),
         };
         let rows = [
             (Tool::Codex, [("gpt-5.4".into(), 100)].into()),
@@ -162,7 +162,7 @@ mod tests {
         let chart = ModelChart::new(
             &[ChartDay {
                 date,
-                tokens: Some([216, 0, 0, 0, 0]),
+                tokens: Some(crate::usage::core_counts(216, 0)),
             }],
             &report,
             Palette::DARK,

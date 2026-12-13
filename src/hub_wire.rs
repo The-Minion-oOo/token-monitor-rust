@@ -328,7 +328,7 @@ mod tests {
                 .iter()
                 .map(|&(date, codex, claude)| DailyTotal {
                     day: date.parse().unwrap(),
-                    tokens: [codex, claude, 0, 0, 0],
+                    tokens: crate::usage::core_counts(codex, claude),
                 })
                 .collect(),
         };
@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(periods["month"]["unpricedTokens"], 18);
         assert_eq!(
             periods["month"]["clientUnclassifiedTokens"],
-            clients([1, 6, 0, 0, 0])
+            clients(crate::usage::core_counts(1, 6))
         );
         assert!(periods.get("allTime").is_none());
         assert_eq!(wire.history["daily"][1]["tokens"], 0);
@@ -440,7 +440,10 @@ mod tests {
             all_time["clientCosts"],
             json!({ "codex": 0.03125, "claude": 0.125 })
         );
-        assert_eq!(all_time["clientUnpricedTokens"], clients([0, 300, 0, 0, 0]));
+        assert_eq!(
+            all_time["clientUnpricedTokens"],
+            clients(crate::usage::core_counts(0, 300))
+        );
         assert_eq!(wire.stats["devices"][0]["periods"]["allTime"], *all_time);
         assert_eq!(wire.devices["devices"][0]["periods"]["allTime"], *all_time);
         assert_eq!(wire.history["daily"].as_array().unwrap().len(), 1);
@@ -552,7 +555,7 @@ mod tests {
             through: day,
             days: vec![DailyTotal {
                 day: previous_day,
-                tokens: [900, 0, 0, 0, 0],
+                tokens: crate::usage::core_counts(900, 0),
             }]
             .into(),
         };

@@ -178,11 +178,11 @@ fn options() -> io::Result<Options> {
             }
         }
     };
-    let cache_override = if benchmark {
-        path_env("TOKSCALE_CONFIG_DIR")
-    } else {
-        None
-    };
+    let cursor_config = env::var("TOKSCALE_CONFIG_DIR")
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    let cache_override = cursor_config.clone().filter(|_| benchmark);
     let cache = std::path::absolute(
         cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
     )?;
@@ -190,6 +190,16 @@ fn options() -> io::Result<Options> {
         std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
     let claude_home =
         std::path::absolute(path_env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")))?;
+    let cursor_home = env::var("HOME")
+        .ok()
+        .map(|path| PathBuf::from(path.trim()))
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.clone());
+    let cursor_cache = std::path::absolute(
+        cursor_config
+            .unwrap_or_else(|| cursor_home.join(".config/tokscale"))
+            .join("cursor-cache"),
+    )?;
     let hub = if enable_hub {
         let secret = env::var(hub::SECRET_ENV).map_err(|_| {
             io::Error::new(
@@ -217,6 +227,8 @@ fn options() -> io::Result<Options> {
             home,
             codex_home,
             claude_home,
+            cursor_cache,
+            cursor_error: None,
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
             preserve_deleted: true,
@@ -230,7 +242,7 @@ fn options() -> io::Result<Options> {
 }
 
 pub fn run() -> eframe::Result {
-    let options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let mut options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     if options.claude_statusline {
         return codex_limits::claude::record(
             &options.config.claude_home,
@@ -256,6 +268,15 @@ pub fn run() -> eframe::Result {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
         Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
     }
+    options.config.cursor_error = collection_settings::configure_cursor(&options.config)
+        .err()
+        .map(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "Cursor collection found more than one export folder."
+            } else {
+                "The scanner settings could not be saved for the Cursor export folder."
+            }
+        });
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_decorations(false)
@@ -3133,7 +3154,7 @@ fn show_session(
         .unwrap_or_default();
     let label = format!(
         "{}  ·  {} tokens  {}",
-        session.tool.name(),
+        session.provider_name(),
         format_tokens(session.tokens.total()),
         active
     );
@@ -3304,7 +3325,7 @@ mod tests {
             through: sunday,
             days: Arc::from([DailyTotal {
                 day: saturday,
-                tokens: [140, 0, 0, 0, 0],
+                tokens: crate::usage::core_counts(140, 0),
             }]),
         };
         let snapshot = Snapshot {
@@ -3321,11 +3342,11 @@ mod tests {
             sessions: Vec::new(),
         };
         let week = chart_days(Period::Week, sunday, Some(&history), Some(&snapshot));
-        assert_eq!(range_totals(&week), Some([0, 210, 0, 0, 0]));
+        assert_eq!(range_totals(&week), Some(crate::usage::core_counts(0, 210)));
         let last7 = chart_days(Period::Last7, sunday, Some(&history), Some(&snapshot));
         assert_eq!(last7.len(), 7);
-        assert_eq!(last7[5].tokens, Some([140, 0, 0, 0, 0]));
-        assert_eq!(last7[6].tokens, Some([0, 210, 0, 0, 0]));
+        assert_eq!(last7[5].tokens, Some(crate::usage::core_counts(140, 0)));
+        assert_eq!(last7[6].tokens, Some(crate::usage::core_counts(0, 210)));
     }
 
     #[test]
@@ -3340,7 +3361,7 @@ mod tests {
                 },
                 DailyTotal {
                     day: today,
-                    tokens: [10, 25, 0, 0, 0],
+                    tokens: crate::usage::core_counts(10, 25),
                 },
             ]),
         };
@@ -3361,9 +3382,12 @@ mod tests {
         assert_eq!(days.len(), 3);
         assert_eq!(days[0].tokens, None);
         assert_eq!(days[1].total(), Some(0));
-        assert_eq!(days[2].tokens, Some([0, 32, 0, 0, 0]));
+        assert_eq!(days[2].tokens, Some(crate::usage::core_counts(0, 32)));
         assert_eq!(range_totals(&days), None);
-        assert_eq!(range_totals(&days[1..]), Some([0, 32, 0, 0, 0]));
+        assert_eq!(
+            range_totals(&days[1..]),
+            Some(crate::usage::core_counts(0, 32))
+        );
         snapshot.day = today - Days::new(1);
         let days = chart_days(Period::Month, today, Some(&history), Some(&snapshot));
         assert_eq!(days[1].total(), Some(0));

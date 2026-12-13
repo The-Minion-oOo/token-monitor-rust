@@ -42,17 +42,27 @@ pub enum Tool {
     OpenCode,
     Hermes,
     Goose,
+    Cursor,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
 
+#[cfg(test)]
+pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
+    let mut counts = [T::default(); Tool::ALL.len()];
+    counts[Tool::Codex.index()] = codex;
+    counts[Tool::Claude.index()] = claude;
+    counts
+}
+
 impl Tool {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
         Self::Hermes,
         Self::Goose,
+        Self::Cursor,
     ];
 
     pub const fn index(self) -> usize {
@@ -70,6 +80,7 @@ impl Tool {
             Self::OpenCode => "opencode",
             Self::Hermes => "hermes",
             Self::Goose => "goose",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -80,17 +91,50 @@ impl Tool {
             Self::OpenCode => "OpenCode",
             Self::Hermes => "Hermes Agent",
             Self::Goose => "Goose",
+            Self::Cursor => "Cursor",
         }
     }
 
     fn additive_reasoning(self) -> bool {
         matches!(self, Self::Codex | Self::OpenCode | Self::Hermes)
     }
+
+    fn model_label(self, model: &str) -> &str {
+        let trimmed = model.trim();
+        if self == Self::Cursor
+            && (trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("default"))
+        {
+            "cursor-auto"
+        } else {
+            model
+        }
+    }
+
+    fn local_model(self, model: String) -> String {
+        let label = self.model_label(&model);
+        if label == model {
+            model
+        } else {
+            label.to_owned()
+        }
+    }
 }
 
-fn scanner_clients() -> &'static str {
+fn scanner_clients(cursor_ready: bool) -> &'static str {
     static CLIENTS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CLIENTS.get_or_init(|| Tool::ALL.map(Tool::id).join(","))
+    static CLIENTS_WITHOUT_CURSOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if cursor_ready {
+        CLIENTS.get_or_init(|| Tool::ALL.map(Tool::id).join(","))
+    } else {
+        CLIENTS_WITHOUT_CURSOR.get_or_init(|| {
+            Tool::ALL
+                .into_iter()
+                .filter(|&tool| tool != Tool::Cursor)
+                .map(Tool::id)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -139,6 +183,27 @@ pub struct Session {
     pub projects: BTreeSet<String>,
     #[serde(skip)]
     pub local_cost: SessionCost,
+}
+
+impl Session {
+    pub fn provider_name(&self) -> &'static str {
+        if self.tool == Tool::Cursor
+            && (self
+                .id
+                .strip_prefix("sand-subagent-")
+                .is_some_and(|suffix| !suffix.is_empty())
+                || self.models.iter().any(|(name, tokens)| {
+                    tokens.total() > 0
+                        && name
+                            .strip_prefix("grok-bot-")
+                            .is_some_and(|suffix| !suffix.is_empty())
+                }))
+        {
+            "Grok Bot"
+        } else {
+            self.tool.name()
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -277,7 +342,7 @@ fn read_usage(
                 .and_then(|value| value.counters(row.client, tokens))
         {
             counters
-                .entry((row.client, row.model.clone()))
+                .entry((row.client, row.client.model_label(&row.model).to_owned()))
                 .or_default()
                 .add(performance);
         }
@@ -306,7 +371,11 @@ fn read_usage(
                     session.local_cost.unpriced += tokens.total();
                 }
             }
-            session.models.entry(row.model).or_default().add(tokens)?;
+            session
+                .models
+                .entry(row.client.local_model(row.model))
+                .or_default()
+                .add(tokens)?;
             if row.workspace_key.is_some()
                 && let Some(project) = row.workspace_label.as_deref().and_then(project_label)
             {
@@ -648,7 +717,7 @@ fn read_model_report<'a>(
         let tokens = row.tokens.counts(row.client)?;
         total.add(tokens)?;
         add_cost(&mut total_cost, row.cost)?;
-        let label = shared_model_label(&row.model).to_owned();
+        let label = shared_model_label(row.client.model_label(&row.model)).to_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let covered = prices.remove(&(row.client, row.model)).filter(|m| {
@@ -687,12 +756,35 @@ pub struct Config {
     pub home: PathBuf,
     pub codex_home: PathBuf,
     pub claude_home: PathBuf,
+    pub cursor_cache: PathBuf,
+    pub cursor_error: Option<&'static str>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
     pub preserve_deleted: bool,
 }
 
 impl Config {
+    fn cursor_ready(&self) -> bool {
+        self.cursor_error.is_none() && self.cursor_conflict().is_ok_and(|conflict| !conflict)
+    }
+
+    pub(crate) fn uses_private_cursor_cache(&self) -> bool {
+        let private = self.cache.join("cursor-cache");
+        self.cursor_cache == private
+            || (private.is_dir()
+                && self
+                    .cursor_cache
+                    .canonicalize()
+                    .is_ok_and(|source| private.canonicalize().is_ok_and(|path| path == source)))
+    }
+
+    pub(crate) fn cursor_conflict(&self) -> std::io::Result<bool> {
+        let private = self.cache.join("cursor-cache");
+        if !private.is_dir() || self.uses_private_cursor_cache() {
+            return Ok(false);
+        }
+        database_sources::has_cursor_exports(private)
+    }
     pub fn state_root(&self) -> PathBuf {
         self.cache.with_file_name("usage")
     }
@@ -850,7 +942,12 @@ fn read_projects(
             let name = name.to_owned();
             Project::new(key, name)
         });
-        project.add(row.client, row.model, row.session_id, tokens)?;
+        project.add(
+            row.client,
+            row.client.local_model(row.model),
+            row.session_id,
+            tokens,
+        )?;
     }
     let mut rows: Vec<_> = projects.into_values().collect();
     rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
@@ -940,15 +1037,13 @@ fn run_report(
         "--bucket-timezone",
         zone,
         "--json",
-        "--client",
-        scanner_clients(),
         "--group-by",
         group,
         "--no-spinner",
     ];
     let mut command = Command::new(&config.scanner);
     command.args(common).args(arguments);
-    run_scanner(config, command, cancelled)
+    scan_with_sources(config, command, cancelled)
 }
 
 fn scan_lifetime(
@@ -982,7 +1077,7 @@ fn scan_model_trends(
         "--until",
         &calendar.day.to_string(),
     ]);
-    let bytes = run_scanner(config, graph, cancelled)?;
+    let bytes = scan_with_sources(config, graph, cancelled)?;
     let graph: Graph = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable model trends.")?;
     let mut days = BTreeMap::<_, DailyModels>::new();
@@ -998,7 +1093,7 @@ fn scan_model_trends(
                     .or_default()
                     .entry(row.client)
                     .or_default()
-                    .entry(shared_model_label(&row.model_id).to_owned())
+                    .entry(shared_model_label(row.client.model_label(&row.model_id)).to_owned())
                     .or_default();
                 *sum = sum
                     .checked_add(tokens)
@@ -1019,8 +1114,6 @@ fn graph_command(config: &Config, calendar: &Calendar) -> Command {
         "--offline",
         "--bucket-timezone",
         &calendar.zone,
-        "--client",
-        scanner_clients(),
         "--no-spinner",
     ]);
     graph
@@ -1041,8 +1134,6 @@ fn scan_model_inputs(
         "--offline",
         "--bucket-timezone",
         &calendar.zone,
-        "--client",
-        scanner_clients(),
         "--no-spinner",
     ];
     let mut model = Command::new(&config.scanner);
@@ -1060,16 +1151,30 @@ fn scan_model_inputs(
             .arg(format!("month:{first}:{day}"));
         graph.args(["--since", &first.to_string(), "--until", &day.to_string()]);
     }
-    let report = run_scanner(config, model, &cancelled)?;
+    let report = scan_with_sources(config, model, &cancelled)?;
     if cancelled() {
         return Err("Model scan interrupted.");
     }
     // A missing graph still leaves verifiable token counts for these windows.
-    let graph = run_scanner(config, graph, &cancelled).ok();
+    let graph = scan_with_sources(config, graph, &cancelled).ok();
     if cancelled() {
         return Err("Model scan interrupted.");
     }
     Ok(ModelInputs { report, graph })
+}
+
+fn scan_with_sources(
+    config: &Config,
+    mut command: Command,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    let cursor = config.cursor_ready();
+    command.args(["--client", scanner_clients(cursor)]);
+    let result = run_scanner(config, command, cancelled)?;
+    if cursor && !config.cursor_ready() {
+        return Err("Cursor export folders changed while the scanner was reading them.");
+    }
+    Ok(result)
 }
 
 fn run_scanner(
@@ -1300,6 +1405,16 @@ impl Collector {
                     .roots()
                     .map(|(_, path)| path)
                     .chain(database_sources::watch_roots(&config.home))
+                    .chain(
+                        config
+                            .cursor_error
+                            .is_none()
+                            .then(|| config.cursor_cache.clone()),
+                    )
+                    .chain(
+                        (config.cursor_error.is_none() && !config.uses_private_cursor_cache())
+                            .then(|| config.cache.join("cursor-cache")),
+                    )
                     .collect();
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let codex_sessions = config.codex_home.join("sessions");
@@ -1383,6 +1498,10 @@ impl Collector {
                     .flatten();
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
+                let cursor_source = config
+                    .cursor_error
+                    .is_none()
+                    .then(|| config.cursor_cache.to_string_lossy().into_owned());
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
@@ -1455,7 +1574,8 @@ impl Collector {
                         if active.is_some() {
                             send(Update::Reset);
                         }
-                        let mut store = Store::new(&state_root, &source_key, &calendar.zone);
+                        let mut store = Store::new(&state_root, &source_key, &calendar.zone)
+                            .with_cursor_source(cursor_source.as_deref());
                         if !config.preserve_deleted {
                             store = store.without_archive();
                         }
@@ -1947,7 +2067,21 @@ fn scanner_key(config: &Config) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     let path: Vec<_> = config.scanner.as_os_str().encode_wide().collect();
-    serde_json::to_string(&(path, meta.len(), modified.as_nanos(), scanner_clients())).ok()
+    let cursor = config.cursor_ready().then(|| {
+        config
+            .cursor_cache
+            .as_os_str()
+            .encode_wide()
+            .collect::<Vec<_>>()
+    });
+    serde_json::to_string(&(
+        path,
+        meta.len(),
+        modified.as_nanos(),
+        scanner_clients(config.cursor_ready()),
+        cursor,
+    ))
+    .ok()
 }
 
 fn update_watches(
@@ -2059,13 +2193,25 @@ mod tests {
             let windows = serde_json::to_vec(&windows).unwrap();
             let graph = serde_json::to_vec(&graph).unwrap();
             let reports = parse_recent_models(&windows, Some(&graph), day).unwrap();
-            assert!(reports.today.matches_totals(day, [11, 0, 0, 0, 0]));
-            assert!(reports.month.matches_totals(day, [22, 0, 0, 0, 0]));
-            assert!(!reports.month.matches_totals(day, [11, 11, 0, 0, 0]));
+            assert!(
+                reports
+                    .today
+                    .matches_totals(day, crate::usage::core_counts(11, 0))
+            );
+            assert!(
+                reports
+                    .month
+                    .matches_totals(day, crate::usage::core_counts(22, 0))
+            );
+            assert!(
+                !reports
+                    .month
+                    .matches_totals(day, crate::usage::core_counts(11, 11))
+            );
             assert!(
                 !reports
                     .today
-                    .matches_totals(day.pred_opt().unwrap(), [11, 0, 0, 0, 0])
+                    .matches_totals(day.pred_opt().unwrap(), crate::usage::core_counts(11, 0))
             );
             let today = reports.today.models[&Tool::Codex]["sample"];
             let month = reports.month.models[&Tool::Codex]["sample"];
@@ -2304,7 +2450,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.rows.len(), 3);
-        assert_eq!(report.totals, [72, 123, 0, 0, 0]);
+        assert_eq!(report.totals, crate::usage::core_counts(72, 123));
         let first = &report.rows[0];
         assert_eq!(first.key.as_deref(), Some("C:/one/work"));
         assert_eq!(first.tokens.total(), 80);

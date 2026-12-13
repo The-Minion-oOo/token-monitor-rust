@@ -69,7 +69,11 @@ impl IndexedSession {
         let activity = timestamp
             .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "No activity date".to_owned());
+        let provider = session.provider_name();
         let mut metadata = format!("{}\n{}\n", session.tool.name(), session.id);
+        if provider != session.tool.name() {
+            let _ = writeln!(metadata, "{provider}");
+        }
         if let Some(day) = day {
             let _ = writeln!(metadata, "{day}");
         }
@@ -80,9 +84,9 @@ impl IndexedSession {
             session.projects.first().map_or_else(
                 || {
                     let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
-                    format!("{} · {}", session.tool.name(), id)
+                    format!("{provider} · {id}")
                 },
-                |project| format!("{} · {}", session.tool.name(), project),
+                |project| format!("{provider} · {project}"),
             )
         });
         let _ = writeln!(metadata, "{title}");

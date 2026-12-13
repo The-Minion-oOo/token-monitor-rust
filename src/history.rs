@@ -66,6 +66,8 @@ struct ToolDay {
 struct Day {
     day: NaiveDate,
     tools: BTreeMap<Tool, ToolDay>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cursor: BTreeMap<String, ToolDay>,
 }
 
 fn invalid() -> io::Error {
@@ -86,9 +88,12 @@ fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
 }
 
 impl Day {
-    fn total(&self) -> io::Result<DailyTotal> {
+    fn total(&self, cursor_source: Option<&str>) -> io::Result<DailyTotal> {
         let mut tokens = ByTool::default();
-        for (&tool, counts) in &self.tools {
+        let cursor = cursor_source
+            .and_then(|source| self.cursor.get(source))
+            .map(|counts| (&Tool::Cursor, counts));
+        for (&tool, counts) in self.tools.iter().chain(cursor) {
             tokens[tool.index()] = counts
                 .sessions
                 .values()
@@ -106,14 +111,24 @@ impl Day {
         })
     }
 
-    fn observe(&mut self, snapshot: &Snapshot) -> io::Result<bool> {
+    fn observe(&mut self, snapshot: &Snapshot, cursor_source: Option<&str>) -> io::Result<bool> {
         let mut changed = false;
         let mut identified = BTreeMap::<Tool, u64>::new();
+        let mut cursor = cursor_source
+            .filter(|&key| {
+                snapshot.tools.contains_key(&Tool::Cursor) || self.cursor.contains_key(key)
+            })
+            .map(|key| self.cursor.entry(key.to_owned()).or_default());
         for session in &snapshot.sessions {
+            let counts = if session.tool == Tool::Cursor {
+                cursor.as_deref_mut()
+            } else {
+                Some(self.tools.entry(session.tool).or_default())
+            };
+            let Some(counts) = counts else { continue };
             let value = checked_tokens(&session.tokens)?;
             let sum = identified.entry(session.tool).or_default();
             *sum = sum.checked_add(value).ok_or_else(invalid)?;
-            let counts = self.tools.entry(session.tool).or_default();
             if counts.sessions.get(&session.id) != Some(&value) {
                 counts.sessions.insert(session.id.clone(), value);
                 changed = true;
@@ -129,12 +144,17 @@ impl Day {
             let unattributed = total
                 .checked_sub(identified.get(&tool).copied().unwrap_or(0))
                 .ok_or_else(invalid)?;
-            if unattributed == 0 && !self.tools.contains_key(&tool) {
-                continue;
+            let counts = if tool == Tool::Cursor {
+                cursor.as_deref_mut()
+            } else if unattributed > 0 || self.tools.contains_key(&tool) {
+                Some(self.tools.entry(tool).or_default())
+            } else {
+                None
+            };
+            if let Some(counts) = counts {
+                changed |= counts.unattributed != unattributed;
+                counts.unattributed = unattributed;
             }
-            let counts = self.tools.entry(tool).or_default();
-            changed |= counts.unattributed != unattributed;
-            counts.unattributed = unattributed;
         }
         Ok(changed)
     }
@@ -143,6 +163,7 @@ impl Day {
 pub struct Store {
     dir: PathBuf,
     scope: Scope,
+    cursor_source: Option<String>,
     // Compare file stamps so another instance's archive updates become visible.
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
@@ -166,6 +187,7 @@ impl Store {
                 source_key: source_key.into(),
                 timezone: timezone.into(),
             },
+            cursor_source: None,
             totals: BTreeMap::new(),
             pruned: None,
             live: None,
@@ -174,6 +196,11 @@ impl Store {
 
     pub fn without_archive(mut self) -> Self {
         self.live = Some(BTreeMap::new());
+        self
+    }
+
+    pub fn with_cursor_source(mut self, source: Option<&str>) -> Self {
+        self.cursor_source = source.map(str::to_owned);
         self
     }
 
@@ -306,13 +333,14 @@ impl Store {
                 Day {
                     day,
                     tools: BTreeMap::new(),
+                    cursor: BTreeMap::new(),
                 },
                 true,
             ),
             Err(error) => return Err(error),
         };
-        let changed = data.observe(snapshot)?;
-        let total = data.total()?;
+        let changed = data.observe(snapshot, self.cursor_source.as_deref())?;
+        let total = data.total(self.cursor_source.as_deref())?;
         let path = self.day_path(day);
         if changed || new_day {
             self.write(&path, data)?;
@@ -368,7 +396,10 @@ impl Store {
                 && *len == metadata.len()
             {
                 days.push(*total);
-            } else if let Ok(total) = self.read_day(day).and_then(|data| data.total()) {
+            } else if let Ok(total) = self
+                .read_day(day)
+                .and_then(|data| data.total(self.cursor_source.as_deref()))
+            {
                 if let Some(stamp) = stamp {
                     self.totals.insert(day, (stamp, metadata.len(), total));
                 }
@@ -497,9 +528,46 @@ mod tests {
             ],
         );
         let retained = temp.store().record(&next).unwrap();
-        assert_eq!(retained.tokens, [36, 0, 0, 0, 0]);
+        assert_eq!(retained.tokens, crate::usage::core_counts(36, 0));
         let last = temp.store().record(&snapshot(date, &[])).unwrap();
-        assert_eq!(last.tokens, [34, 0, 0, 0, 0]);
+        assert_eq!(last.tokens, crate::usage::core_counts(34, 0));
+    }
+
+    #[test]
+    fn cursor_exports_keep_separate_history_in_the_same_desktop_profile() {
+        use Tool::*;
+        let temp = Fixture::new();
+        let day = "2026-12-01";
+        let date = day.parse().unwrap();
+        temp.store()
+            .with_cursor_source(Some("first"))
+            .record(&snapshot(
+                day,
+                &[
+                    (Codex, Some("same-local-session"), 10),
+                    (Cursor, Some("first-account"), 20),
+                ],
+            ))
+            .unwrap();
+
+        let mut second = temp.store().with_cursor_source(Some("second"));
+        assert_eq!(
+            second.activity(date).days[0].tokens,
+            crate::usage::core_counts(10, 0)
+        );
+        second
+            .record(&snapshot(day, &[(Cursor, Some("second-account"), 30)]))
+            .unwrap();
+        let retained = |source| {
+            temp.store()
+                .with_cursor_source(Some(source))
+                .activity(date)
+                .days[0]
+                .tokens
+        };
+        assert_eq!(retained("first")[Cursor.index()], 20);
+        assert_eq!(retained("second")[Cursor.index()], 30);
+        assert_eq!(retained("second")[Codex.index()], 10);
     }
 
     #[test]

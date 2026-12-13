@@ -681,7 +681,7 @@ mod tests {
         for period in [Period::Week, Period::Month] {
             let days = view.days(period);
             let totals = range_totals(&days);
-            assert_eq!(totals, Some([5, 0, 0, 0, 0]));
+            assert_eq!(totals, Some(crate::usage::core_counts(5, 0)));
             assert!(UsageExport::new(period, today, &days, view.range(period, totals)).is_none());
         }
     }
