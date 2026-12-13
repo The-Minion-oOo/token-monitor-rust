@@ -8,7 +8,7 @@ Hover over the tray icon for a quick view. Right-click for all the rows and the 
 
 **Show Codex quota from local sessions** is optional. It shows remaining percentages from the latest supported record the app can find. Each window expires at its reset or after 15 minutes. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. This reads local logs without account sign-in. The full Codex and Claude Code account integrations are tracked in milestone 10. [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
 
-For current account limits and reset times, open **Codex limits** from Home. [Codex limits on Windows](WINDOWS_CODEX_LIMITS.md)
+For current account limits and reset times, open **Home → Codex limits**. [Codex limits on Windows](WINDOWS_CODEX_LIMITS.md)
 
 ## Compare with Javis
 

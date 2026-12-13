@@ -1,6 +1,6 @@
 # Windows session titles and turn details
 
-Open **Sessions** and type part of a Codex or Claude Code session title. The same search field still accepts project, model, ID, and local date. Open a result and use **Summary** for the session totals or **Turns** for the model and token counts for each turn.
+Open **Home → Sessions** and type part of a Codex or Claude Code session title. The same search field still accepts project, model, ID, and local date. Open a result and use **Summary** for the session totals or **Turns** for the model and token counts for each turn.
 
 ![Windows Session history filtered to Warehouse count audit, with two Codex turns totaling 240 tokens.](assets/windows-session-details.jpg)
 

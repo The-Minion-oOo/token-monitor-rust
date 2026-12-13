@@ -1,5 +1,9 @@
 # Windows Home
 
+![Windows Home with token totals, estimated cost, and usage by model.](assets/windows-home.jpg)
+
+Home puts the date filters at the top and token totals above estimated cost, model usage, and recent sessions. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**. **More dates** opens additional ranges. The chart shows labeled dates and token counts along its axes. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
+
 Open **Settings → Home** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
 ![Windows Home settings after a restart, with Last 30 Days selected, Usage trends first, and Model breakdown hidden.](assets/windows-home-settings.jpg)

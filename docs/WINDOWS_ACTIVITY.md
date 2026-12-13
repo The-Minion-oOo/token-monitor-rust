@@ -6,6 +6,8 @@ The current streak counts consecutive days with recorded tokens through today. I
 
 ![Windows Activity tab showing a 370-day calendar and the Codex and Claude Code totals for the selected date.](assets/windows-activity-calendar.jpg)
 
+At wider window sizes the weeks fit on one row. At compact sizes the calendar wraps to two rows. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
+
 ## Compare with Javis
 
 I ran the packaged Windows build of Javis v0.108.0 and the Rust app on the same generated local logs. Both showed the same Codex and Claude Code counts on every active day in the 370-day window. The fixture includes single-tool days, days with both tools, gaps, and activity just outside the window. Javis can calculate its summary over history beyond the displayed calendar. The Rust streaks apply to the displayed dates. [Javis history calculation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/history.js)

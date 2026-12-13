@@ -1,6 +1,7 @@
 use super::appearance::{Palette, TextSize, muted};
 use super::{
-    BenchmarkEvent, ChartDay, emit_benchmark, format_tokens, saved_tokens, snapshot_totals,
+    BenchmarkEvent, ChartDay, data_card, emit_benchmark, format_tokens, saved_tokens,
+    snapshot_totals,
 };
 use crate::history::{self, DailyTotal, History};
 use crate::usage::Snapshot;
@@ -48,7 +49,7 @@ impl ActivityView {
         text_size: TextSize,
         benchmark: bool,
     ) {
-        let palette = Palette::of(ui);
+        let palette = Palette::workspace(ui);
         let scale = text_size.factor();
         let first = history::activity_start(today);
         let saved = self.history.as_ref().filter(|data| data.through == today);
@@ -89,26 +90,22 @@ impl ActivityView {
             .color(muted(ui)),
         );
         ui.add_space(9.0);
-        egui::Frame::new()
-            .fill(palette.card)
-            .corner_radius(8)
-            .inner_margin(10)
-            .show(ui, |ui| {
-                ui.columns(3, |columns| {
-                    for (column, (label, value)) in columns.iter_mut().zip([
-                        ("Current streak", current),
-                        ("Longest streak", longest),
-                        ("Active days", active),
-                    ]) {
-                        column.label(
-                            RichText::new(label)
-                                .size(11.0 * scale)
-                                .color(palette.secondary),
-                        );
-                        column.label(RichText::new(value.to_string()).size(20.0 * scale).strong());
-                    }
-                });
+        data_card(ui, |ui| {
+            ui.columns(3, |columns| {
+                for (column, (label, value)) in columns.iter_mut().zip([
+                    ("Current streak", current),
+                    ("Longest streak", longest),
+                    ("Active days", active),
+                ]) {
+                    column.label(
+                        RichText::new(label)
+                            .size(11.0 * scale)
+                            .color(palette.secondary),
+                    );
+                    column.label(RichText::new(value.to_string()).size(20.0 * scale).strong());
+                }
             });
+        });
         if let Some(warning) = self.warning {
             ui.label(RichText::new(warning).color(palette.claude));
         }
@@ -127,32 +124,27 @@ impl ActivityView {
         });
         ui.add_space(8.0);
         let index = (selected - first).num_days() as usize;
-        egui::Frame::new()
-            .fill(palette.card)
-            .corner_radius(8)
-            .inner_margin(10)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong());
-                if let Some([codex, claude]) = days[index].tokens {
-                    ui.label(format!(
-                        "{} tokens",
-                        format_tokens(u128::from(codex) + u128::from(claude))
-                    ));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("Codex {}", format_tokens(codex)))
-                                .color(palette.accent),
-                        );
-                        ui.label(
-                            RichText::new(format!("Claude Code {}", format_tokens(claude)))
-                                .color(palette.claude),
-                        );
-                    });
-                } else {
-                    ui.label(RichText::new("No recorded usage").color(muted(ui)));
-                }
-            });
+        data_card(ui, |ui| {
+            ui.label(RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong());
+            if let Some([codex, claude]) = days[index].tokens {
+                ui.label(format!(
+                    "{} tokens",
+                    format_tokens(u128::from(codex) + u128::from(claude))
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Codex {}", format_tokens(codex)))
+                            .color(palette.accent),
+                    );
+                    ui.label(
+                        RichText::new(format!("Claude Code {}", format_tokens(claude)))
+                            .color(palette.claude),
+                    );
+                });
+            } else {
+                ui.label(RichText::new("No recorded usage").color(muted(ui)));
+            }
+        });
         self.selected = (selected != today).then_some(selected);
         if benchmark && saved.is_some() && !self.loading && self.warning.is_none() && !self.reported
         {
@@ -188,21 +180,27 @@ fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
 }
 
 fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale: f32) {
-    let palette = Palette::of(ui);
+    let palette = Palette::workspace(ui);
     let lead = days[0].date.weekday().num_days_from_monday() as usize;
     let weeks = (days.len() + lead).div_ceil(7);
-    let columns = weeks.div_ceil(2);
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
     let label_width = 26.0 * scale;
-    let pitch = (ui.available_width() - label_width) / columns as f32;
     let height = 14.0 * scale;
+    let available = (ui.available_width() - label_width).max(1.0);
+    let rows = if available >= height * weeks as f32 {
+        1
+    } else {
+        2
+    };
+    let columns = weeks.div_ceil(rows);
+    let pitch = (available / columns as f32).min(height);
     let header_height = 17.0 * scale;
     let row_height = height * 7.0 + header_height;
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height * 2.0 + 4.0),
+        egui::vec2(ui.available_width(), (row_height + 4.0) * rows as f32 - 4.0),
         egui::Sense::hover(),
     );
-    for row in 0..2 {
+    for row in 0..rows {
         let y = rect.top() + row as f32 * (row_height + 4.0);
         for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
             ui.painter().text(
@@ -223,7 +221,7 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
         let row = week / columns;
         let x = rect.left() + label_width + col as f32 * pitch;
         let y = rect.top() + row as f32 * (row_height + 4.0);
-        if i == 0 || day.date.day() == 1 {
+        if i == 0 || day.date.day() == 1 || col == 0 && (i + lead).is_multiple_of(7) {
             ui.painter().text(
                 egui::pos2(x.min(rect.right() - 23.0 * scale), y),
                 egui::Align2::LEFT_TOP,

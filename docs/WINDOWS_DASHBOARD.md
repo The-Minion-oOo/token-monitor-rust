@@ -1,12 +1,14 @@
 # Windows dashboard and project views
 
-Open **Dashboard** from Home or the tray menu. **Trends** shows Codex and Claude Code usage for This Week, Last 7 Days, or Last 30 Days. Switch between **By tool** and **By model**. Hover a bar or open **Daily details** to read the exact counts. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Windows model trends](WINDOWS_MODEL_TRENDS.md)
+Open **Home → Dashboard** or choose **Dashboard** from the tray menu. **Trends** shows Codex and Claude Code usage for This Week, Last 7 Days, or Last 30 Days. Switch between **By tool** and **By model**. Hover a bar or open **Daily details** to read the exact counts. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Windows model trends](WINDOWS_MODEL_TRENDS.md)
 
 Choose **Projects** to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Today, Last 7 days, This month, Last 30 days, or All time. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
-![Last seven days by tool and today’s two fixture projects.](assets/windows-dashboard-projects.svg)
+![Windows Dashboard showing searchable project usage and its date filter.](assets/windows-projects.jpg)
+
+[Current Trends and Activity screenshots](WINDOWS_VISUAL_PASS.md) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
 
 ## Compare with Javis
 

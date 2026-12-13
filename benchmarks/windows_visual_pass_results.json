@@ -1,0 +1,463 @@
+{
+  "fixture_captures": {
+    "dark": {
+      "fixture_today": 490,
+      "requested_client_size": [
+        900,
+        700
+      ],
+      "rust_sha256": "6fd8de26eea549c0d4e60b26d648ff457234be352f20da1274ef6471e4bcd47c",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "theme": "dark",
+      "javisHome": {
+        "left": 990,
+        "top": 80,
+        "width": 900,
+        "height": 700,
+        "pixelRatio": 1
+      }
+    },
+    "light": {
+      "fixture_today": 490,
+      "requested_client_size": [
+        900,
+        700
+      ],
+      "rust_sha256": "6fd8de26eea549c0d4e60b26d648ff457234be352f20da1274ef6471e4bcd47c",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "theme": "light",
+      "javisHome": {
+        "left": 0,
+        "top": 0,
+        "width": 900,
+        "height": 700,
+        "pixelRatio": 1
+      },
+      "javisDashboard": {
+        "left": 990,
+        "top": 80,
+        "width": 900,
+        "height": 700,
+        "pixelRatio": 1
+      }
+    },
+    "compact_live_rate": {
+      "fixture_today": 350,
+      "requested_client_size": [
+        430,
+        580
+      ],
+      "rust_sha256": "6fd8de26eea549c0d4e60b26d648ff457234be352f20da1274ef6471e4bcd47c",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "theme": "dark",
+      "javisHome": {
+        "left": 0,
+        "top": 0,
+        "width": 430,
+        "height": 580,
+        "pixelRatio": 1
+      }
+    }
+  },
+  "observed_window_capture_px": {
+    "rust_wide": [
+      902,
+      732
+    ],
+    "javis_wide": [
+      900,
+      700
+    ],
+    "rust_compact": [
+      432,
+      612
+    ]
+  },
+  "javis_visible_fixture": {
+    "today_tokens": 490,
+    "today_displayed_usd": "$0.0042",
+    "active_days": 25,
+    "current_streak": 4
+  },
+  "rust_projects": {
+    "event": "projects",
+    "groups": 2,
+    "codex": 7000,
+    "claude": 13020
+  },
+  "rust_visual_activity": {
+    "event": "activity",
+    "first": "2025-12-08",
+    "through": "2026-12-12",
+    "current": 4,
+    "longest": 5,
+    "active": [
+      [
+        "2026-11-13",
+        [
+          1120,
+          630
+        ]
+      ],
+      [
+        "2026-11-15",
+        [
+          280,
+          1260
+        ]
+      ],
+      [
+        "2026-11-16",
+        [
+          1120,
+          210
+        ]
+      ],
+      [
+        "2026-11-17",
+        [
+          700,
+          1890
+        ]
+      ],
+      [
+        "2026-11-18",
+        [
+          280,
+          840
+        ]
+      ],
+      [
+        "2026-11-19",
+        [
+          1120,
+          2520
+        ]
+      ],
+      [
+        "2026-11-21",
+        [
+          280,
+          420
+        ]
+      ],
+      [
+        "2026-11-22",
+        [
+          1120,
+          2100
+        ]
+      ],
+      [
+        "2026-11-23",
+        [
+          700,
+          1050
+        ]
+      ],
+      [
+        "2026-11-24",
+        [
+          280,
+          2730
+        ]
+      ],
+      [
+        "2026-11-25",
+        [
+          1120,
+          1680
+        ]
+      ],
+      [
+        "2026-11-27",
+        [
+          280,
+          2310
+        ]
+      ],
+      [
+        "2026-11-28",
+        [
+          1120,
+          1260
+        ]
+      ],
+      [
+        "2026-11-29",
+        [
+          700,
+          210
+        ]
+      ],
+      [
+        "2026-11-30",
+        [
+          280,
+          1890
+        ]
+      ],
+      [
+        "2026-12-01",
+        [
+          1120,
+          840
+        ]
+      ],
+      [
+        "2026-12-03",
+        [
+          280,
+          1470
+        ]
+      ],
+      [
+        "2026-12-04",
+        [
+          1120,
+          420
+        ]
+      ],
+      [
+        "2026-12-05",
+        [
+          700,
+          2100
+        ]
+      ],
+      [
+        "2026-12-06",
+        [
+          280,
+          1050
+        ]
+      ],
+      [
+        "2026-12-07",
+        [
+          1120,
+          2730
+        ]
+      ],
+      [
+        "2026-12-09",
+        [
+          280,
+          630
+        ]
+      ],
+      [
+        "2026-12-10",
+        [
+          1120,
+          2310
+        ]
+      ],
+      [
+        "2026-12-11",
+        [
+          700,
+          1260
+        ]
+      ],
+      [
+        "2026-12-12",
+        [
+          280,
+          210
+        ]
+      ]
+    ]
+  },
+  "rust_live_rate": {
+    "event": "liverate",
+    "active": true,
+    "speed": 20.0,
+    "burn": 4200.0
+  },
+  "matching_model_range_totals": {
+    "last30": 51520,
+    "last7": 11970,
+    "week": 11970
+  },
+  "matching_daily_model_tokens": {
+    "last30": {
+      "2026-11-13": {
+        "claude-sonnet-4-6": 630,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-11-14": {},
+      "2026-11-15": {
+        "claude-opus-4-6": 1260,
+        "gpt-5.4-mini": 280
+      },
+      "2026-11-16": {
+        "claude-opus-4-6": 210,
+        "gpt-5.4": 1120
+      },
+      "2026-11-17": {
+        "claude-sonnet-4-6": 1890,
+        "gpt-5.4-mini": 700
+      },
+      "2026-11-18": {
+        "claude-sonnet-4-6": 840,
+        "gpt-5.4": 280
+      },
+      "2026-11-19": {
+        "claude-opus-4-6": 2520,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-11-20": {},
+      "2026-11-21": {
+        "claude-sonnet-4-6": 420,
+        "gpt-5.4-mini": 280
+      },
+      "2026-11-22": {
+        "claude-sonnet-4-6": 2100,
+        "gpt-5.4": 1120
+      },
+      "2026-11-23": {
+        "claude-opus-4-6": 1050,
+        "gpt-5.4-mini": 700
+      },
+      "2026-11-24": {
+        "claude-opus-4-6": 2730,
+        "gpt-5.4": 280
+      },
+      "2026-11-25": {
+        "claude-sonnet-4-6": 1680,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-11-26": {},
+      "2026-11-27": {
+        "claude-opus-4-6": 2310,
+        "gpt-5.4-mini": 280
+      },
+      "2026-11-28": {
+        "claude-opus-4-6": 1260,
+        "gpt-5.4": 1120
+      },
+      "2026-11-29": {
+        "claude-sonnet-4-6": 210,
+        "gpt-5.4-mini": 700
+      },
+      "2026-11-30": {
+        "claude-sonnet-4-6": 1890,
+        "gpt-5.4": 280
+      },
+      "2026-12-01": {
+        "claude-opus-4-6": 840,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-12-02": {},
+      "2026-12-03": {
+        "claude-sonnet-4-6": 1470,
+        "gpt-5.4-mini": 280
+      },
+      "2026-12-04": {
+        "claude-sonnet-4-6": 420,
+        "gpt-5.4": 1120
+      },
+      "2026-12-05": {
+        "claude-opus-4-6": 2100,
+        "gpt-5.4-mini": 700
+      },
+      "2026-12-06": {
+        "claude-opus-4-6": 1050,
+        "gpt-5.4": 280
+      },
+      "2026-12-07": {
+        "claude-sonnet-4-6": 2730,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-12-08": {},
+      "2026-12-09": {
+        "claude-opus-4-6": 630,
+        "gpt-5.4-mini": 280
+      },
+      "2026-12-10": {
+        "claude-opus-4-6": 2310,
+        "gpt-5.4": 1120
+      },
+      "2026-12-11": {
+        "claude-sonnet-4-6": 1260,
+        "gpt-5.4-mini": 700
+      },
+      "2026-12-12": {
+        "claude-sonnet-4-6": 210,
+        "gpt-5.4": 280
+      }
+    },
+    "last7": {
+      "2026-12-06": {
+        "claude-opus-4-6": 1050,
+        "gpt-5.4": 280
+      },
+      "2026-12-07": {
+        "claude-sonnet-4-6": 2730,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-12-08": {},
+      "2026-12-09": {
+        "claude-opus-4-6": 630,
+        "gpt-5.4-mini": 280
+      },
+      "2026-12-10": {
+        "claude-opus-4-6": 2310,
+        "gpt-5.4": 1120
+      },
+      "2026-12-11": {
+        "claude-sonnet-4-6": 1260,
+        "gpt-5.4-mini": 700
+      },
+      "2026-12-12": {
+        "claude-sonnet-4-6": 210,
+        "gpt-5.4": 280
+      }
+    },
+    "week": {
+      "2026-12-06": {
+        "claude-opus-4-6": 1050,
+        "gpt-5.4": 280
+      },
+      "2026-12-07": {
+        "claude-sonnet-4-6": 2730,
+        "gpt-5.4-mini": 1120
+      },
+      "2026-12-08": {},
+      "2026-12-09": {
+        "claude-opus-4-6": 630,
+        "gpt-5.4-mini": 280
+      },
+      "2026-12-10": {
+        "claude-opus-4-6": 2310,
+        "gpt-5.4": 1120
+      },
+      "2026-12-11": {
+        "claude-sonnet-4-6": 1260,
+        "gpt-5.4-mini": 700
+      },
+      "2026-12-12": {
+        "claude-sonnet-4-6": 210,
+        "gpt-5.4": 280
+      }
+    }
+  },
+  "rust_reopened_activity": {
+    "removedLogs": 293,
+    "liveTodayAfterRestart": 0,
+    "matches": true
+  },
+  "capture_sha256": {
+    "windows-home.jpg": "f09c3b25e2fcfc458beb83afa99fccaa04b5c2d135666c5bfb70a0221b4e5d84",
+    "windows-home-light.jpg": "f40bfa385a5f28434980d63a865a335ac8d44769a46d01075145266aaaee7014",
+    "windows-trends.jpg": "d40d8abf5dca14c6589c5d6c86c8412cc560d103d45432b3bd122522646a8313",
+    "windows-model-trends.jpg": "77332b226bb032e85f5561a4fa53e5012f07400b45d3f04b06d8e653d182bb35",
+    "windows-projects.jpg": "aa264d048d5e5a5d60d5c729892da5349712feb4aa269291cafac2d0f1596c73",
+    "windows-activity-calendar.jpg": "8be7e2d2776a93a23943a640294f8934a6b8538c2a570bb378e616646e5c4eb8",
+    "windows-live-rate.jpg": "a55bb2ae29c9ab92b4f35cf6afc6632bccd2dde22f8199c48732e4b0a311fc87"
+  }
+}
