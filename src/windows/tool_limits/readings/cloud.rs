@@ -1,11 +1,58 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
-use super::{Amount, Reading, iso, meter, number, percentage};
+use super::{Amount, Reading, epoch_ms, iso, meter, number, percentage};
 use crate::windows::tool_limits::Error;
 
 fn nonnegative(value: &Value) -> Option<f64> {
     number(value).filter(|&value| value >= 0.0)
+}
+
+pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error> {
+    if !body.is_object() || body["hasQuotaData"] == false {
+        return Err(Error::Unavailable);
+    }
+    let mut rows = Vec::new();
+    for (key, label) in if coding {
+        [
+            ("per5Hour", "5-hour"),
+            ("perWeek", "Weekly"),
+            ("perBillMonth", "Monthly"),
+        ]
+    } else {
+        [
+            ("per5Hour", "5-hour"),
+            ("per1Week", "Weekly"),
+            ("per1Month", "Monthly"),
+        ]
+    } {
+        let (fraction, reset) = if coding {
+            (&body[key]["percentage"], &body[key]["resetTime"])
+        } else {
+            (
+                &body[format!("{key}Percentage")],
+                &body[format!("{key}ResetTime")],
+            )
+        };
+        if !fraction.is_null() {
+            let used = fraction
+                .as_f64()
+                .filter(|&n| n >= 0.0)
+                .ok_or(Error::Invalid)?
+                * 100.0;
+            let mut row = meter(label, Amount::Used(used.min(100.0)), epoch_ms(reset)?);
+            if coding
+                && let (Some(used), Some(total)) = (
+                    nonnegative(&body[key]["usedQuota"]),
+                    nonnegative(&body[key]["totalQuota"]),
+                )
+            {
+                row.detail = Some(format!("{used} of {total} quota units used"));
+            }
+            rows.push(row);
+        }
+    }
+    Ok(rows)
 }
 
 fn money(dollars: f64) -> String {

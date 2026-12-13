@@ -1,0 +1,197 @@
+{
+  "hark": {
+    "plan": {
+      "id": "pro",
+      "unlimited": false
+    },
+    "meters": {
+      "harkTokens": {
+        "dailyUsed": 25,
+        "dailyLimit": 100,
+        "dailyResetsAt": "2027-01-01T04:00:00Z",
+        "poolUsed": 40,
+        "poolLimit": 200,
+        "poolResetsAt": "2027-02-01T00:00:00Z"
+      },
+      "perFeature": [
+        {
+          "feature": "message",
+          "period": "day",
+          "meter": "count",
+          "countUsed": 2,
+          "countLimit": 10
+        },
+        {
+          "feature": "excluded",
+          "period": "day",
+          "meter": "instances",
+          "countUsed": 1,
+          "countLimit": 2
+        }
+      ]
+    },
+    "autoTopup": {
+      "enabled": true,
+      "spentThisPeriodMinor": 175
+    }
+  },
+  "manus": {
+    "totalCredits": "800",
+    "refreshCredits": 30,
+    "maxRefreshCredits": 100,
+    "refreshInterval": "daily",
+    "nextRefreshTime": "2027-01-01T04:00:00Z",
+    "proMonthlyCredits": 1000,
+    "periodicCredits": 600
+  },
+  "trae": {
+    "user_entitlement_pack_list": [
+      {
+        "entitlement_base_info": {
+          "quota": {
+            "credits_limit": 100
+          }
+        },
+        "usage": {
+          "credits_amount": 30
+        }
+      },
+      {
+        "entitlementBaseInfo": {
+          "quota": {
+            "creditsLimit": 100
+          }
+        },
+        "usage": {}
+      },
+      {
+        "entitlement_base_info": {
+          "quota": {
+            "featureOnly": true
+          }
+        }
+      }
+    ]
+  },
+  "stepfun": {
+    "status": 1,
+    "five_hour_usage_left_rate": 0.75,
+    "weekly_usage_left_rate": 0.5,
+    "five_hour_usage_reset_time": 1798776000,
+    "weekly_usage_reset_time": 1799020800
+  },
+  "stepfun_credits": {
+    "status": 1,
+    "plan_family": 2,
+    "plan_credit_rate_limit": {
+      "subscription_credit_reset_time": 1801440000,
+      "credit_buckets": [
+        {
+          "credit_total": 100,
+          "credit_residual": 50
+        },
+        {
+          "credit_total": 300,
+          "credit_residual": 250
+        }
+      ]
+    }
+  },
+  "notion_user": "05c0e933-45de-4105-b764-57fbcb21aeaf",
+  "notion_workspace": "3b4dbb93-c754-4ba1-b0ad-ad622ae0224e",
+  "notion_spaces": {
+    "05c0e933-45de-4105-b764-57fbcb21aeaf": {
+      "notion_user": {
+        "05c0e933-45de-4105-b764-57fbcb21aeaf": {
+          "value": {
+            "id": "05c0e933-45de-4105-b764-57fbcb21aeaf"
+          }
+        }
+      },
+      "space": {
+        "3b4dbb93-c754-4ba1-b0ad-ad622ae0224e": {
+          "value": {
+            "value": {
+              "id": "3b4dbb93-c754-4ba1-b0ad-ad622ae0224e",
+              "subscription_tier": "business"
+            }
+          }
+        }
+      }
+    }
+  },
+  "notion": {
+    "status": "not_applicable",
+    "allowances": [
+      {
+        "bucketId": "auto",
+        "cadence": "billing_period",
+        "state": "resolved",
+        "credits": {
+          "used": 25,
+          "limit": 100
+        },
+        "periodEndMs": 1801440000000
+      },
+      {
+        "bucketId": "flex",
+        "cadence": "billing_period",
+        "state": "resolved",
+        "credits": {
+          "used": 20,
+          "limit": 40
+        }
+      }
+    ]
+  },
+  "opendesign_current": {
+    "workspaceId": "workspace-fixture",
+    "workspaceName": "Fixture"
+  },
+  "opendesign": {
+    "workspaceId": "workspace-fixture",
+    "eligible": true,
+    "windows": [
+      {
+        "durationSeconds": 18000,
+        "usedCredits": 30,
+        "limitCredits": 100,
+        "resetsAt": "2027-01-01T04:00:00Z"
+      },
+      {
+        "durationSeconds": 604800,
+        "usedCredits": 180,
+        "limitCredits": 300,
+        "resetsAt": "2027-01-04T00:00:00Z"
+      }
+    ]
+  },
+  "ollama_legacy": "<section><span>Session usage</span><span>25% used</span><time data-time=\"2027-01-01T04:00:00Z\"></time><span>Weekly usage</span><div style=\"width:60%\"></div><time data-time=\"2027-01-04T00:00:00Z\"></time></section>",
+  "ollama_monthly": "<script>const bad = 1 < 4;</script><section><span>Monthly usage</span><span>$7.50 of $60 used</span><span data-time=\"2027-02-01T00:00:00Z\"></span></section><section><h3>Usage credits</h3><div><span>$12.34</span></div><span>Monthly credits used</span><span>$2.50</span></section><section><h3>Unrelated balance</h3><span>$100.00</span></section>",
+  "alibaba_token": {
+    "hasQuotaData": true,
+    "per5HourPercentage": 0.25,
+    "per5HourResetTime": 1798776000000,
+    "per1WeekPercentage": 0.5,
+    "per1WeekResetTime": 1799020800000
+  },
+  "alibaba_coding": {
+    "per5Hour": {
+      "usedQuota": 10,
+      "totalQuota": 40,
+      "percentage": 0.25,
+      "resetTime": 1798776000000
+    },
+    "perWeek": {
+      "usedQuota": 50,
+      "totalQuota": 100,
+      "percentage": 0.5
+    },
+    "perBillMonth": {
+      "usedQuota": 75,
+      "totalQuota": 300,
+      "percentage": 0.25,
+      "resetTime": 1801440000000
+    }
+  }
+}

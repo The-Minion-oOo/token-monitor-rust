@@ -16,6 +16,21 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+    if matches!(source, Source::AlibabaToken | Source::AlibabaCoding) {
+        let exe = executable("bl").ok_or(Error::MissingCli)?;
+        let plan = if source == Source::AlibabaToken {
+            "token-plan"
+        } else {
+            "coding-plan"
+        };
+        return run(
+            &exe,
+            &["usage", plan, "--output", "json"],
+            ("DASHSCOPE_QUIET", "1"),
+            Duration::from_secs(15),
+            cancel,
+        );
+    }
     if source == Source::Ark {
         let exe = ark_executable().ok_or(Error::MissingCli)?;
         return run(

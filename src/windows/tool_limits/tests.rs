@@ -265,6 +265,29 @@ fn closing_disposes_of_late_results_without_starting_a_second_worker() {
 }
 
 #[test]
+fn editing_a_credential_discards_the_previous_accounts_results() {
+    let (send, result) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut view = Limits {
+        task: Some(Task {
+            result,
+            cancelled: Arc::clone(&cancel),
+            local: false,
+        }),
+        key: "other-account".into(),
+        result: Some(parse(Source::Muse, &fixture()["muse"])),
+        ..Limits::default()
+    };
+    view.discard_check();
+    assert_eq!(view.key, "other-account");
+    assert!(view.result.is_none());
+    assert!(cancel.load(Ordering::Relaxed));
+    send.send(parse(Source::Muse, &fixture()["muse"])).unwrap();
+    view.collect();
+    assert!(view.result.is_none());
+}
+
+#[test]
 #[ignore = "use --release and --ignored --nocapture for the parser timing"]
 fn replay_quota_fixture_batch() {
     let fixture = fixture();

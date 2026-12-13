@@ -51,13 +51,16 @@ pub(super) fn parse(
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
         Source::Ollama => cloud::ollama(&body, &mut notices)?,
         Source::Ark => cloud::ark(&body, &mut notices)?,
+        Source::AlibabaToken | Source::AlibabaCoding => {
+            cloud::alibaba(&body, source == Source::AlibabaCoding)?
+        }
         Source::Antigravity => antigravity(&body)?,
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
-        Source::Pending | Source::ThirdParty(_) => return Err(Error::Unavailable),
+        Source::Pending | Source::ThirdParty(_) | Source::Web(_) => return Err(Error::Unavailable),
     };
     if rows.is_empty() && spending_enabled != Some(false) {
         return Err(Error::Unavailable);

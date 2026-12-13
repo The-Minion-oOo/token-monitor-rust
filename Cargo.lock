@@ -2734,6 +2734,8 @@ dependencies = [
  "http",
  "iana-time-zone",
  "notify",
+ "percent-encoding",
+ "quick-xml",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -2741,6 +2743,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tray-icon",
+ "uuid",
  "windows-sys 0.61.2",
  "zstd",
 ]
