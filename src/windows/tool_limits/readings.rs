@@ -1,0 +1,347 @@
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use super::{Error, Source};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Amount {
+    Used(f64),
+    Unlimited,
+    Balance { currency: String, total: String },
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Reading {
+    pub label: String,
+    pub amount: Amount,
+    pub resets_at: Option<DateTime<Utc>>,
+    pub minutes: Option<f64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Snapshot {
+    pub rows: Vec<Reading>,
+    pub observed: DateTime<Utc>,
+    pub spending_enabled: Option<bool>,
+}
+
+pub(super) fn parse(
+    source: Source,
+    bytes: &[u8],
+    received: DateTime<Utc>,
+) -> Result<Snapshot, Error> {
+    let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let (mut observed, mut spending_enabled) = (received, None);
+    let rows = match source {
+        Source::OpenCode => opencode(&body)?,
+        Source::Factory => factory(&body, received)?,
+        Source::DeepSeek => {
+            spending_enabled = Some(body["is_available"].as_bool().ok_or(Error::Invalid)?);
+            deepseek(&body)?
+        }
+        Source::MiniMax => minimax(&body)?,
+        Source::Antigravity => antigravity(&body)?,
+        Source::Muse => {
+            let (rows, as_of) = muse(&body)?;
+            observed = as_of.map_or(received, |at| at.min(received));
+            rows
+        }
+        Source::Pending => return Err(Error::Unavailable),
+    };
+    if rows.is_empty() && spending_enabled != Some(false) {
+        return Err(Error::Unavailable);
+    }
+    Ok(Snapshot {
+        rows,
+        observed,
+        spending_enabled,
+    })
+}
+
+fn percentage(value: Option<f64>) -> Result<f64, Error> {
+    value
+        .filter(|n| (0.0..=100.0).contains(n))
+        .ok_or(Error::Invalid)
+}
+
+fn iso(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|time| Some(time.with_timezone(&Utc)))
+        .ok_or(Error::Invalid)
+}
+
+fn epoch_ms(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    positive_epoch(value.as_i64()).map(Some)
+}
+
+fn positive_epoch(ms: Option<i64>) -> Result<DateTime<Utc>, Error> {
+    ms.filter(|&time| time > 0)
+        .and_then(DateTime::from_timestamp_millis)
+        .ok_or(Error::Invalid)
+}
+
+fn meter(label: impl Into<String>, amount: Amount, resets_at: Option<DateTime<Utc>>) -> Reading {
+    Reading {
+        label: label.into(),
+        amount,
+        resets_at,
+        minutes: None,
+    }
+}
+
+const WINDOWS: [(&str, &str); 3] = [
+    ("fiveHour", "5-hour"),
+    ("weekly", "Weekly"),
+    ("monthly", "Monthly"),
+];
+
+fn opencode(body: &Value) -> Result<Vec<Reading>, Error> {
+    ["rolling", "weekly", "monthly"]
+        .into_iter()
+        .zip(WINDOWS)
+        .filter(|(name, _)| *name != "monthly" || !body["usage"]["monthly"].is_null())
+        .map(|(name, (_, label))| {
+            let row = &body["usage"][name];
+            if !matches!(row["status"].as_str(), Some("ok" | "rate-limited")) {
+                return Err(Error::Invalid);
+            }
+            let reset = iso(&row["resetsAt"])?.ok_or(Error::Invalid)?;
+            Ok(meter(
+                label,
+                Amount::Used(percentage(row["percent"].as_f64())?),
+                Some(reset),
+            ))
+        })
+        .collect()
+}
+
+fn factory(body: &Value, received: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
+    match (
+        body["usesTokenRateLimitsBilling"].as_bool(),
+        body["hasActiveSubscription"].as_bool(),
+    ) {
+        (Some(false), _) | (_, Some(false)) => return Ok(Vec::new()),
+        (Some(true), _) => (),
+        _ => return Err(Error::Invalid),
+    }
+    let mut rows = Vec::new();
+    for (pool, name) in [("standard", "Standard"), ("core", "Droid Core")] {
+        if pool == "core" && body["limits"][pool].is_null() {
+            continue;
+        }
+        for (window, label) in WINDOWS {
+            let row = &body["limits"][pool][window];
+            if row.is_null() {
+                continue;
+            }
+            let amount = match row["unlimited"].as_bool() {
+                Some(true) => Amount::Unlimited,
+                _ => Amount::Used(percentage(row["usedPercent"].as_f64())?),
+            };
+            let reset = if let Some(absolute) = reset_at(&row["windowEnd"])? {
+                Some(absolute)
+            } else {
+                row["secondsRemaining"]
+                    .as_i64()
+                    .filter(|seconds| *seconds > 0)
+                    .and_then(chrono::TimeDelta::try_seconds)
+                    .and_then(|seconds| received.checked_add_signed(seconds))
+            };
+            rows.push(meter(format!("{name} · {label}"), amount, reset));
+        }
+    }
+    if body["canManageOverage"].as_bool() == Some(true)
+        && let Some(cents) = body["extraUsageBalanceCents"].as_u64()
+    {
+        rows.push(meter(
+            "Prepaid extra usage",
+            Amount::Balance {
+                currency: "USD".into(),
+                total: format!("{}.{:02}", cents / 100, cents % 100),
+            },
+            None,
+        ));
+    }
+    Ok(rows)
+}
+
+fn is_decimal(value: &str) -> bool {
+    let value = value.strip_prefix('-').unwrap_or(value);
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    value.len() <= 44
+        && value.split_once('.').map_or_else(
+            || digits(value),
+            |(whole, fraction)| digits(whole) && digits(fraction),
+        )
+}
+
+fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {
+    let balances = body["balance_infos"].as_array().ok_or(Error::Invalid)?;
+    if balances.len() > 16 {
+        return Err(Error::Invalid);
+    }
+    balances
+        .iter()
+        .map(|row| {
+            let currency = row["currency"]
+                .as_str()
+                .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
+                .ok_or(Error::Invalid)?;
+            let total = row["total_balance"]
+                .as_str()
+                .filter(|value| is_decimal(value))
+                .ok_or(Error::Invalid)?;
+            Ok(meter(
+                "Available balance",
+                Amount::Balance {
+                    currency: currency.into(),
+                    total: total.into(),
+                },
+                None,
+            ))
+        })
+        .collect()
+}
+
+fn minimax(body: &Value) -> Result<Vec<Reading>, Error> {
+    let status = &body["base_resp"]["status_code"];
+    if !status.is_null() {
+        match integer(status) {
+            Some(0) => (),
+            Some(1004) => return Err(Error::Unauthorized),
+            _ => return Err(Error::Unavailable),
+        }
+    }
+    let Some(items) = body["data"]["model_remains"]
+        .as_array()
+        .or_else(|| body["model_remains"].as_array())
+    else {
+        return Err(Error::Invalid);
+    };
+    let Some(general) = items.iter().find(|row| row["model_name"] == "general") else {
+        return Ok(Vec::new());
+    };
+    let mut rows = Vec::new();
+    let number = |value: &Value| value.as_f64().or_else(|| value.as_str()?.parse().ok());
+    for (prefix, label, reset_field) in [
+        ("current_interval", "5-hour", "end_time"),
+        ("current_weekly", "Weekly", "weekly_end_time"),
+    ] {
+        let remaining = &general[format!("{prefix}_remaining_percent")];
+        if remaining.is_null() {
+            continue;
+        }
+        let remaining = percentage(number(remaining))?;
+        if number(&general[format!("{prefix}_status")]) == Some(3.0) && remaining == 100.0 {
+            continue;
+        }
+        let reset = reset_at(&general[reset_field])?;
+        rows.push(meter(label, Amount::Used(100.0 - remaining), reset));
+    }
+    Ok(rows)
+}
+
+fn integer(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+    let Some(seconds_or_ms) = integer(value) else {
+        return iso(value);
+    };
+    let ms = if seconds_or_ms < 1_000_000_000_000 {
+        seconds_or_ms.checked_mul(1000)
+    } else {
+        Some(seconds_or_ms)
+    };
+    positive_epoch(ms).map(Some)
+}
+
+fn label(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| {
+        !value.trim().is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
+    })
+}
+
+fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["status"] != "SUCCESS"
+        || body["num_turns"].as_u64() != Some(0)
+        || !matches!(&body["conversation_id"], Value::Null | Value::String(_))
+        || body["conversation_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    {
+        return Err(Error::Invalid);
+    }
+    let groups = body["command"]["data"]["groups"]
+        .as_array()
+        .ok_or(Error::Invalid)?;
+    let mut rows = Vec::new();
+    for group in groups {
+        let name = label(&group["name"]).ok_or(Error::Invalid)?;
+        for bucket in group["buckets"].as_array().ok_or(Error::Invalid)? {
+            if bucket["disabled"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(remaining) = bucket["remaining_fraction"].as_f64() else {
+                continue;
+            };
+            if rows.len() == 64 {
+                return Err(Error::Invalid);
+            }
+            let window = label(&bucket["window"])
+                .or_else(|| label(&bucket["id"]))
+                .ok_or(Error::Invalid)?;
+            let used = 100.0 - percentage(Some(remaining * 100.0))?;
+            rows.push(meter(
+                format!("{name} · {window}"),
+                Amount::Used(used),
+                iso(&bucket["reset_time"])?,
+            ));
+        }
+    }
+    Ok(rows)
+}
+
+fn muse(body: &Value) -> Result<(Vec<Reading>, Option<DateTime<Utc>>), Error> {
+    if body["schemaVersion"].as_u64() != Some(1) {
+        return Err(Error::Invalid);
+    }
+    let allowance = body.get("allowance").ok_or(Error::Invalid)?;
+    if allowance.is_null() {
+        return Ok((Vec::new(), None));
+    }
+    if !allowance.is_object() {
+        return Err(Error::Invalid);
+    }
+    let mut rows = Vec::new();
+    for (key, label) in [("window", "Session"), ("weekly", "Weekly")] {
+        let row = &allowance[key];
+        if row.is_null() {
+            continue;
+        }
+        let mut reading = meter(
+            label,
+            Amount::Used(percentage(row["usedPercent"].as_f64())?),
+            epoch_ms(&row["resetsAtMs"])?,
+        );
+        if !row["windowDurationMins"].is_null() {
+            reading.minutes = Some(
+                row["windowDurationMins"]
+                    .as_f64()
+                    .filter(|n| *n > 0.0)
+                    .ok_or(Error::Invalid)?,
+            );
+        }
+        rows.push(reading);
+    }
+    Ok((rows, epoch_ms(&allowance["asOfMs"])?))
+}

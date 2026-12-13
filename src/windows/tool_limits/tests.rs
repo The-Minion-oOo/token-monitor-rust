@@ -1,0 +1,296 @@
+use super::*;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("../../../benchmarks/tool_quota_fixtures.json")).unwrap()
+}
+
+fn parse(source: Source, body: &Value) -> Result<Snapshot, Error> {
+    readings::parse(
+        source,
+        &serde_json::to_vec(body).unwrap(),
+        "2027-01-01T00:02:00Z".parse().unwrap(),
+    )
+}
+
+#[test]
+fn supported_routes_use_the_selected_provider_and_preserve_reported_units() {
+    let fixture = fixture();
+    for (source, id, host, route) in [
+        (
+            Source::OpenCode,
+            "opencode",
+            "opencode.ai",
+            "/inference/go/v1/usage",
+        ),
+        (
+            Source::Factory,
+            "factory",
+            "api.factory.ai",
+            "/api/billing/limits",
+        ),
+        (
+            Source::DeepSeek,
+            "deepseek",
+            "api.deepseek.com",
+            "/user/balance",
+        ),
+        (
+            Source::MiniMax,
+            "minimax",
+            "www.minimax.io",
+            "/v1/token_plan/remains",
+        ),
+    ] {
+        let (configured_host, configured_route, _) = source.endpoint().unwrap();
+        assert_eq!((configured_host, configured_route), (host, route));
+        let actual = check_with(
+            source,
+            "fixture-only",
+            &AtomicBool::new(false),
+            |sent_host, sent_route, sent_key| {
+                assert_eq!(
+                    (sent_host, sent_route, sent_key),
+                    (host, route, "fixture-only")
+                );
+                Ok(serde_json::to_vec(&fixture[id]).unwrap())
+            },
+            |_, _| panic!("HTTP provider should not launch a process"),
+        )
+        .unwrap();
+        let expected = parse(source, &fixture[id]).unwrap();
+        assert_eq!(actual.rows, expected.rows);
+        match source {
+            Source::OpenCode => assert_eq!(used(&actual), [30.0, 100.0, 50.0]),
+            Source::Factory => {
+                assert_eq!(used(&actual), [20.0, 40.0, 10.0, 15.0, 25.0]);
+                assert_eq!(actual.rows[2].amount, Amount::Unlimited);
+                assert_eq!(balance(&actual.rows[6].amount), ("USD", "12.34"));
+            }
+            Source::DeepSeek => {
+                assert_eq!(actual.spending_enabled, Some(true));
+                assert_eq!(
+                    balance(&actual.rows[0].amount),
+                    ("USD", "10.123456789012345678")
+                );
+                assert_eq!(balance(&actual.rows[1].amount), ("CNY", "12.3400"));
+            }
+            Source::MiniMax => assert_eq!(used(&actual), [25.0, 40.0]),
+            _ => unreachable!(),
+        }
+        if matches!(source, Source::OpenCode | Source::MiniMax) {
+            assert_eq!(
+                actual.rows[0].resets_at.unwrap().to_rfc3339(),
+                "2027-01-01T04:00:00+00:00"
+            );
+            assert_eq!(
+                actual.rows[1].resets_at.unwrap().to_rfc3339(),
+                "2027-01-04T00:00:00+00:00"
+            );
+        }
+    }
+}
+
+fn used(snapshot: &Snapshot) -> Vec<f64> {
+    snapshot
+        .rows
+        .iter()
+        .filter_map(|row| match row.amount {
+            Amount::Used(used) => Some(used),
+            _ => None,
+        })
+        .collect()
+}
+
+fn balance(amount: &Amount) -> (&str, &str) {
+    match amount {
+        Amount::Balance { currency, total } => (currency, total),
+        _ => panic!("expected currency balance"),
+    }
+}
+
+#[test]
+fn cli_fixtures_keep_usage_windows_and_the_provider_timestamp() {
+    let fixture = fixture();
+    let now = AtomicBool::new(false);
+    for (source, id, expected) in [
+        (Source::Antigravity, "antigravity", [75.0, 50.0]),
+        (Source::Muse, "muse", [35.0, 55.0]),
+    ] {
+        let actual = check_with(
+            source,
+            "",
+            &now,
+            |_, _, _| panic!("CLI should not send an API key"),
+            |selected, _| {
+                assert_eq!(source, selected);
+                Ok(serde_json::to_vec(&fixture[id]).unwrap())
+            },
+        )
+        .unwrap();
+        assert_eq!(used(&actual), expected);
+        assert_eq!(
+            actual.rows[1].resets_at.unwrap().to_rfc3339(),
+            "2027-01-04T00:00:00+00:00"
+        );
+        if source == Source::Muse {
+            let observed = parse(source, &fixture[id]).unwrap().observed;
+            assert_eq!(observed.to_rfc3339(), "2027-01-01T00:00:00+00:00");
+            assert!(actual.observed <= Utc::now());
+            assert_eq!(actual.rows[1].minutes, Some(10_080.0));
+        }
+    }
+}
+
+#[test]
+fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
+    let fixture = fixture();
+    let mut minimax = fixture["minimax"].clone();
+    for code in [json!(1004), json!("1004")] {
+        minimax["base_resp"]["status_code"] = code;
+        assert_eq!(parse(Source::MiniMax, &minimax), Err(Error::Unauthorized));
+    }
+    minimax["base_resp"]["status_code"] = json!(1000);
+    assert_eq!(parse(Source::MiniMax, &minimax), Err(Error::Unavailable));
+    let mut agy = fixture["antigravity"].clone();
+    agy["conversation_id"] = json!("conversation");
+    assert_eq!(parse(Source::Antigravity, &agy), Err(Error::Invalid));
+    assert_eq!(
+        parse(Source::Muse, &json!({"schemaVersion":1,"allowance":null})),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        parse(Source::OpenCode, &json!({"usage":{}})),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        parse(
+            Source::Factory,
+            &json!({"hasActiveSubscription":false,"usesTokenRateLimitsBilling":false})
+        ),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        parse(
+            Source::DeepSeek,
+            &json!({"is_available":false,"balance_infos":[]})
+        )
+        .unwrap()
+        .spending_enabled,
+        Some(false)
+    );
+    for (status, expected) in [
+        (302, Error::Unavailable),
+        (401, Error::Unauthorized),
+        (403, Error::Forbidden),
+        (429, Error::Throttled),
+    ] {
+        let result = check_with(
+            Source::OpenCode,
+            "fixture",
+            &AtomicBool::new(false),
+            |_, _, _| Err(http::Error::Status(status)),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(result, Err(expected));
+    }
+    for (source, key, cancelled) in [
+        (Source::OpenCode, "fixture\r\ninject", false),
+        (Source::OpenCode, "fixture", true),
+        (Source::Pending, "fixture", false),
+    ] {
+        assert!(
+            check_with(
+                source,
+                key,
+                &AtomicBool::new(cancelled),
+                |_, _, _| panic!("unexpected request"),
+                |_, _| panic!("unexpected CLI")
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn factory_accepts_older_reports_with_relative_resets_and_epoch_dates() {
+    let report = json!({
+        "usesTokenRateLimitsBilling": true,
+        "limits": {
+            "standard": {
+                "fiveHour": {"usedPercent": 35, "secondsRemaining": 60},
+                "weekly": {"usedPercent": 65, "windowEnd": 1799020800},
+            }
+        }
+    });
+    let result = parse(Source::Factory, &report).unwrap();
+    assert_eq!(used(&result), [35.0, 65.0]);
+    assert_eq!(
+        result.rows[0].resets_at.unwrap().to_rfc3339(),
+        "2027-01-01T00:03:00+00:00"
+    );
+    assert_eq!(
+        result.rows[1].resets_at.unwrap().to_rfc3339(),
+        "2027-01-04T00:00:00+00:00"
+    );
+}
+
+#[test]
+fn closing_disposes_of_late_results_without_starting_a_second_worker() {
+    let (send, result) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut view = Limits {
+        task: Some(Task {
+            result,
+            cancelled: Arc::clone(&cancel),
+            local: true,
+        }),
+        key: "fixture".into(),
+        ..Limits::default()
+    };
+    view.close();
+    assert!(view.key.is_empty());
+    assert!(cancel.load(Ordering::Relaxed));
+    let context = Context::default();
+    assert!(view.finishing_on_quit(&context));
+    send.send(Ok(parse(Source::Muse, &fixture()["muse"]).unwrap()))
+        .unwrap();
+    assert!(!view.finishing_on_quit(&context));
+    assert!(view.task.is_none());
+    assert!(view.result.is_none());
+}
+
+#[test]
+#[ignore = "use --release and --ignored --nocapture for the parser timing"]
+fn replay_quota_fixture_batch() {
+    let fixture = fixture();
+    let batch = [
+        (Source::OpenCode, "opencode"),
+        (Source::Factory, "factory"),
+        (Source::DeepSeek, "deepseek"),
+        (Source::MiniMax, "minimax"),
+        (Source::Antigravity, "antigravity"),
+        (Source::Muse, "muse"),
+    ]
+    .map(|(source, name)| (source, serde_json::to_vec(&fixture[name]).unwrap()));
+    let now = "2027-01-01T00:02:00Z".parse().unwrap();
+    let iterations = 10_000;
+    let start = Instant::now();
+    let mut rows = 0;
+    for _ in 0..iterations {
+        for (source, payload) in &batch {
+            rows += readings::parse(*source, std::hint::black_box(payload), now)
+                .unwrap()
+                .rows
+                .len();
+        }
+    }
+    assert_eq!(rows, iterations * 18);
+    println!(
+        "{} batches, {} parses, {rows} rows, {:.3} ms",
+        iterations,
+        iterations * batch.len(),
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}

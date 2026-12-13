@@ -1,0 +1,370 @@
+mod cli;
+mod readings;
+#[cfg(test)]
+mod tests;
+
+use chrono::{Local, Utc};
+use eframe::egui::{self, Context, Ui};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
+use std::time::Duration;
+
+use super::http;
+use readings::{Amount, Snapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    OpenCode,
+    Factory,
+    DeepSeek,
+    MiniMax,
+    Antigravity,
+    Muse,
+    Pending,
+}
+
+struct Provider {
+    id: &'static str,
+    label: &'static str,
+    source: Source,
+}
+
+impl Provider {
+    const fn new(id: &'static str, label: &'static str, source: Source) -> Self {
+        Self { id, label, source }
+    }
+}
+
+const PROVIDERS: [Provider; 21] = [
+    Provider::new("antigravity", "Antigravity", Source::Antigravity),
+    Provider::new("cline", "Cline", Source::Pending),
+    Provider::new("commandcode", "Command Code", Source::Pending),
+    Provider::new("cursor", "Cursor", Source::Pending),
+    Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
+    Provider::new("devin", "Devin", Source::Pending),
+    Provider::new("factory", "Factory Droid", Source::Factory),
+    Provider::new("copilot", "GitHub Copilot", Source::Pending),
+    Provider::new("grok", "Grok Build", Source::Pending),
+    Provider::new("kimi", "Kimi Code", Source::Pending),
+    Provider::new("kiro", "Kiro", Source::Pending),
+    Provider::new("mimo", "MiMo Code", Source::Pending),
+    Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
+    Provider::new("mistral", "Mistral Vibe", Source::Pending),
+    Provider::new("muse", "Muse Code", Source::Muse),
+    Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new("qoder", "Qoder", Source::Pending),
+    Provider::new("workbuddy", "WorkBuddy", Source::Pending),
+    Provider::new("zai", "Z.ai / GLM", Source::Pending),
+    Provider::new("zaiteam", "Z.ai / GLM Team", Source::Pending),
+    Provider::new("zed", "Zed", Source::Pending),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Error {
+    Unavailable,
+    Invalid,
+    MissingCli,
+    OldCli,
+    CliFailed,
+    Timeout,
+    Unauthorized,
+    Forbidden,
+    Throttled,
+}
+
+impl Error {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable => "No quota or balance was available.",
+            Self::Invalid => "The provider returned an invalid quota response.",
+            Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
+            Self::OldCli => "Update the CLI to a version with a supported usage command.",
+            Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
+            Self::Timeout => "The usage command timed out.",
+            Self::Unauthorized => "The provider rejected the key.",
+            Self::Forbidden => "This key cannot read the requested account or plan.",
+            Self::Throttled => "The provider is limiting requests. Try again later.",
+        }
+    }
+}
+
+impl From<http::Error> for Error {
+    fn from(error: http::Error) -> Self {
+        match error {
+            http::Error::Status(401) => Self::Unauthorized,
+            http::Error::Status(403) => Self::Forbidden,
+            http::Error::Status(429) => Self::Throttled,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+impl Source {
+    fn endpoint(self) -> Option<(&'static str, &'static str, &'static str)> {
+        Some(match self {
+            Self::OpenCode => (
+                "opencode.ai",
+                "/inference/go/v1/usage",
+                "OpenCode Go API key",
+            ),
+            Self::Factory => (
+                "api.factory.ai",
+                "/api/billing/limits",
+                "Factory account API key",
+            ),
+            Self::DeepSeek => ("api.deepseek.com", "/user/balance", "DeepSeek API key"),
+            Self::MiniMax => (
+                "www.minimax.io",
+                "/v1/token_plan/remains",
+                "MiniMax Token Plan API key",
+            ),
+            _ => return None,
+        })
+    }
+
+    fn local_command(self) -> Option<&'static str> {
+        match self {
+            Self::Antigravity => Some("agy usage --json"),
+            Self::Muse => Some("muse usage --json"),
+            _ => None,
+        }
+    }
+}
+
+const FRESH_FOR: Duration = Duration::from_secs(300);
+const MAX_KEY_LENGTH: usize = 8192;
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_KEY_LENGTH
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
+}
+
+#[derive(Default)]
+pub(super) struct Limits {
+    selected: usize,
+    key: String,
+    task: Option<Task>,
+    result: Option<Result<Snapshot, Error>>,
+}
+
+struct Task {
+    result: Receiver<Result<Snapshot, Error>>,
+    cancelled: Arc<AtomicBool>,
+    local: bool,
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Limits {
+    pub fn close(&mut self) {
+        self.key.clear();
+        self.result = None;
+        // WinHTTP can finish an in-flight read after cancellation. Keep its
+        // receiver until it finishes so repeated navigation cannot stack jobs.
+        if let Some(task) = &self.task {
+            task.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn begin(&mut self, ctx: Context) {
+        let source = PROVIDERS[self.selected].source;
+        let key = std::mem::take(&mut self.key);
+        let (sender, result) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.task = Some(Task {
+            result,
+            cancelled: Arc::clone(&cancelled),
+            local: source.local_command().is_some(),
+        });
+        self.result = None;
+        std::thread::spawn(move || {
+            let result = check(source, &key, &cancelled);
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn collect(&mut self) {
+        let Some(task) = &self.task else {
+            return;
+        };
+        let result = match task.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(Error::Unavailable),
+        };
+        if !task.cancelled.load(Ordering::Relaxed) {
+            self.result = Some(result);
+        }
+        self.task = None;
+    }
+
+    pub fn finishing_on_quit(&mut self, ctx: &Context) -> bool {
+        self.collect();
+        let finishing = self.task.as_ref().is_some_and(|task| task.local);
+        if finishing {
+            ctx.request_repaint_after(Duration::from_millis(25));
+        }
+        finishing
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, checks_enabled: bool) {
+        self.collect();
+        let before = self.selected;
+        ui.heading("Tool quotas");
+        egui::ComboBox::from_id_salt("tool-quota-provider")
+            .selected_text(PROVIDERS[self.selected].label)
+            .show_ui(ui, |ui| {
+                for (index, provider) in PROVIDERS.iter().enumerate() {
+                    ui.push_id(provider.id, |ui| {
+                        ui.selectable_value(&mut self.selected, index, provider.label);
+                    });
+                }
+            });
+        if before != self.selected {
+            self.close();
+        }
+        let provider = &PROVIDERS[self.selected];
+        let input_valid = if let Some((host, _, label)) = provider.source.endpoint() {
+            ui.label(format!("Read from {host}. The key is used for one check."));
+            // A provider change gets a different widget identity.
+            let mut field = egui::TextEdit::singleline(&mut self.key)
+                .id_salt(("tool-quota-key", provider.id))
+                .password(true)
+                .char_limit(MAX_KEY_LENGTH)
+                .hint_text(label)
+                .show(ui);
+            field.state.clear_undoer();
+            field.state.store(ui.ctx(), field.response.id);
+            valid_key(&self.key)
+        } else if let Some(command) = provider.source.local_command() {
+            ui.label(format!("Read from your signed-in CLI using {command}."));
+            true
+        } else {
+            ui.label("Account connection is pending.");
+            return;
+        };
+        if ui
+            .add_enabled(
+                input_valid && self.task.is_none() && checks_enabled,
+                egui::Button::new("Check quota"),
+            )
+            .clicked()
+        {
+            self.begin(ui.ctx().clone());
+        }
+        if let Some(task) = &self.task {
+            ui.label(if task.cancelled.load(Ordering::Relaxed) {
+                "Finishing the previous check…"
+            } else {
+                "Checking…"
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        match &self.result {
+            Some(Ok(snapshot)) => display(ui, snapshot),
+            Some(Err(error)) => {
+                ui.label(error.message());
+            }
+            None => (),
+        }
+    }
+}
+
+fn check(source: Source, key: &str, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    check_with(
+        source,
+        key,
+        cancel,
+        |host, route, key| http::get(host, route, Some(key)),
+        cli::check,
+    )
+}
+
+fn check_with(
+    source: Source,
+    key: &str,
+    cancel: &AtomicBool,
+    request: impl FnOnce(&str, &str, &str) -> Result<Vec<u8>, http::Error>,
+    run_cli: impl FnOnce(Source, &AtomicBool) -> Result<Vec<u8>, Error>,
+) -> Result<Snapshot, Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Unavailable);
+    }
+    let bytes = if let Some((host, route, _)) = source.endpoint() {
+        if !valid_key(key) {
+            return Err(Error::Unauthorized);
+        }
+        request(host, route, key)?
+    } else if source.local_command().is_some() {
+        run_cli(source, cancel)?
+    } else {
+        return Err(Error::Unavailable);
+    };
+    readings::parse(source, &bytes, Utc::now())
+}
+
+fn display(ui: &mut Ui, snapshot: &Snapshot) {
+    let now = Utc::now();
+    let expires = snapshot.observed + FRESH_FOR;
+    if now >= expires {
+        ui.label("This reading has expired. Check again for current values.");
+        return;
+    }
+    let local = |time: chrono::DateTime<Utc>| {
+        time.with_timezone(&Local)
+            .format("%b %e, %H:%M %Z")
+            .to_string()
+    };
+    ui.label(format!("Checked {}", local(snapshot.observed)));
+    if snapshot.spending_enabled == Some(false) {
+        ui.label("The provider reports that spending is unavailable.");
+    }
+    let mut redraw_at = expires;
+    egui::ScrollArea::vertical()
+        .id_salt("tool-quota-results")
+        .show(ui, |ui| {
+            for row in &snapshot.rows {
+                ui.separator();
+                ui.strong(&row.label);
+                if row.resets_at.is_some_and(|reset| reset <= now) {
+                    ui.label("Window ended. Check again for current values.");
+                    continue;
+                }
+                match &row.amount {
+                    Amount::Used(used) => {
+                        ui.add(
+                            egui::ProgressBar::new((*used / 100.0) as f32)
+                                .text(format!("{used:.1}% used")),
+                        );
+                    }
+                    Amount::Unlimited => {
+                        ui.label("Unlimited");
+                    }
+                    Amount::Balance { currency, total } => {
+                        ui.label(format!("{currency} {total}"));
+                    }
+                }
+                if let Some(reset) = row.resets_at {
+                    ui.small(format!("Resets {}", local(reset)));
+                    redraw_at = redraw_at.min(reset);
+                }
+                if let Some(minutes) = row.minutes {
+                    ui.small(format!("{minutes} minutes"));
+                }
+            }
+        });
+    if let Ok(remaining) = (redraw_at - now).to_std() {
+        ui.ctx().request_repaint_after(remaining);
+    }
+}
