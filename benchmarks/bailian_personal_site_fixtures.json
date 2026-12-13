@@ -1,0 +1,14 @@
+{
+  "china": {
+    "hasQuotaData": true,
+    "per1MonthPercentage": 0.5,
+    "per1MonthResetTime": 1799020800000
+  },
+  "international": {
+    "hasQuotaData": true,
+    "per5HourPercentage": 0.25,
+    "per5HourResetTime": 1798776000000,
+    "per1WeekPercentage": 0,
+    "per1WeekResetTime": 0
+  }
+}

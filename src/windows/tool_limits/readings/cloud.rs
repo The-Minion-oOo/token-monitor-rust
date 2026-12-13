@@ -34,13 +34,18 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
                 &body[format!("{key}ResetTime")],
             )
         };
+        let at = if (coding && fraction.is_null()) || (!coding && reset.as_i64() == Some(0)) {
+            None
+        } else {
+            epoch_ms(reset)?
+        };
         if !fraction.is_null() {
             let used = fraction
                 .as_f64()
-                .filter(|&n| n >= 0.0)
+                .filter(|&n| n >= 0.0 && (coding || n <= 1.0))
                 .ok_or(Error::Invalid)?
                 * 100.0;
-            let mut row = meter(label, Amount::Used(used.min(100.0)), epoch_ms(reset)?);
+            let mut row = meter(label, Amount::Used(used.min(100.0)), at);
             if coding
                 && let (Some(used), Some(total)) = (
                     nonnegative(&body[key]["usedQuota"]),
