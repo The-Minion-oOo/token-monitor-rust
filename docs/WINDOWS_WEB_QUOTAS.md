@@ -6,7 +6,8 @@ Open **Tool quotas** from the Windows page menu. Web checks take a session for o
 | --- | --- | --- |
 | Hark | `__Secure-hark.session_token` for hark.com | Daily and monthly tokens, available per-feature limits and top-up spend |
 | Manus | `session_id` from the Manus session | Refresh and monthly credits, plus the spendable balance |
-| Trae CN | Explicit IDE access token | Credits used across the returned entitlement packs |
+| Trae CN IDE | Explicit IDE access token | Credits used across the returned entitlement packs |
+| Trae CN dashboard | Cookie from the Trae CN dashboard token request | Credits used, total and remaining from the dashboard summary |
 | StepFun | `Oasis-Token` and `Oasis-Webid` from the same session | Five-hour and weekly limits, or the credit allowance |
 | Notion AI | `token_v2` and the intended workspace ID | Personal allowance for the workspace verified by the session |
 | OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
@@ -36,11 +37,13 @@ The Alibaba Coding Plan test uses the documented Bailian CLI output shape. It re
 
 For Alibaba Team, select the Team profile in Bailian CLI before checking Windows quotas. Windows reads that profile once and checks every page with `bl token-plan list-seats`. The two-page fixture reports 700 of 1,000 credits used and 300 remaining in Rust and Javis. Seats with different current credit cycles share a combined total without a single reset date. [Alibaba seat details](https://help.aliyun.com/en/model-studio/get-subscription-seat-details) · [Fixture inputs](../benchmarks/bailian_team_quota_fixtures.json) · [Reference replay](../benchmarks/bailian_team_quota_reference.cjs)
 
+For **Trae CN dashboard**, copy the Cookie from the `GetUserToken` request on the Trae CN usage page. Windows uses it for the token exchange and the credits request on `api.trae.cn`. The generated dashboard response gives 2,455.51 of 15,800 credits used and 13,344.49 remaining in both Rust and Javis. [Trae billing guide](https://docs.trae.cn/ide_plans-and-billing) · [Fixture inputs](../benchmarks/trae_browser_quota_fixtures.json) · [Reference replay](../benchmarks/trae_browser_quota_reference.cjs)
+
 For TypeSafe, select the organization in the console and copy the billing response from `/api/billing/overview` in the browser Network panel. Paste the response into **TypeSafe billing report**. Windows imports the balance and reported spend locally. The generated USD 4.98 balance matches Javis. The import reads spend from the console. Javis estimates spend from token usage. [TypeSafe billing guidance](https://help.typesafe.ai/articles/5505198974-what-s-a-402-error-and-how-can-i-add-more-credits) · [Fixture inputs](../benchmarks/typesafe_billing_fixtures.json) · [Reference replay](../benchmarks/typesafe_billing_reference.cjs)
 
 ## Account work still open
 
-Live account verification remains open for every connection. TypeSafe automatic billing checks, Trae CN browser authentication, Alibaba console sessions, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
+Live account verification remains open for every connection. TypeSafe automatic billing checks, Alibaba console sessions, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
 
 
 ## Windows usage regression

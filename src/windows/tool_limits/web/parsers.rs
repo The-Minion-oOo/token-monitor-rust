@@ -573,6 +573,45 @@ pub(super) fn manus(body: &Value) -> Result<Vec<Reading>, Error> {
     Ok(rows)
 }
 
+pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["code"] == 1001 {
+        return Err(Error::Unauthorized);
+    }
+    if body["is_credits_billing"] != true {
+        return Err(Error::Unavailable);
+    }
+    let usage = &body["usage_summary"];
+    let count = |field: &str| {
+        usage[field]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or(Error::Invalid)
+    };
+    let used = count("consumed_amount")?;
+    let limit = count("total_amount")?;
+    let remaining = (limit - used).max(0.0);
+    let decimals = |value: f64| {
+        value
+            .to_string()
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len().max(2))
+    };
+    let precision = decimals(used).max(decimals(limit));
+    let mut row = if limit > 0.0 {
+        meter(
+            "Credits",
+            Amount::Used(used.min(limit) / limit * 100.0),
+            None,
+        )
+    } else {
+        meter("Credits remaining", Amount::QuotaUnits("0".into()), None)
+    };
+    row.detail = Some(format!(
+        "{used:.precision$} of {limit:.precision$} credits used · {remaining:.precision$} remaining"
+    ));
+    Ok(vec![row])
+}
+
 pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
     let packs = body["user_entitlement_pack_list"]
         .as_array()

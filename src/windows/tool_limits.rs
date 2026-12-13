@@ -186,6 +186,11 @@ const PROVIDERS: &[Provider] = &[
         Source::Web(web::Provider::Trae),
     ),
     Provider::new(
+        "trae-web",
+        "Trae CN dashboard",
+        Source::Web(web::Provider::TraeBrowser),
+    ),
+    Provider::new(
         "typesafe",
         "TypeSafe billing report",
         Source::TypeSafeReport,

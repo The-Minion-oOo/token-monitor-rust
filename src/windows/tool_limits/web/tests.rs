@@ -23,6 +23,138 @@ fn expected_meters(rows: &[Reading], expected: &[f64]) {
 }
 
 #[test]
+fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/trae_browser_quota_fixtures.json"
+    ))
+    .unwrap();
+    for (scenario, cookie, expected) in [
+        (
+            "current",
+            "sessionid=fixture-one",
+            "2455.51 of 15800.00 credits used · 13344.49 remaining",
+        ),
+        (
+            "overage",
+            "sessionid=fixture-two",
+            "25 of 20 credits used · 0 remaining",
+        ),
+        (
+            "zero",
+            "sessionid=fixture-zero",
+            "7.50 of 0.00 credits used · 0.00 remaining",
+        ),
+    ] {
+        let mut calls = 0;
+        let result = Provider::TraeBrowser
+            .check_with(
+                cookie,
+                "",
+                &AtomicBool::new(false),
+                |host, route, method, headers| {
+                    calls += 1;
+                    assert_eq!(host, "api.trae.cn");
+                    assert!(headers.contains(&("Cookie", cookie)));
+                    assert!(headers.contains(&("Origin", "https://www.trae.cn")));
+                    assert!(headers.contains(&("Referer", "https://www.trae.cn/")));
+                    if calls == 1 {
+                        assert_eq!(route, TRAE_TOKEN_ROUTE);
+                        assert!(matches!(method, http::Method::PostJson(b"{}")));
+                        assert!(!headers.iter().any(|(key, _)| *key == "Authorization"));
+                        return Ok(serde_json::to_vec(&fixture["exchange"]).unwrap());
+                    }
+                    assert_eq!(calls, 2);
+                    assert_eq!(route, TRAE_SUMMARY_ROUTE);
+                    assert!(
+                        headers.contains(&("Authorization", "Cloud-IDE-JWT fixture-trae-token"))
+                    );
+                    assert!(matches!(
+                        method,
+                        http::Method::PostJson(br#"{"require_usage":true,"full_data":true}"#)
+                    ));
+                    Ok(serde_json::to_vec(&fixture[scenario]).unwrap())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(result.rows.len(), 1);
+        let row = &result.rows[0];
+        assert_eq!(row.resets_at, None);
+        assert_eq!(row.detail.as_deref(), Some(expected));
+        match scenario {
+            "current" => expected_meters(&result.rows, &[15.54120253164557]),
+            "overage" => assert_eq!(row.amount, Amount::Used(100.0)),
+            "zero" => assert_eq!(row.amount, Amount::QuotaUnits("0".into())),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn trae_browser_honors_rejected_sessions_and_cancellation_between_calls() {
+    let cookie = "sessionid=fixture-session";
+    for (payload, error) in [
+        (json!({"code":1001}), Error::Unauthorized),
+        (
+            json!({"Result":{"Token":"fixture\r\nheader"}}),
+            Error::Invalid,
+        ),
+        (json!({"Result":{}}), Error::Invalid),
+    ] {
+        assert_eq!(
+            Provider::TraeBrowser.check_with(
+                cookie,
+                "",
+                &AtomicBool::new(false),
+                |_, route, _, _| {
+                    assert_eq!(route, TRAE_TOKEN_ROUTE);
+                    Ok(serde_json::to_vec(&payload).unwrap())
+                }
+            ),
+            Err(error)
+        );
+    }
+    let cancelled = AtomicBool::new(false);
+    assert_eq!(
+        Provider::TraeBrowser.check_with(cookie, "", &cancelled, |_, route, _, _| {
+            assert_eq!(route, TRAE_TOKEN_ROUTE);
+            cancelled.store(true, Ordering::Relaxed);
+            Ok(br#"{"Result":{"Token":"fixture-trae-token"}}"#.to_vec())
+        }),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        Provider::TraeBrowser.check_with(cookie, "", &AtomicBool::new(false), |_, route, _, _| {
+            if route == TRAE_TOKEN_ROUTE {
+                return Ok(br#"{"Result":{"Token":"fixture-trae-token"}}"#.to_vec());
+            }
+            Err(http::Error::Status(429))
+        }),
+        Err(Error::Throttled)
+    );
+    assert_eq!(
+        parsers::trae_browser(
+            &json!({"is_credits_billing":true,"usage_summary":{"total_amount":10,"consumed_amount":"2"}})
+        ),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        parsers::trae_browser(
+            &json!({"is_credits_billing":false,"usage_summary":{"total_amount":10,"consumed_amount":2}})
+        ),
+        Err(Error::Unavailable)
+    );
+    let tiny = parsers::trae_browser(
+        &json!({"is_credits_billing":true,"usage_summary":{"total_amount":0.002,"consumed_amount":0.001}})
+    ).unwrap();
+    assert_eq!(tiny[0].amount, Amount::Used(50.0));
+    assert_eq!(
+        tiny[0].detail.as_deref(),
+        Some("0.001 of 0.002 credits used · 0.001 remaining")
+    );
+}
+
+#[test]
 fn qoder_checks_only_the_copied_usage_url_and_uses_its_quota() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/qoder_quota_fixtures.json"
