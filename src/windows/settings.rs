@@ -82,11 +82,7 @@ impl TrayApp {
             (
                 Section::Sync,
                 "Multi-device Sync",
-                if self.hub.is_some() {
-                    "Hub running"
-                } else {
-                    "Local only"
-                },
+                self.hub_receiver.summary(self.hub.is_some()),
             ),
         ];
         egui::ScrollArea::vertical()
@@ -230,6 +226,8 @@ impl TrayApp {
                     ui.label("This Hub was started from the command line.");
                     ui.monospace(format!("http://{}", hub.address));
                 }
+                ui.separator();
+                self.hub_receiver.ui(ui);
             }
             Section::Subscriptions => {
                 if ui.button("Open subscriptions").clicked() {
