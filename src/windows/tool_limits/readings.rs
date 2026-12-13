@@ -69,7 +69,11 @@ pub(super) fn parse(
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
-        Source::Copilot | Source::Pending | Source::ThirdParty(_) | Source::Web(_) => {
+        Source::Copilot
+        | Source::KiroReport
+        | Source::Pending
+        | Source::ThirdParty(_)
+        | Source::Web(_) => {
             return Err(Error::Unavailable);
         }
     };
