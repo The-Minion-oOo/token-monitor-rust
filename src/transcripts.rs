@@ -1,7 +1,9 @@
 mod buddy;
 mod buddy_extension;
+mod dsh;
 mod opencode;
 mod pi;
+mod reasonix;
 mod sqlite;
 
 use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
@@ -38,6 +40,8 @@ pub struct Transcript {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Backing {
     Jsonl,
+    Dsh,
+    Reasonix,
     OpenCode(DatabaseRevision),
     BuddyExtension {
         trace: String,
@@ -214,6 +218,7 @@ impl TitleCache {
             .collect();
         self.claude.retain(|path, _| retained.contains(path));
         buddy_extension::add_sources(config, sessions, sources, &cancelled);
+        dsh::add_sources(config, sources, &cancelled);
         catalog
     }
 
@@ -419,12 +424,21 @@ struct LineScan {
 // Keep one bounded buffer even if a tool writes a large image record.
 fn for_lines(
     mut file: File,
+    next: u64,
+    cancelled: impl Fn() -> bool,
+    consume: impl FnMut(&[u8]) -> bool,
+) -> io::Result<LineScan> {
+    file.seek(SeekFrom::Start(next))?;
+    for_reader(file.take(FILE_LIMIT - next), next, cancelled, consume)
+}
+
+fn for_reader(
+    input: impl Read,
     mut next: u64,
     cancelled: impl Fn() -> bool,
     mut consume: impl FnMut(&[u8]) -> bool,
 ) -> io::Result<LineScan> {
-    file.seek(SeekFrom::Start(next))?;
-    let mut reader = BufReader::new(file.take(FILE_LIMIT - next));
+    let mut reader = BufReader::new(input);
     let mut line = Vec::new();
     let mut complete = true;
     loop {
@@ -482,7 +496,7 @@ pub struct Turn {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reasoning_separate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub operation: Option<pi::Operation>,
+    pub operation: Option<Operation>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
     #[serde(skip)]
@@ -495,6 +509,30 @@ pub struct Turn {
     pub reply_number: usize,
     #[serde(skip)]
     prompt: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Operation {
+    ToolUsage,
+    CompactionSummary,
+    BranchSummary,
+    CacheWarm,
+    Usage,
+    AssistantAttempt,
+}
+
+impl Operation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ToolUsage => "Tool usage",
+            Self::CompactionSummary => "Compaction summary",
+            Self::BranchSummary => "Branch summary",
+            Self::CacheWarm => "Cache warm",
+            Self::Usage => "Usage",
+            Self::AssistantAttempt => "Assistant attempt",
+        }
+    }
 }
 
 impl Turn {
@@ -524,6 +562,17 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|stamp| *stamp > 0)
+        .and_then(DateTime::from_timestamp_millis)
+        .or_else(|| value.as_str()?.parse().ok())
+}
+
+pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
+
 pub struct Turns {
     pub rows: Vec<Turn>,
     pub groups: Vec<PromptGroup>,
@@ -535,6 +584,7 @@ pub struct PromptGroup {
     pub title: Option<String>,
     pub replies: std::ops::Range<usize>,
     pub reply_count: usize,
+    pub unavailable: bool,
     pub tokens: u128,
 }
 
@@ -848,6 +898,8 @@ pub fn read_turns(
     cancelled: impl Fn() -> bool,
 ) -> Result<Turns, &'static str> {
     match &source.backing {
+        Backing::Dsh => return dsh::read_turns(source, cancelled),
+        Backing::Reasonix => return reasonix::read_turns(source, cancelled),
         Backing::OpenCode(db) => return opencode::read_turns(source, db, cancelled),
         Backing::BuddyExtension { trace, .. } => {
             return buddy_extension::read_turns(source, trace, cancelled);
@@ -912,6 +964,7 @@ fn finish_turns(
                 .filter(|title| !title.is_empty()),
             replies: start..end,
             reply_count: group.iter().filter(|row| row.operation.is_none()).count(),
+            unavailable: group.iter().any(|row| row.unavailable),
             tokens,
         });
         start = end;

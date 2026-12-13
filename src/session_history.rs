@@ -173,7 +173,7 @@ impl SessionIndex {
             .iter()
             .filter(|row| range.includes(today, row.day))
             .fold(SessionTotals::default(), |mut totals, row| {
-                totals.tokens += u128::from(row.session.tokens.total());
+                totals.tokens += u128::from(row.session.total());
                 totals.cost_usd += row.session.local_cost.usd;
                 totals.unpriced += u128::from(row.session.local_cost.unpriced);
                 totals
@@ -203,6 +203,7 @@ mod tests {
             models: [(model.into(), Default::default())].into(),
             projects: [project.into()].into(),
             local_cost: Default::default(),
+            native_total: None,
         };
         let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
         unknown_time.last_active_ms = Some(0);

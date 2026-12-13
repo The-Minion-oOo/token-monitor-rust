@@ -66,6 +66,11 @@ impl Palette {
             Tool::Proma => self.model_colors[3],
             Tool::CatPaw => self.claude,
             Tool::Zcode => self.ide_colors[2],
+            Tool::CommandCode => self.model_colors[2],
+            Tool::Reasonix => self.ide_colors[5],
+            Tool::Dsh => self.accent,
+            Tool::Devin => self.model_colors[0],
+            Tool::Fx => self.secondary,
         }
     }
 

@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**10 of 18 milestones complete · 49 steps done · 62 planned PRs left**
+**10 of 18 milestones complete · 50 steps done · 61 planned PRs left**
 
-**Next is 11.9 Additional CLI sessions.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
+**Next is 11.10 Additional CLI usage sources.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -129,7 +129,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.6 Agent sessions.** Test local usage from Pi, Oh My Pi, OmO Native, and OpenClaw and verify supported session details. [Issue #94](https://github.com/The-Minion-oOo/token-monitor-rust/issues/94) · [Results](WINDOWS_AGENT_SESSIONS.md)
 - [x] **11.7 Desktop usage sources.** Test Cherry Studio, LM Studio, MiMo, Muse, and Unsloth using their supported local data. [Issue #96](https://github.com/The-Minion-oOo/token-monitor-rust/issues/96) · [Results](WINDOWS_DESKTOP_SOURCES.md)
 - [x] **11.8 Regional and workspace tools.** Test CodeBuddy, WorkBuddy, Qoder, Proma, CatPaw, and ZCode, including supported session details. [Issue #98](https://github.com/The-Minion-oOo/token-monitor-rust/issues/98) · [Results](WINDOWS_REGIONAL_SOURCES.md)
-- [ ] **11.9 Additional CLI sessions.** Test Command Code, Reasonix, DeepSeek Harness, Devin, and fx, including archived or compressed data where supported.
+- [x] **11.9 Additional CLI sessions.** Test Command Code, Reasonix, DeepSeek Harness, Devin, and fx, including archived or compressed data where supported. [Issue #100](https://github.com/The-Minion-oOo/token-monitor-rust/issues/100) · [Results](WINDOWS_CLI_ARCHIVES.md)
 - [ ] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview.
 - [ ] **11.11 Tool quotas.** Verify the remaining quotas exposed by coding tools such as OpenCode, Cursor, Antigravity, Cline, and Factory Droid.
 - [ ] **11.12 API and cloud-provider quotas.** Add supported account and balance checks for API-key and cloud-provider sources.

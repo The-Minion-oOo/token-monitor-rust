@@ -548,6 +548,7 @@ mod tests {
                     models: BTreeMap::from([("test-model".into(), tokens)]),
                     projects: Default::default(),
                     local_cost: Default::default(),
+                    native_total: None,
                 });
             }
         }

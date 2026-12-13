@@ -126,10 +126,112 @@ pub(super) fn watch_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
     roots.extend(cli_roots(home, &xdg));
     roots.extend(desktop_roots(home, &xdg));
     roots.extend(regional_roots(home, catpaw));
+    roots.extend(cli_archive_roots(home, &xdg));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
+}
+
+pub(crate) fn dsh_sessions(home: &Path) -> PathBuf {
+    nonblank_path("DSH_HOME")
+        .unwrap_or_else(|| home.join(".dsh"))
+        .join("sessions")
+}
+
+pub(crate) fn reasonix_state(home: &Path) -> PathBuf {
+    configured_reasonix_state(home).unwrap_or_else(|| {
+        nonblank_path("APPDATA")
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("reasonix")
+    })
+}
+
+fn configured_reasonix_state(home: &Path) -> Option<PathBuf> {
+    ["REASONIX_STATE_HOME", "REASONIX_HOME"]
+        .into_iter()
+        .filter_map(|name| env::var(name).ok())
+        .find_map(|value| {
+            let expanded = expand_reasonix_path(&value);
+            let path = expanded.trim();
+            match path {
+                "" => None,
+                "~" => Some(home.to_owned()),
+                path => path
+                    .strip_prefix("~/")
+                    .or_else(|| path.strip_prefix("~\\"))
+                    .map(|relative| home.join(relative))
+                    .or_else(|| std::path::absolute(path).ok()),
+            }
+        })
+}
+
+fn expand_reasonix_path(mut remaining: &str) -> String {
+    let mut expanded = String::new();
+    while let Some((prefix, expression)) = remaining.split_once("${") {
+        let Some((expression, rest)) = expression.split_once('}') else {
+            break;
+        };
+        expanded.push_str(prefix);
+        let (name, default) = expression.split_once(":-").unwrap_or((expression, ""));
+        let valid = !name.is_empty()
+            && name.bytes().enumerate().all(|(index, byte)| {
+                byte.is_ascii_alphabetic() || byte == b'_' || (index > 0 && byte.is_ascii_digit())
+            });
+        if valid {
+            let value = env::var(name).ok().filter(|value| !value.is_empty());
+            expanded.push_str(value.as_deref().unwrap_or(default));
+        } else {
+            expanded.push_str("${");
+            expanded.push_str(expression);
+            expanded.push('}');
+        }
+        remaining = rest;
+    }
+    expanded.push_str(remaining);
+    expanded
+}
+
+fn cli_archive_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
+    let reasonix = reasonix_state(home);
+    let appdata = home.join("AppData/Roaming");
+    let mut roots = vec![
+        home.join(".commandcode/projects"),
+        home.join(".fx/sessions"),
+        dsh_sessions(home),
+        reasonix.join("stats"),
+        reasonix.join("sessions"),
+        reasonix.join("projects"),
+    ];
+    if configured_reasonix_state(home).is_none() {
+        roots.extend(roaming_app_data().map(|roaming| roaming.join("reasonix/stats")));
+    }
+    for base in [xdg.to_path_buf(), appdata.clone()]
+        .into_iter()
+        .chain(env_path("APPDATA"))
+    {
+        let devin = base.join("devin/cli");
+        roots.extend([
+            devin.join("sessions"),
+            devin.join("sessions.db"),
+            devin.join("sessions.db-wal"),
+        ]);
+    }
+    for base in [
+        appdata,
+        home.join(".config"),
+        home.join("Library/Application Support"),
+    ]
+    .into_iter()
+    .chain(env_path("APPDATA"))
+    .chain(env_path("XDG_CONFIG_HOME"))
+    {
+        for app in ["Devin", "devin"] {
+            let user = base.join(app).join("User");
+            roots.extend([user.join("acp-events"), user.join("acp-messages")]);
+        }
+    }
+    roots
 }
 
 fn scanner_app_data(home: &Path) -> PathBuf {

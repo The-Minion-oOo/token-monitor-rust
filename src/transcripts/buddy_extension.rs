@@ -110,7 +110,7 @@ fn messages(
                     .filter(|id| !id.is_empty())
                     .map(str::to_owned),
                 prompt,
-                created_at: buddy::timestamp(&record["createdAt"]),
+                created_at: super::timestamp(&record["createdAt"]),
             },
         );
     }
@@ -270,7 +270,7 @@ pub(super) fn read_turns(
     parser.next_prompt = message_ids(request)
         .filter_map(|id| messages.get(id)?.prompt.clone())
         .last();
-    let time = buddy::timestamp(&request["startedAt"]).or_else(|| {
+    let time = super::timestamp(&request["startedAt"]).or_else(|| {
         message_ids(request)
             .filter_map(|id| messages.get(id)?.created_at)
             .max()

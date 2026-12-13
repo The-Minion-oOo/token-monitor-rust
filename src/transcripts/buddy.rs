@@ -1,4 +1,4 @@
-use super::{Turn, clean_title, model_name, open_local};
+use super::{Turn, clean_title, model_name, open_local, timestamp};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -77,15 +77,6 @@ pub(super) fn prompt(entry: &Value) -> Option<String> {
         }
     }
     clean_title(&text[..text.floor_char_boundary(text.len().min(512))])
-}
-
-pub(super) fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
-    value
-        .as_i64()
-        .or_else(|| value.as_str()?.parse().ok())
-        .filter(|stamp| *stamp > 0)
-        .and_then(DateTime::from_timestamp_millis)
-        .or_else(|| value.as_str()?.parse().ok())
 }
 
 pub(super) struct Response<'a> {
