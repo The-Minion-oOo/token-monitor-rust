@@ -1,19 +1,72 @@
+mod profiles;
+
 use crate::hub_client::{Connection, Endpoint, State, Status};
-use eframe::egui::{Context, TextEdit, Ui};
+use eframe::egui::{ComboBox, Context, TextEdit, Ui};
+use profiles::Profiles;
+use serde::Deserialize;
+use std::path::Path;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::{BenchmarkEvent, emit_benchmark, format_tokens};
 
-#[derive(Default)]
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(super) enum Command {
+    Save {
+        id: Option<u64>,
+        name: String,
+        address: String,
+        secret: String,
+    },
+    Select {
+        id: u64,
+    },
+    Remove {
+        id: u64,
+    },
+    Inspect,
+}
+
 pub(super) struct Receiver {
+    profiles: Profiles,
     address: String,
-    secret: String,
+    secret: Zeroizing<String>,
+    name: String,
+    editing: Option<u64>,
+    adding: bool,
+    managed: Option<u64>,
+    active: Option<u64>,
     error: Option<&'static str>,
     connection: Option<Connection>,
     state: State,
-    reported: State,
+    reported: (State, Option<u64>),
 }
 
 impl Receiver {
+    pub(super) fn open(root: &Path, ctx: &Context) -> Self {
+        let profiles = Profiles::open(root);
+        let mut receiver = Self {
+            managed: profiles.selected(),
+            profiles,
+            address: String::new(),
+            secret: Zeroizing::new(String::new()),
+            name: String::new(),
+            editing: None,
+            adding: false,
+            active: None,
+            error: None,
+            connection: None,
+            state: State::default(),
+            reported: (State::default(), None),
+        };
+        match receiver.profiles.resume() {
+            Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
+            Ok(None) => (),
+            Err(error) => receiver.error = Some(error),
+        }
+        receiver
+    }
+
     pub(super) fn summary(&self, hosting: bool) -> &'static str {
         match (hosting, self.state.status) {
             (true, Status::Connected) => "Hosting and connected",
@@ -28,30 +81,32 @@ impl Receiver {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         ui.heading("Connect to a Hub");
-        ui.add_enabled_ui(self.connection.is_none(), |ui| {
-            let address = ui.label("Hub address");
-            if ui
-                .add(TextEdit::singleline(&mut self.address).char_limit(2048))
-                .labelled_by(address.id)
-                .changed()
-            {
-                self.secret.clear();
-            }
-            let secret = ui.label("Hub secret");
-            let mut field = TextEdit::singleline(&mut self.secret)
-                .id_salt("desktop-hub-secret")
-                .password(true)
-                .char_limit(512)
-                .show(ui);
-            field.state.clear_undoer();
-            field.state.store(ui.ctx(), field.response.id);
-            field.response.response.labelled_by(secret.id);
-            if ui.button("Connect").clicked() {
-                self.connect(ui.ctx());
-            }
-        });
-        if self.connection.is_some() && ui.button("Disconnect").clicked() {
+        self.saved_ui(ui);
+        if self.editing.is_none()
+            && !self.adding
+            && self.connection.is_some()
+            && ui.button("Add another Hub").clicked()
+        {
+            self.clear_form();
+            self.adding = true;
+        }
+        if self.editing.is_some() || self.adding || self.connection.is_none() {
+            self.connection_form(ui);
+        }
+        if (self.connection.is_some() || self.profiles.resumes_on_startup())
+            && ui.button("Disconnect").clicked()
+        {
             self.disconnect();
+        }
+        if let Some(hub) = self
+            .profiles
+            .hubs()
+            .iter()
+            .find(|hub| Some(hub.id) == self.active)
+        {
+            ui.strong(&hub.name);
+        } else if self.state.status != Status::Disconnected {
+            ui.strong("One-time connection");
         }
         ui.label(match self.state.status {
             Status::Disconnected => "Disconnected",
@@ -79,52 +134,246 @@ impl Receiver {
         }
     }
 
+    fn saved_ui(&mut self, ui: &mut Ui) {
+        if self.profiles.hubs().is_empty() {
+            return;
+        }
+        let before = self.managed;
+        let label = self
+            .profiles
+            .hubs()
+            .iter()
+            .find(|hub| Some(hub.id) == self.managed)
+            .map_or("Choose a Hub", |hub| hub.name.as_str());
+        ComboBox::from_label("Saved Hubs")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                for hub in self.profiles.hubs() {
+                    ui.selectable_value(
+                        &mut self.managed,
+                        Some(hub.id),
+                        format!("{} · {}", hub.name, hub.address),
+                    );
+                }
+            });
+        if self.managed != before {
+            self.clear_form();
+        }
+        if let Some(id) = self.managed {
+            ui.horizontal_wrapped(|ui| {
+                if (self.connection.is_none() || self.active != Some(id))
+                    && ui.button("Connect saved Hub").clicked()
+                {
+                    self.select(id, ui.ctx());
+                }
+                if ui.button("Edit saved Hub").clicked()
+                    && let Some(hub) = self.profiles.hubs().iter().find(|hub| hub.id == id)
+                {
+                    self.editing = Some(id);
+                    self.adding = false;
+                    self.name.clone_from(&hub.name);
+                    self.address.clone_from(&hub.address);
+                    self.secret.zeroize();
+                }
+                if ui.button("Remove saved Hub").clicked() {
+                    self.remove(id);
+                }
+            });
+        }
+    }
+
+    fn connection_form(&mut self, ui: &mut Ui) {
+        let address = ui.label("Hub address");
+        if ui
+            .add(TextEdit::singleline(&mut self.address).char_limit(2048))
+            .labelled_by(address.id)
+            .changed()
+        {
+            self.secret.zeroize();
+        }
+        let secret = ui.label("Hub secret");
+        let mut field = TextEdit::singleline(&mut *self.secret)
+            .id_salt("desktop-hub-secret")
+            .password(true)
+            .char_limit(512)
+            .hint_text(if self.editing.is_some() {
+                "Leave blank to keep the saved secret"
+            } else {
+                ""
+            })
+            .show(ui);
+        field.state.clear_undoer();
+        field.state.store(ui.ctx(), field.response.id);
+        field.response.response.labelled_by(secret.id);
+        let name = ui.label("Saved name (optional)");
+        ui.add(TextEdit::singleline(&mut self.name).char_limit(120))
+            .labelled_by(name.id);
+        ui.horizontal_wrapped(|ui| {
+            if self.editing.is_some() || self.adding {
+                if ui.button("Cancel").clicked() {
+                    self.clear_form();
+                }
+            } else if ui.button("Connect once").clicked() {
+                self.connect_once(ui.ctx());
+            }
+            if ui
+                .add_enabled(
+                    self.profiles.available(),
+                    eframe::egui::Button::new("Save and connect"),
+                )
+                .clicked()
+            {
+                self.save(ui.ctx());
+            }
+        });
+    }
+
     pub(super) fn poll(&mut self, benchmark: bool) {
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
             if self.state.status.finished() {
                 self.connection = None;
+                self.pause_resume();
             }
         }
-        if benchmark && self.state != self.reported {
-            self.reported = self.state;
+        let visible = (self.state, self.active);
+        if benchmark && visible != self.reported {
+            self.reported = visible;
             emit_benchmark(BenchmarkEvent::HubClient {
                 status: self.state.status.code(),
                 today: self.state.snapshot.and_then(|snapshot| snapshot.today),
                 devices: self.state.snapshot.map(|snapshot| snapshot.devices),
+                profile: self.active,
             });
         }
     }
 
     pub(super) fn benchmark(&mut self, address: String, secret: String, ctx: &Context) {
-        self.disconnect();
+        self.clear_form();
         self.address = address;
-        self.secret = secret;
-        self.connect(ctx);
+        self.secret = Zeroizing::new(secret);
+        self.connect_once(ctx);
+    }
+
+    pub(super) fn benchmark_profiles(&mut self, command: Command, ctx: &Context) {
+        match command {
+            Command::Save {
+                id,
+                name,
+                address,
+                secret,
+            } => {
+                self.editing = id;
+                self.name = name;
+                self.address = address;
+                self.secret = Zeroizing::new(secret);
+                self.save(ctx);
+            }
+            Command::Select { id } => self.select(id, ctx),
+            Command::Remove { id } => self.remove(id),
+            Command::Inspect => (),
+        }
+        emit_benchmark(BenchmarkEvent::HubProfiles {
+            selected: self.profiles.selected(),
+            active: self.active,
+            ids: self.profiles.hubs().iter().map(|hub| hub.id).collect(),
+            status: self.state.status.code(),
+            error: self.error.is_some(),
+        });
     }
 
     pub(super) fn disconnect(&mut self) {
+        self.stop();
+        self.secret.zeroize();
+        self.pause_resume();
+    }
+
+    fn pause_resume(&mut self) {
+        if self.profiles.pause().is_err() {
+            self.error = Some("Could not turn off reconnect on startup. Try Disconnect again.");
+        }
+    }
+
+    fn clear_form(&mut self) {
+        self.editing = None;
+        self.adding = false;
+        self.name.clear();
+        self.address.clear();
+        self.secret.zeroize();
+    }
+
+    fn stop(&mut self) {
         self.connection = None;
-        self.secret.clear();
+        self.active = None;
         self.state = State::default();
         self.error = None;
     }
 
-    fn connect(&mut self, ctx: &Context) {
-        let endpoint = match Endpoint::new(&self.address, &self.secret) {
-            Ok(endpoint) => endpoint,
-            Err(error) => {
-                self.error = Some(error);
-                return;
+    fn connect_once(&mut self, ctx: &Context) {
+        let result = Endpoint::new(&self.address, &self.secret).and_then(|endpoint| {
+            self.profiles.pause()?;
+            Ok(endpoint)
+        });
+        match result {
+            Ok(endpoint) => {
+                self.clear_form();
+                self.start(endpoint, None, ctx);
             }
-        };
-        self.secret.clear();
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn save(&mut self, ctx: &Context) {
+        match self
+            .profiles
+            .save(self.editing, &self.name, &self.address, &self.secret)
+        {
+            Ok((id, endpoint)) => {
+                self.clear_form();
+                self.managed = Some(id);
+                self.start(endpoint, Some(id), ctx);
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn select(&mut self, id: u64, ctx: &Context) {
+        match self.profiles.select(id) {
+            Ok(endpoint) => {
+                self.clear_form();
+                self.managed = Some(id);
+                self.start(endpoint, Some(id), ctx);
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn remove(&mut self, id: u64) {
+        match self.profiles.remove(id) {
+            Ok(()) => {
+                self.error = None;
+                if self.active == Some(id) {
+                    self.stop();
+                }
+                if self.editing == Some(id) {
+                    self.clear_form();
+                }
+                if self.managed == Some(id) {
+                    self.managed = self.profiles.selected();
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn start(&mut self, endpoint: Endpoint, profile: Option<u64>, ctx: &Context) {
+        self.stop();
+        self.active = profile;
         let ctx = ctx.clone();
         match Connection::start(endpoint, move || ctx.request_repaint()) {
             Ok(mut connection) => {
                 self.state = connection.state();
                 self.connection = Some(connection);
-                self.error = None;
             }
             Err(_) => self.error = Some("Could not start the Hub connection."),
         }

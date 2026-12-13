@@ -5,6 +5,8 @@ mod android_sync;
 #[cfg(windows)]
 mod collection;
 #[cfg(windows)]
+mod dpapi;
+#[cfg(windows)]
 mod history;
 #[cfg(windows)]
 mod hub;

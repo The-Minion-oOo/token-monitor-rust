@@ -1,3 +1,4 @@
+use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use eframe::egui::{self, Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -6,13 +7,12 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::{mem, ptr, slice};
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LocalFree};
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
 };
 use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, CRYPT_INTEGER_BLOB,
-    CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
 
 const SETTINGS_VERSION: u8 = 1;
@@ -60,7 +60,7 @@ impl SavedPairing {
     }
 
     fn secret(&self) -> io::Result<String> {
-        let bytes = crypt(&self.protected_secret, false)?;
+        let bytes = dpapi::unprotect(&self.protected_secret, None)?;
         if bytes.len() != 26 || !bytes.iter().all(|byte| SECRET_ALPHABET.contains(byte)) {
             return Err(invalid_settings());
         }
@@ -94,57 +94,6 @@ fn new_secret() -> io::Result<String> {
         .map(|byte| char::from(SECRET_ALPHABET[usize::from(byte & 31)]))
         .into_iter()
         .collect())
-}
-
-fn crypt(bytes: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len().try_into().map_err(|_| invalid_settings())?,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: ptr::null_mut(),
-    };
-    // DPAPI reads the input and allocates the output with LocalAlloc. With no
-    // prompt or machine flag, the blob belongs to the current Windows user.
-    unsafe {
-        let ok = if encrypt {
-            CryptProtectData(
-                &input,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                ptr::null_mut(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if output.pbData.is_null() {
-            return Err(invalid_settings());
-        }
-        let data = slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-        let result = data.to_vec();
-        if !encrypt {
-            for byte in data {
-                ptr::write_volatile(byte, 0);
-            }
-        }
-        LocalFree(output.pbData.cast());
-        Ok(result)
-    }
 }
 
 fn is_tailscale(address: Ipv4Addr) -> bool {
@@ -301,7 +250,7 @@ impl AndroidSync {
             saved.protected_secret.clone()
         } else {
             let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-            crypt(secret.as_bytes(), true)
+            dpapi::protect(secret.as_bytes(), None)
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
         let saved = SavedPairing {
@@ -341,7 +290,7 @@ impl AndroidSync {
             .as_mut()
             .ok_or("Start sharing to set up a pairing first.")?;
         let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-        let protected = crypt(secret.as_bytes(), true)
+        let protected = dpapi::protect(secret.as_bytes(), None)
             .map_err(|_| "Windows could not protect the pairing secret.")?;
         let previous = mem::replace(&mut saved.protected_secret, protected);
         if saved.save(&self.path).is_err() {
