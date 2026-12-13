@@ -1,10 +1,12 @@
 # Windows tray readouts
 
-Open **Settings → Tray** to show Today, This Month, or All Time in the Windows tray. Choose tokens, estimated cost, or both, and show Codex and Claude Code together or on separate rows. Costs use the currency selected in Settings. Clear all three readout options for the icon alone. The saved layout reopens with the app.
+Open **Settings → Window → Tray** to show Today, This Month, or All Time in the Windows tray. Choose tokens, estimated cost, or both, and show Codex and Claude Code together or on separate rows. Costs use the currency selected in Settings. Clear all three readout options for the icon alone. The saved layout reopens with the app.
 
 Hover over the tray icon for a quick view. Right-click for all the rows and the usual tray actions. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
-![Windows Tray settings with saved per-tool token and cost rows and a local Codex quota sample.](assets/windows-tray-readouts.jpg)
+![Current tray controls under Settings Window.](assets/windows-settings-tray.jpg)
+
+[Original test capture](assets/windows-tray-readouts.jpg)
 
 **Show Codex quota from local sessions** is optional. It shows remaining percentages from the latest supported record the app can find. Each window expires at its reset or after 15 minutes. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. This reads local logs without account sign-in. The full Codex and Claude Code account integrations are tracked in milestone 10. [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
 

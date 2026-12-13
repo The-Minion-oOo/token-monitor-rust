@@ -1,6 +1,6 @@
 # Live token rate on Windows
 
-Open **Settings → Home**, check **Show live token rate**, and save the layout. The Home card shows output tokens per second and total tokens per minute for Codex and Claude Code. It starts hidden on new and existing profiles until enabled.
+Open **Settings → Main**, check **Show live token rate**, and save the layout. The Home card shows output tokens per second and total tokens per minute for Codex and Claude Code. It starts hidden on new and existing profiles until enabled.
 
 ![Compact Windows Home at the largest text setting, showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
 

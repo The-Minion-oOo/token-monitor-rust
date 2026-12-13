@@ -2,9 +2,11 @@
 
 The Windows app can share its usage totals with the existing Token Monitor Android app. The Hub is off by default. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
 
+[Current Windows settings](assets/windows-settings-sync.jpg)
+
 ## Pair from Windows Settings
 
-1. Open **Settings** from the Windows tray and find **Android Sync**.
+1. Open **Settings** from the Windows tray, then expand **Multi-device Sync**. In Preview 4 the tab is named **Android Sync**.
 2. Select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Start sharing**.
 3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 

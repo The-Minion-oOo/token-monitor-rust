@@ -1,0 +1,41 @@
+# Windows Settings and Codex Limits visual pass
+
+I compared both apps at 760 × 700 and 100% scaling. Settings now uses one expandable section list above the usage total. The footer returns to the view that opened Settings. The existing controls sit under General, Main, Window, Appearance, Collection, AI Tool Limits, and Multi-device Sync.
+
+I saved Light, Largest text, and a manual rate of 0.9 EUR per USD in an isolated profile, then restarted on that profile. The theme, text size, and rate carried over. Home showed the same 290 tokens and the converted cost. I also opened the saved synthetic Codex model and checked that its name and rates stayed visible.
+
+![Current Windows Settings with the section list and 290 generated tokens.](assets/windows-settings-dark.jpg)
+
+[Light Settings after restart](assets/windows-settings-light.jpg) · [Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
+
+Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
+
+![Current Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
+
+[Light Codex Limits](assets/windows-codex-limits-light.jpg) · [Settings and pairing](ANDROID_HUB.md#pair-from-windows-settings)
+
+The Windows comparison still covers native window chrome, glass, and remaining layout differences. Other quota providers, account controls, subscriptions, and plugins have their own steps. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+
+## Quota replay
+
+I sent the same synthetic App Server responses to Rust and Javis v0.108.0’s Codex provider code. The initial remaining values were 65%, 80%, and 84%, with the same reset timestamps. I also checked the reset boundary, a weekly-only reply without a reset time, an empty reply, a failed refresh, and quitting during a hung request. The Rust unit test checks that the reading is stale at five minutes.
+
+[Raw quota results](../benchmarks/windows_settings_limits_quota_results.json) · [Capture and profile checks](../benchmarks/windows_settings_limits_capture_results.json)
+
+## Large Windows replay
+
+I used the 3,160-session fixture on Windows build 26300 and used the same Tokscale executable in both apps. Each app completed eight fresh starts, eight existing-profile starts, and two sets of eight live turns. All 16 Today totals matched. The Rust run also checked Yesterday, This Month, and Last 30 Days.
+
+| Measure per app | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today, median of 8 | 5.09 s | 3.35 s |
+| Existing profile to Today, median of 8 | 2.04 s | 0.22 s |
+| New turn to Today, median of 16 | 2.68 s | 1.95 s |
+| Fresh profile to history, median of 8 | — | 10.14 s |
+| Existing profile to history, median of 8 | — | 0.21 s |
+| Private memory, open, median of 2 runs | 741 MiB | 131 MiB |
+| Private memory, hidden, median of 2 runs | 607 MiB | 132 MiB |
+| Open CPU, both 20-second samples | 0.800 / 0.611 CPU-s/min | 0.000 / 0.000 CPU-s/min |
+| Hidden CPU, both 20-second samples | 1.602 / 1.036 CPU-s/min | 5.086 / 6.342 CPU-s/min |
+
+Today readiness uses visible text in Javis and the matching render event in Rust. The open-window samples use Javis Dashboard and Rust Home. Private memory includes each app and its child processes. CPU rows show both 20-second samples. [Javis run data](../benchmarks/windows_settings_limits_electron_results.json) · [Rust run data](../benchmarks/windows_settings_limits_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

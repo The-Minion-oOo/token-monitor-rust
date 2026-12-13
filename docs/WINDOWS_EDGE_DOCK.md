@@ -1,12 +1,14 @@
 # Windows Edge Dock
 
-Open **Settings → Edge Dock**, enable the dock, and pick a screen edge and display. With auto-hide on, a small handle stays at the edge. Hover over it to reveal the rail and a card. With auto-hide off, the rail stays visible while the cards still close after you leave. Click Today or Quota for Home, or Sessions for Session history.
+Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. With auto-hide on, a small handle stays at the edge. Hover over it to reveal the rail and a card. With auto-hide off, the rail stays visible while the cards still close after you leave. Click Today or Quota for Home, or Sessions for Session history.
 
 The dock uses the same usage and pricing reports as Home. The quota card shows recent local Codex readings and follows the tray's expiration rules. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
 
 **Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. The same settings page shows the latest local Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
 ![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
+
+[Current Windows settings](assets/windows-settings-edge-dock.jpg)
 
 ## Compare with Javis
 

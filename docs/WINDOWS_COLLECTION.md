@@ -1,8 +1,10 @@
 # Collection and retention on Windows
 
-Open **Settings → Collection**. Choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Click **Save collection** to apply the change while Windows is running. Both tools still read their default locations. Each extra folder includes its subfolders.
+Open **Settings → Collection → Sources and export**. Choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Click **Save collection** to apply the change while Windows is running. Both tools still read their default locations. Each extra folder includes its subfolders.
 
-![Windows Collection settings showing a 15-minute interval, an extra Claude Code folder, and the saved status.](assets/windows-collection.jpg)
+![Current Collection section and source controls.](assets/windows-settings-collection.jpg)
+
+[Original test capture](assets/windows-collection.jpg)
 
 **Live watch** picks up file changes and also checks every five minutes. **Smart** checks for activity at ten-minute intervals and skips scans when its file watches report no changes. Choose **Every 5, 15, or 30 minutes** for timed collection. **Refresh** still works in every mode.
 

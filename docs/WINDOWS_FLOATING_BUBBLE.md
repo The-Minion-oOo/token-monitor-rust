@@ -1,10 +1,12 @@
 # Windows floating bubble
 
-Open **Settings → Floating bubble**, turn it on, and save. Click the bubble to open Home or drag it where you want it. Turn on **Show today's token count** for a live total. The bubble and Edge Dock can run together.
+Open **Settings → Window → Floating bubble**, turn it on, and save. Click the bubble to open Home or drag it where you want it. Turn on **Show today's token count** for a live total. The bubble and Edge Dock can run together.
 
 The bubble remembers its position on the selected display. If that display is unavailable it moves to the primary display, then returns when the saved display is available again. Use **Reset position** and save to put it back at the right edge. Fullscreen hides the bubble on the affected display. An ordinary maximized window leaves it visible.
 
 ![Windows floating bubble showing 400 Today tokens from generated usage data.](assets/windows-floating-bubble.jpg)
+
+[Current Windows settings](assets/windows-settings-bubble.jpg)
 
 ## Compare with Javis
 
