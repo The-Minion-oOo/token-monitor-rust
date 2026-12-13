@@ -12,6 +12,33 @@ use std::time::Duration;
 const MAX_FOLDERS_PER_TOOL: usize = 16;
 
 pub(super) fn configure_cursor(config: &Config) -> io::Result<()> {
+    if config.cursor_conflict()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    configure_scanner_root(
+        config,
+        Tool::Cursor,
+        &config.cursor_cache,
+        config.uses_private_cursor_cache(),
+    )
+}
+
+pub(super) fn configure_antigravity(config: &Config) -> io::Result<()> {
+    let private = config.cache.join("antigravity-cache/sessions");
+    configure_scanner_root(
+        config,
+        Tool::Antigravity,
+        &config.antigravity_cache,
+        config.antigravity_cache == private,
+    )
+}
+
+fn configure_scanner_root(
+    config: &Config,
+    tool: Tool,
+    root: &Path,
+    built_in: bool,
+) -> io::Result<()> {
     let path = config.cache.join("settings.json");
     let mut settings: Map<String, Value> = profile_json::read(&path)?;
     let scanner = settings
@@ -24,26 +51,22 @@ pub(super) fn configure_cursor(config: &Config) -> io::Result<()> {
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or(io::ErrorKind::InvalidData)?;
-    let cursor = serde_json::to_value([&config.cursor_cache])?;
-    if config.uses_private_cursor_cache() {
+    let selected_root = serde_json::to_value([root])?;
+    if built_in {
         // An explicit scanner config can belong to the caller. The scanner
         // already discovers this directory without a settings write.
-        return if sources
-            .get(Tool::Cursor.id())
-            .is_none_or(|value| *value == cursor || value.as_array().is_some_and(Vec::is_empty))
-        {
+        return if sources.get(tool.id()).is_none_or(|value| {
+            *value == selected_root || value.as_array().is_some_and(Vec::is_empty)
+        }) {
             Ok(())
         } else {
             Err(io::ErrorKind::AlreadyExists.into())
         };
     }
-    if config.cursor_conflict()? {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    if sources.get(Tool::Cursor.id()) == Some(&cursor) {
+    if sources.get(tool.id()) == Some(&selected_root) {
         return Ok(());
     }
-    sources.insert(Tool::Cursor.id().into(), cursor);
+    sources.insert(tool.id().into(), selected_root);
     profile_json::write(&path, &settings)
 }
 
@@ -174,6 +197,12 @@ impl Settings {
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {
             ui.label(RichText::new(message).color(muted(ui)));
+        }
+        if !self.base.antigravity_cache_ready {
+            ui.label(
+                RichText::new("The Antigravity cache folder could not be registered.")
+                    .color(muted(ui)),
+            );
         }
         ui.add_space(12.0);
         ui.heading("Extra source folders");

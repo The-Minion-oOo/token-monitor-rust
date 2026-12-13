@@ -1,4 +1,4 @@
-mod database_sources;
+mod source_paths;
 
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
@@ -43,6 +43,12 @@ pub enum Tool {
     Hermes,
     Goose,
     Cursor,
+    Copilot,
+    Cline,
+    Kilo,
+    Zed,
+    Kiro,
+    Antigravity,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -56,13 +62,19 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
         Self::Hermes,
         Self::Goose,
         Self::Cursor,
+        Self::Copilot,
+        Self::Cline,
+        Self::Kilo,
+        Self::Zed,
+        Self::Kiro,
+        Self::Antigravity,
     ];
 
     pub const fn index(self) -> usize {
@@ -81,6 +93,12 @@ impl Tool {
             Self::Hermes => "hermes",
             Self::Goose => "goose",
             Self::Cursor => "cursor",
+            Self::Copilot => "copilot",
+            Self::Cline => "cline",
+            Self::Kilo => "kilo",
+            Self::Zed => "zed",
+            Self::Kiro => "kiro",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -92,11 +110,20 @@ impl Tool {
             Self::Hermes => "Hermes Agent",
             Self::Goose => "Goose",
             Self::Cursor => "Cursor",
+            Self::Copilot => "GitHub Copilot",
+            Self::Cline => "Cline",
+            Self::Kilo => "Kilo",
+            Self::Zed => "Zed",
+            Self::Kiro => "Kiro",
+            Self::Antigravity => "Antigravity",
         }
     }
 
     fn additive_reasoning(self) -> bool {
-        matches!(self, Self::Codex | Self::OpenCode | Self::Hermes)
+        matches!(
+            self,
+            Self::Codex | Self::OpenCode | Self::Hermes | Self::Antigravity
+        )
     }
 
     fn model_label(self, model: &str) -> &str {
@@ -120,21 +147,60 @@ impl Tool {
     }
 }
 
-fn scanner_clients(cursor_ready: bool) -> &'static str {
-    static CLIENTS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    static CLIENTS_WITHOUT_CURSOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if cursor_ready {
-        CLIENTS.get_or_init(|| Tool::ALL.map(Tool::id).join(","))
-    } else {
-        CLIENTS_WITHOUT_CURSOR.get_or_init(|| {
-            Tool::ALL
-                .into_iter()
-                .filter(|&tool| tool != Tool::Cursor)
-                .map(Tool::id)
-                .collect::<Vec<_>>()
-                .join(",")
-        })
+const SCANNER_ALIASES: [(&str, Tool); 3] = [
+    ("kilocode", Tool::Kilo),
+    ("antigravity-cli", Tool::Antigravity),
+    ("antigravity-extension", Tool::Antigravity),
+];
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct ScannerClient {
+    tool: Tool,
+    id: &'static str,
+}
+
+impl<'de> Deserialize<'de> for ScannerClient {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ClientVisitor;
+        impl<'de> serde::de::Visitor<'de> for ClientVisitor {
+            type Value = ScannerClient;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a supported scanner client ID")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<ScannerClient, E> {
+                if let Some((id, tool)) = SCANNER_ALIASES.into_iter().find(|(id, _)| *id == value) {
+                    return Ok(ScannerClient { tool, id });
+                }
+                let tool = Tool::deserialize(serde::de::value::StrDeserializer::<E>::new(value))?;
+                Ok(ScannerClient {
+                    tool,
+                    id: tool.id(),
+                })
+            }
+        }
+        deserializer.deserialize_str(ClientVisitor)
     }
+}
+
+fn scanner_tool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tool, D::Error> {
+    ScannerClient::deserialize(deserializer).map(|client| client.tool)
+}
+
+fn scanner_clients(cursor_ready: bool, antigravity_cache_ready: bool) -> &'static str {
+    static CLIENTS: [std::sync::OnceLock<String>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    let clients = &CLIENTS[usize::from(cursor_ready) + 2 * usize::from(antigravity_cache_ready)];
+    clients.get_or_init(|| {
+        Tool::ALL
+            .into_iter()
+            .filter(|&tool| cursor_ready || tool != Tool::Cursor)
+            .filter(|&tool| antigravity_cache_ready || tool != Tool::Antigravity)
+            .map(Tool::id)
+            .chain(SCANNER_ALIASES.map(|(id, _)| id))
+            .collect::<Vec<_>>()
+            .join(",")
+    })
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -232,6 +298,7 @@ struct Report {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportEntry {
+    #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
     session_id: Option<String>,
     model: String,
@@ -280,6 +347,7 @@ impl Performance {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionTime {
+    #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
     session_id: String,
     last_active_ms: Option<i64>,
@@ -485,7 +553,7 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
         Some((
             "openai" | "anthropic" | "google" | "meta-llama" | "mistralai" | "deepseek"
             | "deepseek-ai" | "qwen" | "openrouter" | "x-ai" | "nvidia" | "cohere" | "moonshotai"
-            | "z-ai" | "amazon",
+            | "z-ai" | "amazon" | "cline-pass" | "cline-free",
             id,
         )) => id,
         Some(_) => return OTHER_MODELS,
@@ -538,7 +606,7 @@ struct ScannerModelReport {
 
 #[derive(Deserialize)]
 struct ScannerModelRow {
-    client: Tool,
+    client: ScannerClient,
     model: String,
     #[serde(flatten)]
     tokens: ScannerTokens,
@@ -596,7 +664,7 @@ struct Contribution {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GraphRow {
-    client: Tool,
+    client: ScannerClient,
     model_id: String,
     tokens: ScannerTokens,
     cost: f64,
@@ -698,7 +766,7 @@ fn read_model_report<'a>(
         let costs = prices
             .entry((row.client, row.model_id.clone()))
             .or_default();
-        let tokens = row.tokens.counts(row.client)?;
+        let tokens = row.tokens.counts(row.client.tool)?;
         costs.tokens.add(tokens)?;
         add_cost(&mut costs.reported_cost, row.cost)?;
         // Mixed contributions do not split unknown from priced usage.
@@ -714,10 +782,11 @@ fn read_model_report<'a>(
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
     for row in report.entries {
-        let tokens = row.tokens.counts(row.client)?;
+        let tool = row.client.tool;
+        let tokens = row.tokens.counts(tool)?;
         total.add(tokens)?;
         add_cost(&mut total_cost, row.cost)?;
-        let label = shared_model_label(row.client.model_label(&row.model)).to_owned();
+        let label = shared_model_label(tool.model_label(&row.model)).to_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let covered = prices.remove(&(row.client, row.model)).filter(|m| {
@@ -735,9 +804,9 @@ fn read_model_report<'a>(
             cost_usd,
             unpriced_tokens,
         };
-        tools.entry(row.client).or_default().add(usage)?;
+        tools.entry(tool).or_default().add(usage)?;
         models
-            .entry(row.client)
+            .entry(tool)
             .or_default()
             .entry(label)
             .or_default()
@@ -754,16 +823,25 @@ pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
     pub home: PathBuf,
+    pub scanner_home: PathBuf,
     pub codex_home: PathBuf,
     pub claude_home: PathBuf,
     pub cursor_cache: PathBuf,
     pub cursor_error: Option<&'static str>,
+    pub antigravity_cache: PathBuf,
+    pub antigravity_cache_ready: bool,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
     pub preserve_deleted: bool,
 }
 
 impl Config {
+    pub(crate) fn default_tokscale_config(home: &std::path::Path) -> PathBuf {
+        source_paths::roaming_app_data()
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("tokscale")
+    }
+
     fn cursor_ready(&self) -> bool {
         self.cursor_error.is_none() && self.cursor_conflict().is_ok_and(|conflict| !conflict)
     }
@@ -783,7 +861,7 @@ impl Config {
         if !private.is_dir() || self.uses_private_cursor_cache() {
             return Ok(false);
         }
-        database_sources::has_cursor_exports(private)
+        source_paths::has_cursor_exports(private)
     }
     pub fn state_root(&self) -> PathBuf {
         self.cache.with_file_name("usage")
@@ -807,7 +885,7 @@ impl Config {
     }
 
     pub(crate) fn opencode_databases(&self) -> Vec<PathBuf> {
-        database_sources::opencode_databases(&self.home)
+        source_paths::opencode_databases(&self.scanner_home)
     }
 
     fn scan_path_env(&self) -> String {
@@ -829,6 +907,7 @@ impl Config {
             .into_iter()
             .map(|(_, path)| path)
             .chain([self.home.clone(), self.cache.clone()])
+            .chain((self.scanner_home != self.home).then(|| self.scanner_home.clone()))
             .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
             .collect();
         if self.extra_roots.is_empty() {
@@ -895,7 +974,7 @@ fn scan_sessions(
         .iter()
         .filter_map(|time| {
             let title = time.title.as_deref()?.trim();
-            (matches!(time.client, Tool::OpenCode | Tool::Hermes) && !title.is_empty()).then(|| {
+            (!time.client.is_core() && !title.is_empty()).then(|| {
                 (
                     (time.client, time.session_id.clone()),
                     title.chars().take(160).collect(),
@@ -1086,14 +1165,15 @@ fn scan_model_trends(
             continue;
         }
         for row in day.clients {
-            let tokens = row.tokens.counts(row.client)?.total();
+            let tool = row.client.tool;
+            let tokens = row.tokens.counts(tool)?.total();
             if tokens > 0 {
                 let sum = days
                     .entry(day.date)
                     .or_default()
-                    .entry(row.client)
+                    .entry(tool)
                     .or_default()
-                    .entry(shared_model_label(row.client.model_label(&row.model_id)).to_owned())
+                    .entry(shared_model_label(tool.model_label(&row.model_id)).to_owned())
                     .or_default();
                 *sum = sum
                     .checked_add(tokens)
@@ -1169,7 +1249,10 @@ fn scan_with_sources(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     let cursor = config.cursor_ready();
-    command.args(["--client", scanner_clients(cursor)]);
+    command.args([
+        "--client",
+        scanner_clients(cursor, config.antigravity_cache_ready),
+    ]);
     let result = run_scanner(config, command, cancelled)?;
     if cursor && !config.cursor_ready() {
         return Err("Cursor export folders changed while the scanner was reading them.");
@@ -1183,7 +1266,7 @@ fn run_scanner(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     let mut child = command
-        .env("HOME", &config.home)
+        .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
@@ -1404,7 +1487,12 @@ impl Collector {
                 let roots: Vec<_> = config
                     .roots()
                     .map(|(_, path)| path)
-                    .chain(database_sources::watch_roots(&config.home))
+                    .chain(source_paths::watch_roots(&config.scanner_home))
+                    .chain(
+                        config
+                            .antigravity_cache_ready
+                            .then(|| config.antigravity_cache.clone()),
+                    )
                     .chain(
                         config
                             .cursor_error
@@ -1476,7 +1564,7 @@ impl Collector {
                                         || event.paths.iter().any(|path| {
                                             path == &title_dir
                                                 || event_roots.iter().any(|root| {
-                                                    path.starts_with(root) || root.starts_with(path)
+                                                    source_paths::relevant_change(root, path)
                                                 })
                                         })
                                 }
@@ -1502,6 +1590,13 @@ impl Collector {
                     .cursor_error
                     .is_none()
                     .then(|| config.cursor_cache.to_string_lossy().into_owned());
+                let antigravity_source = serde_json::to_string(&(
+                    config.scanner_home.to_string_lossy(),
+                    config
+                        .antigravity_cache_ready
+                        .then(|| config.antigravity_cache.to_string_lossy()),
+                ))
+                .expect("source paths encode as strings");
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
@@ -1575,7 +1670,7 @@ impl Collector {
                             send(Update::Reset);
                         }
                         let mut store = Store::new(&state_root, &source_key, &calendar.zone)
-                            .with_cursor_source(cursor_source.as_deref());
+                            .with_sources(cursor_source.as_deref(), Some(&antigravity_source));
                         if !config.preserve_deleted {
                             store = store.without_archive();
                         }
@@ -2078,8 +2173,15 @@ fn scanner_key(config: &Config) -> Option<String> {
         path,
         meta.len(),
         modified.as_nanos(),
-        scanner_clients(config.cursor_ready()),
+        scanner_clients(config.cursor_ready(), config.antigravity_cache_ready),
         cursor,
+        config.antigravity_cache_ready.then(|| {
+            config
+                .antigravity_cache
+                .as_os_str()
+                .encode_wide()
+                .collect::<Vec<_>>()
+        }),
     ))
     .ok()
 }
@@ -2161,6 +2263,30 @@ mod tests {
             Some(&serde_json::to_vec(graph).unwrap()),
             NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
         )
+    }
+
+    #[test]
+    fn kilo_aliases_share_models_without_merging_pricing_evidence() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"providerReported"}));
+        report["entries"][0]["client"] = json!("kilo");
+        graph["contributions"][0]["clients"][0]["client"] = json!("kilo");
+        let mut addon = report["entries"][0].clone();
+        addon["client"] = json!("kilocode");
+        addon["cost"] = json!(0.5);
+        report["entries"].as_array_mut().unwrap().push(addon);
+        let mut addon = graph["contributions"][0]["clients"][0].clone();
+        addon["client"] = json!("kilocode");
+        addon["cost"] = json!(0.5);
+        graph["contributions"][0]["clients"]
+            .as_array_mut()
+            .unwrap()
+            .push(addon);
+        let result = lifetime(&report, &graph).unwrap();
+        let model = result.models[&Tool::Kilo]["sample"];
+        assert_eq!(
+            (model.tokens.total(), model.cost_usd, model.unpriced_tokens),
+            (20, 0.75, 0)
+        );
     }
 
     #[test]
@@ -2335,7 +2461,12 @@ mod tests {
 
     #[test]
     fn model_labels_allow_provider_ids_and_hide_pathlike_or_oversized_values() {
-        for id in ["gpt-5.4", "claude-sonnet-4-6", "anthropic/claude-opus-4-6"] {
+        for id in [
+            "gpt-5.4",
+            "claude-sonnet-4-6",
+            "anthropic/claude-opus-4-6",
+            "cline-pass/glm-5.2",
+        ] {
             assert_eq!(shared_model_label(id), id);
         }
         for id in [

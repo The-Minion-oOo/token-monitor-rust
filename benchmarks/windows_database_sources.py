@@ -203,11 +203,11 @@ def wait_turns(events, expected, normalized):
 def replay(root, exe, scanner, ref, stack):
     _, env = roots_and_settings(root)
     env.update({key: str(root / name) for key, name in
-                (('XDG_DATA_HOME', 'xdg'), ('HERMES_HOME', 'hermes'), ('GOOSE_PATH_ROOT', 'goose'))})
+                (('HERMES_HOME', 'hermes'), ('GOOSE_PATH_ROOT', 'goose'))})
     now = datetime.now().astimezone()
     mark = now.replace(minute=0, second=0, microsecond=0)
     prior = mark - timedelta(days=1)
-    opencode = root / 'xdg/opencode/opencode.db'
+    opencode = Path(env['XDG_DATA_HOME']) / 'opencode/opencode.db'
     write_opencode(opencode, mark, prior)
     write_hermes(root / 'hermes/state.db', mark)
     goose = stack.enter_context(closing(open_db(root / 'goose/data/sessions/sessions.db')))

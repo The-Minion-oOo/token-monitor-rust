@@ -68,6 +68,23 @@ struct Day {
     tools: BTreeMap<Tool, ToolDay>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     cursor: BTreeMap<String, ToolDay>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    antigravity: BTreeMap<String, ToolDay>,
+}
+
+#[derive(Default)]
+struct Sources {
+    cursor: Option<String>,
+    antigravity: Option<String>,
+}
+
+fn source_day<'day>(
+    days: &'day mut BTreeMap<String, ToolDay>,
+    key: Option<&str>,
+    observed: bool,
+) -> Option<&'day mut ToolDay> {
+    key.filter(|&key| observed || days.contains_key(key))
+        .map(|key| days.entry(key.to_owned()).or_default())
 }
 
 fn invalid() -> io::Error {
@@ -88,12 +105,15 @@ fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
 }
 
 impl Day {
-    fn total(&self, cursor_source: Option<&str>) -> io::Result<DailyTotal> {
+    fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
         let mut tokens = ByTool::default();
-        let cursor = cursor_source
-            .and_then(|source| self.cursor.get(source))
-            .map(|counts| (&Tool::Cursor, counts));
-        for (&tool, counts) in self.tools.iter().chain(cursor) {
+        let scoped = [
+            (&Tool::Cursor, &sources.cursor, &self.cursor),
+            (&Tool::Antigravity, &sources.antigravity, &self.antigravity),
+        ]
+        .into_iter()
+        .filter_map(|(tool, source, days)| Some((tool, days.get(source.as_ref()?)?)));
+        for (&tool, counts) in self.tools.iter().chain(scoped) {
             tokens[tool.index()] = counts
                 .sessions
                 .values()
@@ -111,19 +131,24 @@ impl Day {
         })
     }
 
-    fn observe(&mut self, snapshot: &Snapshot, cursor_source: Option<&str>) -> io::Result<bool> {
+    fn observe(&mut self, snapshot: &Snapshot, sources: &Sources) -> io::Result<bool> {
         let mut changed = false;
         let mut identified = BTreeMap::<Tool, u64>::new();
-        let mut cursor = cursor_source
-            .filter(|&key| {
-                snapshot.tools.contains_key(&Tool::Cursor) || self.cursor.contains_key(key)
-            })
-            .map(|key| self.cursor.entry(key.to_owned()).or_default());
+        let mut cursor = source_day(
+            &mut self.cursor,
+            sources.cursor.as_deref(),
+            snapshot.tools.contains_key(&Tool::Cursor),
+        );
+        let mut antigravity = source_day(
+            &mut self.antigravity,
+            sources.antigravity.as_deref(),
+            snapshot.tools.contains_key(&Tool::Antigravity),
+        );
         for session in &snapshot.sessions {
-            let counts = if session.tool == Tool::Cursor {
-                cursor.as_deref_mut()
-            } else {
-                Some(self.tools.entry(session.tool).or_default())
+            let counts = match session.tool {
+                Tool::Cursor => cursor.as_deref_mut(),
+                Tool::Antigravity => antigravity.as_deref_mut(),
+                _ => Some(self.tools.entry(session.tool).or_default()),
             };
             let Some(counts) = counts else { continue };
             let value = checked_tokens(&session.tokens)?;
@@ -144,12 +169,13 @@ impl Day {
             let unattributed = total
                 .checked_sub(identified.get(&tool).copied().unwrap_or(0))
                 .ok_or_else(invalid)?;
-            let counts = if tool == Tool::Cursor {
-                cursor.as_deref_mut()
-            } else if unattributed > 0 || self.tools.contains_key(&tool) {
-                Some(self.tools.entry(tool).or_default())
-            } else {
-                None
+            let counts = match tool {
+                Tool::Cursor => cursor.as_deref_mut(),
+                Tool::Antigravity => antigravity.as_deref_mut(),
+                _ if unattributed > 0 || self.tools.contains_key(&tool) => {
+                    Some(self.tools.entry(tool).or_default())
+                }
+                _ => None,
             };
             if let Some(counts) = counts {
                 changed |= counts.unattributed != unattributed;
@@ -163,7 +189,7 @@ impl Day {
 pub struct Store {
     dir: PathBuf,
     scope: Scope,
-    cursor_source: Option<String>,
+    sources: Sources,
     // Compare file stamps so another instance's archive updates become visible.
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
@@ -187,7 +213,7 @@ impl Store {
                 source_key: source_key.into(),
                 timezone: timezone.into(),
             },
-            cursor_source: None,
+            sources: Sources::default(),
             totals: BTreeMap::new(),
             pruned: None,
             live: None,
@@ -199,8 +225,11 @@ impl Store {
         self
     }
 
-    pub fn with_cursor_source(mut self, source: Option<&str>) -> Self {
-        self.cursor_source = source.map(str::to_owned);
+    pub fn with_sources(mut self, cursor: Option<&str>, antigravity: Option<&str>) -> Self {
+        self.sources = Sources {
+            cursor: cursor.map(str::to_owned),
+            antigravity: antigravity.map(str::to_owned),
+        };
         self
     }
 
@@ -334,13 +363,14 @@ impl Store {
                     day,
                     tools: BTreeMap::new(),
                     cursor: BTreeMap::new(),
+                    antigravity: BTreeMap::new(),
                 },
                 true,
             ),
             Err(error) => return Err(error),
         };
-        let changed = data.observe(snapshot, self.cursor_source.as_deref())?;
-        let total = data.total(self.cursor_source.as_deref())?;
+        let changed = data.observe(snapshot, &self.sources)?;
+        let total = data.total(&self.sources)?;
         let path = self.day_path(day);
         if changed || new_day {
             self.write(&path, data)?;
@@ -398,7 +428,7 @@ impl Store {
                 days.push(*total);
             } else if let Ok(total) = self
                 .read_day(day)
-                .and_then(|data| data.total(self.cursor_source.as_deref()))
+                .and_then(|data| data.total(&self.sources))
             {
                 if let Some(stamp) = stamp {
                     self.totals.insert(day, (stamp, metadata.len(), total));
@@ -534,33 +564,40 @@ mod tests {
     }
 
     #[test]
-    fn cursor_exports_keep_separate_history_in_the_same_desktop_profile() {
+    fn cached_usage_sources_keep_separate_history_in_the_same_desktop_profile() {
         use Tool::*;
         let temp = Fixture::new();
         let day = "2026-12-01";
         let date = day.parse().unwrap();
         temp.store()
-            .with_cursor_source(Some("first"))
+            .with_sources(Some("first"), Some("first"))
             .record(&snapshot(
                 day,
                 &[
                     (Codex, Some("same-local-session"), 10),
                     (Cursor, Some("first-account"), 20),
+                    (Antigravity, Some("first-cache"), 40),
                 ],
             ))
             .unwrap();
 
-        let mut second = temp.store().with_cursor_source(Some("second"));
+        let mut second = temp.store().with_sources(Some("second"), Some("second"));
         assert_eq!(
             second.activity(date).days[0].tokens,
             crate::usage::core_counts(10, 0)
         );
         second
-            .record(&snapshot(day, &[(Cursor, Some("second-account"), 30)]))
+            .record(&snapshot(
+                day,
+                &[
+                    (Cursor, Some("second-account"), 30),
+                    (Antigravity, Some("second-cache"), 50),
+                ],
+            ))
             .unwrap();
         let retained = |source| {
             temp.store()
-                .with_cursor_source(Some(source))
+                .with_sources(Some(source), Some(source))
                 .activity(date)
                 .days[0]
                 .tokens
@@ -568,6 +605,8 @@ mod tests {
         assert_eq!(retained("first")[Cursor.index()], 20);
         assert_eq!(retained("second")[Cursor.index()], 30);
         assert_eq!(retained("second")[Codex.index()], 10);
+        assert_eq!(retained("first")[Antigravity.index()], 40);
+        assert_eq!(retained("second")[Antigravity.index()], 50);
     }
 
     #[test]

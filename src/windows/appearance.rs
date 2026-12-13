@@ -14,6 +14,7 @@ pub(super) struct Palette {
     pub(super) claude: Color32,
     pub(super) extra_model: Color32,
     pub(super) model_colors: [Color32; 4],
+    ide_colors: [Color32; 6],
     pub(super) activity: [Color32; 5],
     pub(super) panel: Color32,
     selection: Color32,
@@ -37,6 +38,12 @@ impl Palette {
             Tool::Hermes => self.model_colors[2],
             Tool::Goose => self.model_colors[3],
             Tool::Cursor => self.model_colors[0],
+            Tool::Copilot => self.ide_colors[0],
+            Tool::Cline => self.ide_colors[1],
+            Tool::Kilo => self.ide_colors[2],
+            Tool::Zed => self.ide_colors[3],
+            Tool::Kiro => self.ide_colors[4],
+            Tool::Antigravity => self.ide_colors[5],
         }
     }
 
@@ -52,6 +59,14 @@ impl Palette {
             DARK_CLAUDE,
             rgb(130, 190, 228),
             rgb(182, 157, 224),
+        ],
+        ide_colors: [
+            rgb(180, 196, 255),
+            rgb(139, 227, 215),
+            rgb(240, 208, 126),
+            rgb(219, 173, 139),
+            rgb(220, 160, 213),
+            rgb(152, 221, 143),
         ],
         activity: [
             rgb(43, 54, 62),
@@ -76,6 +91,14 @@ impl Palette {
             LIGHT_CLAUDE,
             rgb(39, 94, 150),
             rgb(105, 72, 144),
+        ],
+        ide_colors: [
+            rgb(60, 78, 153),
+            rgb(31, 111, 106),
+            rgb(119, 87, 24),
+            rgb(134, 74, 47),
+            rgb(132, 63, 124),
+            rgb(52, 105, 47),
         ],
         activity: [
             rgb(218, 228, 225),

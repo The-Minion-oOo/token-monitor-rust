@@ -234,7 +234,7 @@ def port_for_run():
 
 
 def roots_and_settings(root):
-    directories = {name: root / name for name in ('home', 'profile', 'roaming', 'local', 'tokscale')}
+    directories = {name: root / name for name in ('home', 'profile', 'roaming', 'local', 'tokscale', 'xdg-data')}
     for directory in directories.values():
         directory.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if key.upper() in SYSTEM_ENV}
@@ -243,10 +243,16 @@ def roots_and_settings(root):
         'LOCALAPPDATA': directories['local'], 'TOKSCALE_CONFIG_DIR': directories['tokscale'],
         'TOKEN_MONITOR_SHARED_DIR': root / 'shared',
         'TOKSCALE_PRICING_CACHE_ONLY': '1', 'XDG_CACHE_HOME': root / 'cache',
+        'XDG_DATA_HOME': directories['xdg-data'],
         'CODEX_HOME': directories['home'] / '.codex', 'CLAUDE_CONFIG_DIR': directories['home'] / '.claude',
         'TEMP': root / 'tmp', 'TMP': root / 'tmp',
     }.items()})
     (root / 'tmp').mkdir(exist_ok=True)
+    # An existing XDG database prevents native Windows Zed path discovery in a fixture.
+    zed = directories['xdg-data'] / 'zed/threads/threads.db'
+    zed.parent.mkdir(parents=True, exist_ok=True)
+    if not zed.exists():
+        zed.touch()
     cache = directories['tokscale'] / 'cache'
     cache.mkdir(exist_ok=True)
     for provider in ('litellm', 'openrouter', 'models-dev'):

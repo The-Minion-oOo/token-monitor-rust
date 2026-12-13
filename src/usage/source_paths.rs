@@ -3,7 +3,9 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+};
 
 fn env_path(key: &str) -> Option<PathBuf> {
     env::var_os(key)
@@ -11,11 +13,15 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn xdg_data(home: &Path) -> PathBuf {
-    env::var("XDG_DATA_HOME")
+fn nonblank_path(key: &str) -> Option<PathBuf> {
+    env::var(key)
         .ok()
-        .filter(|p| !p.trim().is_empty())
-        .map_or_else(|| home.join(".local/share"), PathBuf::from)
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+fn xdg_data(home: &Path) -> PathBuf {
+    nonblank_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"))
 }
 
 fn opencode_override() -> Option<PathBuf> {
@@ -54,12 +60,14 @@ pub(super) fn opencode_databases(home: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn roaming_app_data() -> Option<PathBuf> {
+pub(super) fn roaming_app_data() -> Option<PathBuf> {
+    known_folder(&FOLDERID_RoamingAppData).or_else(|| env_path("APPDATA"))
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut raw = std::ptr::null_mut();
     // The system returns a caller-owned, NUL-terminated UTF-16 path.
-    let result = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, std::ptr::null_mut(), &mut raw)
-    };
+    let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
     if raw.is_null() {
         return None;
     }
@@ -109,10 +117,107 @@ pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
             home.join(".local/share/Block/goose/sessions"),
         ]);
     }
+    roots.extend(ide_roots(home, &xdg));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
+}
+
+fn ide_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
+    let roaming = env_path("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"));
+    let local = env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local"));
+    let vscode = [
+        roaming.join("Code/User"),
+        home.join("AppData/Roaming/Code/User"),
+        home.join(".config/Code/User"),
+        home.join("Library/Application Support/Code/User"),
+    ];
+    let mut roots = vec![
+        home.join(".copilot/otel"),
+        home.join(".copilot/session-state"),
+        home.join(".kiro/sessions"),
+        home.join(".gemini/antigravity/conversations"),
+    ];
+    for base in &vscode {
+        roots.push(base.join("workspaceStorage"));
+        roots.push(base.join("globalStorage/emptyWindowChatSessions"));
+    }
+    for base in vscode
+        .into_iter()
+        .map(|path| path.join("globalStorage"))
+        .chain([home.join(".vscode-server/data/User/globalStorage")])
+    {
+        roots.extend([
+            base.join("saoudrizwan.claude-dev/tasks"),
+            base.join("kilocode.kilo-code/tasks"),
+        ]);
+    }
+    let cline = nonblank_path("CLINE_SESSION_DATA_DIR")
+        .or_else(|| nonblank_path("CLINE_DATA_DIR").map(|path| path.join("sessions")))
+        .or_else(|| nonblank_path("CLINE_DIR").map(|path| path.join("data/sessions")))
+        .unwrap_or_else(|| home.join(".cline/data/sessions"));
+    roots.push(cline);
+    let antigravity_cli = nonblank_path("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini"));
+    roots.push(antigravity_cli.join("antigravity-cli/conversations"));
+    roots.extend(
+        env::var("COPILOT_OTEL_FILE_EXPORTER_PATH")
+            .ok()
+            .map(|path| PathBuf::from(path.trim()))
+            .filter(|path| !path.as_os_str().is_empty()),
+    );
+    let zed_xdg = xdg.join("zed/threads/threads.db");
+    let zed_native = (!zed_xdg.is_file())
+        .then(|| known_folder(&FOLDERID_LocalAppData))
+        .flatten()
+        .map(|root| root.join("Zed/threads/threads.db"));
+    for path in [
+        home.join(".copilot/data.db"),
+        home.join(".copilot/session-store.db"),
+        xdg.join("kilo/kilo.db"),
+        zed_xdg,
+        local.join("Zed/threads/threads.db"),
+        home.join("Library/Application Support/Zed/threads/threads.db"),
+        home.join(".local/share/kiro-cli/data.sqlite3"),
+        home.join("Library/Application Support/kiro-cli/data.sqlite3"),
+    ]
+    .into_iter()
+    .chain(zed_native)
+    {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        roots.extend([path, PathBuf::from(wal)]);
+    }
+    roots
+}
+
+pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
+    if root.starts_with(path) {
+        return true;
+    }
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    if root.ends_with(".kiro/sessions") && relative.iter().next().is_some_and(|part| part != "cli")
+    {
+        let mut in_session = false;
+        for part in relative.iter() {
+            if in_session && part == "snapshots" {
+                return false;
+            }
+            in_session = part.to_str().is_some_and(|name| name.starts_with("sess_"));
+        }
+    }
+    if !root
+        .file_name()
+        .is_some_and(|name| name == "workspaceStorage")
+    {
+        return true;
+    }
+    let mut parts = relative.iter();
+    parts
+        .nth(1)
+        .is_none_or(|part| part == "chatSessions" || part == "workspace.json")
 }
 
 pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
