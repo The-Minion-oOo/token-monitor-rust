@@ -16,6 +16,8 @@ WorkBuddy Personal takes an access token for either CN or International and show
 
 GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one account quota request over standard streams. It shows premium requests, chat and completions when GitHub returns those allowances. The check starts no model session. [GitHub account quota API](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing#account-quota-and-premium-interactions)
 
+Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -31,14 +33,13 @@ GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one accou
 
 ## Account work still open
 
-Sixteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the five IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Seventeen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the four IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
 | `cursor` | Cursor dashboard session or Cursor desktop sign-in |
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
-| `kiro` | Signed-in Kiro CLI |
 | `qoder` | Qoder global or CN web session |
 
 The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
