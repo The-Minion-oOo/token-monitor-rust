@@ -45,7 +45,7 @@ In the Usage and Limits columns, identifiers name the registrations in the refer
 | Qoder | `~/.qoder/projects/**/*.jsonl` and `~/.qoder-cn/projects/**/*.jsonl` | `qoder`, `qodercn` | `qoder` | — | 11.8, 11.11 |
 | Reasonix | `~/.reasonix/stats/`, `sessions/` and `projects/*/sessions/` | `reasonix` | — | Yes | 11.9 |
 | DeepSeek / DeepSeek Harness | `session.jsonl` and `session.jsonl.zstd` under `~/.dsh/sessions/` | `dsh` | `deepseek` | Yes | 11.9, 11.11 |
-| Cherry Studio | `CherryStudio/Data/Agents/.claude/projects/` and legacy `CherryStudio/.claude/projects/` in app data | `cherrystudio` | — | — | 11.7 |
+| Cherry Studio | `CherryStudio/Data/cherrystudio.sqlite`, `CherryStudio/Data/Agents/.claude/projects/` and legacy `CherryStudio/.claude/projects/` in app data | `cherrystudio` | — | — | 11.7 |
 | LM Studio | `~/.lmstudio/server-logs/**/*.log` for metered local HTTP requests | `lmstudio` | — | — | 11.7 |
 | Unsloth Studio | `~/.unsloth/studio/studio.db` for inference usage | `unsloth` | — | — | 11.7 |
 | Devin CLI / Devin Desktop | `~/.local/share/devin/cli/` session files and database, and `Devin/User/acp-messages/` or `acp-events/` in app data | `devin` | `devin` | — | 11.9, 11.11 |

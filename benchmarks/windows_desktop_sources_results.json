@@ -1,0 +1,527 @@
+{
+  "rust": {
+    "usage": {
+      "mimo": {
+        "tokens": 111,
+        "output": 29,
+        "cacheRead": 14,
+        "models": {
+          "mimo-v2.5-pro": 111
+        }
+      },
+      "cherrystudio": {
+        "tokens": 1244,
+        "output": 208,
+        "cacheRead": 804,
+        "models": {
+          "deepseek-flash": 1200,
+          "deepseek-v4-pro": 44
+        }
+      },
+      "lmstudio": {
+        "tokens": 140,
+        "output": 40,
+        "cacheRead": 30,
+        "models": {
+          "local-fixture-model": 140
+        }
+      },
+      "unsloth": {
+        "tokens": 182,
+        "output": 52,
+        "cacheRead": 30,
+        "models": {
+          "cloud-fixture-model": 15,
+          "local-api-model": 27,
+          "local-fixture-model": 140
+        }
+      },
+      "muse": {
+        "tokens": 123,
+        "output": 20,
+        "cacheRead": 22,
+        "models": {
+          "muse-spark-1.3": 123
+        }
+      }
+    },
+    "pricing": {
+      "cherrystudio": {
+        "usd": 0.01,
+        "unpriced": 44
+      },
+      "lmstudio": {
+        "usd": 0,
+        "unpriced": 0
+      },
+      "mimo": {
+        "usd": 0.08,
+        "unpriced": 0
+      },
+      "unsloth": {
+        "usd": 0,
+        "unpriced": 15
+      }
+    },
+    "after_update": {
+      "mimo": {
+        "tokens": 111,
+        "output": 29,
+        "cacheRead": 14,
+        "models": {
+          "mimo-v2.5-pro": 111
+        }
+      },
+      "cherrystudio": {
+        "tokens": 1244,
+        "output": 208,
+        "cacheRead": 804,
+        "models": {
+          "deepseek-flash": 1200,
+          "deepseek-v4-pro": 44
+        }
+      },
+      "lmstudio": {
+        "tokens": 193,
+        "output": 53,
+        "cacheRead": 40,
+        "models": {
+          "local-fixture-model": 193
+        }
+      },
+      "unsloth": {
+        "tokens": 182,
+        "output": 52,
+        "cacheRead": 30,
+        "models": {
+          "cloud-fixture-model": 15,
+          "local-api-model": 27,
+          "local-fixture-model": 140
+        }
+      },
+      "muse": {
+        "tokens": 123,
+        "output": 20,
+        "cacheRead": 22,
+        "models": {
+          "muse-spark-1.3": 123
+        }
+      }
+    },
+    "write_to_updated_hub_ms": 4693.1,
+    "pricing_after_update": {
+      "cherrystudio": {
+        "usd": 0.01,
+        "unpriced": 44
+      },
+      "lmstudio": {
+        "usd": 0,
+        "unpriced": 0
+      },
+      "mimo": {
+        "usd": 0.08,
+        "unpriced": 0
+      },
+      "unsloth": {
+        "usd": 0,
+        "unpriced": 15
+      }
+    }
+  },
+  "reference": {
+    "javis": {
+      "tools": {
+        "mimo": {
+          "tokens": 111,
+          "output": 29,
+          "cacheRead": 14,
+          "models": {
+            "mimo-v2.5-pro": 111
+          }
+        },
+        "cherrystudio": {
+          "tokens": 1244,
+          "output": 208,
+          "cacheRead": 804,
+          "models": {
+            "deepseek-flash": 1200,
+            "deepseek-v4-pro": 44
+          }
+        },
+        "lmstudio": {
+          "tokens": 130,
+          "output": 30,
+          "cacheRead": 30,
+          "models": {
+            "local-fixture-model": 130
+          }
+        },
+        "unsloth": {
+          "tokens": 177,
+          "output": 47,
+          "cacheRead": 30,
+          "models": {
+            "local-fixture-model": 135,
+            "local-api-model": 27,
+            "cloud-fixture-model": 15
+          }
+        },
+        "muse": {
+          "tokens": 123,
+          "output": 20,
+          "cacheRead": 22,
+          "models": {
+            "muse-spark-1.3": 123
+          }
+        }
+      },
+      "raw_clients": [
+        "cherrystudio",
+        "lmstudio",
+        "micode",
+        "micode-desktop",
+        "muse",
+        "unsloth"
+      ]
+    },
+    "expected": {
+      "mimo": {
+        "tokens": 111,
+        "output": 29,
+        "cacheRead": 14,
+        "models": {
+          "mimo-v2.5-pro": 111
+        }
+      },
+      "cherrystudio": {
+        "tokens": 1244,
+        "output": 208,
+        "cacheRead": 804,
+        "models": {
+          "deepseek-flash": 1200,
+          "deepseek-v4-pro": 44
+        }
+      },
+      "lmstudio": {
+        "tokens": 140,
+        "output": 40,
+        "cacheRead": 30,
+        "models": {
+          "local-fixture-model": 140
+        }
+      },
+      "unsloth": {
+        "tokens": 182,
+        "output": 52,
+        "cacheRead": 30,
+        "models": {
+          "local-fixture-model": 140,
+          "local-api-model": 27,
+          "cloud-fixture-model": 15
+        }
+      },
+      "muse": {
+        "tokens": 123,
+        "output": 20,
+        "cacheRead": 22,
+        "models": {
+          "muse-spark-1.3": 123
+        }
+      }
+    },
+    "scanner_rows": [
+      {
+        "client": "micode-desktop",
+        "model": "mimo-v2.5-pro",
+        "cost": 0.05,
+        "input": 15,
+        "output": 9,
+        "cacheRead": 4,
+        "cacheWrite": 0,
+        "reasoning": 2
+      },
+      {
+        "client": "micode",
+        "model": "mimo-v2.5-pro",
+        "cost": 0.03,
+        "input": 50,
+        "output": 20,
+        "cacheRead": 10,
+        "cacheWrite": 3,
+        "reasoning": 4
+      },
+      {
+        "client": "cherrystudio",
+        "model": "deepseek-flash",
+        "cost": 0.01,
+        "input": 150,
+        "output": 175,
+        "cacheRead": 800,
+        "cacheWrite": 50,
+        "reasoning": 25
+      },
+      {
+        "client": "cherrystudio",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 30,
+        "output": 8,
+        "cacheRead": 4,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "lmstudio",
+        "model": "local-fixture-model",
+        "cost": 0.0,
+        "input": 70,
+        "output": 30,
+        "cacheRead": 30,
+        "cacheWrite": 0,
+        "reasoning": 10
+      },
+      {
+        "client": "unsloth",
+        "model": "local-fixture-model",
+        "cost": 0.0,
+        "input": 60,
+        "output": 35,
+        "cacheRead": 30,
+        "cacheWrite": 10,
+        "reasoning": 5
+      },
+      {
+        "client": "muse",
+        "model": "muse-spark-1.3",
+        "cost": 0.0,
+        "input": 78,
+        "output": 13,
+        "cacheRead": 22,
+        "cacheWrite": 3,
+        "reasoning": 7
+      },
+      {
+        "client": "unsloth",
+        "model": "local-api-model",
+        "cost": 0.0,
+        "input": 20,
+        "output": 7,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "unsloth",
+        "model": "cloud-fixture-model",
+        "cost": 0.0,
+        "input": 10,
+        "output": 5,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      }
+    ]
+  },
+  "reference_after_update": {
+    "javis": {
+      "tools": {
+        "mimo": {
+          "tokens": 111,
+          "output": 29,
+          "cacheRead": 14,
+          "models": {
+            "mimo-v2.5-pro": 111
+          }
+        },
+        "cherrystudio": {
+          "tokens": 1244,
+          "output": 208,
+          "cacheRead": 804,
+          "models": {
+            "deepseek-flash": 1200,
+            "deepseek-v4-pro": 44
+          }
+        },
+        "muse": {
+          "tokens": 123,
+          "output": 20,
+          "cacheRead": 22,
+          "models": {
+            "muse-spark-1.3": 123
+          }
+        },
+        "unsloth": {
+          "tokens": 177,
+          "output": 47,
+          "cacheRead": 30,
+          "models": {
+            "local-fixture-model": 135,
+            "cloud-fixture-model": 15,
+            "local-api-model": 27
+          }
+        },
+        "lmstudio": {
+          "tokens": 178,
+          "output": 38,
+          "cacheRead": 40,
+          "models": {
+            "local-fixture-model": 178
+          }
+        }
+      },
+      "raw_clients": [
+        "cherrystudio",
+        "lmstudio",
+        "micode",
+        "micode-desktop",
+        "muse",
+        "unsloth"
+      ]
+    },
+    "expected": {
+      "mimo": {
+        "tokens": 111,
+        "output": 29,
+        "cacheRead": 14,
+        "models": {
+          "mimo-v2.5-pro": 111
+        }
+      },
+      "cherrystudio": {
+        "tokens": 1244,
+        "output": 208,
+        "cacheRead": 804,
+        "models": {
+          "deepseek-flash": 1200,
+          "deepseek-v4-pro": 44
+        }
+      },
+      "muse": {
+        "tokens": 123,
+        "output": 20,
+        "cacheRead": 22,
+        "models": {
+          "muse-spark-1.3": 123
+        }
+      },
+      "unsloth": {
+        "tokens": 182,
+        "output": 52,
+        "cacheRead": 30,
+        "models": {
+          "local-fixture-model": 140,
+          "cloud-fixture-model": 15,
+          "local-api-model": 27
+        }
+      },
+      "lmstudio": {
+        "tokens": 193,
+        "output": 53,
+        "cacheRead": 40,
+        "models": {
+          "local-fixture-model": 193
+        }
+      }
+    },
+    "scanner_rows": [
+      {
+        "client": "micode-desktop",
+        "model": "mimo-v2.5-pro",
+        "cost": 0.05,
+        "input": 15,
+        "output": 9,
+        "cacheRead": 4,
+        "cacheWrite": 0,
+        "reasoning": 2
+      },
+      {
+        "client": "micode",
+        "model": "mimo-v2.5-pro",
+        "cost": 0.03,
+        "input": 50,
+        "output": 20,
+        "cacheRead": 10,
+        "cacheWrite": 3,
+        "reasoning": 4
+      },
+      {
+        "client": "cherrystudio",
+        "model": "deepseek-flash",
+        "cost": 0.01,
+        "input": 150,
+        "output": 175,
+        "cacheRead": 800,
+        "cacheWrite": 50,
+        "reasoning": 25
+      },
+      {
+        "client": "muse",
+        "model": "muse-spark-1.3",
+        "cost": 0.0,
+        "input": 78,
+        "output": 13,
+        "cacheRead": 22,
+        "cacheWrite": 3,
+        "reasoning": 7
+      },
+      {
+        "client": "cherrystudio",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 30,
+        "output": 8,
+        "cacheRead": 4,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "unsloth",
+        "model": "local-fixture-model",
+        "cost": 0.0,
+        "input": 60,
+        "output": 35,
+        "cacheRead": 30,
+        "cacheWrite": 10,
+        "reasoning": 5
+      },
+      {
+        "client": "lmstudio",
+        "model": "local-fixture-model",
+        "cost": 0.0,
+        "input": 100,
+        "output": 38,
+        "cacheRead": 40,
+        "cacheWrite": 0,
+        "reasoning": 15
+      },
+      {
+        "client": "unsloth",
+        "model": "cloud-fixture-model",
+        "cost": 0.0,
+        "input": 10,
+        "output": 5,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "unsloth",
+        "model": "local-api-model",
+        "cost": 0.0,
+        "input": 20,
+        "output": 7,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      }
+    ]
+  },
+  "build": {
+    "rust_exe_sha256": "2d680381e9662e875cc7aa517e6e7d466fbe7c10960e53b488dcec2cc50028ae",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_history_blob": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}

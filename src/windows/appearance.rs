@@ -54,6 +54,11 @@ impl Palette {
             Tool::Omp => self.ide_colors[2],
             Tool::Senpi => self.ide_colors[5],
             Tool::OpenClaw => self.claude,
+            Tool::CherryStudio => self.model_colors[2],
+            Tool::LmStudio => self.ide_colors[1],
+            Tool::Mimo => self.model_colors[0],
+            Tool::Muse => self.ide_colors[4],
+            Tool::Unsloth => self.extra_model,
         }
     }
 

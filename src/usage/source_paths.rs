@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
 };
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -123,10 +123,44 @@ pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
     }
     roots.extend(ide_roots(home, &xdg));
     roots.extend(cli_roots(home, &xdg));
+    roots.extend(desktop_roots(home, &xdg));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
+}
+
+fn desktop_roots(home: &Path, xdg: &Path) -> [PathBuf; 10] {
+    // An isolated scanner home has its own AppData. The native profile can
+    // have a roaming folder redirected to a different drive.
+    let same_profile = known_folder(&FOLDERID_Profile).is_some_and(|profile| {
+        home.as_os_str().eq_ignore_ascii_case(profile.as_os_str())
+            || home.canonicalize().is_ok_and(|home| {
+                profile
+                    .canonicalize()
+                    .is_ok_and(|profile| home.as_os_str().eq_ignore_ascii_case(profile.as_os_str()))
+            })
+    });
+    let roaming = same_profile
+        .then(roaming_app_data)
+        .flatten()
+        .unwrap_or_else(|| home.join("AppData/Roaming"));
+    let cherry = roaming.join("CherryStudio");
+    let lm_studio = nonblank_path("LM_STUDIO_HOME").unwrap_or_else(|| home.join(".lmstudio"));
+    let unsloth =
+        nonblank_path("UNSLOTH_STUDIO_HOME").unwrap_or_else(|| home.join(".unsloth/studio"));
+    [
+        cherry.join("Data/Agents/.claude/projects"),
+        cherry.join(".claude/projects"),
+        cherry.join("Data/cherrystudio.sqlite"),
+        cherry.join("Data/cherrystudio.sqlite-wal"),
+        lm_studio.join("server-logs"),
+        xdg.join("mimocode"),
+        home.join("Library/Application Support/orca/mimocode-hooks/shared/data"),
+        xdg.join("muse/sessions"),
+        unsloth.join("studio.db"),
+        unsloth.join("studio.db-wal"),
+    ]
 }
 
 fn cli_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
