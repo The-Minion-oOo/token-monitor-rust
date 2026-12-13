@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 34 steps done · 60 planned PRs left**
+**9 of 18 milestones complete · 35 steps done · 76 planned PRs left**
 
-**Next is 10.2 Claude Code limits.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
+**Next is the Home limits panel.** [Windows visual parity](#windows-visual-parity-open)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -74,14 +74,36 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 - [x] **9.5 Global shortcuts and launch at sign-in.** Show or hide the Windows app with a saved shortcut, handle conflicts, and register the tray startup command. [Issue #56](https://github.com/The-Minion-oOo/token-monitor-rust/issues/56) · [Results](WINDOWS_SHORTCUTS.md)
 - [x] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces. [Issue #58](https://github.com/The-Minion-oOo/token-monitor-rust/issues/58) · [Results](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
-### Windows visual pass
+### Windows visual parity (open)
 
-I’m matching the reference app’s visual layout and navigation while keeping the rewrite in Rust. The visual pass comes before Claude Code limits. I’ll compare the same screens at the same size and scaling, rerun the Windows benchmark, and keep earlier test evidence with its original build.
+I reopened visual parity after checking the two builds again with the same generated logs, date range, theme, window size, and scaling. The earlier comparisons are linked below. The new checklist tracks the gaps screen by screen before I move on to Claude Code limits. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
+
+- [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
+- [ ] **V2 Home limits panel.** Compare the empty panel and populated quota bars against the same local response, including resets and stale data.
+- [ ] **V3 Home model and session rows.** Compare model shares and current and recent sessions, then check navigation into each detail view.
+- [ ] **V4 Home activity and trend.** Match heatmap order, spacing, month labels, and the compact daily line while checking the same retained days.
+- [ ] **V5 Dashboard Overview.** Match how the Dashboard opens, the token category and velocity rows, and drill-down from device to project to session.
+- [ ] **V6 Dashboard Trends.** Match date, tool and model filters, token and cost controls, chart modes, and the daily detail table.
+- [ ] **V7 Projects and Activity navigation.** Compare Projects as a main view, including empty and filtered lists. Check how the standalone Rust calendar relates to Home’s activity view.
+- [ ] **V8 Sessions list and search.** Match date and search controls, ordering, tool filters, and session rows using both local and retained sessions.
+- [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.
+- [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
+- [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
+- [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
+- [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.
+- [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.
+- [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.
+- [ ] **V16 Models view.** Compare the standalone model list, usage shares, and range controls using the same model aliases and totals.
+- [ ] **V17 Windows visual acceptance.** Repeat the shared view captures in Light and Dark at compact and wide sizes, check keyboard navigation, and record any remaining differences.
+
+The Devices and Subscriptions views and plugin panels are tracked under [multi-device sync](#12-multi-device-desktop-sync), [limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools), and [plugins](#17-existing-plugins).
+
+#### Earlier Windows comparisons
 
 - [x] **Home and Dashboard.** Check navigation, density, date filters, themes, charts, projects, and activity on the same generated usage. [Issue #62](https://github.com/The-Minion-oOo/token-monitor-rust/issues/62) · [Results](WINDOWS_VISUAL_PASS.md)
 - [x] **Sessions.** Match the list and single-session layout, date controls, tool filters, and reply rows. [Issue #64](https://github.com/The-Minion-oOo/token-monitor-rust/issues/64) · [Results](WINDOWS_SESSIONS_VISUAL.md)
 - [x] **Settings and Limits.** Match the Settings section list and Codex quota meters in both themes. [Issue #66](https://github.com/The-Minion-oOo/token-monitor-rust/issues/66) · [Results](WINDOWS_SETTINGS_LIMITS_VISUAL.md)
-- [x] **Final Windows visual comparison.** Verify the Windows frame, Home limits and activity, the Dashboard overview, and prompt-grouped replies. [Issue #68](https://github.com/The-Minion-oOo/token-monitor-rust/issues/68) · [Results](WINDOWS_FINAL_VISUAL.md)
+- [x] **Windows comparison before reopening.** Review the Windows frame, Home limits and activity, the Dashboard overview, and prompt-grouped replies. [Issue #68](https://github.com/The-Minion-oOo/token-monitor-rust/issues/68) · [Results](WINDOWS_FINAL_VISUAL.md)
 
 Javis’s interactive workspace flow and wider provider coverage remain ahead. Per-reply cost is available where the local records and saved rates support it.
 

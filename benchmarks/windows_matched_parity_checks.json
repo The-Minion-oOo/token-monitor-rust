@@ -1,0 +1,222 @@
+{
+  "local_fixture_date": "2026-12-13",
+  "display": {
+    "paired_theme": "dark",
+    "scaling_percent": 100,
+    "compact_rust_theme": "light"
+  },
+  "reference": {
+    "release": "0.109.0",
+    "app_asar_sha256": "9def1ade9a9188668439c01cfe2127eec68e11ef977a8a31b80f32bd10857fe6"
+  },
+  "rust": {
+    "before_commit": "2b8405cf8b741276c210bce8cebdde2851fe2777",
+    "before_exe_sha256": "698516aee6942be4e3e8dadb4621422c50a3404af24b30a5c235c37bfd71b80f",
+    "after_exe_sha256": "8c8491791810b2e35686cac94806a68271a6844246de1904f58c1836839674c5"
+  },
+  "tokscale_sha256": "b918e0aba9354280cc01b0a9400bcf02c2e0dc7bc8eb2696bda24e334c6d3c37",
+  "fixture": {
+    "transcripts_with_profile_root_normalized_sha256": {
+      "claude": "d0f9cb170559e4c04ea88bf19de0bb9de93a3efc1559200b80d44cb2a39e7d13",
+      "codex": "a14b60b51435d319a609a59f798f84a0f3a01ab2b087f71b2ded71447253cc2e",
+      "sqlite": "f6d1abfea601c8413ea187885ca9594ce058fe59f15cc874a48c18217cda816b"
+    },
+    "tokens_by_date": {
+      "2026-12-01": {
+        "codex": 240
+      },
+      "2026-12-13": {
+        "claude": 290
+      }
+    },
+    "day": 290,
+    "month": 530,
+    "all_time": 530,
+    "yesterday": 0,
+    "last_30_days": 530,
+    "reply_tokens": {
+      "input": 75,
+      "output": 35,
+      "cache_read": 12,
+      "cache_write": 8
+    },
+    "codex_account": "signed out"
+  },
+  "captures": {
+    "activity-rust.jpg": {
+      "sha256": "079fcc3e3888570755f5fda069d821b34f936848c2160cf544eb051ec5a4563f",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "appearance-javis.jpg": {
+      "sha256": "aa4c8ed940fc2c2e81a5a684ea55b3ad9095183362c3bee0eb85dfeffef08d33",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "appearance-rust.jpg": {
+      "sha256": "a3965b609d9b482b0cd191af0eab368cec4b037be934b04da8fc35a5df280d24",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "home-javis.jpg": {
+      "sha256": "fc6191b9ef853f9d0d7c1ac43f36562e4c166460fc28b15a50071971d65e4eba",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "home-rust-after.jpg": {
+      "sha256": "ad93f0dd63a80c9227c39c14106584681f1e0d5802007a6e41598a0f55ca7a14",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "home-rust-before.jpg": {
+      "sha256": "cf24c1e12dd27e841df146305ff0d4cc1c4f194c19a9777efadfad57d88b79d9",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "home-rust-compact.jpg": {
+      "sha256": "fac62ac8729620c2aff3db446cc8fd1ad74fa13def849d1aabf22dd0c3acc717",
+      "pixels": [
+        340,
+        390
+      ]
+    },
+    "limits-javis.jpg": {
+      "sha256": "61b078cfe4b5a7346751a716678ef1d462fd8439752d2133e48addd8d5ec0f41",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "limits-rust.jpg": {
+      "sha256": "b11ca931ccc5ec6bc819a958ba7c91a5fa1d4600c8d950614bf738c699ba5979",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "model-trends-javis.jpg": {
+      "sha256": "6e62638e8b6673015df8ca870678e30236b139764062403f9552944c9778c66f",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "model-trends-rust.jpg": {
+      "sha256": "2c669f44581b2da30835e3261f57d748d6caa78fec9a4e12d1e7b3172ffec4c6",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "overview-javis.jpg": {
+      "sha256": "88064bf4f91627b8308dbda076873df016cf4cbe7c73163a433bcb18d68f900f",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "overview-rust.jpg": {
+      "sha256": "e9e2acbc5c4ecb0ee50249d5df090bbb8a39ac786422c6edc253c16f3066c900",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "projects-javis.jpg": {
+      "sha256": "51520f6af0c27a6382fca1fd50670a6c95a129f0ac1114ddb6032b38f9271c74",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "projects-rust.jpg": {
+      "sha256": "68691d4cb6b6a2b201c6c7267e6b84de8084b377b2db2de7dc6e886f9e188156",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "replies-javis.jpg": {
+      "sha256": "852ce54f6faa6d6e8b8dd4f88b8e3ddc0491905e2469790e1abef6fe925a350b",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "replies-rust.jpg": {
+      "sha256": "cc217f178c5a7cbf59d3260b733fe62c3cec72d055edcaa9b592dd4fd85ea57d",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "selector-javis.jpg": {
+      "sha256": "389814a380e4f5b0f28137a873a6c5c96e55d944f38596f3b39fd8ab7860428b",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "selector-rust.jpg": {
+      "sha256": "aefb47b2b6341ebb6903947441d85d345bf249319fa5f5800cff3678d29ed9fa",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "sessions-javis.jpg": {
+      "sha256": "7b41e9f4deb68df082ac0f323790a60531270351a2aec63efc4c351fdc75ed64",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "sessions-rust.jpg": {
+      "sha256": "bdfaa0bf9520f33e19bed4f0c69495ef2c21df562d9f53a601059ab98e5fc51a",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "settings-javis.jpg": {
+      "sha256": "00e0b0de00ee40ece089674306cee1337bb056f46fd904270cb3367228e36c0f",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "settings-rust.jpg": {
+      "sha256": "26959cd7db2d0cb4a86ef0d57f2c54f0cb6f510a277985d356e760b7a352daa3",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "trends-javis.jpg": {
+      "sha256": "73c3c048634ba42272fe521901ef3cffd59bc9211abb40fa5dc97d15ce3872aa",
+      "pixels": [
+        900,
+        700
+      ]
+    },
+    "trends-rust.jpg": {
+      "sha256": "da58d53f0b8fd147c0b3c5f247d9de0fdf708526575f8ff3d6d9057bdc10834c",
+      "pixels": [
+        900,
+        700
+      ]
+    }
+  }
+}

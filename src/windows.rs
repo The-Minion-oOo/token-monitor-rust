@@ -1465,39 +1465,18 @@ impl TrayApp {
 
     fn home_ui(&mut self, ui: &mut Ui) {
         self.workspace_navigation(ui, Page::Usage);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let regular = [Period::Today, Period::Month, Period::AllTime];
-                let more = if regular.contains(&self.period) {
-                    "More dates"
-                } else {
-                    self.period.label()
-                };
-                egui::ComboBox::from_id_salt("home-more-dates")
-                    .selected_text(more)
-                    .width(84.0)
-                    .show_ui(ui, |ui| {
-                        for period in [
-                            Period::Yesterday,
-                            Period::Week,
-                            Period::Last7,
-                            Period::Last30,
-                        ] {
-                            ui.selectable_value(&mut self.period, period, period.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Date range");
-                for period in regular.into_iter().rev() {
-                    ui.selectable_value(&mut self.period, period, period.label());
-                }
-            });
-        });
-        ui.separator();
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
-        ui.add_space(6.0);
+        if let Some(message) = self.price_message {
+            ui.label(RichText::new(message).color(muted(ui)));
+        }
+        if matches!(
+            self.period,
+            Period::Yesterday | Period::Week | Period::Last7 | Period::Last30
+        ) {
+            ui.small(RichText::new(self.period.label()).color(muted(ui)));
+        }
         if self.home_settings.show_live_rate() {
             self.live_rate_ui(ui);
         }
@@ -1699,6 +1678,7 @@ impl TrayApp {
     fn workspace_navigation(&mut self, ui: &mut Ui, current: Page) {
         let palette = Palette::workspace(ui);
         let is_settings = self.page == Page::Settings;
+        let is_home = self.page == Page::Usage;
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
             .frame(
@@ -1712,29 +1692,80 @@ impl TrayApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let label = match current {
-                        Page::CodexLimits => "Limits",
-                        Page::Dashboard => "Dashboard",
-                        Page::Sessions => "Sessions",
+                    let label = match (current, is_home) {
+                        (Page::CodexLimits, _) => "Limits",
+                        (Page::Dashboard, _) => "Dashboard",
+                        (Page::Sessions, _) => "Sessions",
                         _ => "Home",
                     };
-                    ui.menu_button(label, |ui| {
-                        for (label, page) in [
-                            ("Home", Page::Usage),
-                            ("Dashboard", Page::Dashboard),
-                            ("Sessions", Page::Sessions),
-                            ("Codex limits", Page::CodexLimits),
-                        ] {
-                            if page != current && ui.button(label).clicked() {
-                                if page == Page::Dashboard {
-                                    self.dashboard_tab = DashboardTab::Overview;
+                    let button = egui::Button::new(label);
+                    let button = if is_home {
+                        button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
+                    } else {
+                        button
+                    };
+                    let (switcher, _) =
+                        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                            for (label, page) in [
+                                ("Home", Page::Usage),
+                                ("Dashboard", Page::Dashboard),
+                                ("Sessions", Page::Sessions),
+                                ("Codex limits", Page::CodexLimits),
+                            ] {
+                                if page != current && ui.button(label).clicked() {
+                                    if page == Page::Dashboard {
+                                        self.dashboard_tab = DashboardTab::Overview;
+                                    }
+                                    self.set_page(page, ui.ctx());
+                                    ui.close();
                                 }
-                                self.set_page(page, ui.ctx());
+                            }
+                            if is_home {
+                                ui.separator();
+                                if ui.button("Refresh usage").clicked() {
+                                    self.refresh();
+                                    if self.detail_view == Some(DetailView::Activity) {
+                                        self.refresh_detail();
+                                    }
+                                    ui.close();
+                                }
+                                if matches!(
+                                self.period,
+                                Period::Today | Period::Month | Period::AllTime
+                            ) && ui
+                                .add_enabled(
+                                    !self.refreshing_prices,
+                                    egui::Button::new("Refresh prices"),
+                                )
+                                .on_hover_text(
+                                    "Download current pricing catalogs for local cost estimates.",
+                                )
+                                .clicked()
+                            {
+                                self.refreshing_prices = true;
+                                self.price_message = Some("Downloading pricing catalogs…");
+                                self.collector.refresh_prices();
                                 ui.close();
                             }
-                        }
-                    });
+                            }
+                        });
+                    if is_home {
+                        switcher.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                "Home view and refresh menu",
+                            )
+                        });
+                        menu_chevron(ui, switcher.rect.right_center() - egui::vec2(12.0, 0.0));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if is_home {
+                            if chrome::settings_button(ui).clicked() {
+                                self.set_page(Page::Settings, ui.ctx());
+                            }
+                            return;
+                        }
                         let settings_label = if is_settings {
                             "Close Settings"
                         } else {
@@ -1762,20 +1793,6 @@ impl TrayApp {
                                     self.refresh_detail();
                                 }
                             }
-                        }
-                        if !is_settings
-                            && current == Page::Usage
-                            && matches!(
-                                self.period,
-                                Period::Today | Period::Month | Period::AllTime
-                            )
-                        {
-                            price_refresh(
-                                ui,
-                                &self.collector,
-                                &mut self.refreshing_prices,
-                                &mut self.price_message,
-                            );
                         }
                     });
                 });
@@ -2297,8 +2314,14 @@ impl eframe::App for TrayApp {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
-                self.chrome.header(ui);
-                ui.add_space(5.0);
+                if self.page == Page::Usage {
+                    self.chrome
+                        .home_header(ui, |ui| home_dates(ui, &mut self.period));
+                    ui.add_space(16.0);
+                } else {
+                    self.chrome.header(ui);
+                    ui.add_space(5.0);
+                }
                 match self.page {
                     Page::Settings => {
                         self.settings_ui(ui, frame);
@@ -2376,6 +2399,72 @@ fn period_controls(ui: &mut Ui, selected: &mut Period, periods: &[Period]) {
     });
 }
 
+fn home_dates(ui: &mut Ui, selected: &mut Period) {
+    let palette = Palette::workspace(ui);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(
+            1.0,
+            palette.secondary.gamma_multiply(0.2),
+        ))
+        .corner_radius(7)
+        .inner_margin(2)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (period, label) in [
+                (Period::Today, "DAY"),
+                (Period::Month, "MONTH"),
+                (Period::AllTime, "TOTAL"),
+            ] {
+                if ui
+                    .add(
+                        egui::Button::selectable(
+                            *selected == period,
+                            RichText::new(label).monospace().small(),
+                        )
+                        .min_size(egui::vec2(42.0, 22.0)),
+                    )
+                    .on_hover_text(period.label())
+                    .clicked()
+                {
+                    *selected = period;
+                }
+            }
+            let (more, _) = egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(egui::vec2(20.0, 22.0)),
+            )
+            .ui(ui, |ui| {
+                for period in [
+                    Period::Yesterday,
+                    Period::Week,
+                    Period::Last7,
+                    Period::Last30,
+                ] {
+                    if ui
+                        .selectable_value(selected, period, period.label())
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            });
+            more.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "More date ranges")
+            });
+            menu_chevron(ui, more.rect.center());
+        });
+}
+
+fn menu_chevron(ui: &Ui, center: egui::Pos2) {
+    ui.painter().add(egui::Shape::line(
+        vec![
+            center + egui::vec2(-3.0, -1.0),
+            center + egui::vec2(0.0, 2.0),
+            center + egui::vec2(3.0, -1.0),
+        ],
+        egui::Stroke::new(1.0, Palette::workspace(ui).secondary),
+    ));
+}
+
 fn data_card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     let palette = Palette::workspace(ui);
     egui::Frame::new()
@@ -2401,7 +2490,7 @@ fn home_summary(
     let palette = Palette::workspace(ui);
     let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
     ui.label(
-        RichText::new("Total tokens")
+        RichText::new("TOTAL TOKENS")
             .small()
             .monospace()
             .color(palette.secondary),
@@ -2485,27 +2574,6 @@ fn recent_model_status(
     } else {
         "Reading model usage…"
     })
-}
-
-fn price_refresh(
-    ui: &mut Ui,
-    collector: &Collector,
-    refreshing: &mut bool,
-    message: &mut Option<&'static str>,
-) {
-    ui.add_space(4.0);
-    if ui
-        .add_enabled(!*refreshing, egui::Button::new("Refresh prices"))
-        .on_hover_text("Download current pricing catalogs for local cost estimates.")
-        .clicked()
-    {
-        *refreshing = true;
-        *message = Some("Downloading pricing catalogs…");
-        collector.refresh_prices();
-    }
-    if let Some(text) = *message {
-        ui.label(RichText::new(text).color(muted(ui)));
-    }
 }
 
 fn show_models(
