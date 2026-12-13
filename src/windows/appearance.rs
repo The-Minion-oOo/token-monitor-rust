@@ -44,6 +44,12 @@ impl Palette {
             Tool::Zed => self.ide_colors[3],
             Tool::Kiro => self.ide_colors[4],
             Tool::Antigravity => self.ide_colors[5],
+            Tool::Gemini => self.model_colors[2],
+            Tool::Amp => self.extra_model,
+            Tool::Droid => self.ide_colors[3],
+            Tool::Kimi => self.ide_colors[0],
+            Tool::Qwen => self.ide_colors[4],
+            Tool::Grok => self.secondary,
         }
     }
 

@@ -201,19 +201,17 @@ fn options() -> io::Result<Options> {
             .unwrap_or_else(|| scanner_home.join(".config/tokscale"))
             .join("cursor-cache"),
     )?;
-    let antigravity_cache = std::path::absolute(
-        scanner_config
-            .unwrap_or_else(|| {
-                if benchmark {
-                    path_env("APPDATA")
-                        .unwrap_or_else(|| home.join("AppData/Roaming"))
-                        .join("tokscale")
-                } else {
-                    Config::default_tokscale_config(&home)
-                }
-            })
-            .join("antigravity-cache/sessions"),
-    )?;
+    let provider_cache = std::path::absolute(scanner_config.unwrap_or_else(|| {
+        if benchmark {
+            path_env("APPDATA")
+                .unwrap_or_else(|| home.join("AppData/Roaming"))
+                .join("tokscale")
+        } else {
+            Config::default_tokscale_config(&home)
+        }
+    }))?;
+    let antigravity_cache = provider_cache.join("antigravity-cache/sessions");
+    let amp_exports = provider_cache.join("amp-cache/threads");
     let hub = if enable_hub {
         let secret = env::var(hub::SECRET_ENV).map_err(|_| {
             io::Error::new(
@@ -246,6 +244,8 @@ fn options() -> io::Result<Options> {
             cursor_error: None,
             antigravity_cache,
             antigravity_cache_ready: false,
+            amp_exports,
+            amp_mirror: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
             preserve_deleted: true,
@@ -858,7 +858,7 @@ enum TrendBreakdown {
 #[derive(Default)]
 struct ProjectView {
     range: ProjectRange,
-    report: Option<ProjectReport>,
+    report: Option<Box<ProjectReport>>,
     search: String,
     matches: Vec<usize>,
     selected: Option<usize>,
@@ -873,7 +873,7 @@ impl ProjectView {
         self.error = None;
     }
 
-    fn update(&mut self, result: Result<ProjectReport, &'static str>) {
+    fn update(&mut self, result: Result<Box<ProjectReport>, &'static str>) {
         self.loading = false;
         self.error = result
             .map(|report| {

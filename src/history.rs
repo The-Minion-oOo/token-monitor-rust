@@ -70,12 +70,15 @@ struct Day {
     cursor: BTreeMap<String, ToolDay>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     antigravity: BTreeMap<String, ToolDay>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    amp: BTreeMap<String, ToolDay>,
 }
 
-#[derive(Default)]
-struct Sources {
-    cursor: Option<String>,
-    antigravity: Option<String>,
+#[derive(Clone, Default)]
+pub struct Sources {
+    pub cursor: Option<String>,
+    pub antigravity: Option<String>,
+    pub amp: Option<String>,
 }
 
 fn source_day<'day>(
@@ -110,6 +113,7 @@ impl Day {
         let scoped = [
             (&Tool::Cursor, &sources.cursor, &self.cursor),
             (&Tool::Antigravity, &sources.antigravity, &self.antigravity),
+            (&Tool::Amp, &sources.amp, &self.amp),
         ]
         .into_iter()
         .filter_map(|(tool, source, days)| Some((tool, days.get(source.as_ref()?)?)));
@@ -144,10 +148,16 @@ impl Day {
             sources.antigravity.as_deref(),
             snapshot.tools.contains_key(&Tool::Antigravity),
         );
+        let mut amp = source_day(
+            &mut self.amp,
+            sources.amp.as_deref(),
+            snapshot.tools.contains_key(&Tool::Amp),
+        );
         for session in &snapshot.sessions {
             let counts = match session.tool {
                 Tool::Cursor => cursor.as_deref_mut(),
                 Tool::Antigravity => antigravity.as_deref_mut(),
+                Tool::Amp => amp.as_deref_mut(),
                 _ => Some(self.tools.entry(session.tool).or_default()),
             };
             let Some(counts) = counts else { continue };
@@ -172,6 +182,7 @@ impl Day {
             let counts = match tool {
                 Tool::Cursor => cursor.as_deref_mut(),
                 Tool::Antigravity => antigravity.as_deref_mut(),
+                Tool::Amp => amp.as_deref_mut(),
                 _ if unattributed > 0 || self.tools.contains_key(&tool) => {
                     Some(self.tools.entry(tool).or_default())
                 }
@@ -225,11 +236,8 @@ impl Store {
         self
     }
 
-    pub fn with_sources(mut self, cursor: Option<&str>, antigravity: Option<&str>) -> Self {
-        self.sources = Sources {
-            cursor: cursor.map(str::to_owned),
-            antigravity: antigravity.map(str::to_owned),
-        };
+    pub fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = sources;
         self
     }
 
@@ -364,6 +372,7 @@ impl Store {
                     tools: BTreeMap::new(),
                     cursor: BTreeMap::new(),
                     antigravity: BTreeMap::new(),
+                    amp: BTreeMap::new(),
                 },
                 true,
             ),
@@ -569,19 +578,25 @@ mod tests {
         let temp = Fixture::new();
         let day = "2026-12-01";
         let date = day.parse().unwrap();
+        let source_config = |name: &str| Sources {
+            cursor: Some(name.into()),
+            antigravity: Some(name.into()),
+            amp: Some(name.into()),
+        };
         temp.store()
-            .with_sources(Some("first"), Some("first"))
+            .with_sources(source_config("first"))
             .record(&snapshot(
                 day,
                 &[
                     (Codex, Some("same-local-session"), 10),
                     (Cursor, Some("first-account"), 20),
                     (Antigravity, Some("first-cache"), 40),
+                    (Amp, Some("first-thread"), 60),
                 ],
             ))
             .unwrap();
 
-        let mut second = temp.store().with_sources(Some("second"), Some("second"));
+        let mut second = temp.store().with_sources(source_config("second"));
         assert_eq!(
             second.activity(date).days[0].tokens,
             crate::usage::core_counts(10, 0)
@@ -592,12 +607,13 @@ mod tests {
                 &[
                     (Cursor, Some("second-account"), 30),
                     (Antigravity, Some("second-cache"), 50),
+                    (Amp, Some("second-thread"), 70),
                 ],
             ))
             .unwrap();
         let retained = |source| {
             temp.store()
-                .with_sources(Some(source), Some(source))
+                .with_sources(source_config(source))
                 .activity(date)
                 .days[0]
                 .tokens
@@ -607,6 +623,8 @@ mod tests {
         assert_eq!(retained("second")[Codex.index()], 10);
         assert_eq!(retained("first")[Antigravity.index()], 40);
         assert_eq!(retained("second")[Antigravity.index()], 50);
+        assert_eq!(retained("first")[Amp.index()], 60);
+        assert_eq!(retained("second")[Amp.index()], 70);
     }
 
     #[test]
