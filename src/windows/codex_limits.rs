@@ -1,9 +1,11 @@
+pub(super) mod accounts;
 pub(super) mod claude;
 pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
 use super::{BenchmarkEvent, emit_benchmark};
+use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use std::path::PathBuf;
@@ -39,8 +41,22 @@ pub(super) struct Limits {
     home: PathBuf,
     history: Arc<Mutex<PathBuf>>,
     state: State,
+    accounts: Option<Profiles>,
+    switching: Option<Switch>,
     workers: Vec<thread::JoinHandle<()>>,
     reported: Option<(&'static str, Vec<String>, Option<usize>)>,
+}
+
+struct Switch {
+    target: Choice,
+    commit: bool,
+    request: Request,
+}
+
+enum ReadMode {
+    Current(Option<String>),
+    Preview,
+    Confirm(String),
 }
 
 struct Reading {
@@ -56,11 +72,19 @@ pub(super) enum Source {
 
 impl Limits {
     pub fn new(source: Source, home: PathBuf, history: PathBuf) -> Self {
+        let accounts = (source == Source::Codex).then(|| {
+            Profiles::open(
+                history.with_file_name("codex-quota-profiles.json"),
+                home.clone(),
+            )
+        });
         Self {
             source,
             home,
             history: Arc::new(Mutex::new(history)),
             state: State::Idle,
+            accounts,
+            switching: None,
             workers: Vec::new(),
             reported: None,
         }
@@ -68,47 +92,104 @@ impl Limits {
 
     pub fn close(&mut self) {
         self.state = State::Idle;
+        self.switching = None;
+        if let Some(accounts) = &mut self.accounts {
+            accounts.cancel();
+        }
         self.reported = None;
     }
 
     pub fn refresh(&mut self, ctx: &Context) {
-        if matches!(self.state, State::Reading(_)) {
+        if matches!(self.state, State::Reading(_)) || self.switching.is_some() {
             return;
         }
+        if self
+            .accounts
+            .as_ref()
+            .is_some_and(|accounts| !accounts.readable())
+        {
+            self.state = State::Failed(rpc::Error::ProfileSettings);
+            return;
+        }
+        let (home, expected, local_only) = self.accounts.as_ref().map_or_else(
+            || (self.home.clone(), None, false),
+            |accounts| {
+                (
+                    accounts
+                        .home(accounts.active())
+                        .unwrap_or(&self.home)
+                        .to_owned(),
+                    accounts.binding().map(str::to_owned),
+                    accounts.active() != Choice::Default,
+                )
+            },
+        );
+        self.state = match self.start(home, ReadMode::Current(expected), local_only, ctx) {
+            Ok(request) => State::Reading(request),
+            Err(error) => State::Failed(error),
+        };
+    }
+
+    fn start(
+        &mut self,
+        home: PathBuf,
+        mode: ReadMode,
+        local_only: bool,
+        ctx: &Context,
+    ) -> Result<Request, rpc::Error> {
         self.workers.retain(|worker| !worker.is_finished());
         let (send, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
         let ctx = ctx.clone();
-        let home = self.home.clone();
         let history = Arc::clone(&self.history);
         let source = self.source;
         let worker = thread::Builder::new()
             .name("quota-limits".into())
             .spawn(move || {
-                let reading = match source {
+                let home = if local_only {
+                    accounts::local_home(&home).map_err(|_| rpc::Error::ProfileSettings)
+                } else {
+                    Ok(home)
+                };
+                let reading = home.and_then(|home| match source {
                     Source::Codex => rpc::read(&home, &worker_cancelled),
                     Source::Claude => claude::read(&home),
-                };
-                let reading = reading.map(|snapshot| {
-                    let history = snapshot.account.as_ref().and_then(|account| {
+                });
+                let reading = reading.and_then(|snapshot| {
+                    let binding = snapshot.account.as_ref().map(history::Account::binding);
+                    let expected = match &mode {
+                        ReadMode::Current(expected) => expected.as_deref(),
+                        ReadMode::Preview => None,
+                        ReadMode::Confirm(expected) => Some(expected.as_str()),
+                    };
+                    if expected.is_some_and(|expected| Some(expected) != binding) {
+                        return Err(rpc::Error::DifferentAccount);
+                    }
+                    let saved = snapshot.account.as_ref().and_then(|account| {
                         let path = history.lock().ok()?;
-                        (!worker_cancelled.load(Ordering::Relaxed))
-                            .then(|| history::record(&path, account, &snapshot, Utc::now()))
+                        if worker_cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        match mode {
+                            ReadMode::Current(_) => {
+                                Some(history::record(&path, account, &snapshot, Utc::now()))
+                            }
+                            ReadMode::Preview => None,
+                            ReadMode::Confirm(_) => Some(history::load(&path, account, Utc::now())),
+                        }
                     });
-                    Reading { snapshot, history }
+                    Ok(Reading {
+                        snapshot,
+                        history: saved,
+                    })
                 });
                 if send.send(reading).is_ok() {
                     ctx.request_repaint();
                 }
             });
-        match worker {
-            Ok(worker) => {
-                self.workers.push(worker);
-                self.state = State::Reading(Request { result, cancelled });
-            }
-            Err(_) => self.state = State::Failed(rpc::Error::Start),
-        }
+        self.workers.push(worker.map_err(|_| rpc::Error::Start)?);
+        Ok(Request { result, cancelled })
     }
 
     fn receive(&mut self) {
@@ -125,12 +206,151 @@ impl Limits {
         }
     }
 
+    fn start_switch(&mut self, action: Action, ctx: &Context) {
+        if self.switching.is_some() || matches!(self.state, State::Reading(_)) {
+            return;
+        }
+        let Some(accounts) = &mut self.accounts else {
+            return;
+        };
+        if !accounts.readable() {
+            return;
+        }
+        let (target, mode, commit) = match action {
+            Action::Check(choice) => {
+                accounts.cancel();
+                (choice, ReadMode::Preview, false)
+            }
+            Action::Confirm => {
+                let Some((choice, account)) = accounts.preview.take() else {
+                    return;
+                };
+                (
+                    choice,
+                    ReadMode::Confirm(account.binding().to_owned()),
+                    true,
+                )
+            }
+        };
+        let Some(home) = accounts.home(target).map(PathBuf::from) else {
+            return;
+        };
+        accounts.message = None;
+        match self.start(home, mode, target != Choice::Default, ctx) {
+            Ok(request) => {
+                self.switching = Some(Switch {
+                    target,
+                    commit,
+                    request,
+                })
+            }
+            Err(_) => {
+                if let Some(accounts) = &mut self.accounts {
+                    accounts.message = Some("Could not start the Codex account check.");
+                }
+            }
+        }
+    }
+
+    fn receive_switch(&mut self, benchmark: bool) {
+        let Some(switching) = self.switching.take() else {
+            return;
+        };
+        let outcome = match switching.request.result.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                self.switching = Some(switching);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(rpc::Error::Unavailable),
+            Ok(outcome) => outcome,
+        };
+        let Some(accounts) = &mut self.accounts else {
+            return;
+        };
+        let mut status = "failed";
+        match outcome {
+            Ok(reading) => {
+                if let Some(account) = &reading.snapshot.account {
+                    if switching.commit {
+                        match accounts.activate(switching.target, account) {
+                            Ok(()) => {
+                                self.state = State::Loaded(reading);
+                                accounts.message = Some("Switched the Codex limits profile.");
+                                status = "active";
+                            }
+                            Err(message) => accounts.message = Some(message),
+                        }
+                    } else {
+                        accounts.preview = Some((switching.target, account.clone()));
+                        status = "preview";
+                    }
+                } else {
+                    accounts.message =
+                        Some("Codex did not confirm this profile’s user and workspace.");
+                }
+            }
+            Err(rpc::Error::DifferentAccount) => {
+                accounts.message =
+                    Some("The Codex account changed during confirmation. Check the profile again.");
+            }
+            Err(_) => {
+                accounts.message =
+                    Some("Could not check this Codex profile. Verify its sign-in and try again.");
+            }
+        }
+        if benchmark {
+            emit_benchmark(BenchmarkEvent::CodexProfile {
+                status,
+                selected: accounts.active(),
+            });
+        }
+    }
+
+    pub fn benchmark_account(&mut self, command: accounts::BenchmarkCommand, ctx: &Context) {
+        let Some(accounts) = &mut self.accounts else {
+            return;
+        };
+        use accounts::BenchmarkCommand as Command;
+        let status = match command {
+            Command::Register(profile) => {
+                if accounts.add(profile).is_ok() {
+                    "saved"
+                } else {
+                    "failed"
+                }
+            }
+            Command::Check(choice) => {
+                self.start_switch(Action::Check(choice), ctx);
+                return;
+            }
+            Command::Confirm => {
+                self.start_switch(Action::Confirm, ctx);
+                return;
+            }
+            Command::Cancel if self.switching.is_none() => {
+                accounts.cancel();
+                "cancelled"
+            }
+            Command::Cancel => return,
+        };
+        emit_benchmark(BenchmarkEvent::CodexProfile {
+            status,
+            selected: accounts.active(),
+        });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, benchmark: bool) {
         self.receive();
+        self.receive_switch(benchmark);
         let palette = Palette::workspace(ui);
         let now = Utc::now();
         let mut rows = Vec::new();
         let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {
+            if let Some(accounts) = &mut self.accounts
+                && let Some(action) = accounts.ui(ui, self.switching.is_some(), matches!(self.state, State::Reading(_)))
+            {
+                self.start_switch(action, ui.ctx());
+            }
             let status = match &self.state {
                 State::Idle | State::Reading(_) => "reading",
                 State::Failed(_) => "unavailable",
@@ -163,6 +383,8 @@ impl Limits {
                         (_, rpc::Error::Start) => "Could not start Codex. Check the installation, then refresh.",
                         (_, rpc::Error::Unavailable) => "Check that Codex is signed in, then refresh.",
                         (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
+                        (_, rpc::Error::DifferentAccount) => "This profile’s account changed. Check the profile and confirm again.",
+                        (_, rpc::Error::ProfileSettings) => "Check that the saved Codex profile and its local folder are available.",
                     });
                 }
                 State::Loaded(record) => {

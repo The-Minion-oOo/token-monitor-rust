@@ -1,0 +1,340 @@
+use super::super::profile_json;
+use super::history::Account;
+use eframe::egui::{self, Ui};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf, Prefix};
+
+const MAX_PROFILES: usize = 16;
+const PROFILE_LIMIT: u64 = 128 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::windows) enum Choice {
+    #[default]
+    Default,
+    Saved(usize),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(in crate::windows) struct Profile {
+    label: String,
+    home: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Saved {
+    profiles: Vec<Profile>,
+    active: Choice,
+    default_binding: Option<String>,
+}
+
+pub(super) struct Profiles {
+    path: PathBuf,
+    default_home: PathBuf,
+    saved: Saved,
+    readable: bool,
+    pub intent: Option<Choice>,
+    pub preview: Option<(Choice, Account)>,
+    pub message: Option<&'static str>,
+    draft_label: String,
+    draft_path: String,
+}
+
+pub(super) enum Action {
+    Check(Choice),
+    Confirm,
+}
+
+pub(in crate::windows) enum BenchmarkCommand {
+    Register(Profile),
+    Check(Choice),
+    Confirm,
+    Cancel,
+}
+
+impl Profiles {
+    pub fn open(path: PathBuf, default_home: PathBuf) -> Self {
+        let read = match profile_json::read_limited::<Saved>(&path, PROFILE_LIMIT) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+            result => result,
+        };
+        let saved = read.and_then(|saved| {
+            if saved.profiles.len() > MAX_PROFILES
+                || !valid_binding(saved.default_binding.as_deref())
+                || saved.profiles.iter().any(|profile| {
+                    !valid_label(&profile.label)
+                        || !is_local_drive(&profile.home)
+                        || !valid_binding(profile.binding.as_deref())
+                })
+                || matches!(saved.active, Choice::Saved(index) if saved.profiles.get(index)
+                    .is_none_or(|profile| profile.binding.is_none()))
+            {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Ok(saved)
+        });
+        let readable = saved.is_ok();
+        Self {
+            path,
+            default_home,
+            saved: saved.unwrap_or_default(),
+            readable,
+            intent: None,
+            preview: None,
+            message: (!readable).then_some("Could not read the saved Codex profiles."),
+            draft_label: String::new(),
+            draft_path: String::new(),
+        }
+    }
+
+    pub fn active(&self) -> Choice {
+        self.saved.active
+    }
+
+    pub fn readable(&self) -> bool {
+        self.readable
+    }
+
+    pub fn home(&self, choice: Choice) -> Option<&Path> {
+        match choice {
+            Choice::Default => Some(&self.default_home),
+            Choice::Saved(index) => self
+                .saved
+                .profiles
+                .get(index)
+                .map(|profile| profile.home.as_path()),
+        }
+    }
+
+    pub fn binding(&self) -> Option<&str> {
+        match self.active() {
+            Choice::Default => self.saved.default_binding.as_deref(),
+            Choice::Saved(index) => self.saved.profiles.get(index)?.binding.as_deref(),
+        }
+    }
+
+    fn label(&self, choice: Choice) -> &str {
+        match choice {
+            Choice::Default => "Default Codex profile",
+            Choice::Saved(index) => &self.saved.profiles[index].label,
+        }
+    }
+
+    pub fn select(&mut self, choice: Choice) {
+        if self.home(choice).is_some() {
+            self.intent = Some(choice);
+            self.preview = None;
+            self.message = None;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.intent = None;
+        self.preview = None;
+    }
+
+    fn save(&mut self, candidate: Saved) -> Result<(), &'static str> {
+        if !self.readable {
+            return Err(
+                "The saved Codex profiles need to be readable before changes can be saved.",
+            );
+        }
+        profile_json::write(&self.path, &candidate)
+            .map_err(|_| "Could not save the Codex profiles.")?;
+        self.saved = candidate;
+        Ok(())
+    }
+
+    pub fn add(&mut self, profile: Profile) -> Result<(), &'static str> {
+        let label = profile.label.trim();
+        if !valid_label(label) {
+            return Err("Use a profile name from 1 to 48 characters.");
+        }
+        if !profile.home.is_absolute() {
+            return Err("Use a full Windows folder path.");
+        }
+        let home = local_home(&profile.home)?;
+        if self
+            .saved
+            .profiles
+            .iter()
+            .any(|other| same_home(&other.home, &home) || other.label.eq_ignore_ascii_case(label))
+            || local_home(&self.default_home).is_ok_and(|default| same_home(&default, &home))
+            || self.label(Choice::Default).eq_ignore_ascii_case(label)
+        {
+            return Err("The name or folder already belongs to a Codex profile.");
+        }
+        let mut candidate = self.saved.clone();
+        if candidate.profiles.len() >= MAX_PROFILES {
+            return Err("You can save up to 16 extra Codex profiles.");
+        }
+        candidate.profiles.push(Profile {
+            label: label.into(),
+            home,
+            binding: None,
+        });
+        self.save(candidate)
+    }
+
+    pub fn activate(&mut self, choice: Choice, account: &Account) -> Result<(), &'static str> {
+        let mut candidate = self.saved.clone();
+        let binding = Some(account.binding().to_owned());
+        match choice {
+            Choice::Default => candidate.default_binding = binding,
+            Choice::Saved(index) => {
+                candidate
+                    .profiles
+                    .get_mut(index)
+                    .ok_or("Could not find that Codex profile.")?
+                    .binding = binding;
+            }
+        }
+        candidate.active = choice;
+        self.save(candidate)
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
+        let mut action = None;
+        egui::CollapsingHeader::new(format!("Codex accounts · {}", self.label(self.active())))
+            .id_salt("codex-accounts")
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!pending, |ui| {
+                    let mut selected = None;
+                    egui::ComboBox::from_label("Limits profile")
+                        .selected_text(self.label(self.active()))
+                        .show_ui(ui, |ui| {
+                            for choice in std::iter::once(Choice::Default)
+                                .chain((0..self.saved.profiles.len()).map(Choice::Saved))
+                            {
+                                if ui
+                                    .selectable_label(choice == self.active(), self.label(choice))
+                                    .clicked()
+                                {
+                                    selected = Some(choice);
+                                }
+                            }
+                        });
+                    if let Some(choice) = selected {
+                        self.select(choice);
+                    }
+                    if let Some((choice, account)) = &self.preview {
+                        ui.label(format!(
+                            "Use {} for {}?",
+                            account.preview_name.as_deref().unwrap_or(&account.label),
+                            self.label(*choice)
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!reading, egui::Button::new("Confirm switch"))
+                                .clicked()
+                            {
+                                action = Some(Action::Confirm);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.cancel();
+                            }
+                        });
+                    } else if let Some(choice) = self.intent {
+                        ui.label(format!(
+                            "Check and use {} for Codex limits?",
+                            self.label(choice)
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!reading, egui::Button::new("Check profile"))
+                                .clicked()
+                            {
+                                self.intent = None;
+                                action = Some(Action::Check(choice));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.intent = None;
+                            }
+                        });
+                    }
+                    ui.collapsing("Add an existing Codex profile", |ui| {
+                        let label = ui.label("Profile name");
+                        ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(48))
+                            .labelled_by(label.id);
+                        let label = ui.label("Full Codex profile folder path");
+                        ui.add(egui::TextEdit::singleline(&mut self.draft_path).char_limit(4096))
+                            .labelled_by(label.id);
+                        if ui.button("Save profile").clicked() {
+                            let profile = Profile {
+                                label: self.draft_label.clone(),
+                                home: self.draft_path.trim().into(),
+                                binding: None,
+                            };
+                            self.message = match self.add(profile) {
+                                Ok(()) => {
+                                    self.draft_label.clear();
+                                    self.draft_path.clear();
+                                    Some("Saved the Codex profile.")
+                                }
+                                Err(message) => Some(message),
+                            };
+                        }
+                    });
+                });
+                if pending {
+                    ui.label("Checking the selected Codex profile…");
+                }
+                if let Some(message) = self.message {
+                    ui.small(message);
+                }
+            });
+        action
+    }
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty() && label.chars().count() <= 48 && !label.chars().any(char::is_control)
+}
+
+fn valid_binding(binding: Option<&str>) -> bool {
+    binding.is_none_or(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn is_local_drive(path: &Path) -> bool {
+    path.is_absolute()
+        && path.as_os_str().as_encoded_bytes().len() <= 4096
+        && matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+pub(super) fn local_home(path: &Path) -> Result<PathBuf, &'static str> {
+    if !is_local_drive(path) {
+        return Err("Choose a local Windows folder for the Codex profile.");
+    }
+    let resolved = path
+        .canonicalize()
+        .map_err(|_| "Choose an existing folder.")?;
+    if !resolved.is_dir() {
+        return Err("Choose an existing folder.");
+    }
+    match resolved.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => Ok(resolved),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
+            let path = resolved
+                .to_str()
+                .and_then(|path| path.strip_prefix(r"\\?\"))
+                .ok_or("Use a local Codex profile folder with a standard Windows path.")?;
+            let regular = PathBuf::from(path);
+            if !regular
+                .canonicalize()
+                .is_ok_and(|canonical| canonical == resolved)
+            {
+                return Err("Use a local Codex profile folder with a standard Windows path.");
+            }
+            Ok(regular)
+        }
+        _ => Err("Choose a local Windows folder for the Codex profile."),
+    }
+}
+
+fn same_home(left: &Path, right: &Path) -> bool {
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
+}

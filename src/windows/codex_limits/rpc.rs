@@ -36,6 +36,8 @@ pub(super) enum Error {
     Start,
     Unavailable,
     TimedOut,
+    DifferentAccount,
+    ProfileSettings,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +177,7 @@ pub(super) fn read(home: &Path, cancelled: &AtomicBool) -> Result<Snapshot, Erro
         .env_remove(crate::hub::SECRET_ENV)
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_ACCESS_TOKEN")
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -264,12 +267,25 @@ fn account(value: &Value) -> Option<Account> {
     if value.pointer("/account/type")?.as_str()? != "chatgpt" {
         return None;
     }
-    Account::codex(
+    let mut account = Account::codex(
         value.get("userId")?.as_str()?,
         value
             .pointer("/workspaceRouting/chatgptAccountId")?
             .as_str()?,
-    )
+    )?;
+    let clean = |pointer| {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 254 && !s.chars().any(char::is_control))
+    };
+    account.preview_name = match (clean("/account/email"), clean("/account/workspaceName")) {
+        (Some(email), Some(workspace)) => Some(format!("{email} · {workspace}")),
+        (Some(email), None) => Some(email.to_owned()),
+        _ => None,
+    };
+    Some(account)
 }
 
 fn send(input: &mut impl Write, message: Value) -> Result<(), Error> {

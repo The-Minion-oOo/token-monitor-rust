@@ -19,16 +19,25 @@ const VISIBLE: TimeDelta = TimeDelta::days(14);
 pub(super) struct Account {
     key: String,
     pub label: String,
+    pub preview_name: Option<String>,
 }
 
 impl Account {
+    pub fn binding(&self) -> &str {
+        &self.key
+    }
+
     pub fn codex(user: &str, workspace: &str) -> Option<Self> {
         if !valid_id(user, 128) || !valid_id(workspace, 128) {
             return None;
         }
         let key = hash(b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
         let label = format!("Codex account {}", &key[..8]);
-        Some(Self { key, label })
+        Some(Self {
+            key,
+            label,
+            preview_name: None,
+        })
     }
 
     pub fn claude(home: &Path, slot: &str) -> Option<Self> {
@@ -42,6 +51,7 @@ impl Account {
         Some(Self {
             key,
             label: format!("Claude Code profile {slot}"),
+            preview_name: None,
         })
     }
 }
@@ -94,17 +104,35 @@ pub(super) struct Sample {
     pub windows: Vec<Window>,
 }
 
+fn read_accounts(path: &Path) -> io::Result<BTreeMap<String, Vec<Sample>>> {
+    match profile_json::read_limited(path, FILE_LIMIT) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        result => result,
+    }
+}
+
+fn visible(samples: &[Sample], now: DateTime<Utc>) -> Vec<Sample> {
+    samples
+        .iter()
+        .rev()
+        .filter(|sample| sample.checked >= now - VISIBLE && sample.checked <= now)
+        .cloned()
+        .collect()
+}
+
+pub(super) fn load(path: &Path, account: &Account, now: DateTime<Utc>) -> io::Result<Vec<Sample>> {
+    Ok(read_accounts(path)?
+        .get(&account.key)
+        .map_or_else(Vec::new, |rows| visible(rows, now)))
+}
+
 pub(super) fn record(
     path: &Path,
     account: &Account,
     reading: &Snapshot,
     now: DateTime<Utc>,
 ) -> io::Result<Vec<Sample>> {
-    let mut accounts: BTreeMap<String, Vec<Sample>> =
-        match profile_json::read_limited(path, FILE_LIMIT) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-            result => result?,
-        };
+    let mut accounts = read_accounts(path)?;
     let mut changed = false;
     accounts.retain(|_, samples| {
         let previous_count = samples.len();
@@ -139,12 +167,7 @@ pub(super) fn record(
     }
     let drop_count = account_samples.len().saturating_sub(MAX_SAMPLES);
     account_samples.drain(..drop_count);
-    let visible = account_samples
-        .iter()
-        .rev()
-        .filter(|sample| sample.checked >= now - VISIBLE && sample.checked <= now)
-        .cloned()
-        .collect();
+    let visible = visible(&account_samples, now);
     if !account_samples.is_empty() {
         accounts.insert(account.key.clone(), account_samples);
     }

@@ -1,0 +1,114 @@
+{
+  "exe_sha256": "2ab9628adb717b101cbe9624a590452ea955a8091ca1999fdd7dad98902200d6",
+  "observations": [
+    {
+      "scenario": "register Work",
+      "result": "saved",
+      "selected": "Default",
+      "elapsed_ms": 13.4
+    },
+    {
+      "scenario": "register Signed out",
+      "result": "saved",
+      "selected": "Default",
+      "elapsed_ms": 243.8
+    },
+    {
+      "scenario": "reject a non-local profile folder",
+      "result": "failed",
+      "selected": "Default",
+      "elapsed_ms": 1.5
+    },
+    {
+      "scenario": "preview keeps default selection",
+      "result": "preview",
+      "selected": "Default",
+      "elapsed_ms": 40.7
+    },
+    {
+      "scenario": "cancel preview",
+      "result": "cancelled",
+      "selected": "Default",
+      "elapsed_ms": 12.4
+    },
+    {
+      "scenario": "preview work before identity drift",
+      "result": "preview",
+      "selected": "Default",
+      "elapsed_ms": 39.8
+    },
+    {
+      "scenario": "account drift cancels confirmation",
+      "result": "failed",
+      "selected": "Default",
+      "elapsed_ms": 39.6
+    },
+    {
+      "scenario": "preview before a persistence failure",
+      "result": "preview",
+      "selected": "Default",
+      "elapsed_ms": 40.1
+    },
+    {
+      "scenario": "failed settings save keeps default",
+      "result": "failed",
+      "selected": "Default",
+      "elapsed_ms": 50.0
+    },
+    {
+      "scenario": "verified preview before switching",
+      "result": "preview",
+      "selected": "Default",
+      "elapsed_ms": 28.5
+    },
+    {
+      "scenario": "confirm work",
+      "result": "active",
+      "selected": {
+        "Saved": 0
+      },
+      "elapsed_ms": 45.2
+    },
+    {
+      "scenario": "signed-out profile cannot replace work",
+      "result": "failed",
+      "selected": {
+        "Saved": 0
+      },
+      "elapsed_ms": 31.4
+    },
+    {
+      "scenario": "restart restores work",
+      "result": "active",
+      "selected": {
+        "Saved": 0
+      }
+    },
+    {
+      "scenario": "refresh rejects replaced workspace",
+      "result": "failed",
+      "selected": {
+        "Saved": 0
+      }
+    },
+    {
+      "scenario": "default profile preview",
+      "result": "preview",
+      "selected": {
+        "Saved": 0
+      },
+      "elapsed_ms": 39.4
+    },
+    {
+      "scenario": "confirm default again",
+      "result": "active",
+      "selected": "Default",
+      "elapsed_ms": 42.2
+    },
+    {
+      "scenario": "confirmed default rejects replaced account",
+      "result": "failed",
+      "selected": "Default"
+    }
+  ]
+}

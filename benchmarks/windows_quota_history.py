@@ -22,6 +22,9 @@ using System.IO;
 using System.Text.RegularExpressions;
 static class MockCodex {
     static void Main() {
+        foreach (string name in new[] {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}) {
+            if (Environment.GetEnvironmentVariable(name) != null) Environment.Exit(3);
+        }
         string[] replies = File.ReadAllLines(Path.Combine(
             Environment.GetEnvironmentVariable("CODEX_HOME"), "mock-quota-replies.txt"));
         for (string line = Console.ReadLine(); line != null; line = Console.ReadLine()) {
