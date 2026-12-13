@@ -1,6 +1,8 @@
 mod ollama_html;
+mod workbuddy;
 
 pub(super) use ollama_html::ollama;
+pub(super) use workbuddy::workbuddy;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;

@@ -232,6 +232,117 @@ fn dashboard_checks_do_not_forward_missing_or_unrelated_sessions() {
     );
 }
 
+fn workbuddy_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../benchmarks/workbuddy_quota_fixture.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn workbuddy_personal_queries_only_the_selected_host() {
+    let fixture = workbuddy_fixture();
+    for (provider, host, route) in [
+        (
+            Provider::WorkBuddyCn,
+            "copilot.tencent.com",
+            "/v2/billing/meter/get-user-resource",
+        ),
+        (
+            Provider::WorkBuddyInternational,
+            "www.workbuddy.ai",
+            "/billing/meter/get-user-resource",
+        ),
+    ] {
+        let mut calls = 0;
+        let snapshot = provider
+            .check_with(
+                "workbuddy-fixture-token",
+                "",
+                &AtomicBool::new(false),
+                |sent_host, sent_route, method, headers| {
+                    calls += 1;
+                    assert_eq!((sent_host, sent_route), (host, route));
+                    assert_eq!(
+                        headers,
+                        [
+                            ("Authorization", "Bearer workbuddy-fixture-token"),
+                            ("Accept", "application/json")
+                        ]
+                    );
+                    let http::Method::PostJson(payload) = method else {
+                        panic!("expected usage request")
+                    };
+                    let body: Value = serde_json::from_slice(payload).unwrap();
+                    assert_eq!(body["PageNumber"], 1);
+                    assert_eq!(body["PageSize"], 100);
+                    assert_eq!(body["ProductCode"], "p_tcaca");
+                    assert_eq!(body["Status"], json!([0, 3]));
+                    let parse = |key: &str| {
+                        chrono::NaiveDateTime::parse_from_str(
+                            body[key].as_str().unwrap(),
+                            "%Y-%m-%d %H:%M:%S",
+                        )
+                        .unwrap()
+                    };
+                    let delta = parse("PackageEndTimeRangeEnd") - parse("PackageEndTimeRangeBegin");
+                    assert!((delta.num_hours() - 101 * 365 * 24).abs() <= 2);
+                    Ok(serde_json::to_vec(&fixture).unwrap())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 1);
+        expected_meters(&snapshot.rows, &[40.0]);
+        assert_eq!(snapshot.rows[0].resets_at, None);
+        assert_eq!(
+            snapshot.rows[0].detail.as_deref(),
+            Some("60 of 150 credits used · 90 remaining")
+        );
+    }
+}
+
+#[test]
+fn workbuddy_rejects_incomplete_or_unreliable_totals() {
+    for credential in ["zed.session=fixture", "==="] {
+        let result = Provider::WorkBuddyCn.check_with(
+            credential,
+            "",
+            &AtomicBool::new(false),
+            |_, _, _, _| panic!("must not forward a cookie or padding without a token"),
+        );
+        assert_eq!(result, Err(Error::Unauthorized));
+    }
+    let mut mixed = workbuddy_fixture();
+    mixed["data"]["Accounts"][1]["userId"] = json!("fixture-other-user");
+    assert_eq!(
+        parsers::workbuddy(&mixed, WORKBUDDY_PAGE_SIZE),
+        Err(Error::Forbidden)
+    );
+    let mut incomplete = workbuddy_fixture();
+    incomplete["data"]["TotalCount"] = json!(4);
+    assert_eq!(
+        parsers::workbuddy(&incomplete, WORKBUDDY_PAGE_SIZE),
+        Err(Error::Unavailable)
+    );
+    let nested = json!({"data":{"TotalCount":4,"HasMore":true,"Response":{"Data":workbuddy_fixture()["data"].clone()}}});
+    assert_eq!(
+        parsers::workbuddy(&nested, WORKBUDDY_PAGE_SIZE),
+        Err(Error::Unavailable)
+    );
+    let huge = json!({"Status":0,"CycleCapacitySizePrecise":1e308,"CycleCapacityUsedPrecise":1e308,"CycleCapacityRemainPrecise":0});
+    assert_eq!(
+        parsers::workbuddy(
+            &json!({"Accounts":[huge.clone(),huge]}),
+            WORKBUDDY_PAGE_SIZE
+        ),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        parsers::workbuddy(&json!({"code":429}), WORKBUDDY_PAGE_SIZE),
+        Err(Error::Throttled)
+    );
+}
+
 #[test]
 fn notion_does_not_request_allowances_for_an_unverified_workspace() {
     let fixture = fixtures();

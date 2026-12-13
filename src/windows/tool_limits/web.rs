@@ -2,7 +2,7 @@ mod parsers;
 #[cfg(test)]
 mod tests;
 
-use chrono::Utc;
+use chrono::{Days, Local, Utc};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::{Error, http, readings::Snapshot};
 
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
+const WORKBUDDY_PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
@@ -26,6 +27,8 @@ pub(super) enum Provider {
     OpenDesign,
     StepFun,
     Trae,
+    WorkBuddyCn,
+    WorkBuddyInternational,
     Zed,
 }
 
@@ -41,6 +44,8 @@ impl Provider {
             Self::OpenDesign => "amr-api.open-design.ai",
             Self::StepFun => "platform.stepfun.com",
             Self::Trae => "api.trae.cn",
+            Self::WorkBuddyCn => "copilot.tencent.com",
+            Self::WorkBuddyInternational => "www.workbuddy.ai",
             Self::Zed => "cloud.zed.dev",
         }
     }
@@ -56,6 +61,8 @@ impl Provider {
             Self::OpenDesign => "OpenDesign API Cookie",
             Self::StepFun => "StepFun Oasis-Token and Oasis-Webid Cookie",
             Self::Trae => "Trae CN access token",
+            Self::WorkBuddyCn => "WorkBuddy CN personal access token",
+            Self::WorkBuddyInternational => "WorkBuddy International personal access token",
             Self::Zed => "Zed dashboard Cookie",
         }
     }
@@ -224,6 +231,39 @@ impl Provider {
                 )?;
                 parsers::ollama(std::str::from_utf8(&body).map_err(|_| Error::Invalid)?)?
             }
+            Self::WorkBuddyCn | Self::WorkBuddyInternational => {
+                let end = observed
+                    .checked_add_days(Days::new(101 * 365))
+                    .ok_or(Error::Invalid)?;
+                let format = |time: chrono::DateTime<Utc>| {
+                    time.with_timezone(&Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                };
+                let payload = serde_json::to_vec(&json!({
+                    "PageNumber": 1,
+                    "PageSize": WORKBUDDY_PAGE_SIZE,
+                    "ProductCode": "p_tcaca",
+                    "Status": [0, 3],
+                    "PackageEndTimeRangeBegin": format(observed),
+                    "PackageEndTimeRangeEnd": format(end),
+                }))
+                .map_err(|_| Error::Invalid)?;
+                let route = if self == Self::WorkBuddyCn {
+                    "/v2/billing/meter/get-user-resource"
+                } else {
+                    "/billing/meter/get-user-resource"
+                };
+                let body = get(
+                    route,
+                    http::Method::PostJson(&payload),
+                    &[
+                        ("Authorization", credential.header.as_str()),
+                        ("Accept", "application/json"),
+                    ],
+                )?;
+                parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE)?
+            }
             Self::Zed => {
                 let body = get("/frontend/billing/usage", http::Method::Get, &cookie)?;
                 parsers::zed(&json(&body)?)?
@@ -386,6 +426,11 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             format!("Oasis-Token={token}; Oasis-Webid={webid}")
         }
         Provider::Trae => jwt(raw).then(|| format!("Cloud-IDE-JWT {raw}"))?,
+        Provider::WorkBuddyCn | Provider::WorkBuddyInternational => {
+            let unpadded = raw.trim_end_matches('=');
+            (super::valid_key(raw) && !unpadded.is_empty() && !unpadded.contains('='))
+                .then(|| format!("Bearer {raw}"))?
+        }
     };
     Some(Session { header, device })
 }

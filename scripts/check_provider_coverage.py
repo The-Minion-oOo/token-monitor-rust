@@ -23,6 +23,7 @@ QUOTA_ALIASES = {
     "custom-balance": "thirdparty",
     "zai-cn": "zai",
     "mimo-plan-cn": "mimo",
+    "workbuddy-international": "workbuddy",
 }
 
 
