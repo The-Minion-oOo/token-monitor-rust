@@ -54,7 +54,7 @@ impl Layout {
         if self.shows_usage() {
             let period = self.period.label();
             if self.by_tool {
-                let totals = usage.totals.unwrap_or_default();
+                let totals = usage.totals.unwrap_or_else(crate::usage::empty_tool_counts);
                 for (tool, tokens) in Tool::ALL.into_iter().zip(totals) {
                     if !tool.is_core() && tokens == 0 {
                         continue;

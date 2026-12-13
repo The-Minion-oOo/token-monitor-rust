@@ -1,3 +1,5 @@
+mod buddy;
+mod buddy_extension;
 mod opencode;
 mod pi;
 mod sqlite;
@@ -30,7 +32,19 @@ pub struct Transcript {
     root: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
-    database: Option<DatabaseRevision>,
+    backing: Backing,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Backing {
+    Jsonl,
+    OpenCode(DatabaseRevision),
+    BuddyExtension {
+        trace: String,
+        tokens: Tokens,
+        last_active_ms: Option<i64>,
+        message_revision: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,6 +179,12 @@ impl TitleCache {
                             };
                             key.1 = id;
                         }
+                        if tool == Tool::CodeBuddy
+                            && !sources.contains_key(&key)
+                            && let Some(id) = buddy::first_session_id(&path)
+                        {
+                            key.1 = id;
+                        }
                         if let Some(source) = sources.get_mut(&key)
                             && source.transcript.is_none()
                         {
@@ -174,7 +194,7 @@ impl TitleCache {
                                 root: root.clone(),
                                 modified: meta.modified().ok(),
                                 len: meta.len(),
-                                database: None,
+                                backing: Backing::Jsonl,
                             };
                             if tool == Tool::Claude {
                                 let (title, pending) =
@@ -193,6 +213,7 @@ impl TitleCache {
             .filter_map(|row| row.transcript.as_ref().map(|t| &t.path))
             .collect();
         self.claude.retain(|path, _| retained.contains(path));
+        buddy_extension::add_sources(config, sessions, sources, &cancelled);
         catalog
     }
 
@@ -452,6 +473,8 @@ pub struct Turn {
     pub time: Option<DateTime<Utc>>,
     pub model: Option<String>,
     pub input: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub input_debit: u64,
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
@@ -460,6 +483,8 @@ pub struct Turn {
     pub reasoning_separate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<pi::Operation>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     #[serde(skip)]
     pub long_cache_write: Option<u64>,
     #[serde(skip)]
@@ -478,6 +503,7 @@ impl Turn {
             .into_iter()
             .map(u128::from)
             .sum::<u128>()
+            .saturating_sub(self.input_debit.into())
             + u128::from(if self.reasoning_separate {
                 self.reasoning
             } else {
@@ -492,6 +518,10 @@ impl Turn {
             0
         })
     }
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 pub struct Turns {
@@ -513,6 +543,8 @@ struct TurnParser {
     model: Option<String>,
     codex_totals: Option<[u64; 4]>,
     claude_rows: HashMap<(bool, String), usize>,
+    buddy_rows: HashMap<String, usize>,
+    buddy_tools: Vec<String>,
     prompts: Vec<String>,
     next_prompt: Option<String>,
 }
@@ -600,6 +632,49 @@ fn codex_counts(usage: &Value) -> [u64; 4] {
 }
 
 impl TurnParser {
+    fn push_buddy(&mut self, value: &Value, rows: &mut Vec<Turn>) {
+        if let Some(prompt) = buddy::prompt(value) {
+            self.buddy_tools.clear();
+            self.next_prompt = Some(prompt);
+            return;
+        }
+        let Some(response) = buddy::response(value) else {
+            return;
+        };
+        let Some(id) = response.id else {
+            if let Some(mut turn) = response.turn {
+                turn.tools = std::mem::take(&mut self.buddy_tools);
+                add_tool(&mut turn.tools, response.tool);
+                self.push_reply(turn, rows);
+            } else {
+                add_tool(&mut self.buddy_tools, response.tool);
+            }
+            return;
+        };
+        let index = *self.buddy_rows.entry(id.to_owned()).or_insert(rows.len());
+        if index == rows.len() {
+            self.push_reply(
+                Turn {
+                    unavailable: true,
+                    time: response.time,
+                    ..Turn::default()
+                },
+                rows,
+            );
+        }
+        let row = &mut rows[index];
+        if let Some(mut turn) = response.turn
+            && (row.unavailable || turn.total() >= row.total())
+        {
+            turn.prompt = row.prompt;
+            turn.time = turn.time.or(row.time);
+            turn.tools = std::mem::take(&mut row.tools);
+            *row = turn;
+        }
+        row.time = row.time.or(response.time);
+        add_tool(&mut row.tools, response.tool);
+    }
+
     fn codex(&mut self, value: &Value) -> Option<Turn> {
         let payload = &value["payload"];
         if value["type"] == "turn_context" {
@@ -693,6 +768,10 @@ impl TurnParser {
     }
 
     fn push(&mut self, tool: Tool, value: &Value, rows: &mut Vec<Turn>) {
+        if tool.is_buddy() {
+            self.push_buddy(value, rows);
+            return;
+        }
         if let Some(title) = prompt_title(tool, value) {
             self.next_prompt = Some(title);
             return;
@@ -756,12 +835,24 @@ impl TurnParser {
     }
 }
 
+fn add_tool(names: &mut Vec<String>, name: Option<String>) {
+    if let Some(name) = name
+        && !names.contains(&name)
+    {
+        names.push(name);
+    }
+}
+
 pub fn read_turns(
     source: &Transcript,
     cancelled: impl Fn() -> bool,
 ) -> Result<Turns, &'static str> {
-    if let Some(db) = &source.database {
-        return opencode::read_turns(source, db, cancelled);
+    match &source.backing {
+        Backing::OpenCode(db) => return opencode::read_turns(source, db, cancelled),
+        Backing::BuddyExtension { trace, .. } => {
+            return buddy_extension::read_turns(source, trace, cancelled);
+        }
+        Backing::Jsonl => (),
     }
     let file = source
         .open()
@@ -798,7 +889,7 @@ fn finish_turns(
     keep_empty: bool,
 ) -> Turns {
     if !keep_empty {
-        rows.retain(|row| row.total() != 0);
+        rows.retain(|row| row.total() != 0 || row.unavailable);
     }
     let mut reply_number = 0;
     for row in &mut rows {
@@ -952,7 +1043,7 @@ mod tests {
             root,
             modified: None,
             len: 0,
-            database: None,
+            backing: Backing::Jsonl,
         };
         assert_eq!(
             read_turns(&source, || false).err(),

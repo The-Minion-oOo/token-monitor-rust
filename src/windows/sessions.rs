@@ -716,10 +716,20 @@ fn reply_ui(
                 .unwrap_or_else(|| format!("AI Reply #{}", turn.reply_number));
             ui.label(RichText::new(label).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.strong(format_tokens(turn.total()));
+                if turn.unavailable {
+                    ui.label("Tokens unavailable");
+                } else {
+                    ui.strong(format_tokens(turn.total()));
+                }
             });
         });
         ui.horizontal_wrapped(|ui| {
+            if turn.input_debit > 0 {
+                ui.small(
+                    RichText::new(format!("in −{}", format_tokens(turn.input_debit)))
+                        .color(palette.secondary),
+                );
+            }
             for (label, count) in [
                 ("in", turn.input),
                 ("out", turn.output),

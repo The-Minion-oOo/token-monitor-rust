@@ -76,6 +76,7 @@ struct Profile {
     extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     cadence: Cadence,
     preserve_deleted: bool,
+    catpaw: bool,
 }
 
 impl Default for Profile {
@@ -84,6 +85,7 @@ impl Default for Profile {
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Live,
             preserve_deleted: true,
+            catpaw: false,
         }
     }
 }
@@ -140,6 +142,7 @@ impl Settings {
             extra_roots: self.saved.extra_roots.clone(),
             cadence: self.saved.cadence,
             preserve_deleted: self.saved.preserve_deleted,
+            catpaw: self.saved.catpaw,
             ..self.base.clone()
         }
     }
@@ -193,6 +196,7 @@ impl Settings {
             "Preserve deleted session usage",
         );
         ui.label(RichText::new("The active archive keeps up to 400 days.").color(muted(ui)));
+        ui.checkbox(&mut self.draft.catpaw, "Collect CatPaw usage");
         ui.label("Cursor account exports")
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {

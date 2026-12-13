@@ -1,5 +1,5 @@
 use crate::transcripts::{SessionSource, Sources, Transcript};
-use crate::usage::{ByTool, Session, Tool, month_start};
+use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -116,7 +116,7 @@ pub struct SessionTotals {
 
 impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
-        let mut tools = ByTool::default();
+        let mut tools = empty_tool_counts();
         for session in &sessions {
             tools[session.tool.index()] = true;
         }

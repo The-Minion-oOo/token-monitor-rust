@@ -1,0 +1,564 @@
+{
+  "reference": {
+    "tools": {
+      "codebuddy": {
+        "tokens": 174,
+        "output": 31,
+        "cacheRead": 35,
+        "models": {
+          "glm-5.2": 169,
+          "glm-4.7": 5
+        }
+      },
+      "zcode": {
+        "tokens": 69,
+        "output": 22,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 69
+        }
+      },
+      "workbuddy": {
+        "tokens": 68,
+        "output": 12,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 68
+        }
+      },
+      "proma": {
+        "tokens": 33,
+        "output": 6,
+        "cacheRead": 4,
+        "models": {
+          "claude-sonnet-4": 33
+        }
+      },
+      "catpaw": {
+        "tokens": 47,
+        "output": 4,
+        "cacheRead": 2,
+        "models": {
+          "catpaw-moon-model-unknown": 47
+        }
+      },
+      "qoder": {
+        "tokens": 34,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 34
+        }
+      },
+      "qodercn": {
+        "tokens": 38,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 38
+        }
+      }
+    },
+    "raw_clients": [
+      "catpaw",
+      "codebuddy",
+      "proma",
+      "qoder",
+      "qodercn",
+      "workbuddy",
+      "zcode"
+    ],
+    "details": {
+      "buddy-cli": {
+        "groups": [
+          2
+        ],
+        "rows": [
+          {
+            "input": 80,
+            "output": 12,
+            "cacheRead": 20,
+            "cacheWrite": 0,
+            "reasoning": 3,
+            "total": 115,
+            "unavailable": false
+          },
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 0,
+            "unavailable": true
+          }
+        ]
+      },
+      "buddy-extended": {
+        "groups": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 28,
+            "output": 10,
+            "cacheRead": 12,
+            "cacheWrite": 0,
+            "reasoning": 4,
+            "total": 54,
+            "unavailable": false
+          }
+        ]
+      },
+      "buddy-signed": {
+        "groups": [
+          1
+        ],
+        "rows": [
+          {
+            "input": -1,
+            "output": 2,
+            "cacheRead": 4,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 5,
+            "unavailable": false
+          }
+        ]
+      },
+      "work-native": {
+        "groups": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 28,
+            "output": 10,
+            "cacheRead": 7,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 47,
+            "unavailable": false
+          }
+        ]
+      }
+    },
+    "raw_usage": [
+      {
+        "client": "codebuddy",
+        "model": "glm-5.2",
+        "input": 108,
+        "output": 22,
+        "cacheRead": 32,
+        "cacheWrite": 0,
+        "reasoning": 7
+      },
+      {
+        "client": "zcode",
+        "model": "glm-5.2",
+        "input": 40,
+        "output": 20,
+        "cacheRead": 7,
+        "cacheWrite": 0,
+        "reasoning": 2
+      },
+      {
+        "client": "workbuddy",
+        "model": "glm-5.2",
+        "input": 49,
+        "output": 10,
+        "cacheRead": 7,
+        "cacheWrite": 0,
+        "reasoning": 2
+      },
+      {
+        "client": "proma",
+        "model": "claude-sonnet-4",
+        "input": 23,
+        "output": 6,
+        "cacheRead": 4,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "catpaw",
+        "model": "catpaw-moon-model-unknown",
+        "input": 40,
+        "output": 4,
+        "cacheRead": 2,
+        "cacheWrite": 1,
+        "reasoning": 0
+      },
+      {
+        "client": "qoder",
+        "model": "claude-sonnet-4",
+        "input": 20,
+        "output": 8,
+        "cacheRead": 6,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "qodercn",
+        "model": "claude-sonnet-4",
+        "input": 24,
+        "output": 8,
+        "cacheRead": 6,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "codebuddy",
+        "model": "glm-4.7",
+        "input": -1,
+        "output": 2,
+        "cacheRead": 4,
+        "cacheWrite": 0,
+        "reasoning": 0
+      }
+    ]
+  },
+  "default": {
+    "usage": {
+      "codebuddy": {
+        "tokens": 174,
+        "output": 31,
+        "cacheRead": 35,
+        "models": {
+          "glm-4.7": 5,
+          "glm-5.2": 169
+        }
+      },
+      "zcode": {
+        "tokens": 69,
+        "output": 22,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 69
+        }
+      },
+      "workbuddy": {
+        "tokens": 68,
+        "output": 12,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 68
+        }
+      },
+      "proma": {
+        "tokens": 33,
+        "output": 6,
+        "cacheRead": 4,
+        "models": {
+          "claude-sonnet-4": 33
+        }
+      },
+      "qoder": {
+        "tokens": 34,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 34
+        }
+      },
+      "qodercn": {
+        "tokens": 38,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 38
+        }
+      }
+    },
+    "prior_catpaw": 0
+  },
+  "enabled": {
+    "usage": {
+      "codebuddy": {
+        "tokens": 174,
+        "output": 31,
+        "cacheRead": 35,
+        "models": {
+          "glm-4.7": 5,
+          "glm-5.2": 169
+        }
+      },
+      "zcode": {
+        "tokens": 69,
+        "output": 22,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 69
+        }
+      },
+      "workbuddy": {
+        "tokens": 68,
+        "output": 12,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 68
+        }
+      },
+      "proma": {
+        "tokens": 33,
+        "output": 6,
+        "cacheRead": 4,
+        "models": {
+          "claude-sonnet-4": 33
+        }
+      },
+      "catpaw": {
+        "tokens": 47,
+        "output": 4,
+        "cacheRead": 2,
+        "models": {
+          "catpaw-moon-model-unknown": 47
+        }
+      },
+      "qoder": {
+        "tokens": 34,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 34
+        }
+      },
+      "qodercn": {
+        "tokens": 38,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 38
+        }
+      }
+    },
+    "prior_catpaw": 27,
+    "details": {
+      "buddy-cli": {
+        "rows": [
+          {
+            "input": 80,
+            "output": 12,
+            "cacheRead": 20,
+            "cacheWrite": 0,
+            "reasoning": 3,
+            "total": 115,
+            "unavailable": false
+          },
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 0,
+            "unavailable": true
+          }
+        ],
+        "groups": [
+          2
+        ]
+      },
+      "buddy-extended": {
+        "rows": [
+          {
+            "input": 28,
+            "output": 10,
+            "cacheRead": 12,
+            "cacheWrite": 0,
+            "reasoning": 4,
+            "total": 54,
+            "unavailable": false
+          }
+        ],
+        "groups": [
+          1
+        ]
+      },
+      "buddy-signed": {
+        "rows": [
+          {
+            "input": -1,
+            "output": 2,
+            "cacheRead": 4,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 5,
+            "unavailable": false
+          }
+        ],
+        "groups": [
+          1
+        ]
+      },
+      "work-native": {
+        "rows": [
+          {
+            "input": 28,
+            "output": 10,
+            "cacheRead": 7,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 47,
+            "unavailable": false
+          }
+        ],
+        "groups": [
+          1
+        ]
+      }
+    },
+    "after_update": {
+      "codebuddy": {
+        "tokens": 174,
+        "output": 31,
+        "cacheRead": 35,
+        "models": {
+          "glm-4.7": 5,
+          "glm-5.2": 169
+        }
+      },
+      "zcode": {
+        "tokens": 69,
+        "output": 22,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 69
+        }
+      },
+      "workbuddy": {
+        "tokens": 83,
+        "output": 17,
+        "cacheRead": 9,
+        "models": {
+          "glm-5.2": 83
+        }
+      },
+      "proma": {
+        "tokens": 33,
+        "output": 6,
+        "cacheRead": 4,
+        "models": {
+          "claude-sonnet-4": 33
+        }
+      },
+      "catpaw": {
+        "tokens": 47,
+        "output": 4,
+        "cacheRead": 2,
+        "models": {
+          "catpaw-moon-model-unknown": 47
+        }
+      },
+      "qoder": {
+        "tokens": 34,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 34
+        }
+      },
+      "qodercn": {
+        "tokens": 38,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 38
+        }
+      }
+    },
+    "write_to_updated_hub_ms": 4654.6,
+    "work_updated_details": {
+      "rows": [
+        {
+          "input": 28,
+          "output": 10,
+          "cacheRead": 7,
+          "cacheWrite": 0,
+          "reasoning": 2,
+          "total": 47,
+          "unavailable": false
+        },
+        {
+          "input": 8,
+          "output": 4,
+          "cacheRead": 2,
+          "cacheWrite": 0,
+          "reasoning": 1,
+          "total": 15,
+          "unavailable": false
+        }
+      ],
+      "groups": [
+        2
+      ]
+    }
+  },
+  "disabled": {
+    "usage": {
+      "codebuddy": {
+        "tokens": 174,
+        "output": 31,
+        "cacheRead": 35,
+        "models": {
+          "glm-4.7": 5,
+          "glm-5.2": 169
+        }
+      },
+      "zcode": {
+        "tokens": 69,
+        "output": 22,
+        "cacheRead": 7,
+        "models": {
+          "glm-5.2": 69
+        }
+      },
+      "workbuddy": {
+        "tokens": 83,
+        "output": 17,
+        "cacheRead": 9,
+        "models": {
+          "glm-5.2": 83
+        }
+      },
+      "proma": {
+        "tokens": 33,
+        "output": 6,
+        "cacheRead": 4,
+        "models": {
+          "claude-sonnet-4": 33
+        }
+      },
+      "qoder": {
+        "tokens": 34,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 34
+        }
+      },
+      "qodercn": {
+        "tokens": 38,
+        "output": 8,
+        "cacheRead": 6,
+        "models": {
+          "claude-sonnet-4": 38
+        }
+      }
+    },
+    "prior_catpaw": 0
+  },
+  "build": {
+    "rust_exe_sha256": "2adf78f6b40e8eaaad0ffb99cad6ab80f4216b64a3495995cb87a17e03b6f94e",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_blobs": {
+      "src/shared/history.js": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+      "src/shared/sessionDetail.js": "0af3df2c7083ebdb5af43f1cb028eb5d511091b9",
+      "src/shared/providers/codebuddy/extension.js": "012af43bdcdae58baeeacc680d0a911e3aea9643",
+      "src/shared/providers/codebuddy/transcript.js": "ee3579adaf9e38561739654f4cabfdb89cbd4cb2"
+    },
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}

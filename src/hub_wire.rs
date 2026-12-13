@@ -1,6 +1,7 @@
 use crate::history::{DailyTotal, History};
 use crate::usage::{
-    ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, month_start,
+    ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, empty_tool_counts,
+    month_start,
 };
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -42,13 +43,13 @@ impl Breakdown {
     }
 
     fn unclassified(&self) -> ByTool<u64> {
-        let known = self.components.unwrap_or_default();
+        let known = self.components.unwrap_or_else(empty_tool_counts);
         std::array::from_fn(|i| self.totals[i] - known[i].total())
     }
 
     fn period(&self) -> Option<Value> {
         let total = self.total()?;
-        let components = self.components.unwrap_or_default();
+        let components = self.components.unwrap_or_else(empty_tool_counts);
         let reads = components.map(|c| c.cache_read);
         let writes = components.map(|c| c.cache_write);
         // The desktop Hub includes reasoning in output. The Rust scanner keeps it separate.
@@ -59,7 +60,7 @@ impl Breakdown {
             "clients": clients(self.totals),
             "unpricedTokens": total,
             "clientUnpricedTokens": clients(self.totals),
-            "capabilities": { "tokenComponents": unknown == ByTool::<u64>::default(), "throughput": false },
+            "capabilities": { "tokenComponents": unknown == empty_tool_counts::<u64>(), "throughput": false },
             "cacheReadTokens": reads.iter().sum::<u64>(),
             "cacheWriteTokens": writes.iter().sum::<u64>(),
             "outputTokens": outputs.iter().sum::<u64>(),
@@ -236,7 +237,7 @@ pub fn snapshot(
         let totals =
             month
                 .map(|(_, d)| d.totals)
-                .try_fold(ByTool::<u64>::default(), |mut sum, totals| {
+                .try_fold(empty_tool_counts::<u64>(), |mut sum, totals| {
                     for (value, more) in sum.iter_mut().zip(totals) {
                         *value = value.checked_add(more)?;
                     }
