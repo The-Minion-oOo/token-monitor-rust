@@ -20,6 +20,7 @@ mod shortcuts;
 mod startup;
 mod subscriptions;
 mod surface;
+mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
@@ -62,6 +63,7 @@ enum Action {
     Sessions,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
+    TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
         Option<NaiveDate>,
@@ -331,6 +333,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 }
                 "claude-limits" => Action::ClaudeLimits,
                 "subscriptions" => Action::Subscriptions(None, None),
+                "top-ups" => Action::TopUps(None, None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30),
@@ -345,6 +348,29 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("top-ups ") => {
+                    let Ok(day) = line["top-ups ".len()..].parse() else {
+                        continue;
+                    };
+                    Action::TopUps(Some(day), None)
+                }
+                line if line.starts_with("save-top-up ") => {
+                    let Some((index, payload)) = line["save-top-up ".len()..].split_once(' ')
+                    else {
+                        continue;
+                    };
+                    let Ok(record) = serde_json::from_str(payload) else {
+                        continue;
+                    };
+                    let index = if index == "new" {
+                        None
+                    } else if let Ok(index) = index.parse() {
+                        Some(index)
+                    } else {
+                        continue;
+                    };
+                    Action::TopUps(None, Some((index, record)))
+                }
                 line if line.starts_with("subscriptions ") => {
                     let Ok(day) = line["subscriptions ".len()..].parse() else {
                         continue;
@@ -427,6 +453,11 @@ enum BenchmarkEvent {
         status: &'static str,
         rows: Vec<String>,
         history_samples: Option<usize>,
+    },
+    TopUps {
+        accounts: Vec<top_ups::LedgerRow>,
+        expenses: [top_ups::Expense; 2],
+        error: Option<&'static str>,
     },
     Subscriptions {
         rows: Vec<subscriptions::Row>,
@@ -747,6 +778,7 @@ enum Page {
     CodexLimits,
     ClaudeLimits,
     Subscriptions,
+    TopUps,
     Dashboard,
     Settings,
 }
@@ -1028,6 +1060,7 @@ struct TrayApp {
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
     subscriptions: subscriptions::Subscriptions,
+    top_ups: top_ups::Ledger,
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
@@ -1148,6 +1181,7 @@ impl TrayApp {
             reported_rate: None,
             settings: settings::Navigation::default(),
             subscriptions: subscriptions::Subscriptions::open(&state_root),
+            top_ups: top_ups::Ledger::open(&state_root),
             page: Page::Usage,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
@@ -1204,6 +1238,35 @@ impl TrayApp {
         }
     }
 
+    fn top_up_usage_costs(&self) -> [Option<f64>; 2] {
+        let today = Local::now().date_naive();
+        if self.top_ups.today() != today || !self.usage_freshness().covers(Period::Month) {
+            return [None; 2];
+        }
+        let usage = UsageView::current(
+            today,
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let (_, range) = usage.selected_range(Period::Month);
+        [Tool::Codex, Tool::Claude].map(|tool| {
+            let row = range.pricing?.tools.get(&tool).copied().unwrap_or_default();
+            (row.unpriced_tokens == 0 && row.cost_usd.is_finite() && row.cost_usd >= 0.0)
+                .then_some(row.cost_usd)
+        })
+    }
+
+    fn usage_freshness(&self) -> export::Freshness {
+        export::Freshness {
+            snapshot: !self.snapshot_saved && !self.hub_stale,
+            history: self.history_reconciled && self.history_error.is_none(),
+            recent: self.recent_reconciled,
+            lifetime: self.lifetime_reconciled,
+        }
+    }
+
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
         if !visible {
             self.shortcuts.stop_recording();
@@ -1257,7 +1320,8 @@ impl TrayApp {
                 | Page::ClaudeLimits
                 | Page::Dashboard
                 | Page::Sessions
-                | Page::Subscriptions => self.page,
+                | Page::Subscriptions
+                | Page::TopUps => self.page,
                 _ => Page::Usage,
             };
         }
@@ -1829,6 +1893,7 @@ impl TrayApp {
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
                         (Page::Subscriptions, _) => "Subscriptions",
+                        (Page::TopUps, _) => "Top-ups",
                         _ => "Home",
                     };
                     let button = egui::Button::new(label);
@@ -1846,6 +1911,7 @@ impl TrayApp {
                                 ("Codex limits", Page::CodexLimits),
                                 ("Claude Code limits", Page::ClaudeLimits),
                                 ("Subscriptions", Page::Subscriptions),
+                                ("Top-ups", Page::TopUps),
                             ] {
                                 if page != current && ui.button(label).clicked() {
                                     if page == Page::Dashboard {
@@ -1913,7 +1979,7 @@ impl TrayApp {
                             );
                         }
                         if !is_settings
-                            && current != Page::Subscriptions
+                            && !matches!(current, Page::Subscriptions | Page::TopUps)
                             && ui.button("Refresh").clicked()
                         {
                             if let Some(limits) = self.limits(current) {
@@ -2305,6 +2371,11 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Subscriptions, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::TopUps(day, record) => {
+                    self.top_ups.benchmark(day, record);
+                    self.set_page(Page::TopUps, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::SearchSessions(query) => {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
@@ -2383,6 +2454,7 @@ impl eframe::App for TrayApp {
             }
         }
         if !self.quitting && self.export.schedule_enabled() {
+            let freshness = self.usage_freshness();
             self.export.check_schedule(
                 UsageView::current(
                     Local::now().date_naive(),
@@ -2391,12 +2463,7 @@ impl eframe::App for TrayApp {
                     self.recent_models.as_ref(),
                     self.lifetime.as_ref(),
                 ),
-                export::Freshness {
-                    snapshot: !self.snapshot_saved && !self.hub_stale,
-                    history: self.history_reconciled && self.history_error.is_none(),
-                    recent: self.recent_reconciled,
-                    lifetime: self.lifetime_reconciled,
-                },
+                freshness,
                 ctx,
             );
         }
@@ -2523,6 +2590,15 @@ impl eframe::App for TrayApp {
                         self.workspace_navigation(ui, Page::Subscriptions);
                         if self.page == Page::Subscriptions {
                             self.subscriptions.ui(ui, &self.currency);
+                        }
+                        return;
+                    }
+                    Page::TopUps => {
+                        self.workspace_navigation(ui, Page::TopUps);
+                        if self.page == Page::TopUps {
+                            let costs = self.top_up_usage_costs();
+                            self.top_ups
+                                .ui(ui, &self.subscriptions, &self.currency, costs);
                         }
                         return;
                     }

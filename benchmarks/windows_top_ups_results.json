@@ -1,0 +1,349 @@
+{
+  "exe_sha256": "5d5282793fec8d88aab959b7db30c93ef2bbc857a2f88d7a44df493482bdf9e2",
+  "observations": {
+    "this month": {
+      "event": "topups",
+      "accounts": [
+        {
+          "tool": "codex",
+          "account": "Personal",
+          "currency": "USD",
+          "summary": {
+            "total": 12000,
+            "month": 2000,
+            "balance": [
+              "2026-12-13",
+              0
+            ]
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "HKD",
+          "summary": {
+            "total": 100000,
+            "month": 100000,
+            "balance": null
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "USD",
+          "summary": {
+            "total": 0,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              10000
+            ]
+          }
+        }
+      ],
+      "expenses": [
+        {
+          "tool": "codex",
+          "monthly_plans_usd": 40.0,
+          "month_topups_usd": 20.0,
+          "api_cost_usd": 0.0012400000000000002,
+          "multiple": 2.066666666666667e-05
+        },
+        {
+          "tool": "claude",
+          "monthly_plans_usd": 0.0,
+          "month_topups_usd": 128.2051282051282,
+          "api_cost_usd": 0.0035199999999999997,
+          "multiple": 2.7456e-05
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 0.3
+    },
+    "pinned Javis reference": {
+      "totalMinor": 12000,
+      "monthMinor": 2000,
+      "paid": 60,
+      "multiple": 2.0666666666666666e-05,
+      "credits": {
+        "kind": "billing",
+        "metric": "credits",
+        "label": "Credits",
+        "used": null,
+        "limit": null,
+        "remaining": 12.5,
+        "usedPercent": null,
+        "remainingPercent": null,
+        "resetsAt": null,
+        "windowMinutes": null,
+        "resetDescription": "",
+        "detail": "",
+        "currency": "CREDITS",
+        "showMeter": false
+      }
+    },
+    "failed scan hides previous estimates": {
+      "event": "topups",
+      "accounts": [
+        {
+          "tool": "codex",
+          "account": "Personal",
+          "currency": "USD",
+          "summary": {
+            "total": 12000,
+            "month": 2000,
+            "balance": [
+              "2026-12-13",
+              0
+            ]
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "HKD",
+          "summary": {
+            "total": 100000,
+            "month": 100000,
+            "balance": null
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "USD",
+          "summary": {
+            "total": 0,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              10000
+            ]
+          }
+        }
+      ],
+      "expenses": [
+        {
+          "tool": "codex",
+          "monthly_plans_usd": 40.0,
+          "month_topups_usd": 20.0,
+          "api_cost_usd": null,
+          "multiple": null
+        },
+        {
+          "tool": "claude",
+          "monthly_plans_usd": 0.0,
+          "month_topups_usd": 128.2051282051282,
+          "api_cost_usd": null,
+          "multiple": null
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 0.3
+    },
+    "next month": {
+      "event": "topups",
+      "accounts": [
+        {
+          "tool": "codex",
+          "account": "Personal",
+          "currency": "USD",
+          "summary": {
+            "total": 12000,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              0
+            ]
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "HKD",
+          "summary": {
+            "total": 100000,
+            "month": 0,
+            "balance": null
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "USD",
+          "summary": {
+            "total": 0,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              10000
+            ]
+          }
+        }
+      ],
+      "expenses": [
+        {
+          "tool": "codex",
+          "monthly_plans_usd": 40.0,
+          "month_topups_usd": 0.0,
+          "api_cost_usd": null,
+          "multiple": null
+        },
+        {
+          "tool": "claude",
+          "monthly_plans_usd": 0.0,
+          "month_topups_usd": 0.0,
+          "api_cost_usd": null,
+          "multiple": null
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 0.3
+    },
+    "reported credits": {
+      "event": "codexlimits",
+      "status": "current",
+      "rows": [
+        "Codex reported credits",
+        "12.5 credits"
+      ],
+      "history_samples": 0,
+      "elapsed_ms": 57.9
+    },
+    "unlimited credits": {
+      "event": "codexlimits",
+      "status": "current",
+      "rows": [
+        "Codex reported credits",
+        "Unlimited"
+      ],
+      "history_samples": 0,
+      "elapsed_ms": 33.9
+    },
+    "invalid credits are omitted": {
+      "event": "codexlimits",
+      "status": "empty",
+      "rows": [],
+      "history_samples": 0,
+      "elapsed_ms": 40.2
+    },
+    "incomplete pricing": {
+      "event": "topups",
+      "accounts": [
+        {
+          "tool": "codex",
+          "account": "Personal",
+          "currency": "USD",
+          "summary": {
+            "total": 12000,
+            "month": 2000,
+            "balance": [
+              "2026-12-13",
+              0
+            ]
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "HKD",
+          "summary": {
+            "total": 100000,
+            "month": 100000,
+            "balance": null
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "USD",
+          "summary": {
+            "total": 0,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              10000
+            ]
+          }
+        }
+      ],
+      "expenses": [
+        {
+          "tool": "codex",
+          "monthly_plans_usd": 40.0,
+          "month_topups_usd": 20.0,
+          "api_cost_usd": 0.0012400000000000002,
+          "multiple": 2.066666666666667e-05
+        },
+        {
+          "tool": "claude",
+          "monthly_plans_usd": 0.0,
+          "month_topups_usd": 128.2051282051282,
+          "api_cost_usd": null,
+          "multiple": null
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 0.3
+    },
+    "ledger after restart": {
+      "event": "topups",
+      "accounts": [
+        {
+          "tool": "codex",
+          "account": "Personal",
+          "currency": "USD",
+          "summary": {
+            "total": 12000,
+            "month": 2000,
+            "balance": [
+              "2026-12-13",
+              0
+            ]
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "HKD",
+          "summary": {
+            "total": 100000,
+            "month": 100000,
+            "balance": null
+          }
+        },
+        {
+          "tool": "claude",
+          "account": "Work",
+          "currency": "USD",
+          "summary": {
+            "total": 0,
+            "month": 0,
+            "balance": [
+              "2026-12-13",
+              10000
+            ]
+          }
+        }
+      ],
+      "expenses": [
+        {
+          "tool": "codex",
+          "monthly_plans_usd": 40.0,
+          "month_topups_usd": 20.0,
+          "api_cost_usd": null,
+          "multiple": null
+        },
+        {
+          "tool": "claude",
+          "monthly_plans_usd": 0.0,
+          "month_topups_usd": 128.2051282051282,
+          "api_cost_usd": null,
+          "multiple": null
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 211.1
+    }
+  }
+}

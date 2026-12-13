@@ -8,6 +8,8 @@ When auto-renew is off, enter the date coverage ends. With the end date blank, c
 
 Use **Edit** to update a plan. **Remove** asks for confirmation with the provider and account label. If the saved file changes while you edit, the app keeps the draft and asks you to reload the saved plans before trying again.
 
+Use **Top-ups** for individual payments, observed balances and the monthly usage value comparison. [Top-ups and usage value](WINDOWS_TOP_UPS.md)
+
 ## Windows replay
 
 I checked the same generated plans with Javis v0.108.0 and the Rust Windows build. Monthly, quarterly and annual dates agreed, including the end of February, leap day, a temporary date override and a cancelled plan’s coverage boundary. The replay reopened the app and found the edited USD price and the original HKD price. It also rejected a duplicate, an invalid date, a fractional JPY charge, and writes over externally changed or unreadable plan files.

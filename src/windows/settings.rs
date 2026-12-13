@@ -234,6 +234,9 @@ impl TrayApp {
                 if ui.button("Open subscriptions").clicked() {
                     self.set_page(Page::Subscriptions, ui.ctx());
                 }
+                if ui.button("Open top-ups and balances").clicked() {
+                    self.set_page(Page::TopUps, ui.ctx());
+                }
             }
         }
     }

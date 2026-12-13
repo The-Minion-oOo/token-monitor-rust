@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 39 steps done · 72 planned PRs left**
+**9 of 18 milestones complete · 40 steps done · 71 planned PRs left**
 
-**Next is 10.6 Top-ups and usage value.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
+**Next is 10.7 Supported proxy handling.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -114,7 +114,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **10.3 Account and quota history.** Save local Codex quota readings for the verified user and workspace and support explicit Claude Code capture profiles. Verify isolation and restart. [Issue #74](https://github.com/The-Minion-oOo/token-monitor-rust/issues/74) · [Results](WINDOWS_QUOTA_HISTORY.md)
 - [x] **10.4 Explicit Codex account switching.** Preview and confirm a signed-in Codex profile for Rust quota checks. Test cancellation, failed switches, and restart with isolated profiles. [Issue #76](https://github.com/The-Minion-oOo/token-monitor-rust/issues/76) · [Results](WINDOWS_CODEX_PROFILES.md)
 - [x] **10.5 Subscription plans and renewals.** Save prices and billing periods for Codex and Claude Code. Verify monthly and annual renewal dates, overrides, cancellations, and saved prices. [Issue #78](https://github.com/The-Minion-oOo/token-monitor-rust/issues/78) · [Results](WINDOWS_SUBSCRIPTIONS.md)
-- [ ] **10.6 Top-ups and usage value.** Verify balances and the reported value of usage against saved payment records.
+- [x] **10.6 Top-ups and usage value.** Record dated top-ups and balances, show Codex credits, and compare each provider’s monthly charges with estimated API cost. [Issue #80](https://github.com/The-Minion-oOo/token-monitor-rust/issues/80) · [Results](WINDOWS_TOP_UPS.md)
 - [ ] **10.7 Supported proxy handling.** Verify provider requests and proper separation of account data with a proxy configured.
 
 ## Full desktop coverage

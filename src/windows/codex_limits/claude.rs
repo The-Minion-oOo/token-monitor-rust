@@ -104,5 +104,6 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
             .profile
             .as_deref()
             .and_then(|profile| Account::claude(home, profile)),
+        credits: None,
     })
 }

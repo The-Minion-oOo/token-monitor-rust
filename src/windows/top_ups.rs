@@ -1,0 +1,527 @@
+use super::{BenchmarkEvent, currency, emit_benchmark, profile_json, subscriptions};
+use crate::usage::Tool;
+use chrono::{Datelike, Local, NaiveDate};
+use eframe::egui::{self, Ui};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const MAX_RECORDS: usize = 512;
+const PROVIDERS: [Tool; 2] = [Tool::Codex, Tool::Claude];
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    TopUp,
+    Balance,
+}
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::TopUp => "Top-up",
+            Self::Balance => "Observed balance",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    tool: Tool,
+    account: String,
+    currency: String,
+    day: NaiveDate,
+    kind: Kind,
+    hundredths: u64,
+}
+
+impl Record {
+    fn valid(&self) -> bool {
+        subscriptions::valid_label(&self.account, false)
+            && self.day.year() > 0
+            && self.hundredths <= subscriptions::MAX_PRICE
+            && (self.kind == Kind::Balance || self.hundredths > 0)
+            && currency::price_digits(&self.currency)
+                .is_some_and(|digits| digits != 0 || self.hundredths.is_multiple_of(100))
+    }
+
+    fn label(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.tool.name(),
+            self.account,
+            self.kind.label()
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Draft {
+    tool: Tool,
+    account: String,
+    currency: String,
+    day: String,
+    kind: Kind,
+    amount: String,
+}
+
+impl Draft {
+    fn new(kind: Kind, today: NaiveDate) -> Self {
+        Self {
+            tool: Tool::Codex,
+            account: String::new(),
+            currency: "USD".into(),
+            day: today.to_string(),
+            kind,
+            amount: String::new(),
+        }
+    }
+
+    fn from_record(record: &Record) -> Self {
+        let units = record.hundredths / 100;
+        let amount = if currency::price_digits(&record.currency) == Some(0) {
+            units.to_string()
+        } else {
+            format!("{units}.{:02}", record.hundredths % 100)
+        };
+        Self {
+            tool: record.tool,
+            account: record.account.clone(),
+            currency: record.currency.clone(),
+            day: record.day.to_string(),
+            kind: record.kind,
+            amount,
+        }
+    }
+
+    fn record(&self, today: NaiveDate) -> Result<Record, &'static str> {
+        let day = subscriptions::date(&self.day)
+            .filter(|day| *day <= today)
+            .ok_or("Enter a recorded date on or before today (YYYY-MM-DD).")?;
+        let digits = currency::price_digits(&self.currency).ok_or("Choose a valid currency.")?;
+        let hundredths = subscriptions::amount(&self.amount, digits)
+            .ok_or("Enter an amount using the selected currency’s decimal places.")?;
+        let record = Record {
+            tool: self.tool,
+            account: self.account.trim().into(),
+            currency: self.currency.clone(),
+            day,
+            kind: self.kind,
+            hundredths,
+        };
+        record
+            .valid()
+            .then_some(record)
+            .ok_or("Enter an account label and a positive amount for a top-up.")
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        egui::ComboBox::from_label("Provider")
+            .selected_text(self.tool.name())
+            .show_ui(ui, |ui| {
+                for tool in PROVIDERS {
+                    ui.selectable_value(&mut self.tool, tool, tool.name());
+                }
+            });
+        subscriptions::text(ui, "Account label", &mut self.account, 64);
+        subscriptions::text(ui, "Amount", &mut self.amount, 32);
+        egui::ComboBox::from_label("Currency")
+            .selected_text(self.currency.as_str())
+            .show_ui(ui, |ui| {
+                for code in currency::codes() {
+                    ui.selectable_value(&mut self.currency, code.into(), code);
+                }
+            });
+        subscriptions::text(ui, "Recorded date (YYYY-MM-DD)", &mut self.day, 10);
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Summary {
+    total: u64,
+    month: u64,
+    balance: Option<(NaiveDate, u64)>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Expense {
+    pub tool: Tool,
+    pub monthly_plans_usd: Option<f64>,
+    pub month_topups_usd: Option<f64>,
+    pub api_cost_usd: Option<f64>,
+    pub multiple: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub(super) struct LedgerRow {
+    tool: Tool,
+    account: String,
+    currency: String,
+    summary: Summary,
+}
+
+pub(super) struct Ledger {
+    path: PathBuf,
+    records: Vec<Record>,
+    readable: bool,
+    editor: Option<(Option<usize>, Draft)>,
+    remove: Option<usize>,
+    message: Option<&'static str>,
+    reload_needed: bool,
+    fixture_day: Option<NaiveDate>,
+    benchmark_pending: bool,
+}
+
+impl Ledger {
+    pub fn open(directory: &Path) -> Self {
+        let path = directory.join("top-ups.json");
+        let saved = Self::read(&path);
+        let readable = saved.is_ok();
+        Self {
+            path,
+            records: saved.unwrap_or_default(),
+            readable,
+            editor: None,
+            remove: None,
+            message: (!readable).then_some("Could not read the saved top-ups and balances."),
+            reload_needed: !readable,
+            fixture_day: None,
+            benchmark_pending: false,
+        }
+    }
+
+    fn read(path: &Path) -> std::io::Result<Vec<Record>> {
+        let records = profile_json::read::<Vec<Record>>(path)?;
+        if records.len() > MAX_RECORDS || records.iter().any(|record| !record.valid()) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(records)
+    }
+
+    pub fn today(&self) -> NaiveDate {
+        self.fixture_day
+            .unwrap_or_else(|| Local::now().date_naive())
+    }
+
+    fn persist(&mut self, records: Vec<Record>) -> Result<(), &'static str> {
+        if !self.readable {
+            return Err("Reload the saved ledger before making changes.");
+        }
+        let saved = Self::read(&self.path).map_err(|_| {
+            self.reload_needed = true;
+            "Could not read the saved ledger. Reload before trying again."
+        })?;
+        if self.records != saved {
+            self.reload_needed = true;
+            return Err("The ledger changed on disk. Reload saved records before trying again.");
+        }
+        profile_json::write(&self.path, &records).map_err(|_| "Could not save the ledger.")?;
+        self.records = records;
+        Ok(())
+    }
+
+    fn save(&mut self, index: Option<usize>, draft: &Draft) -> Result<(), &'static str> {
+        let record = draft.record(self.today())?;
+        let mut records = self.records.clone();
+        if let Some(index) = index {
+            *records.get_mut(index).ok_or("Could not find the record.")? = record;
+        } else {
+            if records.len() >= MAX_RECORDS {
+                return Err("The ledger is full.");
+            }
+            records.push(record);
+        }
+        self.persist(records)
+    }
+
+    fn delete(&mut self, index: usize) -> Result<(), &'static str> {
+        let mut records = self.records.clone();
+        if index >= records.len() {
+            return Err("Could not find the record.");
+        }
+        records.remove(index);
+        self.persist(records)
+    }
+
+    fn summaries(&self, today: NaiveDate) -> Vec<LedgerRow> {
+        let mut groups = BTreeMap::new();
+        for record in self.records.iter().filter(|record| record.day <= today) {
+            let key = (
+                record.tool,
+                record.account.to_ascii_lowercase(),
+                &record.currency,
+            );
+            let entry = groups
+                .entry(key)
+                .or_insert((&record.account, Summary::default()));
+            let summary = &mut entry.1;
+            match record.kind {
+                Kind::TopUp => {
+                    summary.total += record.hundredths;
+                    if in_month(record.day, today) {
+                        summary.month += record.hundredths;
+                    }
+                }
+                Kind::Balance if summary.balance.is_none_or(|(day, _)| day <= record.day) => {
+                    summary.balance = Some((record.day, record.hundredths));
+                }
+                Kind::Balance => {}
+            }
+        }
+        groups
+            .into_iter()
+            .map(|((tool, _, currency), (account, summary))| LedgerRow {
+                tool,
+                account: account.clone(),
+                currency: currency.clone(),
+                summary,
+            })
+            .collect()
+    }
+
+    fn expenses(
+        &self,
+        today: NaiveDate,
+        plans: &subscriptions::Subscriptions,
+        settings: &currency::Settings,
+        costs: [Option<f64>; 2],
+        summary: &[LedgerRow],
+    ) -> [Expense; 2] {
+        std::array::from_fn(|index| {
+            let tool = PROVIDERS[index];
+            let monthly_plans_usd = plans.monthly_usd(today, settings, Some(tool));
+            let month_topups_usd = (self.readable && !self.reload_needed)
+                .then(|| {
+                    summary
+                        .iter()
+                        .filter(|row| row.tool == tool)
+                        .try_fold(0.0, |total, row| {
+                            let amount =
+                                total + settings.recorded_usd(row.summary.month, &row.currency)?;
+                            amount.is_finite().then_some(amount)
+                        })
+                })
+                .flatten();
+            let multiple = value(monthly_plans_usd, month_topups_usd, costs[index]);
+            Expense {
+                tool,
+                monthly_plans_usd,
+                month_topups_usd,
+                api_cost_usd: costs[index],
+                multiple,
+            }
+        })
+    }
+
+    pub fn benchmark(&mut self, day: Option<NaiveDate>, record: Option<(Option<usize>, Draft)>) {
+        if let Some(day) = day {
+            self.fixture_day = Some(day);
+        }
+        if let Some((index, record)) = record {
+            self.message = self.save(index, &record).err();
+        }
+        self.benchmark_pending = true;
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        plans: &subscriptions::Subscriptions,
+        settings: &currency::Settings,
+        costs: [Option<f64>; 2],
+    ) {
+        let today = self.today();
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(60));
+        ui.heading("Top-ups and balances");
+        if let Some(message) = self.message {
+            ui.label(message);
+        }
+        if self.reload_needed && ui.button("Reload saved ledger").clicked() {
+            match Self::read(&self.path) {
+                Ok(records) => {
+                    self.records = records;
+                    self.readable = true;
+                    self.reload_needed = false;
+                    self.message = None;
+                }
+                Err(_) => self.message = Some("Could not read the saved ledger."),
+            }
+        }
+        ui.add_enabled_ui(self.readable, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [
+                    (Kind::TopUp, "Add top-up"),
+                    (Kind::Balance, "Record balance"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.editor = Some((None, Draft::new(kind, today)));
+                        self.message = None;
+                    }
+                }
+            });
+        });
+        let summary = self.summaries(today);
+        let expenses = self.expenses(today, plans, settings, costs, &summary);
+        egui::ScrollArea::vertical()
+            .id_salt("top-ups")
+            .show(ui, |ui| {
+                ui.separator();
+                ui.heading("This month’s usage value");
+                let display = settings.display();
+                for expense in &expenses {
+                    let title = expense.tool.name();
+                    if let Some(multiple) = expense.multiple {
+                        let display = if multiple < 0.01 {
+                            "<0.01×".to_owned()
+                        } else {
+                            format!("{multiple:.2}×")
+                        };
+                        ui.label(format!("{title} · {display}"));
+                    } else {
+                        ui.label(format!("{title} · Usage value unavailable"));
+                    }
+                    if let Some(usage) = expense.api_cost_usd {
+                        ui.small(format!("Estimated API cost {}", display.cost(usage, 0, 0)));
+                    }
+                    if let (Some(plans), Some(topups)) =
+                        (expense.monthly_plans_usd, expense.month_topups_usd)
+                    {
+                        ui.small(format!(
+                            "Monthly plans {} · Recorded top-ups {}",
+                            display.cost(plans, 0, 0),
+                            display.cost(topups, 0, 0)
+                        ));
+                    }
+                }
+                if !summary.is_empty() {
+                    ui.separator();
+                    ui.heading("Recorded amounts by account");
+                    for row in &summary {
+                        ui.label(format!("{} · {}", row.tool.name(), row.account));
+                        ui.small(format!(
+                            "All top-ups {} · This month {}",
+                            currency::recorded_price(&row.currency, row.summary.total),
+                            currency::recorded_price(&row.currency, row.summary.month)
+                        ));
+                        if let Some((day, balance)) = row.summary.balance {
+                            ui.small(format!(
+                                "Observed balance {} on {day}",
+                                currency::recorded_price(&row.currency, balance)
+                            ));
+                        }
+                    }
+                }
+                if !self.records.is_empty() {
+                    ui.collapsing("Ledger entries", |ui| {
+                        for (index, record) in self.records.iter().enumerate().rev() {
+                            ui.separator();
+                            ui.label(format!(
+                                "{} · {}",
+                                record.label(),
+                                currency::recorded_price(&record.currency, record.hundredths)
+                            ));
+                            ui.small(record.day.to_string());
+                            ui.push_id(index, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Edit").clicked() {
+                                        self.editor =
+                                            Some((Some(index), Draft::from_record(record)));
+                                        self.message = None;
+                                    }
+                                    if ui.button("Remove").clicked() {
+                                        self.remove = Some(index);
+                                    }
+                                })
+                            });
+                        }
+                    });
+                }
+            });
+        self.dialogs(ui);
+        if std::mem::take(&mut self.benchmark_pending) {
+            emit_benchmark(BenchmarkEvent::TopUps {
+                accounts: summary,
+                expenses,
+                error: self.message,
+            });
+        }
+    }
+
+    fn dialogs(&mut self, ui: &Ui) {
+        if let Some((index, mut draft)) = self.editor.take() {
+            let modal = egui::Modal::new(egui::Id::unique("top-up-edit")).show(ui.ctx(), |ui| {
+                ui.heading(draft.kind.label());
+                draft.ui(ui);
+                if let Some(message) = self.message {
+                    ui.label(message);
+                }
+                ui.horizontal(|ui| {
+                    (
+                        ui.button("Save record").clicked(),
+                        ui.button("Cancel").clicked(),
+                    )
+                })
+                .inner
+            });
+            let (save, cancel) = modal.inner;
+            if save {
+                self.message = self.save(index, &draft).err();
+                ui.ctx().request_repaint();
+            }
+            if !cancel && (!save || self.message.is_some()) {
+                self.editor = Some((index, draft));
+            }
+        } else if let Some(index) = self.remove {
+            let modal = egui::Modal::new(egui::Id::unique("top-up-remove")).show(ui.ctx(), |ui| {
+                let entry = &self.records[index];
+                ui.label(format!("Remove {} dated {}?", entry.label(), entry.day));
+                ui.horizontal(|ui| {
+                    (
+                        ui.button("Remove entry").clicked(),
+                        ui.button("Cancel").clicked(),
+                    )
+                })
+                .inner
+            });
+            let (remove, cancel) = modal.inner;
+            if remove {
+                self.message = self.delete(index).err();
+                ui.ctx().request_repaint();
+            }
+            if remove || cancel {
+                self.remove = None;
+            }
+        }
+    }
+}
+
+fn in_month(day: NaiveDate, today: NaiveDate) -> bool {
+    day <= today && day.year() == today.year() && day.month() == today.month()
+}
+
+fn value(plans: Option<f64>, topups: Option<f64>, estimated_usage: Option<f64>) -> Option<f64> {
+    let paid = plans? + topups?;
+    let usage = estimated_usage?;
+    if !paid.is_finite() || paid <= 0.0 || !usage.is_finite() || usage <= 0.0 {
+        return None;
+    }
+    let multiple = usage / paid;
+    multiple.is_finite().then_some(multiple)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_value_requires_matched_positive_costs() {
+        assert_eq!(value(Some(40.0), Some(20.0), Some(150.0)), Some(2.5));
+        assert_eq!(value(Some(40.0), None, Some(150.0)), None);
+        assert_eq!(value(Some(40.0), Some(20.0), None), None);
+        assert_eq!(value(Some(0.0), Some(0.0), Some(150.0)), None);
+        assert_eq!(value(Some(f64::INFINITY), Some(20.0), Some(150.0)), None);
+        assert_eq!(value(Some(40.0), Some(20.0), Some(0.0)), None);
+    }
+}
