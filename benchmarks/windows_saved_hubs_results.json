@@ -1,0 +1,33 @@
+{
+  "save_rust_ms": 7.4,
+  "save_javis_ms": 18.9,
+  "switch_to_rust_ms": 3.1,
+  "switch_while_rust_retries_ms": 25.1,
+  "crossed_secret_rejection_ms": [
+    23.2,
+    25.9
+  ],
+  "restart_to_saved_snapshot_ms": 194.4,
+  "rust_profile": [
+    350,
+    560
+  ],
+  "javis_profile": [
+    100,
+    210,
+    390
+  ],
+  "local_hub_today": 770,
+  "crossed_secrets_rejected": true,
+  "switched_during_reconnect": true,
+  "disconnect_survived_restart": true,
+  "removal_survived_restart": true,
+  "stored_secrets_protected": true,
+  "rejected_saved_secret_paused_across_restart": true,
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "30e4095161e5caa79fbd0dccc5484c90d81f848c0c20a4d863ba54124e4ae83e",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_profile_suite_sha256": "e4e3aea3ce1b403abc3c452ecf7d2efc03cb96f25c4488b74c5ecb7c6d8aced7",
+  "reference_profile_tests_passed": 10
+}

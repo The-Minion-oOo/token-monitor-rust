@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**10 of 18 milestones complete · 53 steps done · 58 planned PRs left**
+**10 of 18 milestones complete · 54 steps done · 57 planned PRs left**
 
-**Next is 12.2 Saved Hubs and switching.** [Multi-device desktop sync](#12-multi-device-desktop-sync)
+**Next is 12.3 Host uploads.** [Multi-device desktop sync](#12-multi-device-desktop-sync)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -140,7 +140,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 ### 12. Multi-device desktop sync
 
 - [x] **12.1 Rust desktop client.** Connect to an existing Hub, load a snapshot, and recover live updates after reconnect. [Issue #114](https://github.com/The-Minion-oOo/token-monitor-rust/issues/114) · [Results](WINDOWS_DESKTOP_HUB_CLIENT.md)
-- [ ] **12.2 Saved Hubs and switching.** Persist connections and verify that data and credentials follow the selected Hub.
+- [x] **12.2 Saved Hubs and switching.** Persist connections and verify that data and credentials follow the selected Hub. [Issue #116](https://github.com/The-Minion-oOo/token-monitor-rust/issues/116) · [Results](WINDOWS_SAVED_HUBS.md)
 - [ ] **12.3 Host uploads.** Accept snapshots and updates from a producer, reply with acknowledgments, and recover after a rejected revision.
 - [ ] **12.4 Multi-device views and removal.** Check device identity, aggregation, stale devices, and removal.
 - [ ] **12.5 History and date-range requests.** Verify exact totals across machines and partial history.
