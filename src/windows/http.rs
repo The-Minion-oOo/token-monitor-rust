@@ -32,15 +32,43 @@ impl Drop for HttpHandle {
 }
 
 pub(super) fn get(host: &str, route: &str, bearer: Option<&str>) -> Result<Vec<u8>, Error> {
+    get_at(host, 443, route, bearer.map(|key| Auth::Bearer(key, None)))
+}
+
+pub(super) enum Auth<'a> {
+    Bearer(&'a str, Option<&'a str>),
+    ApiKey(&'a str),
+}
+
+pub(super) fn get_at(
+    host: &str,
+    port: u16,
+    route: &str,
+    auth: Option<Auth<'_>>,
+) -> Result<Vec<u8>, Error> {
     let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
     let host = wide(host);
     let route = wide(route);
-    let headers = bearer.map(|key| {
-        "Authorization: Bearer "
+    let headers = auth.map(|auth| {
+        let (prefix, key, user) = match auth {
+            Auth::Bearer(key, user) => ("Authorization: Bearer ", key, user),
+            Auth::ApiKey(key) => ("X-API-Key: ", key, None),
+        };
+        let mut headers: Vec<_> = prefix
             .encode_utf16()
             .chain(key.encode_utf16())
-            .chain([13, 10, 0])
-            .collect::<Vec<_>>()
+            .chain([13, 10])
+            .collect();
+        if let Some(user) = user {
+            headers.extend(
+                "New-Api-User: "
+                    .encode_utf16()
+                    .chain(user.encode_utf16())
+                    .chain([13, 10]),
+            );
+        }
+        headers.push(0);
+        headers
     });
     let (header, header_len) = headers.as_ref().map_or((null(), 0), |header| {
         (header.as_ptr(), (header.len() - 1) as u32)
@@ -59,7 +87,7 @@ pub(super) fn get(host: &str, route: &str, bearer: Option<&str>) -> Result<Vec<u
         if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) == 0 {
             return Err(Error::Transport);
         }
-        let connection = HttpHandle::open(WinHttpConnect(session.0, host.as_ptr(), 443, 0))?;
+        let connection = HttpHandle::open(WinHttpConnect(session.0, host.as_ptr(), port, 0))?;
         let request = HttpHandle::open(WinHttpOpenRequest(
             connection.0,
             w!("GET"),

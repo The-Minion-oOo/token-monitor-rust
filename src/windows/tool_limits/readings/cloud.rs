@@ -1,17 +1,11 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
-use super::{Amount, Reading, is_decimal, iso, meter, percentage};
+use super::{Amount, Reading, iso, meter, number, percentage};
 use crate::windows::tool_limits::Error;
 
 fn nonnegative(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| {
-            let text = value.as_str()?;
-            is_decimal(text).then(|| text.parse().ok()).flatten()
-        })
-        .filter(|value| value.is_finite() && *value >= 0.0)
+    number(value).filter(|&value| value >= 0.0)
 }
 
 fn money(dollars: f64) -> String {

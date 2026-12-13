@@ -10,6 +10,7 @@ pub(super) enum Amount {
     Used(f64),
     Unlimited,
     NoKeyCap,
+    QuotaUnits(String),
     Balance { currency: String, total: String },
 }
 
@@ -56,7 +57,7 @@ pub(super) fn parse(
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
-        Source::Pending => return Err(Error::Unavailable),
+        Source::Pending | Source::ThirdParty(_) => return Err(Error::Unavailable),
     };
     if rows.is_empty() && spending_enabled != Some(false) {
         return Err(Error::Unavailable);
@@ -99,7 +100,11 @@ fn positive_epoch(ms: Option<i64>) -> Result<DateTime<Utc>, Error> {
         .ok_or(Error::Invalid)
 }
 
-fn meter(label: impl Into<String>, amount: Amount, resets_at: Option<DateTime<Utc>>) -> Reading {
+pub(super) fn meter(
+    label: impl Into<String>,
+    amount: Amount,
+    resets_at: Option<DateTime<Utc>>,
+) -> Reading {
     Reading {
         label: label.into(),
         amount,
@@ -193,6 +198,16 @@ fn is_decimal(value: &str) -> bool {
             || digits(value),
             |(whole, fraction)| digits(whole) && digits(fraction),
         )
+}
+
+pub(super) fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| {
+            let text = value.as_str()?;
+            is_decimal(text).then(|| text.parse().ok()).flatten()
+        })
+        .filter(|value| value.is_finite())
 }
 
 fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {
