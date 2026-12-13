@@ -121,8 +121,17 @@ impl LatestSnapshot {
 
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         let rolled_over = self.frame.as_ref().is_some_and(|frame| frame.day != day);
+        let mut rolled_with_peer = false;
         if rolled_over {
-            self.frame = None;
+            rolled_with_peer = self.frame.take().is_some_and(|frame| {
+                frame.published.stats["devices"]
+                    .as_array()
+                    .is_some_and(|devices| {
+                        devices
+                            .iter()
+                            .any(|row| row["deviceId"] != hub_wire::LOCAL_DEVICE_ID)
+                    })
+            });
             self.generation = self.generation.wrapping_add(1);
         }
         if self.local.as_ref().is_some_and(|(date, _)| *date != day) {
@@ -145,14 +154,16 @@ impl LatestSnapshot {
             (true, None) => {
                 // Publish the removal before the local collector finishes. An
                 // empty stream would leave receivers showing the old devices.
-                let Some(frame) = &self.frame else {
-                    return rolled_over;
-                };
-                if frame.published.stats["devices"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-                {
-                    return false;
+                if !rolled_with_peer {
+                    let Some(frame) = &self.frame else {
+                        return rolled_over;
+                    };
+                    if frame.published.stats["devices"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                    {
+                        return false;
+                    }
                 }
                 Arc::new(devices::combined(None, peers, now))
             }
@@ -802,5 +813,30 @@ mod tests {
         assert_eq!(empty["stats"]["devices"], json!([]));
         assert_eq!(empty["stats"]["periods"], json!({}));
         assert_eq!(hub.latest.borrow().current().unwrap().update.revision, 2);
+    }
+
+    #[test]
+    fn previous_day_peer_removal_leaves_an_empty_frame_for_reconnect() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let today = Local::now().date_naive();
+        hub.latest.send_modify(|latest| {
+            let published = Arc::new(Published {
+                stats: json!({"devices":[{"deviceId":"gone"}]}),
+                devices: json!({"devices":[{"deviceId":"gone"}]}),
+                history: Value::Null,
+                subscriptions: Value::Null,
+            });
+            let update = StreamUpdate::new(&published.stats, Utc::now(), None);
+            latest.frame = Some(Arc::new(Frame {
+                day: today.pred_opt().unwrap(),
+                published,
+                update,
+            }));
+            assert!(latest.refresh(today, Utc::now(), &uploads::Uploads::default()));
+        });
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
+        let first = read_event(&mut stream, "snapshot");
+        assert_eq!(first["stats"]["devices"], json!([]));
     }
 }
