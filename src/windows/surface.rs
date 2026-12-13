@@ -1,4 +1,5 @@
 mod display_id;
+pub(super) mod fullscreen;
 
 use eframe::egui::Color32;
 use std::cell::RefCell;

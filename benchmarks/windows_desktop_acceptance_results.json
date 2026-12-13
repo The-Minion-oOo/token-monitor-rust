@@ -1,0 +1,305 @@
+{
+  "windows_build": 26300,
+  "physical_display_resolution": [
+    2560,
+    1440
+  ],
+  "app_sha256": "eb367d86d70d1d7a1c1a2c294518e8efa1fd4df2c6a4b30dfc62ae2a80bed9bb",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "placements": {
+    "extended_at_100_percent": [
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          5042,
+          679,
+          78,
+          34
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": false,
+        "dpi": 96
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      }
+    ],
+    "extended_at_125_percent_on_display_2": [
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          5022,
+          669,
+          98,
+          43
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1380
+        ],
+        "displays": 2,
+        "primary": false,
+        "dpi": 120
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          581,
+          93,
+          218
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1380
+        ],
+        "displays": 2,
+        "dpi": 120,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      }
+    ],
+    "single_active_display_at_100_percent": [
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2482,
+          679,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      }
+    ],
+    "restored_extended_at_100_percent": [
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          5042,
+          679,
+          78,
+          34
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": false,
+        "dpi": 96
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true
+      }
+    ]
+  },
+  "fullscreen_transitions": {
+    "extended_secondary": [
+      {
+        "event": "bubblevisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockvisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockvisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      }
+    ],
+    "single_primary": [
+      {
+        "event": "bubblevisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockvisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "dockvisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      }
+    ]
+  },
+  "manual_observations": {
+    "keyboard": {
+      "home_tab_sequence": [
+        "Refresh",
+        "Settings",
+        "Sessions"
+      ],
+      "session_focus": [
+        "Search sessions",
+        "Codex · synthetic-project",
+        "Close details",
+        "Codex · synthetic-project"
+      ],
+      "layout_status": "Home layout saved.",
+      "focus_after_save": "Default usage range",
+      "layout_hidden_flags": [
+        false,
+        false,
+        false,
+        false
+      ]
+    },
+    "narrator_from_earlier_build": {
+      "version": "10.0.26100.10075",
+      "speech_recap_examples": [
+        "Search sessions, edit",
+        "Clear, button",
+        "All tools, combo box",
+        "All dates, combo box",
+        "Codex · synthetic-project, button, off"
+      ]
+    },
+    "extended_display": {
+      "primary_fullscreen_with_overlays_on_secondary": "Both overlays remained visible",
+      "primary_focused_with_secondary_still_fullscreen": "Both overlays remained hidden",
+      "secondary_maximized": "Both overlays remained visible"
+    }
+  },
+  "display_reconfiguration_visibility_events": [
+    {
+      "event": "dockvisibility",
+      "visible": false,
+      "fullscreen": true,
+      "focus_preserved": true
+    },
+    {
+      "event": "bubblevisibility",
+      "visible": false,
+      "fullscreen": true,
+      "focus_preserved": true
+    },
+    {
+      "event": "bubblevisibility",
+      "visible": true,
+      "fullscreen": false,
+      "focus_preserved": true
+    },
+    {
+      "event": "dockvisibility",
+      "visible": true,
+      "fullscreen": false,
+      "focus_preserved": true
+    },
+    {
+      "event": "bubblevisibility",
+      "visible": false,
+      "fullscreen": true,
+      "focus_preserved": true
+    },
+    {
+      "event": "dockvisibility",
+      "visible": false,
+      "fullscreen": true,
+      "focus_preserved": true
+    }
+  ]
+}

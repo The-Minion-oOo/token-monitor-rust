@@ -4,6 +4,8 @@ Open **Settings → Edge Dock**, enable the dock, and pick a screen edge and dis
 
 The dock uses the same usage and pricing reports as Home. The quota card shows recent local Codex readings and follows the tray's expiration rules. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
 
+**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. The same settings page shows the latest local Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
+
 ![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
 
 ## Compare with Javis

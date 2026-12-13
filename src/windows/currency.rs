@@ -376,7 +376,7 @@ impl Settings {
         }
         if self.draft.code != "USD" {
             ui.add_space(8.0);
-            ui.label("Manual exchange rate");
+            let rate_label = ui.label(format!("Manual exchange rate to {}", self.draft.code));
             ui.horizontal(|ui| {
                 ui.label("1 USD =");
                 ui.add(
@@ -384,7 +384,8 @@ impl Settings {
                         .hint_text("Automatic")
                         .desired_width(115.0)
                         .char_limit(32),
-                );
+                )
+                .labelled_by(rate_label.id);
                 ui.label(self.draft.code);
             });
         }
