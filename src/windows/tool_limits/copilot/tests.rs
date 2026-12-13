@@ -1,0 +1,176 @@
+use super::*;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, split};
+
+async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Value {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("Content-Length")
+        {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut data = vec![0; length.unwrap()];
+    reader.read_exact(&mut data).await.unwrap();
+    serde_json::from_slice(&data).unwrap()
+}
+
+const FIXTURE_ROLE: &str = "TOKEN_MONITOR_COPILOT_FIXTURE_ROLE";
+const FIXTURE_TEST: &str = "windows::tool_limits::copilot::tests::process_tree_fixture";
+
+#[test]
+fn process_tree_fixture() {
+    use std::os::windows::process::CommandExt;
+
+    match env::var(FIXTURE_ROLE).as_deref() {
+        Ok("launcher") => {
+            let mut child = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", FIXTURE_TEST, "--nocapture"])
+                .env(FIXTURE_ROLE, "descendant")
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            println!("fixture descendant {}", child.id());
+            child.wait().unwrap();
+            return;
+        }
+        Ok("descendant") => assert_eq!(env::var(AUTH_ENV).as_deref(), Ok("gho_fixture")),
+        _ => return,
+    }
+    std::thread::sleep(Duration::from_secs(20));
+}
+
+#[tokio::test]
+async fn copilot_job_owns_immediately_spawned_descendants() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let mut fixture = command(&env::current_exe().unwrap(), home.path());
+    fixture
+        .args(["--exact", FIXTURE_TEST, "--nocapture"])
+        .env(FIXTURE_ROLE, "launcher")
+        .env(AUTH_ENV, "gho_fixture");
+    let mut probe = Probe::start(fixture).await.unwrap();
+    let mut output = BufReader::new(probe.child.stdout.take().unwrap()).lines();
+    let pid: u32 = timeout(Duration::from_secs(8), async {
+        loop {
+            let row = output.next_line().await.unwrap().unwrap();
+            if let Some(id) = row.strip_prefix("fixture descendant ") {
+                break id.parse().unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // The child is still alive. A waiting handle also verifies that closing the job ends it.
+    let child = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        assert!(!handle.is_null());
+        let child = OwnedHandle::from_raw_handle(handle);
+        let mut in_job = 0;
+        assert_ne!(
+            IsProcessInJob(
+                child.as_raw_handle(),
+                probe.job.as_raw_handle(),
+                &mut in_job
+            ),
+            0
+        );
+        assert_ne!(in_job, 0);
+        child
+    };
+    probe.stop().await.unwrap();
+    assert_eq!(
+        unsafe { WaitForSingleObject(child.as_raw_handle(), 2_000) },
+        WAIT_OBJECT_0
+    );
+}
+
+async fn reply_frame(writer: &mut (impl AsyncWriteExt + Unpin), id: &Value, data: Value) {
+    let body = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"result":data})).unwrap();
+    writer
+        .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
+        .await
+        .unwrap();
+    writer.write_all(&body).await.unwrap();
+    writer.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn copilot_checks_only_account_quota_over_stdio() {
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let (reader, writer) = split(client);
+    let (requests, mut replies) = split(server);
+    let server = tokio::spawn(async move {
+        let mut requests = BufReader::new(requests);
+        let connect = read_frame(&mut requests).await;
+        assert_eq!(connect["method"], "connect");
+        reply_frame(
+            &mut replies,
+            &connect["id"],
+            json!({"ok":true,"protocolVersion":4,"version":"fixture"}),
+        )
+        .await;
+        let quota = read_frame(&mut requests).await;
+        assert_eq!(quota["method"], "account.getQuota");
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../benchmarks/copilot_quota_fixtures.json"
+        ))
+        .unwrap();
+        reply_frame(&mut replies, &quota["id"], fixture["sdk"].clone()).await;
+    });
+    let response = exchange(reader, writer, Path::new("."), &AtomicBool::new(false))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(response.rows.len(), 2);
+    assert_eq!(response.rows[0].amount, Amount::Used(25.0));
+    assert_eq!(
+        response.rows[0].resets_at,
+        Some("2027-01-01T00:00:00Z".parse().unwrap())
+    );
+    assert_eq!(response.rows[1].amount, Amount::Unlimited);
+    assert_eq!(response.rows[1].resets_at, None);
+}
+
+#[tokio::test]
+async fn copilot_checks_refuse_missing_protocol_and_cancellation() {
+    let (client, server) = tokio::io::duplex(4096);
+    let (reader, writer) = split(client);
+    let (requests, mut replies) = split(server);
+    let server = tokio::spawn(async move {
+        let mut requests = BufReader::new(requests);
+        let connect = read_frame(&mut requests).await;
+        reply_frame(&mut replies, &connect["id"], json!({"ok":true})).await;
+        let mut unexpected = String::new();
+        assert_eq!(requests.read_line(&mut unexpected).await.unwrap(), 0);
+    });
+    assert_eq!(
+        exchange(reader, writer, Path::new("."), &AtomicBool::new(false)).await,
+        Err(Error::CopilotCliVersion)
+    );
+    server.await.unwrap();
+    assert_eq!(
+        bounded(
+            Duration::from_secs(4),
+            &AtomicBool::new(true),
+            std::future::pending::<Result<(), Error>>()
+        )
+        .await,
+        Err(Error::Unavailable)
+    );
+    assert!(valid_token("gho_fixture"));
+    assert!(!valid_token("ghp_fixture"));
+    assert!(!valid_token("gho_fixture\nsecret"));
+}

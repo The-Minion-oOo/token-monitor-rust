@@ -69,7 +69,9 @@ pub(super) fn parse(
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
-        Source::Pending | Source::ThirdParty(_) | Source::Web(_) => return Err(Error::Unavailable),
+        Source::Copilot | Source::Pending | Source::ThirdParty(_) | Source::Web(_) => {
+            return Err(Error::Unavailable);
+        }
     };
     if rows.is_empty() && spending_enabled != Some(false) {
         return Err(Error::Unavailable);
