@@ -1,0 +1,14 @@
+{
+  "api_balance": {
+    "object": "balance",
+    "is_available": true,
+    "balance_infos": [{"currency": "CNY", "total_available": "120.25", "frozen_balance": "5.10"}]
+  },
+  "api_plan": {
+    "object": "token_plan",
+    "period": {"start_at": "2027-01-01 00:00:00", "end_at": "2027-01-31 23:59:59"},
+    "quota": {"total_credits": 1000, "used_credits": 250, "remaining_credits": 750}
+  },
+  "console_balance": {"data": {"balance": "120.25", "currency": "CNY"}},
+  "console_plan": {"data": {"monthUsage": {"items": [{"name": "month_total_token", "used": 1250, "limit": 1000}]}}}
+}

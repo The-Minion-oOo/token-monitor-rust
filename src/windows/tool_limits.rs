@@ -31,6 +31,8 @@ enum Source {
     MiniMax,
     Kimi,
     Cline,
+    MimoBalance,
+    MimoPlanCn,
     ZaiGlobal,
     ZaiChina,
     ZaiTeam,
@@ -75,7 +77,8 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("grok", "Grok Build", Source::Pending),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro", Source::Pending),
-    Provider::new("mimo", "MiMo Code", Source::Pending),
+    Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
+    Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
     Provider::new(
         "mistral",
@@ -219,6 +222,16 @@ impl Source {
                 "/api/v1/users/me/plan/usage-limits",
                 "ClinePass API key",
             ),
+            Self::MimoBalance => (
+                "api.xiaomimimo.com",
+                "/v1/platform/balance",
+                "MiMo regular API key (sk-)",
+            ),
+            Self::MimoPlanCn => (
+                "token-plan-cn.xiaomimimo.com",
+                "/v1/platform/token_plan",
+                "MiMo CN Token Plan key (tp-)",
+            ),
             Self::ZaiGlobal => (
                 "api.z.ai",
                 "/api/monitor/usage/quota/limit",
@@ -243,6 +256,19 @@ impl Source {
             Self::Ollama => ("ollama.com", "/api/balance", "Ollama Cloud API key"),
             _ => return None,
         })
+    }
+
+    fn accepts_key(self, key: &str) -> bool {
+        let prefix = match self {
+            Self::MimoBalance => Some("sk-"),
+            Self::MimoPlanCn => Some("tp-"),
+            _ => None,
+        };
+        valid_key(key)
+            && prefix.is_none_or(|prefix| {
+                key.strip_prefix(prefix)
+                    .is_some_and(|suffix| !suffix.is_empty())
+            })
     }
 
     fn local_command(self) -> Option<&'static str> {
@@ -469,7 +495,7 @@ impl Limits {
             if let Source::Web(web) = provider.source {
                 web.configured(&self.key, &self.workspace)
             } else {
-                valid_key(&self.key)
+                provider.source.accepts_key(&self.key)
                     && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
                     && (provider.source != Source::ZaiTeam || self.team.valid())
             }
@@ -563,7 +589,7 @@ fn check_with(
         return Err(Error::Unavailable);
     }
     let bytes = if let Some((host, route, _)) = source.endpoint() {
-        if !valid_key(key) {
+        if !source.accepts_key(key) {
             return Err(Error::Unauthorized);
         }
         request(host, route, key)?
