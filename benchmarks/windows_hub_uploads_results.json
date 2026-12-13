@@ -1,0 +1,81 @@
+{
+  "rust_hub": {
+    "traffic": [
+      {
+        "route": "/api/ingest",
+        "status": 200,
+        "request_bytes": 94083,
+        "headers_ms": 12.6
+      },
+      {
+        "route": "/api/ingest/delta",
+        "status": 200,
+        "request_bytes": 1791,
+        "headers_ms": 3.2
+      },
+      {
+        "route": "/api/ingest/delta",
+        "status": 409,
+        "request_bytes": 1758,
+        "headers_ms": 10.7
+      },
+      {
+        "route": "/api/ingest",
+        "status": 200,
+        "request_bytes": 94050,
+        "headers_ms": 11.9
+      }
+    ],
+    "wrong_device": 409,
+    "positional_delta": 400,
+    "invalid_series": 400,
+    "changed_id": 400,
+    "corrected": 200,
+    "replayed": 409,
+    "invalid_secret": 401,
+    "oversized": 413
+  },
+  "javis_node_hub": {
+    "traffic": [
+      {
+        "route": "/api/ingest",
+        "status": 200,
+        "request_bytes": 94083,
+        "headers_ms": 14.1
+      },
+      {
+        "route": "/api/ingest/delta",
+        "status": 200,
+        "request_bytes": 1791,
+        "headers_ms": 5.2
+      },
+      {
+        "route": "/api/ingest/delta",
+        "status": 409,
+        "request_bytes": 1758,
+        "headers_ms": 4.8
+      },
+      {
+        "route": "/api/ingest",
+        "status": 200,
+        "request_bytes": 94050,
+        "headers_ms": 7.1
+      }
+    ],
+    "wrong_device": 409,
+    "positional_delta": 400,
+    "invalid_series": 400,
+    "changed_id": 400,
+    "corrected": 200,
+    "replayed": 409,
+    "invalid_secret": 401,
+    "oversized": 413
+  },
+  "rust_local_today": 350,
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "2444391ed29728ea5269650b6bf1e7b24aaae502120c91133419c72acad8c9f6",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_producer_sha256": "6dfec3808e6ea310535f0469bc284f1810cafd7dd73eadf54a80653651cd160b",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_tests_passed": 20
+}

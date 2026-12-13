@@ -6,18 +6,23 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
+
+mod uploads;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
@@ -160,11 +165,14 @@ async fn update_staleness(latest: watch::Sender<LatestSnapshot>) {
 struct ServerState {
     latest: watch::Receiver<LatestSnapshot>,
     subscribers: Arc<Semaphore>,
+    uploads: Arc<Mutex<uploads::Uploads>>,
+    upload_slots: Arc<Semaphore>,
 }
 
 pub struct Hub {
     pub address: SocketAddr,
     latest: watch::Sender<LatestSnapshot>,
+    uploads: Arc<Mutex<uploads::Uploads>>,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
     max_age_ms: i64,
@@ -184,9 +192,12 @@ impl Hub {
         });
         let aging = latest.clone();
         let (shutdown, stopping) = oneshot::channel();
+        let uploads = Arc::new(Mutex::new(uploads::Uploads::default()));
         let router = routes(ServerState {
             latest: receiver,
             subscribers: Arc::new(Semaphore::new(MAX_SUBSCRIBERS)),
+            uploads: Arc::clone(&uploads),
+            upload_slots: uploads::slots(),
         });
         let worker = thread::Builder::new()
             .name("token-monitor-hub".into())
@@ -204,6 +215,7 @@ impl Hub {
         Ok(Self {
             address,
             latest,
+            uploads,
             shutdown: Some(shutdown),
             worker: Some(worker),
             max_age_ms: STALE_AFTER_MS,
@@ -246,6 +258,10 @@ impl Hub {
         self.latest.send_modify(|latest| {
             latest.secret = secret.into_bytes().into();
             latest.generation = latest.generation.wrapping_add(1);
+            self.uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear();
         });
     }
 }
@@ -264,6 +280,8 @@ impl Drop for Hub {
 fn routes(state: ServerState) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/ingest", post(uploads::full))
+        .route("/api/ingest/delta", post(uploads::delta))
         .route("/api/stats", get(snapshot))
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))

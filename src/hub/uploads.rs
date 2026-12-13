@@ -1,0 +1,617 @@
+use super::{ServerState, authorized, reply, unauthorized};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Request, State};
+use axum::response::Response;
+use http::{HeaderValue, StatusCode};
+use json_patch::{Patch, PatchOperation, patch_unsafe};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+const DEVICE_ID_LIMIT: usize = 128;
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+const STORE_LIMIT: usize = 16 * BODY_LIMIT;
+const MAX_DEVICES: usize = 32;
+const MAX_OPS: usize = 20_000;
+const MAX_DEPTH: usize = 64;
+const MAX_ARRAY_SHIFT: usize = 2_000_000;
+const BODY_TIMEOUT: Duration = Duration::from_secs(15);
+const SESSION_TEXT: &[&str] = &[
+    "title",
+    "sessionTitle",
+    "session_title",
+    "name",
+    "preview",
+    "firstUserMessage",
+    "first_user_message",
+    "customTitle",
+    "custom_title",
+    "aiTitle",
+    "ai_title",
+];
+
+struct Producer {
+    device: String,
+    revision: Option<Uuid>,
+    snapshot: Arc<[u8]>,
+}
+
+#[derive(Default)]
+pub(super) struct Uploads {
+    entries: VecDeque<Producer>,
+    bytes: usize,
+}
+
+pub(super) fn slots() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(4))
+}
+
+impl Uploads {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn baseline(&self, device: &str, revision: Uuid) -> Result<Arc<[u8]>, Fault> {
+        self.entries
+            .iter()
+            .find(|item| item.device == device && item.revision == Some(revision))
+            .map(|item| Arc::clone(&item.snapshot))
+            .ok_or(Fault::Baseline)
+    }
+
+    fn commit(&mut self, prepared: Prepared) -> Result<Value, Fault> {
+        if let Some(revision) = prepared.against {
+            self.baseline(&prepared.device, revision)?;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|item| item.device == prepared.device)
+            && let Some(old) = self.entries.remove(index)
+        {
+            self.bytes -= old.snapshot.len();
+        }
+        while self.entries.len() >= MAX_DEVICES
+            || self.bytes + prepared.snapshot.len() > STORE_LIMIT
+        {
+            self.bytes -= self
+                .entries
+                .pop_front()
+                .expect("nonempty upload store")
+                .snapshot
+                .len();
+        }
+        let revision = prepared.negotiate.then(Uuid::new_v4);
+        let mut ack = json!({"ok": true, "deviceId": &prepared.device});
+        if let Some(revision) = revision {
+            ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
+        }
+        self.bytes += prepared.snapshot.len();
+        self.entries.push_back(Producer {
+            device: prepared.device,
+            revision,
+            snapshot: prepared.snapshot.into(),
+        });
+        Ok(ack)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Snapshot { negotiate: bool },
+    Delta,
+}
+
+#[derive(Debug)]
+enum Fault {
+    Unauthorized,
+    Busy,
+    Timeout,
+    BodyTooLarge,
+    BadRequest,
+    DeviceRequired,
+    BadDelta,
+    Baseline,
+}
+
+impl Fault {
+    fn response(self) -> Response {
+        let (status, error) = match self {
+            Self::Unauthorized => return unauthorized(),
+            Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "upload_busy"),
+            Self::Timeout => (StatusCode::REQUEST_TIMEOUT, "upload_timeout"),
+            Self::BodyTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+            Self::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
+            Self::DeviceRequired => (StatusCode::BAD_REQUEST, "deviceId_required"),
+            Self::BadDelta => (StatusCode::BAD_REQUEST, "invalid_upload_delta"),
+            Self::Baseline => (StatusCode::CONFLICT, "upload_baseline_mismatch"),
+        };
+        reply(status, json!({"error": error}))
+    }
+}
+
+struct Prepared {
+    device: String,
+    snapshot: Vec<u8>,
+    against: Option<Uuid>,
+    negotiate: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Delta {
+    device_id: String,
+    base_revision: String,
+    patch: Patch,
+}
+
+pub(super) async fn full(State(state): State<ServerState>, request: Request) -> Response {
+    let negotiate =
+        request.headers().get("x-token-monitor-upload") == Some(&HeaderValue::from_static("1"));
+    handle(state, request, Kind::Snapshot { negotiate }).await
+}
+
+pub(super) async fn delta(State(state): State<ServerState>, request: Request) -> Response {
+    handle(state, request, Kind::Delta).await
+}
+
+async fn handle(state: ServerState, request: Request, kind: Kind) -> Response {
+    match receive(state, request, kind).await {
+        Ok(ack) => reply(StatusCode::OK, ack),
+        Err(error) => error.response(),
+    }
+}
+
+async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Value, Fault> {
+    let credential = {
+        let latest = state.latest.borrow();
+        if !authorized(request.headers(), &latest.secret) {
+            return Err(Fault::Unauthorized);
+        }
+        Arc::clone(&latest.secret)
+    };
+    let permit = state
+        .upload_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Fault::Busy)?;
+    let body = tokio::time::timeout(BODY_TIMEOUT, Bytes::from_request(request, &state))
+        .await
+        .map_err(|_| Fault::Timeout)?
+        .map_err(|error| {
+            if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                Fault::BodyTooLarge
+            } else {
+                Fault::BadRequest
+            }
+        })?;
+
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let prepared = prepare(kind, &body, &state.uploads)?;
+        // Rotate and commit both take the credential lock before the upload lock.
+        // The identity check also rejects A → B → A during a buffered request.
+        let latest = state.latest.borrow();
+        if !Arc::ptr_eq(&latest.secret, &credential) {
+            return Err(Fault::Unauthorized);
+        }
+        state
+            .uploads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .commit(prepared)
+    })
+    .await
+    .map_err(|_| Fault::Busy)?
+}
+
+fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared, Fault> {
+    if body.len() > BODY_LIMIT {
+        return Err(Fault::BodyTooLarge);
+    }
+    let (mut data, device, against, negotiate) = match kind {
+        Kind::Snapshot { negotiate } => {
+            let data: Value = serde_json::from_slice(body).map_err(|_| Fault::BadRequest)?;
+            if !within_depth(&data, MAX_DEPTH) {
+                return Err(Fault::BadRequest);
+            }
+            let name = device_id(&data).ok_or(Fault::DeviceRequired)?;
+            if !valid_device(name) {
+                return Err(Fault::BadRequest);
+            }
+            let device = name.to_owned();
+            (data, device, None, negotiate)
+        }
+        Kind::Delta => {
+            if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+                return Err(Fault::BadDelta);
+            }
+            let Delta {
+                device_id: device,
+                base_revision,
+                patch,
+            } = serde_json::from_slice(body).map_err(|_| Fault::BadDelta)?;
+            if !valid_device(&device) || patch.0.len() > MAX_OPS {
+                return Err(Fault::BadDelta);
+            }
+            let against = Uuid::parse_str(&base_revision).map_err(|_| Fault::Baseline)?;
+            if against.to_string() != base_revision {
+                return Err(Fault::Baseline);
+            }
+            let baseline = uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .baseline(&device, against)?;
+            let mut data: Value = serde_json::from_slice(&baseline).map_err(|_| Fault::BadDelta)?;
+            apply_delta(&mut data, &patch)?;
+            if device_id(&data) != Some(&device) {
+                return Err(Fault::BadDelta);
+            }
+            (data, device, Some(against), true)
+        }
+    };
+    let rebuilt = serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?;
+    if rebuilt.len() > BODY_LIMIT {
+        return Err(Fault::BodyTooLarge);
+    }
+    if !redact(&mut data) {
+        return Ok(Prepared {
+            device,
+            snapshot: rebuilt,
+            against,
+            negotiate,
+        });
+    }
+    let snapshot = serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?;
+    Ok(Prepared {
+        device,
+        snapshot,
+        against,
+        negotiate,
+    })
+}
+
+fn apply_delta(data: &mut Value, patch: &Patch) -> Result<(), Fault> {
+    let mut remaining_shift = MAX_ARRAY_SHIFT;
+    for operation in &patch.0 {
+        let path = operation.path();
+        let depth = path.tokens().count();
+        let allowed_depth = MAX_DEPTH.checked_sub(depth).ok_or(Fault::BadDelta)?;
+        match operation {
+            PatchOperation::Add(add) if within_depth(&add.value, allowed_depth) => (),
+            PatchOperation::Replace(replace) if within_depth(&replace.value, allowed_depth) => (),
+            PatchOperation::Remove(_) if depth > 0 => (),
+            _ => return Err(Fault::BadDelta),
+        }
+        if matches!(
+            operation,
+            PatchOperation::Add(_) | PatchOperation::Remove(_)
+        ) && let Some(parent) = path.parent()
+            && let Some(rows) = data.pointer(parent.as_str()).and_then(Value::as_array)
+        {
+            remaining_shift = remaining_shift
+                .checked_sub(rows.len())
+                .ok_or(Fault::BadDelta)?;
+        }
+        // Reconstruct on a private copy. The acknowledged snapshot is replaced
+        // once, after all operations and device identity have been checked.
+        patch_unsafe(data, std::slice::from_ref(operation)).map_err(|_| Fault::BadDelta)?;
+    }
+    Ok(())
+}
+
+fn within_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Object(map) => {
+            remaining > 0 && map.values().all(|child| within_depth(child, remaining - 1))
+        }
+        Value::Array(array) => {
+            remaining > 0 && array.iter().all(|child| within_depth(child, remaining - 1))
+        }
+        _ => true,
+    }
+}
+
+fn device_id(data: &Value) -> Option<&str> {
+    data.get("deviceId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .or_else(|| data.get("id").and_then(Value::as_str))
+}
+
+fn valid_device(id: &str) -> bool {
+    !id.trim().is_empty()
+        && id.len() <= DEVICE_ID_LIMIT
+        && !id.chars().any(char::is_control)
+        && id != crate::hub_wire::LOCAL_DEVICE_ID
+}
+
+fn redact(data: &mut Value) -> bool {
+    let mut stripped = false;
+    for name in ["today", "month", "allTime"] {
+        if let Some(period) = data.get_mut(name) {
+            stripped |= redact_period(period);
+        }
+        if let Some(period) = data
+            .get_mut("periods")
+            .and_then(|periods| periods.get_mut(name))
+        {
+            stripped |= redact_period(period);
+        }
+    }
+    stripped
+}
+
+fn redact_period(period: &mut Value) -> bool {
+    let mut stripped = false;
+    let mut session = |value: &mut Value| {
+        if let Some(row) = value.as_object_mut() {
+            for key in SESSION_TEXT {
+                stripped |= row.remove(*key).is_some();
+            }
+        }
+    };
+    match period.get_mut("sessions") {
+        Some(Value::Object(rows)) => rows.values_mut().for_each(&mut session),
+        Some(Value::Array(rows)) => rows.iter_mut().for_each(session),
+        _ => (),
+    }
+    stripped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::LatestSnapshot;
+    use axum::body::Body;
+    use http::header::AUTHORIZATION;
+    use std::io;
+    use tokio::sync::{mpsc, watch};
+    use tokio_stream::wrappers::ReceiverStream;
+
+    fn ingest(store: &Mutex<Uploads>, kind: Kind, payload: Value) -> Result<Value, Fault> {
+        let prepared = prepare(kind, &serde_json::to_vec(&payload).unwrap(), store)?;
+        store.lock().unwrap().commit(prepared)
+    }
+
+    fn revision(ack: &Value) -> &Value {
+        &ack["upload"]["revision"]
+    }
+
+    fn snapshot(store: &Mutex<Uploads>, name: &str) -> Value {
+        let guard = store.lock().unwrap();
+        let row = guard.entries.iter().find(|row| row.device == name).unwrap();
+        serde_json::from_slice(&row.snapshot).unwrap()
+    }
+
+    fn server() -> (watch::Sender<LatestSnapshot>, ServerState) {
+        let (sender, latest) = watch::channel(LatestSnapshot {
+            secret: Arc::from(&b"fixture-A"[..]),
+            ..LatestSnapshot::default()
+        });
+        (
+            sender,
+            ServerState {
+                latest,
+                subscribers: Arc::new(Semaphore::new(1)),
+                uploads: Arc::new(Mutex::new(Uploads::default())),
+                upload_slots: slots(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn body_limit_follows_authentication_and_rotation_rejects_an_inflight_upload() {
+        let kind = Kind::Snapshot { negotiate: true };
+        let (latest, state) = server();
+        let oversized = || Body::from(vec![b'x'; BODY_LIMIT + 1]);
+        let request = Request::new(oversized());
+        assert!(matches!(
+            receive(state.clone(), request, kind).await,
+            Err(Fault::Unauthorized)
+        ));
+        let mut request = Request::new(oversized());
+        request
+            .headers_mut()
+            .insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture-A"));
+        assert!(matches!(
+            receive(state.clone(), request, kind).await,
+            Err(Fault::BodyTooLarge)
+        ));
+
+        let (send, body) = mpsc::channel::<io::Result<Bytes>>(1);
+        let mut request = Request::new(Body::from_stream(ReceiverStream::new(body)));
+        request
+            .headers_mut()
+            .insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture-A"));
+        let upload = tokio::spawn(receive(state.clone(), request, kind));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while state.upload_slots.available_permits() == 4 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        latest.send_modify(|current| current.secret = Arc::from(&b"fixture-B"[..]));
+        latest.send_modify(|current| current.secret = Arc::from(&b"fixture-A"[..]));
+        send.send(Ok(Bytes::from_static(
+            br#"{"deviceId":"one","today":{"totalTokens":100}}"#,
+        )))
+        .await
+        .unwrap();
+        drop(send);
+        assert!(matches!(upload.await.unwrap(), Err(Fault::Unauthorized)));
+        assert!(state.uploads.lock().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn revisions_bind_to_one_device_and_invalid_changes_leave_the_snapshot_intact() {
+        let store = Mutex::new(Uploads::default());
+        let first = ingest(&store, Kind::Snapshot { negotiate: true }, json!({
+            "deviceId": "one",
+            "today": {"totalTokens": 100, "sessions": {"x": {"title": "first title", "totalTokens": 7}}},
+            "periods": {"month": {"sessions": {"y": {"preview": "second title", "totalTokens": 4}}}},
+            "history": {"empty": 1, "values": [1, 2]},
+        })).unwrap();
+        let before = snapshot(&store, "one");
+        assert_eq!(before["today"]["sessions"]["x"], json!({"totalTokens": 7}));
+        assert_eq!(
+            before["periods"]["month"]["sessions"]["y"],
+            json!({"totalTokens": 4})
+        );
+
+        let delta = |device, patch| json!({ "deviceId": device, "baseRevision": revision(&first), "patch": patch });
+        assert!(matches!(
+            ingest(&store, Kind::Delta, json!(["one", revision(&first), []])),
+            Err(Fault::BadDelta)
+        ));
+        assert!(matches!(
+            ingest(
+                &store,
+                Kind::Delta,
+                json!({"deviceId":"one", "baseRevision":"", "patch":[]})
+            ),
+            Err(Fault::Baseline)
+        ));
+        assert!(matches!(
+            ingest(&store, Kind::Delta, delta("another", json!([]))),
+            Err(Fault::Baseline)
+        ));
+        for invalid in [
+            json!([{"op": "replace", "path": "/today/totalTokens", "value": 0}, {"op": "remove", "path": "/missing"}]),
+            json!([{"op": "replace", "path": "/deviceId", "value": "another"}]),
+            json!([{"op": "remove", "path": ""}, {"op": "add", "path": "", "value": before}]),
+        ] {
+            assert!(matches!(
+                ingest(&store, Kind::Delta, delta("one", invalid)),
+                Err(Fault::BadDelta)
+            ));
+            assert_eq!(snapshot(&store, "one"), before);
+        }
+
+        let update = delta(
+            "one",
+            json!([
+                {"op": "replace", "path": "/today/totalTokens", "value": 0},
+                {"op": "replace", "path": "/history/empty", "value": null},
+                {"op": "remove", "path": "/history/values/0"},
+                {"op": "add", "path": "/today/sessions/x/title", "value": "new title"},
+            ]),
+        );
+        let second = ingest(&store, Kind::Delta, update.clone()).unwrap();
+        assert_ne!(revision(&first), revision(&second));
+        assert!(matches!(
+            ingest(&store, Kind::Delta, update),
+            Err(Fault::Baseline)
+        ));
+        let actual = snapshot(&store, "one");
+        assert_eq!(actual["today"]["totalTokens"], 0);
+        assert_eq!(actual["history"], json!({"empty":null,"values":[2]}));
+        assert_eq!(actual["today"]["sessions"]["x"], json!({"totalTokens": 7}));
+    }
+
+    #[test]
+    fn eviction_legacy_writes_and_concurrent_commits_require_a_fresh_base() {
+        let store = Mutex::new(Uploads::default());
+        let first = ingest(
+            &store,
+            Kind::Snapshot { negotiate: true },
+            json!({"id":"one","count":1}),
+        )
+        .unwrap();
+        let payload = serde_json::to_vec(&json!({
+            "deviceId":"one", "baseRevision": revision(&first),
+            "patch":[{"op":"replace","path":"/count","value":2}]
+        }))
+        .unwrap();
+        let a = prepare(Kind::Delta, &payload, &store).unwrap();
+        let b = prepare(Kind::Delta, &payload, &store).unwrap();
+        let second = store.lock().unwrap().commit(a).unwrap();
+        assert!(matches!(
+            store.lock().unwrap().commit(b),
+            Err(Fault::Baseline)
+        ));
+        assert_eq!(snapshot(&store, "one")["count"], 2);
+
+        let legacy = ingest(
+            &store,
+            Kind::Snapshot { negotiate: false },
+            json!({"id":"one","count":3}),
+        )
+        .unwrap();
+        assert_eq!(legacy, json!({"ok":true,"deviceId":"one"}));
+        assert!(matches!(
+            ingest(
+                &store,
+                Kind::Delta,
+                json!({
+                    "deviceId":"one", "baseRevision": revision(&second), "patch": []
+                })
+            ),
+            Err(Fault::Baseline)
+        ));
+        for id in 0..MAX_DEVICES {
+            ingest(
+                &store,
+                Kind::Snapshot { negotiate: true },
+                json!({"id": format!("new-{id}")}),
+            )
+            .unwrap();
+        }
+        let state = store.lock().unwrap();
+        assert_eq!(state.entries.len(), MAX_DEVICES);
+        assert!(state.entries.iter().all(|row| row.device != "one"));
+    }
+
+    #[test]
+    fn oversized_reconstruction_and_excessive_nesting_preserve_the_baseline() {
+        let store = Mutex::new(Uploads::default());
+        let first = ingest(
+            &store,
+            Kind::Snapshot { negotiate: true },
+            json!({
+                "deviceId":"one", "pad": "x".repeat(BODY_LIMIT / 2), "node": 1,
+            }),
+        )
+        .unwrap();
+        let patch =
+            |patch| json!({"deviceId":"one", "baseRevision":revision(&first), "patch":patch});
+        assert!(matches!(
+            ingest(
+                &store,
+                Kind::Delta,
+                patch(json!([
+                    {"op":"add","path":"/other","value":"y".repeat(BODY_LIMIT / 2)}
+                ]))
+            ),
+            Err(Fault::BodyTooLarge)
+        ));
+        let too_deep = (0..MAX_DEPTH).fold(json!(0), |value, _| json!([value]));
+        assert!(matches!(
+            ingest(
+                &store,
+                Kind::Delta,
+                patch(json!([
+                    {"op":"replace","path":"/node","value":too_deep}
+                ]))
+            ),
+            Err(Fault::BadDelta)
+        ));
+        assert!(
+            ingest(
+                &store,
+                Kind::Delta,
+                patch(json!([
+                    {"op":"replace","path":"/node","value":2}
+                ]))
+            )
+            .is_ok()
+        );
+        assert_eq!(snapshot(&store, "one")["node"], 2);
+    }
+}
