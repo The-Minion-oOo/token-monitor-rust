@@ -1,0 +1,25 @@
+{
+  "zed": {
+    "current_usage": {
+      "token_spend_in_cents": 375,
+      "token_spend": { "spend_in_cents": 999, "limit_in_cents": 1500 },
+      "edit_predictions": { "used": 12, "limit": 100 }
+    }
+  },
+  "zed_unlimited": { "current_usage": { "edit_predictions": { "limit": null } } },
+  "commandcode": {
+    "credits": {
+      "monthly_credits": "4.125",
+      "purchased_credits": "12.34",
+      "premiumMonthlyCredits": 3,
+      "opensourceMonthlyCredits": 1.125
+    },
+    "window_limits": {
+      "five_hour": { "used": 10, "cap": 40, "reset_at": "1798776000" },
+      "weekly": { "used": 35, "limit": 100, "reset_at": "2027-01-04T00:00:00Z" }
+    }
+  },
+  "mistral": [
+    { "result": { "data": { "json": { "usage_percentage": 42.5, "reset_at": "2027-01-01T04:00:00Z" } } } }
+  ]
+}

@@ -121,6 +121,47 @@ pub(super) fn meter(
     }
 }
 
+fn money(dollars: f64) -> String {
+    let shown = format!("{dollars:.8}");
+    let trimmed = shown.trim_end_matches('0');
+    let fraction = trimmed.split_once('.').map_or("", |(_, fraction)| fraction);
+    if fraction.len() < 2 {
+        format!("{dollars:.2}")
+    } else {
+        trimmed.into()
+    }
+}
+
+pub(super) fn usd(label: &'static str, dollars: f64) -> Reading {
+    meter(
+        label,
+        Amount::Balance {
+            currency: "USD".into(),
+            total: money(dollars),
+        },
+        None,
+    )
+}
+
+pub(super) fn field<'a>(row: &'a Value, fields: &[&str]) -> &'a Value {
+    fields
+        .iter()
+        .filter_map(|&field| row.get(field))
+        .find(|value| !value.is_null() && *value != "")
+        .unwrap_or(&Value::Null)
+}
+
+pub(super) fn epoch_seconds_or_millis(timestamp: f64) -> Option<DateTime<Utc>> {
+    let milliseconds = if timestamp < 20_000_000_000.0 {
+        timestamp * 1000.0
+    } else {
+        timestamp
+    };
+    (milliseconds > 0.0)
+        .then(|| DateTime::from_timestamp_millis(milliseconds as i64))
+        .flatten()
+}
+
 const WINDOWS: [(&str, &str); 3] = [
     ("fiveHour", "5-hour"),
     ("weekly", "Weekly"),

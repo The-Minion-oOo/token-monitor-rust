@@ -1,7 +1,7 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
-use super::{Amount, Reading, epoch_ms, iso, meter, number, percentage};
+use super::{Amount, Reading, epoch_ms, iso, meter, money, number, percentage, usd};
 use crate::windows::tool_limits::Error;
 
 fn nonnegative(value: &Value) -> Option<f64> {
@@ -53,28 +53,6 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
         }
     }
     Ok(rows)
-}
-
-fn money(dollars: f64) -> String {
-    let shown = format!("{dollars:.8}");
-    let trimmed = shown.trim_end_matches('0');
-    let fraction = trimmed.split_once('.').map_or("", |(_, fraction)| fraction);
-    if fraction.len() < 2 {
-        format!("{dollars:.2}")
-    } else {
-        trimmed.into()
-    }
-}
-
-fn usd(label: &'static str, dollars: f64) -> Reading {
-    meter(
-        label,
-        Amount::Balance {
-            currency: "USD".into(),
-            total: money(dollars),
-        },
-        None,
-    )
 }
 
 fn usage_meter(

@@ -99,6 +99,140 @@ fn manual_sessions_route_only_the_requested_credentials_to_their_fixed_hosts() {
 }
 
 #[test]
+fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/dashboard_quota_fixtures.json"
+    ))
+    .unwrap();
+    for (provider, name, input, forwarded, host, route, percentages) in [
+        (
+            Provider::Zed,
+            "zed",
+            "zed.session=fixture-zed; other=discard",
+            "zed.session=fixture-zed",
+            "cloud.zed.dev",
+            "/frontend/billing/usage",
+            &[25.0, 12.0][..],
+        ),
+        (
+            Provider::CommandCode,
+            "commandcode",
+            "__Secure-commandcode_prod_.session_token=fixture-command; commandcode_prod_.session_data=fixture-data; better-auth.session_token=discard; commandcode_prod_.two_factor=discard",
+            "__Secure-commandcode_prod_.session_token=fixture-command; commandcode_prod_.session_data=fixture-data",
+            "api.commandcode.ai",
+            "/internal/billing/credits",
+            &[25.0, 35.0],
+        ),
+        (
+            Provider::MistralVibe,
+            "mistral",
+            "ory_session_fixture=fixture-vibe; other=discard; csrftoken=fixture-csrf",
+            "ory_session_fixture=fixture-vibe; csrftoken=fixture-csrf",
+            "console.mistral.ai",
+            VIBE_USAGE,
+            &[42.5],
+        ),
+    ] {
+        let mut requests = 0;
+        let snapshot = provider
+            .check_with(
+                input,
+                "",
+                &AtomicBool::new(false),
+                |actual_host, actual_route, method, headers| {
+                    requests += 1;
+                    assert_eq!((actual_host, actual_route), (host, route));
+                    assert!(matches!(method, http::Method::Get));
+                    assert!(headers.contains(&("Cookie", forwarded)));
+                    if provider == Provider::MistralVibe {
+                        assert!(headers.contains(&("X-CSRFTOKEN", "fixture-csrf")));
+                    }
+                    Ok(serde_json::to_vec(&samples[name]).unwrap())
+                },
+            )
+            .unwrap();
+        assert_eq!(requests, 1);
+        expected_meters(&snapshot.rows, percentages);
+        match provider {
+            Provider::Zed => {
+                assert_eq!(
+                    snapshot.rows[0].detail.as_deref(),
+                    Some("USD 3.75 of 15.00 used")
+                );
+                assert!(snapshot.rows.iter().all(|row| row.resets_at.is_none()));
+            }
+            Provider::CommandCode => {
+                assert_eq!(
+                    snapshot.rows[0].resets_at,
+                    Some("2027-01-01T04:00:00Z".parse().unwrap())
+                );
+                assert_eq!(
+                    snapshot.rows[1].resets_at,
+                    Some("2027-01-04T00:00:00Z".parse().unwrap())
+                );
+                for (row, expected) in snapshot.rows[2..].iter().zip(["4.125", "12.34"]) {
+                    assert_eq!(
+                        row.amount,
+                        Amount::Balance {
+                            currency: "USD".into(),
+                            total: expected.into()
+                        }
+                    );
+                }
+                assert_eq!(snapshot.rows.len(), 4);
+            }
+            Provider::MistralVibe => {
+                assert_eq!(
+                    snapshot.rows[0].resets_at,
+                    Some("2027-01-01T04:00:00Z".parse().unwrap())
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(
+        parsers::zed(&samples["zed_unlimited"]).unwrap()[0].amount,
+        Amount::Unlimited
+    );
+}
+
+#[test]
+fn dashboard_checks_do_not_forward_missing_or_unrelated_sessions() {
+    for (provider, cookie) in [
+        (Provider::Zed, "session=not-a-zed-cookie"),
+        (
+            Provider::CommandCode,
+            "better-auth.session_token=not-a-command-code-cookie",
+        ),
+        (Provider::MistralVibe, "ory_session_fixture=fixture-vibe"),
+        (Provider::MistralVibe, "csrftoken=fixture-csrf"),
+        (Provider::Zed, "zed.session=fixture\r\nHost: wrong.example"),
+    ] {
+        assert_eq!(
+            provider.check_with(cookie, "", &AtomicBool::new(false), |_, _, _, _| panic!(
+                "must not send request"
+            )),
+            Err(Error::Unauthorized)
+        );
+    }
+    assert!(
+        parsers::zed(&json!({"current_usage":{"edit_predictions":{"used":12}}}))
+            .unwrap()
+            .is_empty()
+    );
+    let no_used = parsers::command_code(
+        &json!({"credits":{"monthlyCredits":3,"windowLimits":{"weekly":{"cap":100}}}}),
+    )
+    .unwrap();
+    assert_eq!(no_used.len(), 1);
+    assert!(matches!(no_used[0].amount, Amount::Balance { .. }));
+    assert_eq!(
+        parsers::mistral_vibe(&json!([{"error":{"json":{"data":{"httpStatus":401}}}}])),
+        Err(Error::Unauthorized)
+    );
+}
+
+#[test]
 fn notion_does_not_request_allowances_for_an_unverified_workspace() {
     let fixture = fixtures();
     let id = fixture["notion_workspace"].as_str().unwrap();
