@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::{Error, Source};
 
 mod cloud;
+mod coding;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Amount {
@@ -47,6 +48,8 @@ pub(super) fn parse(
             deepseek(&body)?
         }
         Source::MiniMax => minimax(&body)?,
+        Source::Kimi => coding::kimi(&body)?,
+        Source::ZaiGlobal | Source::ZaiChina | Source::ZaiTeam => coding::glm(&body)?,
         Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
         Source::Ollama => cloud::ollama(&body, &mut notices)?,

@@ -1,0 +1,45 @@
+{
+  "kimi_legacy": {
+    "data": {
+      "usage": { "name": "Weekly", "used": "30", "limit": "80", "resetTime": "2027-01-04T00:00:00Z" },
+      "limits": [
+        { "detail": { "limit": 100, "remaining": 75, "resetTime": "2027-01-01T04:00:00Z" }, "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" } },
+        { "detail": { "percent": 99 }, "window": { "duration": 7, "timeUnit": "TIME_UNIT_DAY" } }
+      ]
+    }
+  },
+  "kimi_current": {
+    "usages": {
+      "limit_5h": { "usedRatio": 0.625, "reset_time": "2027-01-01T04:00:00Z" },
+      "limit_month_total": { "used_ratio": 1.25, "reset_time": "2027-02-01T00:00:00Z" },
+      "limit_month_code": { "used_ratio": 0.375 }
+    }
+  },
+  "glm_global": {
+    "code": 200,
+    "data": {
+      "limits": [
+        { "type": "CREDIT_LIMIT", "unit": 6, "number": 1, "usage": 100, "remaining": 40, "currentValue": 48, "next_reset_time": "2027-01-04T00:00:00Z" },
+        { "type": "CREDIT_LIMIT", "unit": 3, "number": 5, "usage": 80, "remaining": 58, "current_value": 30, "nextResetTime": 1798776000000 },
+        { "type": "TIME_LIMIT", "unit": 5, "number": 1, "usage": 100, "remaining": 80, "nextResetTime": "2027-02-01T00:00:00Z" }
+      ]
+    }
+  },
+  "glm_china": {
+    "code": 200,
+    "data": {
+      "limits": [
+        { "limit_type": "TOKENS_LIMIT", "unit": "3", "number": "5", "percentage": "25", "nextResetTime": 1798776000 }
+      ]
+    }
+  },
+  "glm_team": {
+    "code": 200,
+    "data": {
+      "limits": [
+        { "type": "CREDIT_LIMIT", "unit": 3, "number": 5, "usage": 100, "remaining": 80, "currentValue": 10, "nextResetTime": "2027-01-01T04:00:00Z" }
+      ]
+    }
+  },
+  "glm_denied": { "code": 401, "message": "Generated expired credential" }
+}

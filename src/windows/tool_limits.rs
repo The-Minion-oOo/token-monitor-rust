@@ -29,6 +29,10 @@ enum Source {
     Factory,
     DeepSeek,
     MiniMax,
+    Kimi,
+    ZaiGlobal,
+    ZaiChina,
+    ZaiTeam,
     Antigravity,
     Muse,
     ThirdParty(third_party::Mode),
@@ -64,7 +68,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("factory", "Factory Droid", Source::Factory),
     Provider::new("copilot", "GitHub Copilot", Source::Pending),
     Provider::new("grok", "Grok Build", Source::Pending),
-    Provider::new("kimi", "Kimi Code", Source::Pending),
+    Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro", Source::Pending),
     Provider::new("mimo", "MiMo Code", Source::Pending),
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
@@ -101,8 +105,9 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new("workbuddy", "WorkBuddy", Source::Pending),
-    Provider::new("zai", "Z.ai / GLM", Source::Pending),
-    Provider::new("zaiteam", "Z.ai / GLM Team", Source::Pending),
+    Provider::new("zai", "Z.ai / GLM Global", Source::ZaiGlobal),
+    Provider::new("zai-cn", "Z.ai / GLM China", Source::ZaiChina),
+    Provider::new("zaiteam", "Z.ai / GLM Team", Source::ZaiTeam),
     Provider::new("zed", "Zed", Source::Pending),
     Provider::new("hark", "Hark web session", Source::Web(web::Provider::Hark)),
     Provider::new(
@@ -199,6 +204,22 @@ impl Source {
                 "/v1/token_plan/remains",
                 "MiniMax Token Plan API key",
             ),
+            Self::Kimi => ("api.kimi.com", "/coding/v1/usages", "Kimi Code API key"),
+            Self::ZaiGlobal => (
+                "api.z.ai",
+                "/api/monitor/usage/quota/limit",
+                "GLM Global API key",
+            ),
+            Self::ZaiChina => (
+                "open.bigmodel.cn",
+                "/api/monitor/usage/quota/limit",
+                "GLM China API key",
+            ),
+            Self::ZaiTeam => (
+                "open.bigmodel.cn",
+                "/api/monitor/usage/quota/limit?type=2",
+                "GLM Team API key",
+            ),
             Self::OpenRouterKey => ("openrouter.ai", "/api/v1/key", "OpenRouter API key"),
             Self::OpenRouterCredits => (
                 "openrouter.ai",
@@ -238,6 +259,7 @@ pub(super) struct Limits {
     selected: usize,
     key: String,
     workspace: String,
+    team: Team,
     third_party: third_party::Draft,
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
@@ -247,6 +269,39 @@ struct Task {
     result: Receiver<Result<Snapshot, Error>>,
     cancelled: Arc<AtomicBool>,
     local: bool,
+}
+
+#[derive(Default, Clone)]
+struct Team {
+    organization: String,
+    project: String,
+}
+
+impl Team {
+    fn valid(&self) -> bool {
+        [&self.organization, &self.project].into_iter().all(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    }
+
+    fn ui(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        for (title, value) in [
+            ("Organization ID", &mut self.organization),
+            ("Project ID", &mut self.project),
+        ] {
+            let label = ui.label(title);
+            changed |= ui
+                .add(egui::TextEdit::singleline(value).char_limit(128))
+                .labelled_by(label.id)
+                .changed();
+        }
+        changed
+    }
 }
 
 impl Drop for Task {
@@ -274,6 +329,7 @@ impl Limits {
         let source = PROVIDERS[self.selected].source;
         let key = std::mem::take(&mut self.key);
         let workspace = self.workspace.clone();
+        let team = self.team.clone();
         let (sender, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         self.task = Some(Task {
@@ -288,7 +344,7 @@ impl Limits {
             } else if let Source::Web(provider) = source {
                 provider.check(&key, &workspace, &cancelled)
             } else {
-                check(source, &key, &cancelled)
+                check(source, &key, &team, &cancelled)
             };
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -342,11 +398,15 @@ impl Limits {
             self.close();
             self.third_party = third_party::Draft::default();
             self.workspace.clear();
+            self.team = Team::default();
         }
         let provider = &PROVIDERS[self.selected];
         let mut custom = None;
         let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
+            if provider.source == Source::ZaiTeam && self.team.ui(ui) {
+                self.close();
+            }
             Some(label)
         } else if let Source::ThirdParty(mode) = provider.source {
             let changed = self.third_party.ui(ui, mode);
@@ -397,6 +457,7 @@ impl Limits {
             } else {
                 valid_key(&self.key)
                     && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
+                    && (provider.source != Source::ZaiTeam || self.team.valid())
             }
         } else if let Some(command) = provider.source.local_command() {
             ui.label(format!("Read from your signed-in CLI using {command}."));
@@ -432,12 +493,47 @@ impl Limits {
     }
 }
 
-fn check(source: Source, key: &str, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    check_api_with(source, key, team, cancel, |host, route, headers| {
+        http::request(
+            host,
+            443,
+            route,
+            http::Method::Get,
+            headers,
+            http::RESPONSE_LIMIT,
+        )
+    })
+}
+
+fn check_api_with(
+    source: Source,
+    key: &str,
+    team: &Team,
+    cancel: &AtomicBool,
+    request: impl FnOnce(&str, &str, &[(&str, &str)]) -> Result<Vec<u8>, http::Error>,
+) -> Result<Snapshot, Error> {
+    if source == Source::ZaiTeam && !team.valid() {
+        return Err(Error::Invalid);
+    }
     check_with(
         source,
         key,
         cancel,
-        |host, route, key| http::get(host, route, Some(key)),
+        |host, route, key| {
+            let bearer = format!("Bearer {key}");
+            let mut headers = vec![
+                ("Authorization", bearer.as_str()),
+                ("Accept", "application/json"),
+            ];
+            if source == Source::ZaiTeam {
+                headers.extend([
+                    ("bigmodel-organization", team.organization.as_str()),
+                    ("bigmodel-project", team.project.as_str()),
+                ]);
+            }
+            request(host, route, &headers)
+        },
         cli::check,
     )
 }
