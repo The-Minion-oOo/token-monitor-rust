@@ -1,0 +1,38 @@
+# Windows visual parity
+
+I reopened the visual checklist after comparing the same Windows views with the same generated usage. Home’s header and navigation are the first changes. There are still visible differences in the rows, charts, and other views. [Checklist](PARITY_CHECKLIST.md#windows-visual-parity-open)
+
+## Comparison setup
+
+I used the installed Javis v0.109.0 and the Rust build from before this change (`2b8405c`). The windows used isolated profiles with the same two generated sessions, Dark mode, 900 × 700 at 100% scaling, and the same date range for each pair. Both apps read the generated Claude Code and Codex transcript events. The workspace paths point to each profile’s own copy. Neither profile had a signed-in Codex account. [Javis v0.109.0](https://github.com/Javis603/token-monitor/releases/tag/v0.109.0)
+
+The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on December 1. Day selects December 13, 2026. The 30-day filter selects November 14 through December 13. The two active dates also appear in Home’s activity view. [Session fixture](../benchmarks/windows_session_details.py) · [Capture and build checksums](../benchmarks/windows_matched_parity_checks.json)
+
+## What still differs
+
+| View and state | Javis v0.109.0 | Rust before this change | Work remaining |
+| --- | --- | --- | --- |
+| Home, Day | [Window capture](assets/windows-matched/home-javis.jpg) | [Window capture](assets/windows-matched/home-rust-before.jpg) | Quota placeholders, model share, recent sessions, activity grid, and line trend. |
+| View switcher, Day | [Window capture](assets/windows-matched/selector-javis.jpg) | [Window capture](assets/windows-matched/selector-rust.jpg) | Javis has separate Tools, Models, Devices, and Subscriptions views. The Rust app has tool and model summaries and a local device in Overview. |
+| Dashboard Overview, Day | [Window capture](assets/windows-matched/overview-javis.jpg) | [Window capture](assets/windows-matched/overview-rust.jpg) | Both show 290 tokens and the same token categories. Javis opens a separate Dashboard with message count, cache hit rate, live velocity and a connected device, project and session view. |
+| Trends by tool, 30 days, token bars | [Window capture](assets/windows-matched/trends-javis.jpg) | [Window capture](assets/windows-matched/trends-rust.jpg) | Both show 240 Codex and 290 Claude Code tokens. Chart modes, cost and filter controls, legend, and daily columns still differ. |
+| Trends by model, 30 days, token bars | [Window capture](assets/windows-matched/model-trends-javis.jpg) | [Window capture](assets/windows-matched/model-trends-rust.jpg) | The model series use different colors, and the selection controls and daily breakdown differ. |
+| Projects, Day | [Window capture](assets/windows-matched/projects-javis.jpg) | [Window capture](assets/windows-matched/projects-rust.jpg) | Both show one project and 290 tokens. The entry point, project row, and cost display differ. |
+| Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
+| Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. Search, filter placement and the session row still differ. |
+| Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
+| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | Section density, icons, and controls differ. Subscriptions and Plugins have separate Javis sections. |
+| Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
+| Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
+
+This comparison covers the shared main Windows views. The other Settings panels, signed-in quota states, tray and overlays, mixed DPI, and the remaining themes and sizes are in the checklist for the next passes. Views that only one app has are listed with their entry points above.
+
+## Home header and navigation
+
+Day, Month, and Total are now next to the title mark. The chevron opens the four additional ranges. Home retains the full estimated cost and currency. The footer opens the view switcher and Settings. Refresh usage and refresh prices are available in the Home menu.
+
+[Javis reference](assets/windows-matched/home-javis.jpg) · [Rust before](assets/windows-matched/home-rust-before.jpg) · [Rust at 340 × 390 in Light](assets/windows-matched/home-rust-compact.jpg)
+
+![Updated Rust Home in Dark mode at 900 × 700](assets/windows-matched/home-rust-after.jpg)
+
+I checked Day, Month, Total and the additional date menu in Windows. Day showed 290, Month and Total showed 530, and Yesterday showed zero. At 340 × 390, Last 30 Days showed 530 and keyboard activation of Month worked. I opened Settings from Home, closed it, and returned to the same Day total. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70)

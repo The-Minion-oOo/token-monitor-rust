@@ -25,6 +25,7 @@ pub(super) struct Chrome {
     dark: Option<bool>,
     glass: bool,
     pinned: bool,
+    caption_controls_px: usize,
 }
 
 impl Chrome {
@@ -36,6 +37,7 @@ impl Chrome {
         if self.window != Some(window) {
             self.window = Some(window);
             self.dark = None;
+            self.caption_controls_px = 0;
             install_frame(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
             self.glass = attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)
@@ -67,52 +69,104 @@ impl Chrome {
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui) {
-        let maximized = ui.input(|input| input.viewport().maximized == Some(true));
+        self.caption_controls(0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
-            ui.painter().text(
-                rect.left_center(),
-                egui::Align2::LEFT_CENTER,
-                "Σ",
-                egui::TextStyle::Heading.resolve(ui.style()),
-                Palette::workspace(ui).text,
-            );
+            mark(ui, width);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if control(ui, Control::Close, "Close to tray", false).clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                }
-                if control(ui, Control::Minimize, "Minimize", false).clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                if control(
-                    ui,
-                    Control::Maximize,
-                    if maximized {
-                        "Restore window"
-                    } else {
-                        "Maximize"
-                    },
-                    maximized,
-                )
-                .clicked()
-                {
-                    ui.ctx()
-                        .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                if control(ui, Control::Pin, "Always on top", self.pinned).clicked() {
-                    self.pinned = !self.pinned;
-                    let level = if self.pinned {
-                        egui::WindowLevel::AlwaysOnTop
-                    } else {
-                        egui::WindowLevel::Normal
-                    };
-                    ui.ctx()
-                        .send_viewport_cmd(ViewportCommand::WindowLevel(level));
-                }
+                self.window_buttons(ui, true);
             });
         });
     }
+
+    pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
+        let window_right = ui.ctx().viewport_rect().right();
+        let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(
+            ui.next_widget_position(),
+            egui::pos2(ui.max_rect().right(), ui.next_widget_position().y + 30.0),
+        ));
+        let left = ui
+            .horizontal(|ui| {
+                mark(ui, 16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(158.0, 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        dates,
+                    );
+                    self.window_buttons(ui, show_buttons);
+                    ui.next_widget_position().x
+                })
+                .inner
+            })
+            .inner;
+        self.caption_controls(((window_right - left) * ui.ctx().pixels_per_point()).ceil() as usize);
+    }
+
+    fn caption_controls(&mut self, width: usize) {
+        if let Some(window) = self.window
+            && self.caption_controls_px != width
+            // Updating an existing subclass replaces its reference data on this UI thread.
+            && unsafe { SetWindowSubclass(window, Some(frame_hit_test), 1, width) } != 0
+        {
+            self.caption_controls_px = width;
+        }
+    }
+
+    fn window_buttons(&mut self, ui: &mut Ui, visible: bool) {
+        let maximized = ui.input(|input| input.viewport().maximized == Some(true));
+        if control(ui, Control::Close, "Close to tray", false, visible).clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        if control(ui, Control::Minimize, "Minimize", false, visible).clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if control(
+            ui,
+            Control::Maximize,
+            if maximized {
+                "Restore window"
+            } else {
+                "Maximize"
+            },
+            maximized,
+            visible,
+        )
+        .clicked()
+        {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        if control(
+            ui,
+            Control::Pin,
+            "Always on top",
+            self.pinned,
+            visible || self.pinned,
+        )
+        .clicked()
+        {
+            self.pinned = !self.pinned;
+            let level = if self.pinned {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            };
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+        }
+    }
+}
+
+fn mark(ui: &mut Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        "Σ",
+        egui::TextStyle::Heading.resolve(ui.style()),
+        Palette::workspace(ui).text,
+    );
 }
 
 fn attribute(window: HWND, name: i32, value: i32) -> bool {
@@ -125,11 +179,25 @@ enum Control {
     Minimize,
     Maximize,
     Pin,
+    Settings,
 }
 
-fn control(ui: &mut Ui, icon: Control, name: &str, selected: bool) -> egui::Response {
+pub(super) fn settings_button(ui: &mut Ui) -> egui::Response {
+    control(ui, Control::Settings, "Settings", false, true)
+}
+
+fn control(
+    ui: &mut Ui,
+    icon: Control,
+    name: &str,
+    selected: bool,
+    visible: bool,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    if !visible && !response.hovered() && !response.has_focus() {
+        return response;
+    }
     let palette = Palette::workspace(ui);
     let painter = ui.painter();
     painter.rect_filled(rect, 4, palette.card);
@@ -181,6 +249,14 @@ fn control(ui: &mut Ui, icon: Control, name: &str, selected: bool) -> egui::Resp
                 stroke,
             );
         }
+        Control::Settings => {
+            painter.circle_stroke(center, 4.0, stroke);
+            painter.circle_stroke(center, 1.4, stroke);
+            for spoke in 0..8 {
+                let direction = egui::Vec2::angled(spoke as f32 * std::f32::consts::FRAC_PI_4);
+                painter.line_segment([center + direction * 4.0, center + direction * 5.6], stroke);
+            }
+        }
     }
     response.on_hover_text(name)
 }
@@ -211,10 +287,10 @@ unsafe extern "system" fn frame_hit_test(
     wparam: WPARAM,
     lparam: LPARAM,
     subclass: usize,
-    _: usize,
+    controls_px: usize,
 ) -> LRESULT {
     if message == WM_NCHITTEST
-        && let Some(region) = hit_region(window, lparam)
+        && let Some(region) = hit_region(window, lparam, controls_px)
     {
         return region as LRESULT;
     }
@@ -224,7 +300,7 @@ unsafe extern "system" fn frame_hit_test(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
-fn hit_region(window: HWND, cursor: LPARAM) -> Option<u32> {
+fn hit_region(window: HWND, cursor: LPARAM, controls_px: usize) -> Option<u32> {
     let mut point = POINT {
         x: cursor as i16 as i32,
         y: (cursor >> 16) as i16 as i32,
@@ -271,5 +347,10 @@ fn hit_region(window: HWND, cursor: LPARAM) -> Option<u32> {
             return region;
         }
     }
-    (y < px(34) && x < rect.right - px(CONTROLS_WIDTH as i32 + 15)).then_some(HTCAPTION)
+    let controls = if controls_px == 0 {
+        px(CONTROLS_WIDTH as i32 + 15)
+    } else {
+        controls_px as i32
+    };
+    (y < px(34) && x < rect.right - controls).then_some(HTCAPTION)
 }
