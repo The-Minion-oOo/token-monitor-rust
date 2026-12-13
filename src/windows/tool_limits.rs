@@ -1,4 +1,5 @@
 mod cli;
+mod copilot;
 mod readings;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use std::sync::{
     mpsc::{self, Receiver, TryRecvError},
 };
 use std::time::Duration;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use readings::{Amount, Snapshot};
@@ -31,6 +33,7 @@ enum Source {
     MiniMax,
     Kimi,
     Cline,
+    Copilot,
     MimoBalance,
     MimoPlanCn,
     ZaiGlobal,
@@ -73,7 +76,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new("devin", "Devin", Source::Pending),
     Provider::new("factory", "Factory Droid", Source::Factory),
-    Provider::new("copilot", "GitHub Copilot", Source::Pending),
+    Provider::new("copilot", "GitHub Copilot", Source::Copilot),
     Provider::new("grok", "Grok Build", Source::Pending),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro", Source::Pending),
@@ -170,6 +173,7 @@ enum Error {
     Invalid,
     MissingCli,
     OldCli,
+    CopilotCliVersion,
     CliFailed,
     CliSignedOut,
     Timeout,
@@ -185,6 +189,7 @@ impl Error {
             Self::Invalid => "The provider returned an invalid quota response.",
             Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
+            Self::CopilotCliVersion => "This quota check uses GitHub Copilot CLI 1.0.125.",
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
@@ -268,6 +273,9 @@ impl Source {
     }
 
     fn accepts_key(self, key: &str) -> bool {
+        if self == Self::Copilot {
+            return copilot::valid_token(key);
+        }
         let prefix = match self {
             Self::MimoBalance => Some("sk-"),
             Self::MimoPlanCn => Some("tp-"),
@@ -361,7 +369,7 @@ impl Drop for Task {
 
 impl Limits {
     pub fn close(&mut self) {
-        self.key.clear();
+        self.key.zeroize();
         self.discard_check();
     }
 
@@ -376,7 +384,7 @@ impl Limits {
 
     fn begin(&mut self, ctx: Context, custom: Option<third_party::Request>) {
         let source = PROVIDERS[self.selected].source;
-        let key = std::mem::take(&mut self.key);
+        let key = Zeroizing::new(std::mem::take(&mut self.key));
         let workspace = self.workspace.clone();
         let team = self.team.clone();
         let (sender, result) = mpsc::channel();
@@ -384,7 +392,7 @@ impl Limits {
         self.task = Some(Task {
             result,
             cancelled: Arc::clone(&cancelled),
-            local: source.local_command().is_some(),
+            local: source.local_command().is_some() || source == Source::Copilot,
         });
         self.result = None;
         std::thread::spawn(move || {
@@ -392,6 +400,8 @@ impl Limits {
                 request.check(&key, &cancelled)
             } else if let Source::Web(provider) = source {
                 provider.check(&key, &workspace, &cancelled)
+            } else if source == Source::Copilot {
+                copilot::check(&key, &cancelled)
             } else {
                 check(source, &key, &team, &cancelled)
             };
@@ -457,6 +467,9 @@ impl Limits {
                 self.close();
             }
             Some(label)
+        } else if provider.source == Source::Copilot {
+            ui.label("Use GitHub Copilot CLI 1.0.125 and a GitHub user token for one quota check.");
+            Some("GitHub Copilot user token")
         } else if let Source::ThirdParty(mode) = provider.source {
             let changed = self.third_party.ui(ui, mode);
             if changed {

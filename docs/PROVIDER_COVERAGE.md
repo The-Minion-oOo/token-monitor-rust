@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 27 of the 34 quota rows. The seven open quota rows represent seven limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 28 of the 34 quota rows. The six open quota rows represent six limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -26,7 +26,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Kimi CLI / Kimi Code / Kimi Work | `~/.kimi/sessions/`, `~/.kimi-code/sessions/` and platform app data `kimi-desktop/` | `kimi` | `kimi` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Qwen CLI | `~/.qwen/projects/` | `qwen` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
 | Grok Build | `~/.grok/sessions/` and `~/.grok/logs/unified.jsonl` | `grok` | `grok` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
-| GitHub Copilot | VS Code `workspaceStorage/*/chatSessions/`, `~/.copilot/otel/`, `data.db` and `session-store.db` | `copilot` | `copilot` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
+| GitHub Copilot | VS Code `workspaceStorage/*/chatSessions/`, `~/.copilot/otel/`, `data.db` and `session-store.db` | `copilot` | `copilot` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Pi | `~/.pi/agent/sessions/` | `pi` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |
 | Oh My Pi | `~/.omp/agent/sessions/` | `omp` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |
 | OmO Native | `~/.omo/agent/sessions/`, `~/.senpi/agent/sessions/` and user or project `.omo/senpi-task/children/` | `senpi` | — | Yes | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) · [Turns](WINDOWS_AGENT_SESSIONS.md) |

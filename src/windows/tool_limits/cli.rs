@@ -101,7 +101,7 @@ fn ark_candidates(dir: PathBuf) -> [PathBuf; 4] {
     ]
 }
 
-fn executable(name: &str) -> Option<PathBuf> {
+pub(super) fn executable(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let filename = format!("{name}.exe");
     env::split_paths(&path)

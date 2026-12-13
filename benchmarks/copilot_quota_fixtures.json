@@ -1,0 +1,16 @@
+{
+  "sdk": {
+    "quotaSnapshots": {
+      "premium_interactions": {"entitlementRequests":100,"isUnlimitedEntitlement":false,"overage":0,"overageAllowedWithExhaustedQuota":false,"remainingPercentage":75,"resetDate":"2027-01-01","usageAllowedWithExhaustedQuota":false,"usedRequests":25},
+      "chat": {"entitlementRequests":-1,"isUnlimitedEntitlement":true,"overage":0,"overageAllowedWithExhaustedQuota":false,"remainingPercentage":100,"usageAllowedWithExhaustedQuota":true,"usedRequests":20},
+      "completions": {"entitlementRequests":0,"isUnlimitedEntitlement":false,"overage":0,"overageAllowedWithExhaustedQuota":false,"remainingPercentage":0,"usageAllowedWithExhaustedQuota":false,"usedRequests":0}
+    }
+  },
+  "reference": {
+    "quota_snapshots": {
+      "premium_interactions": {"entitlement":100,"remaining":75,"percent_remaining":75},
+      "chat": {"entitlement":-1,"unlimited":true}
+    },
+    "quota_reset_date": "2027-01-01"
+  }
+}
