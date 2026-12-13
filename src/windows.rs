@@ -14,6 +14,7 @@ mod model_chart;
 mod model_settings;
 mod ordered_rows;
 mod profile_json;
+mod proxy;
 mod sessions;
 mod settings;
 mod shortcuts;
@@ -63,6 +64,7 @@ enum Action {
     Sessions,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
+    CodexProxy(proxy::Saved),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -348,6 +350,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("save-codex-proxy ") => {
+                    let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
+                        continue;
+                    };
+                    Action::CodexProxy(saved)
+                }
                 line if line.starts_with("top-ups ") => {
                     let Ok(day) = line["top-ups ".len()..].parse() else {
                         continue;
@@ -448,6 +456,9 @@ enum BenchmarkEvent {
     CodexProfile {
         status: &'static str,
         selected: codex_limits::accounts::Choice,
+    },
+    CodexProxy {
+        status: &'static str,
     },
     ClaudeLimits {
         status: &'static str,
@@ -2366,6 +2377,12 @@ impl eframe::App for TrayApp {
                     self.codex_limits.benchmark_account(action, ctx);
                 }
                 Action::CodexAccount(_) => (),
+                Action::CodexProxy(saved)
+                    if self.benchmark && self.page == Page::CodexLimits && self.visible =>
+                {
+                    self.codex_limits.benchmark_proxy(saved, ctx);
+                }
+                Action::CodexProxy(_) => (),
                 Action::Subscriptions(day, draft) => {
                     self.subscriptions.benchmark(day, draft);
                     self.set_page(Page::Subscriptions, ctx);

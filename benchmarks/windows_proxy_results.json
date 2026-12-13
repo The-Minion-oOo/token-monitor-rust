@@ -1,0 +1,118 @@
+{
+  "observations": [
+    {
+      "scenario": "inherited route reaches first local proxy",
+      "result": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "88% left",
+          "Reset time unavailable"
+        ],
+        "history_samples": 1,
+        "elapsed_ms": 334.9
+      }
+    },
+    {
+      "scenario": "override matches Javis child environment",
+      "result": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "88% left",
+          "Reset time unavailable"
+        ],
+        "history_samples": 1,
+        "elapsed_ms": 63.3
+      }
+    },
+    {
+      "scenario": "second profile through the same proxy",
+      "result": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "59% left",
+          "Reset time unavailable"
+        ],
+        "history_samples": 0,
+        "elapsed_ms": 39.9
+      }
+    },
+    {
+      "scenario": "account histories stay separate",
+      "scopes": 2
+    },
+    {
+      "scenario": "failed proxy keeps request off inherited route",
+      "result": {
+        "event": "codexlimits",
+        "status": "unavailable",
+        "rows": [],
+        "history_samples": null,
+        "elapsed_ms": 40.4
+      }
+    },
+    {
+      "scenario": "clearing override restores inherited route",
+      "result": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "59% left",
+          "Reset time unavailable"
+        ],
+        "history_samples": 1,
+        "elapsed_ms": 36.7
+      }
+    },
+    {
+      "scenario": "Claude status line stays local",
+      "network_requests": 0
+    },
+    {
+      "scenario": "invalid saved configuration blocks child routing",
+      "case": "unsupported scheme",
+      "result": {
+        "event": "codexlimits",
+        "status": "unavailable",
+        "rows": [],
+        "history_samples": null,
+        "elapsed_ms": 185.5
+      }
+    },
+    {
+      "scenario": "invalid saved configuration blocks child routing",
+      "case": "missing fields",
+      "result": {
+        "event": "codexlimits",
+        "status": "unavailable",
+        "rows": [],
+        "history_samples": null,
+        "elapsed_ms": 198.4
+      }
+    },
+    {
+      "scenario": "invalid saved configuration blocks child routing",
+      "case": "positional array",
+      "result": {
+        "event": "codexlimits",
+        "status": "unavailable",
+        "rows": [],
+        "history_samples": null,
+        "elapsed_ms": 226.5
+      }
+    }
+  ],
+  "loopback_requests": {
+    "inherited": 2,
+    "override": 4,
+    "rejected": 1
+  },
+  "reference_no_proxy": "example.test,.example.test,[::1],localhost,.localhost,127.0.0.1,127.0.0.0/8,169.254.0.0/16,::1,fe80::/10,loopback",
+  "exe_sha256": "6c90ba869290f723870859a5ba2f286066693e1ee7dd93158ebe35a5b6eda0d2"
+}

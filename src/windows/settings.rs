@@ -218,6 +218,7 @@ impl TrayApp {
                 if ui.button("Open Claude Code limits").clicked() {
                     self.set_page(Page::ClaudeLimits, ui.ctx());
                 }
+                self.codex_limits.proxy_ui(ui);
             }
             Section::Sync => {
                 if let Some(settings) = &mut self.android_sync {
