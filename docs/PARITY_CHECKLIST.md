@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 40 steps done · 71 planned PRs left**
+**10 of 18 milestones complete · 41 steps done · 70 planned PRs left**
 
-**Next is 10.7 Supported proxy handling.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
+**Next is 11.1 Tool registration and coverage matrix.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -115,7 +115,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **10.4 Explicit Codex account switching.** Preview and confirm a signed-in Codex profile for Rust quota checks. Test cancellation, failed switches, and restart with isolated profiles. [Issue #76](https://github.com/The-Minion-oOo/token-monitor-rust/issues/76) · [Results](WINDOWS_CODEX_PROFILES.md)
 - [x] **10.5 Subscription plans and renewals.** Save prices and billing periods for Codex and Claude Code. Verify monthly and annual renewal dates, overrides, cancellations, and saved prices. [Issue #78](https://github.com/The-Minion-oOo/token-monitor-rust/issues/78) · [Results](WINDOWS_SUBSCRIPTIONS.md)
 - [x] **10.6 Top-ups and usage value.** Record dated top-ups and balances, show Codex credits, and compare each provider’s monthly charges with estimated API cost. [Issue #80](https://github.com/The-Minion-oOo/token-monitor-rust/issues/80) · [Results](WINDOWS_TOP_UPS.md)
-- [ ] **10.7 Supported proxy handling.** Verify provider requests and proper separation of account data with a proxy configured.
+- [x] **10.7 Supported proxy handling.** Configure the Codex child process to use a saved proxy and verify loopback routing and separate account histories. [Issue #82](https://github.com/The-Minion-oOo/token-monitor-rust/issues/82) · [Results](WINDOWS_CODEX_PROXY.md)
 
 ## Full desktop coverage
 

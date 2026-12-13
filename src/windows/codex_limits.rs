@@ -4,7 +4,7 @@ pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
-use super::{BenchmarkEvent, emit_benchmark};
+use super::{BenchmarkEvent, emit_benchmark, proxy};
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
@@ -42,6 +42,7 @@ pub(super) struct Limits {
     history: Arc<Mutex<PathBuf>>,
     state: State,
     accounts: Option<Profiles>,
+    proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
     workers: Vec<thread::JoinHandle<()>>,
     reported: Option<(&'static str, Vec<String>, Option<usize>)>,
@@ -78,12 +79,15 @@ impl Limits {
                 home.clone(),
             )
         });
+        let proxy = (source == Source::Codex)
+            .then(|| proxy::Settings::open(history.with_file_name("codex-proxy.json")));
         Self {
             source,
             home,
             history: Arc::new(Mutex::new(history)),
             state: State::Idle,
             accounts,
+            proxy,
             switching: None,
             workers: Vec::new(),
             reported: None,
@@ -137,6 +141,13 @@ impl Limits {
         local_only: bool,
         ctx: &Context,
     ) -> Result<Request, rpc::Error> {
+        let route = self
+            .proxy
+            .as_ref()
+            .map(proxy::Settings::route)
+            .transpose()
+            .map_err(|_| rpc::Error::ProxyConfiguration)?
+            .flatten();
         self.workers.retain(|worker| !worker.is_finished());
         let (send, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -153,7 +164,7 @@ impl Limits {
                     Ok(home)
                 };
                 let reading = home.and_then(|home| match source {
-                    Source::Codex => rpc::read(&home, &worker_cancelled),
+                    Source::Codex => rpc::read(&home, &worker_cancelled, route.as_ref()),
                     Source::Claude => claude::read(&home),
                 });
                 let reading = reading.and_then(|snapshot| {
@@ -339,6 +350,26 @@ impl Limits {
         });
     }
 
+    pub fn proxy_ui(&mut self, ui: &mut Ui) {
+        if let Some(settings) = &mut self.proxy {
+            settings.ui(ui);
+        }
+    }
+
+    pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
+        let Some(settings) = &mut self.proxy else {
+            return;
+        };
+        let status = if settings.save(candidate).is_ok() {
+            self.close();
+            self.refresh(ctx);
+            "saved"
+        } else {
+            "invalid"
+        };
+        emit_benchmark(BenchmarkEvent::CodexProxy { status });
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, benchmark: bool) {
         self.receive();
         self.receive_switch(benchmark);
@@ -385,6 +416,7 @@ impl Limits {
                         (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
                         (_, rpc::Error::DifferentAccount) => "This profile’s account changed. Check the profile and confirm again.",
                         (_, rpc::Error::ProfileSettings) => "Check that the saved Codex profile and its local folder are available.",
+                        (_, rpc::Error::ProxyConfiguration) => "Check the saved proxy route under AI Tool Limits in Settings.",
                     });
                 }
                 State::Loaded(record) => {

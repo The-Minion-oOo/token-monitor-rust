@@ -19,17 +19,53 @@ def mock_codex(root):
     code.write_text(r"""
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
 static class MockCodex {
+    static bool CheckProxy(string expected) {
+        if (!File.Exists(expected)) return true;
+        string[] fields = File.ReadAllLines(expected);
+        string http = Environment.GetEnvironmentVariable("HTTP_PROXY") ?? "";
+        string https = Environment.GetEnvironmentVariable("HTTPS_PROXY") ?? "";
+        string all = Environment.GetEnvironmentVariable("ALL_PROXY") ?? "";
+        string bypass = Environment.GetEnvironmentVariable("NO_PROXY") ?? "";
+        if (http != fields[0] || https != fields[1] || all != fields[2] || bypass != fields[3]) return false;
+        Uri address;
+        if (!Uri.TryCreate(https, UriKind.Absolute, out address) || address.Host != "127.0.0.1") return false;
+        try {
+            using (TcpClient connection = new TcpClient()) {
+                connection.ReceiveTimeout = 2500;
+                connection.SendTimeout = 2500;
+                connection.Connect(IPAddress.Loopback, address.Port);
+                using (NetworkStream stream = connection.GetStream()) {
+                    byte[] data = Encoding.ASCII.GetBytes("CONNECT quota.fixture.invalid:443 HTTP/1.1\r\nHost: quota.fixture.invalid:443\r\n\r\n");
+                    stream.Write(data, 0, data.Length);
+                    using (StreamReader response = new StreamReader(stream)) {
+                        return (response.ReadLine() ?? "").StartsWith("HTTP/1.1 200 ");
+                    }
+                }
+            }
+        } catch (Exception) { return false; }
+    }
+
     static void Main() {
         foreach (string name in new[] {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}) {
             if (Environment.GetEnvironmentVariable(name) != null) Environment.Exit(3);
         }
-        string[] replies = File.ReadAllLines(Path.Combine(
-            Environment.GetEnvironmentVariable("CODEX_HOME"), "mock-quota-replies.txt"));
+        string home = Environment.GetEnvironmentVariable("CODEX_HOME");
+        string[] replies = File.ReadAllLines(Path.Combine(home, "mock-quota-replies.txt"));
         for (string line = Console.ReadLine(); line != null; line = Console.ReadLine()) {
             Match id = Regex.Match(line, "\"id\"\\s*:\\s*([1-4])");
-            if (id.Success) Console.WriteLine(replies[int.Parse(id.Groups[1].Value) - 1]);
+            if (id.Success) {
+                int number = int.Parse(id.Groups[1].Value);
+                if (number == 2 && !CheckProxy(Path.Combine(home, "mock-proxy-expected.txt"))) {
+                    Console.WriteLine("{\"id\":2,\"error\":{}}");
+                } else {
+                    Console.WriteLine(replies[number - 1]);
+                }
+            }
         }
     }
 }

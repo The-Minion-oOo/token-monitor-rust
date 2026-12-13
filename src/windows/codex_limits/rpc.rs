@@ -1,4 +1,5 @@
 use super::history::Account;
+use crate::windows::proxy;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ pub(super) enum Error {
     TimedOut,
     DifferentAccount,
     ProfileSettings,
+    ProxyConfiguration,
 }
 
 #[derive(Deserialize)]
@@ -212,12 +214,17 @@ fn executable() -> Option<PathBuf> {
         .find(|path| path.is_absolute() && path.is_file())
 }
 
-pub(super) fn read(home: &Path, cancelled: &AtomicBool) -> Result<Snapshot, Error> {
+pub(super) fn read(
+    home: &Path,
+    cancelled: &AtomicBool,
+    route: Option<&proxy::Route>,
+) -> Result<Snapshot, Error> {
     let exe = executable().ok_or(Error::Missing)?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .args([
             "-s",
             "read-only",
@@ -235,9 +242,11 @@ pub(super) fn read(home: &Path, cancelled: &AtomicBool) -> Result<Snapshot, Erro
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Error::Start)?;
+        .stderr(Stdio::null());
+    if let Some(route) = route {
+        route.apply(&mut command);
+    }
+    let mut child = command.spawn().map_err(|_| Error::Start)?;
     let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
