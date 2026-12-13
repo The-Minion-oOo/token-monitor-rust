@@ -1,0 +1,31 @@
+# IDE and extension usage on Windows
+
+Windows usage now includes GitHub Copilot, Cline, Kilo, Zed, Kiro and Antigravity when Tokscale finds their local data. Kilo CLI and Kilo Code share one tool row. Antigravity’s cached IDE usage, CLI and extension share one row. Pricing evidence stays tied to the scanner source that reported it.
+
+| Tool | Local inputs checked |
+| --- | --- |
+| GitHub Copilot | CLI OTel spans and VS Code chat sessions, including duplicate copies |
+| Cline | VS Code task logs and Cline CLI session data |
+| Kilo | CLI database and the Kilo Code extension’s task logs |
+| Zed | A hosted thread in the SQLite database at the XDG data path, alongside an external thread |
+| Kiro | CLI sessions and IDE global storage |
+| Antigravity | Cached IDE usage and the CLI and extension conversation databases |
+
+Kiro IDE global storage refreshes with the collection interval. Kiro’s session and SQLite paths are watched separately. Antigravity reads an existing IDE cache alongside local conversation databases. The archive keys those totals to the selected source. Provider acceptance still includes checking collection from the running Antigravity IDE language server. [Coverage matrix](PROVIDER_COVERAGE.md) · [Antigravity source notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/antigravity.md)
+
+## Windows replay
+
+I used the same generated data and Tokscale binary for Rust and Javis v0.108.0’s usage normalization. The replay used different Windows home and profile folders. It matched all nine scanner IDs, the six tool totals, and their output, cache and model counts.
+
+| Tool | Today tokens |
+| --- | ---: |
+| GitHub Copilot | 122 |
+| Cline | 176 |
+| Kilo | 283 |
+| Zed | 63 |
+| Kiro | 104 |
+| Antigravity | 23,218 |
+
+Kilo reported $0.12 of cost and 155 unpriced tokens in this offline setup. Kiro’s IDE record contributes 12 tokens estimated by the scanner. The replay kept Cline’s 20 prior-day tokens, found both Kilo sessions in search, and picked up a 22-token Cline update. One file write reached the Rust Hub after 4.69 seconds. [Replay script](../benchmarks/windows_ide_sources.py) · [Raw results](../benchmarks/windows_ide_sources_results.json)
+
+The database and Cursor replays also passed on this build. I repeated the 3,160-session Codex and Claude Code fixture with two fresh starts, two existing-profile starts and four live updates. All Today and history totals matched that fixture. The median was 3.49 seconds for fresh startup, 0.23 seconds for existing profiles and 1.93 seconds for live updates. [Legacy fixture run data](../benchmarks/windows_ide_legacy_rust_results.json)

@@ -1,0 +1,273 @@
+{
+  "rust": {
+    "today": {
+      "kilo": {
+        "tokens": 283,
+        "output": 38,
+        "cacheRead": 25,
+        "models": {
+          "claude-sonnet-4": 283
+        }
+      },
+      "cline": {
+        "tokens": 176,
+        "output": 34,
+        "cacheRead": 27,
+        "models": {
+          "claude-sonnet-4": 65,
+          "cline-pass/glm-5.2": 111
+        }
+      },
+      "antigravity": {
+        "tokens": 23218,
+        "output": 475,
+        "cacheRead": 22002,
+        "models": {
+          "claude-sonnet-4-6": 48,
+          "gemini-4-hydrogen": 23170
+        }
+      },
+      "zed": {
+        "tokens": 63,
+        "output": 11,
+        "cacheRead": 5,
+        "models": {
+          "claude-sonnet-4-5": 63
+        }
+      },
+      "kiro": {
+        "tokens": 104,
+        "output": 19,
+        "cacheRead": 0,
+        "models": {
+          "auto": 12,
+          "claude-sonnet-4-5": 92
+        }
+      },
+      "copilot": {
+        "tokens": 122,
+        "output": 21,
+        "cacheRead": 10,
+        "models": {
+          "gpt-5.4": 122
+        }
+      }
+    },
+    "kilo_cost": 0.12,
+    "kilo_unpriced_tokens": 155,
+    "prior_day_cline": 20,
+    "kilo_sessions": 2,
+    "after_update": {
+      "kilo": {
+        "tokens": 283,
+        "output": 38,
+        "cacheRead": 25,
+        "models": {
+          "claude-sonnet-4": 283
+        }
+      },
+      "cline": {
+        "tokens": 198,
+        "output": 41,
+        "cacheRead": 30,
+        "models": {
+          "claude-sonnet-4": 87,
+          "cline-pass/glm-5.2": 111
+        }
+      },
+      "antigravity": {
+        "tokens": 23218,
+        "output": 475,
+        "cacheRead": 22002,
+        "models": {
+          "claude-sonnet-4-6": 48,
+          "gemini-4-hydrogen": 23170
+        }
+      },
+      "zed": {
+        "tokens": 63,
+        "output": 11,
+        "cacheRead": 5,
+        "models": {
+          "claude-sonnet-4-5": 63
+        }
+      },
+      "kiro": {
+        "tokens": 104,
+        "output": 19,
+        "cacheRead": 0,
+        "models": {
+          "auto": 12,
+          "claude-sonnet-4-5": 92
+        }
+      },
+      "copilot": {
+        "tokens": 122,
+        "output": 21,
+        "cacheRead": 10,
+        "models": {
+          "gpt-5.4": 122
+        }
+      }
+    },
+    "write_to_updated_hub_ms": 4690.0
+  },
+  "reference_today": {
+    "tools": {
+      "kilo": {
+        "tokens": 283,
+        "output": 38,
+        "cacheRead": 25,
+        "models": {
+          "claude-sonnet-4": 283
+        }
+      },
+      "cline": {
+        "tokens": 176,
+        "output": 34,
+        "cacheRead": 27,
+        "models": {
+          "claude-sonnet-4": 65,
+          "cline-pass/glm-5.2": 111
+        }
+      },
+      "antigravity": {
+        "tokens": 23218,
+        "output": 475,
+        "cacheRead": 22002,
+        "models": {
+          "claude-sonnet-4-6": 48,
+          "gemini-4-hydrogen": 23170
+        }
+      },
+      "zed": {
+        "tokens": 63,
+        "output": 11,
+        "cacheRead": 5,
+        "models": {
+          "claude-sonnet-4-5": 63
+        }
+      },
+      "kiro": {
+        "tokens": 104,
+        "output": 19,
+        "cacheRead": 0,
+        "models": {
+          "auto": 12,
+          "claude-sonnet-4-5": 92
+        }
+      },
+      "copilot": {
+        "tokens": 122,
+        "output": 21,
+        "cacheRead": 10,
+        "models": {
+          "gpt-5.4": 122
+        }
+      }
+    },
+    "kilo_cost": 0.12,
+    "raw_clients": [
+      "antigravity",
+      "antigravity-cli",
+      "antigravity-extension",
+      "cline",
+      "copilot",
+      "kilo",
+      "kilocode",
+      "kiro",
+      "zed"
+    ]
+  },
+  "reference_prior": {
+    "tools": {
+      "cline": {
+        "tokens": 20,
+        "output": 6,
+        "cacheRead": 1,
+        "models": {
+          "claude-sonnet-4": 20
+        }
+      }
+    },
+    "kilo_cost": 0,
+    "raw_clients": [
+      "cline"
+    ]
+  },
+  "reference_after_update": {
+    "tools": {
+      "kilo": {
+        "tokens": 283,
+        "output": 38,
+        "cacheRead": 25,
+        "models": {
+          "claude-sonnet-4": 283
+        }
+      },
+      "cline": {
+        "tokens": 198,
+        "output": 41,
+        "cacheRead": 30,
+        "models": {
+          "claude-sonnet-4": 87,
+          "cline-pass/glm-5.2": 111
+        }
+      },
+      "antigravity": {
+        "tokens": 23218,
+        "output": 475,
+        "cacheRead": 22002,
+        "models": {
+          "claude-sonnet-4-6": 48,
+          "gemini-4-hydrogen": 23170
+        }
+      },
+      "kiro": {
+        "tokens": 104,
+        "output": 19,
+        "cacheRead": 0,
+        "models": {
+          "claude-sonnet-4-5": 92,
+          "auto": 12
+        }
+      },
+      "zed": {
+        "tokens": 63,
+        "output": 11,
+        "cacheRead": 5,
+        "models": {
+          "claude-sonnet-4-5": 63
+        }
+      },
+      "copilot": {
+        "tokens": 122,
+        "output": 21,
+        "cacheRead": 10,
+        "models": {
+          "gpt-5.4": 122
+        }
+      }
+    },
+    "kilo_cost": 0.12,
+    "raw_clients": [
+      "antigravity",
+      "antigravity-cli",
+      "antigravity-extension",
+      "cline",
+      "copilot",
+      "kilo",
+      "kilocode",
+      "kiro",
+      "zed"
+    ]
+  },
+  "build": {
+    "rust_exe_sha256": "202b877070793082bb33265fcd25a3ffb0efc568f4de0642eaa769b6b23f766b",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_history_blob": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}

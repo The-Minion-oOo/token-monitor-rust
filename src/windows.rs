@@ -178,11 +178,11 @@ fn options() -> io::Result<Options> {
             }
         }
     };
-    let cursor_config = env::var("TOKSCALE_CONFIG_DIR")
+    let scanner_config = env::var("TOKSCALE_CONFIG_DIR")
         .ok()
         .filter(|path| !path.trim().is_empty())
         .map(PathBuf::from);
-    let cache_override = cursor_config.clone().filter(|_| benchmark);
+    let cache_override = scanner_config.clone().filter(|_| benchmark);
     let cache = std::path::absolute(
         cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
     )?;
@@ -190,15 +190,29 @@ fn options() -> io::Result<Options> {
         std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
     let claude_home =
         std::path::absolute(path_env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")))?;
-    let cursor_home = env::var("HOME")
+    let scanner_home = env::var("HOME")
         .ok()
         .map(|path| PathBuf::from(path.trim()))
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.clone());
     let cursor_cache = std::path::absolute(
-        cursor_config
-            .unwrap_or_else(|| cursor_home.join(".config/tokscale"))
+        scanner_config
+            .clone()
+            .unwrap_or_else(|| scanner_home.join(".config/tokscale"))
             .join("cursor-cache"),
+    )?;
+    let antigravity_cache = std::path::absolute(
+        scanner_config
+            .unwrap_or_else(|| {
+                if benchmark {
+                    path_env("APPDATA")
+                        .unwrap_or_else(|| home.join("AppData/Roaming"))
+                        .join("tokscale")
+                } else {
+                    Config::default_tokscale_config(&home)
+                }
+            })
+            .join("antigravity-cache/sessions"),
     )?;
     let hub = if enable_hub {
         let secret = env::var(hub::SECRET_ENV).map_err(|_| {
@@ -225,10 +239,13 @@ fn options() -> io::Result<Options> {
             scanner,
             cache,
             home,
+            scanner_home,
             codex_home,
             claude_home,
             cursor_cache,
             cursor_error: None,
+            antigravity_cache,
+            antigravity_cache_ready: false,
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
             preserve_deleted: true,
@@ -277,6 +294,8 @@ pub fn run() -> eframe::Result {
                 "The scanner settings could not be saved for the Cursor export folder."
             }
         });
+    options.config.antigravity_cache_ready =
+        collection_settings::configure_antigravity(&options.config).is_ok();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_decorations(false)
