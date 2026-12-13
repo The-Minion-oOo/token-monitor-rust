@@ -6,7 +6,7 @@ use std::path::Path;
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
-pub(super) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match read_limited(path, FILE_LIMIT) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         result => result,
@@ -22,7 +22,7 @@ pub(super) fn read_limited<T: DeserializeOwned>(path: &Path, limit: u64) -> io::
     serde_json::from_slice(&data).map_err(io::Error::other)
 }
 
-pub(super) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     if bytes.len() as u64 > FILE_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());

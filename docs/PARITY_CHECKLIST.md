@@ -2,7 +2,7 @@
 
 **10 of 18 milestones complete · 58 steps done · 53 planned PRs left**
 
-**Next is 12.7 Shared settings and account labels.** [Multi-device desktop sync](#12-multi-device-desktop-sync)
+**Next is 12.8 Privacy controls and desktop interoperability.** [Multi-device desktop sync](#12-multi-device-desktop-sync)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -145,7 +145,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **12.4 Multi-device views and removal.** Show combined and per-device usage, keep stale devices visible and clear their usage on removal. [Issue #120](https://github.com/The-Minion-oOo/token-monitor-rust/issues/120) · [Results](WINDOWS_HUB_DEVICES.md)
 - [x] **12.5 History and date-range requests.** Combine shared history and verify inclusive dates and partial coverage. [Issue #122](https://github.com/The-Minion-oOo/token-monitor-rust/issues/122) · [Results](WINDOWS_HUB_HISTORY.md)
 - [x] **12.6 Project requests.** Combine shared project labels and verify All Time pages, replacement and removal. [Issue #124](https://github.com/The-Minion-oOo/token-monitor-rust/issues/124) · [Results](WINDOWS_HUB_PROJECTS.md)
-- [ ] **12.7 Shared settings and account labels.** Check updates and conflicts between two clients.
+- [ ] **12.7 Shared settings and account labels.** Two-client edits, conflicts and restart are verified. Automatic quota-card labels and offline account edits remain open. [Issue #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) · [Results](WINDOWS_HUB_SHARED_SETTINGS.md)
 - [ ] **12.8 Privacy controls and desktop interoperability.** Verify sharing, revocation, paged session details, and both directions of sync with existing desktop apps and Hubs.
 
 ### 13. Standalone Hub, agent, and mobile interoperability

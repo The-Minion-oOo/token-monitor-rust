@@ -1,0 +1,79 @@
+{
+  "rust_hub": {
+    "modelAliases": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "customPricing": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "limitAccountPresentation": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "restart_retained_all_documents": true
+  },
+  "javis_node_hub": {
+    "modelAliases": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "customPricing": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "limitAccountPresentation": {
+      "first_revision": 1,
+      "stale_write": 409,
+      "reconciled_revision": 2,
+      "clear_revision": 3,
+      "concurrent_statuses": [
+        200,
+        409
+      ],
+      "stored_revision": 5
+    },
+    "restart_retained_all_documents": true
+  },
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "0e33c14daf898c0c9e12fa9a773179a9a2c01262cbabaeaa1a606861f2d7246e",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_settings_sha256": "9538c3da6b424e691eb8baac6f58e2c3d175fd1fc013d478b6164781c90bb5f5"
+}

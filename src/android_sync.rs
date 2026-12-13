@@ -67,8 +67,8 @@ impl SavedPairing {
         String::from_utf8(bytes).map_err(|_| invalid_settings())
     }
 
-    fn start(&self) -> io::Result<Hub> {
-        Hub::start(HubSettings::new(&self.address.to_string(), self.secret()?)?)
+    fn start(&self, profile: &Path) -> io::Result<Hub> {
+        Hub::start(HubSettings::new(&self.address.to_string(), self.secret()?)?.in_profile(profile))
     }
 }
 
@@ -199,7 +199,7 @@ impl AndroidSync {
         let hub = saved
             .as_ref()
             .filter(|saved| saved.enabled)
-            .and_then(|saved| match saved.start() {
+            .and_then(|saved| match saved.start(profile) {
                 Ok(hub) => Some(hub),
                 Err(error) => {
                     message = Some((true, start_error(&error)));
@@ -259,7 +259,8 @@ impl AndroidSync {
             address: SocketAddrV4::new(address, port),
             protected_secret,
         };
-        let started = saved.start().map_err(|error| start_error(&error))?;
+        let profile = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let started = saved.start(profile).map_err(|error| start_error(&error))?;
         saved
             .save(&self.path)
             .map_err(|_| "Could not save Android Sync settings. Sharing is off.")?;

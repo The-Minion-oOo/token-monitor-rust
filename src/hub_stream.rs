@@ -16,6 +16,12 @@ impl StreamUpdate {
         let base = previous.filter(|(revision, _)| *revision < MAX_REVISION);
         let revision = base.map_or(1, |(revision, _)| revision + 1);
         let mut envelope = json!({"type": "stats", "stats": stats, "at": at});
+        let settings_changed = base.is_some_and(|(_, before)| {
+            before["syncSettingsRevisions"] != stats["syncSettingsRevisions"]
+        });
+        if settings_changed {
+            envelope["reason"] = "sync-settings".into();
+        }
         let legacy = envelope.to_string();
         envelope["revision"] = revision.into();
         let full = envelope.to_string();
@@ -40,7 +46,12 @@ impl StreamUpdate {
                 ("delta", json!({"type": "delta", "patch": patch}))
             };
             let mut update = update;
-            update["reason"] = "ingest".into();
+            update["reason"] = if settings_changed {
+                "sync-settings"
+            } else {
+                "ingest"
+            }
+            .into();
             update["baseRevision"] = base_revision.into();
             update["revision"] = revision.into();
             update["at"] = json!(at);

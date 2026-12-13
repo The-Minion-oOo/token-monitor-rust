@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -26,6 +27,7 @@ mod devices;
 pub(crate) mod history;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
+pub(crate) mod shared_settings;
 mod uploads;
 pub(crate) use devices::DeviceSummary;
 
@@ -38,6 +40,7 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 pub struct HubSettings {
     bind: SocketAddrV4,
     secret: Vec<u8>,
+    profile: Option<PathBuf>,
 }
 
 impl HubSettings {
@@ -64,7 +67,13 @@ impl HubSettings {
         Ok(Self {
             bind,
             secret: secret.into_bytes(),
+            profile: None,
         })
+    }
+
+    pub fn in_profile(mut self, root: &std::path::Path) -> Self {
+        self.profile = Some(root.join(shared_settings::FILE));
+        self
     }
 }
 
@@ -108,6 +117,7 @@ struct LatestSnapshot {
     local: Option<(NaiveDate, Observation)>,
     frame: Option<Arc<Frame>>,
     secret: Arc<[u8]>,
+    shared_settings: shared_settings::Store,
 }
 
 impl LatestSnapshot {
@@ -143,6 +153,7 @@ impl LatestSnapshot {
 
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         self.checked_at = Some(now);
+        let settings_revisions = self.shared_settings.revision_map();
         let rolled_over = self.frame.as_ref().is_some_and(|frame| frame.day != day);
         let mut rolled_with_peer = false;
         if rolled_over {
@@ -166,13 +177,19 @@ impl LatestSnapshot {
         {
             local.mark_stale(true);
         }
+        if let Some((_, local)) = &mut self.local
+            && local.published.stats["syncSettingsRevisions"] != settings_revisions
+        {
+            Arc::make_mut(&mut local.published).stats["syncSettingsRevisions"] =
+                settings_revisions.clone();
+        }
         let local = self
             .local
             .as_ref()
             .map(|(_, observation)| &observation.published);
         let peers = uploads.devices();
         let local_only = peers.is_empty();
-        let published = match (local_only, local) {
+        let mut published = match (local_only, local) {
             (true, Some(local)) => Arc::clone(local),
             (true, None) => {
                 // Publish the removal before the local collector finishes. An
@@ -184,6 +201,7 @@ impl LatestSnapshot {
                     if frame.published.stats["devices"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
+                        && frame.published.stats["syncSettingsRevisions"] == settings_revisions
                     {
                         return false;
                     }
@@ -196,6 +214,9 @@ impl LatestSnapshot {
                 Arc::new(wire)
             }
         };
+        if published.stats["syncSettingsRevisions"] != settings_revisions {
+            Arc::make_mut(&mut published).stats["syncSettingsRevisions"] = settings_revisions;
+        }
         if self.frame.as_ref().is_some_and(|frame| {
             Arc::ptr_eq(&frame.published, &published) || frame.published == published
         }) {
@@ -261,6 +282,7 @@ impl Hub {
             .build()?;
         let (latest, _) = watch::channel(LatestSnapshot {
             secret: settings.secret.into(),
+            shared_settings: shared_settings::Store::open(settings.profile),
             ..LatestSnapshot::default()
         });
         let aging = latest.clone();
@@ -398,6 +420,11 @@ fn routes(state: ServerState) -> Router {
         .route("/api/stats", get(snapshot))
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))
+        .route("/api/sync/content", get(shared_settings::capabilities))
+        .route(
+            "/api/sync/settings/{kind}",
+            get(shared_settings::get).put(shared_settings::put),
+        )
         .route(
             "/api/all-time-projects",
             get(project_pages::get_pages).put(project_pages::put_page),

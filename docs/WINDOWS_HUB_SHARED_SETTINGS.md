@@ -1,0 +1,36 @@
+# Shared settings from a Windows Hub
+
+Open **Settings → Multi-device Sync**, connect to a Hub, and open **Shared settings**. Choose **Model aliases**, **Custom pricing**, or **Account labels**, then choose **Read from Hub**. Each group has its own revision.
+
+Make the changes and choose **Save to Hub**. If another client saved a newer revision, review **Current Hub values** before saving again. You can load those values or keep your draft for comparison. Custom prices use USD per million tokens. A blank rate stays unknown, and zero is a free rate.
+
+Use **Load Windows entries into draft** to start a shared model alias or pricing edit from Windows. Use **Copy saved Hub entries to Windows** to apply the saved entries to the local app. Other local models and tier-specific pricing stay in place.
+
+The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. Automatic account labels on quota cards and offline account edits remain open. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
+
+## Windows replay
+
+I ran two Windows clients against both the Rust and Javis v0.108.0 Node Hubs. For every document, both clients could read a saved revision. A stale save returned `409` with the current value. The retry saved the next revision. Two simultaneous saves against the same revision returned one `200` and one `409`.
+
+| Shared setting | First save | Retry after conflict | Clear | After restart |
+| --- | ---: | ---: | ---: | ---: |
+| Model aliases | 1 | 2 | 3 | 5 |
+| Custom pricing | 1 | 2 | 3 | 5 |
+| Account labels | 1 | 2 | 3 | 5 |
+
+I checked that wrong or missing secrets received `401`, malformed values kept the current revision, and shared values stayed out of usage stats. The Windows tests also cover explicit plan-label clears, Unicode account labels after restart, and copying model entries while keeping local tier rules. [Windows replay script](../benchmarks/windows_hub_shared_settings.py) · [Raw results](../benchmarks/windows_hub_shared_settings_results.json)
+
+## Windows usage regression
+
+I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with the Hub off. Both result files record the same Rust executable and pinned scanner. [Rust build commit](https://github.com/The-Minion-oOo/token-monitor-rust/commit/a827087beb1a82c2d8b68f40d2c6003aab04cd83)
+
+| Measurement | Result | Samples |
+| --- | ---: | --- |
+| Cold usage ready | 3,474.5 ms median | 2 starts |
+| Warm usage ready | 219 ms median | 2 starts |
+| Live usage update | 1,963.5 ms median | 4 edits |
+| Dashboard private memory | 141.3 MiB | 5-second interval |
+| Hidden private memory | 142.3 MiB | 5-second interval |
+| Hidden CPU | 25.7 CPU seconds per minute | 5-second interval, extrapolated |
+
+[Raw Windows benchmark](../benchmarks/windows_hub_shared_settings_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

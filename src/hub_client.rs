@@ -25,6 +25,8 @@ const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
 mod projects;
 pub(crate) use projects::ProjectRange;
+mod shared_settings;
+pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
 pub struct Endpoint {
     stream: Url,
@@ -147,6 +149,7 @@ pub struct Snapshot {
     pub devices: Arc<[DeviceSummary]>,
     pub history_revision: Arc<str>,
     pub project_revision: u64,
+    pub settings_revisions: [Option<u64>; 3],
 }
 
 pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
@@ -163,6 +166,8 @@ pub struct Connection {
     history_replies: results::Receiver<HistoryReply>,
     project_requests: mpsc::Sender<ProjectRequest>,
     project_replies: results::Receiver<ProjectReply>,
+    settings_requests: mpsc::Sender<SettingsRequest>,
+    settings_replies: results::Receiver<SettingsReply>,
     _cancel: oneshot::Sender<()>,
 }
 
@@ -179,6 +184,8 @@ impl Connection {
         let (respond, history_replies) = results::channel();
         let (project_requests, project_commands) = mpsc::channel(1);
         let (project_respond, project_replies) = results::channel();
+        let (settings_requests, setting_commands) = mpsc::channel(1);
+        let (setting_respond, settings_replies) = results::channel();
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
             .spawn(move || {
@@ -192,7 +199,7 @@ impl Connection {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, (commands, reply), (requested, respond), (project_commands, project_respond)) => (),
+                        _ = run(settings, send, wake, (commands, reply), (requested, respond), (project_commands, project_respond), (setting_commands, setting_respond)) => (),
                     }
                 });
             })?;
@@ -204,6 +211,8 @@ impl Connection {
             history_replies,
             project_requests,
             project_replies,
+            settings_requests,
+            settings_replies,
             _cancel: cancel,
         })
     }
@@ -235,6 +244,14 @@ impl Connection {
     pub(crate) fn project_reply(&self) -> Option<ProjectReply> {
         self.project_replies.try_recv().ok()
     }
+
+    pub(crate) fn request_setting(&self, request: SettingsRequest) -> bool {
+        self.settings_requests.try_send(request).is_ok()
+    }
+
+    pub(crate) fn setting_reply(&self) -> Option<SettingsReply> {
+        self.settings_replies.try_recv().ok()
+    }
 }
 
 fn report(
@@ -262,6 +279,7 @@ async fn run(
     removal: Worker<String, Result<(), &'static str>>,
     history: Worker<Arc<str>, HistoryReply>,
     projects: Worker<ProjectRequest, ProjectReply>,
+    shared: Worker<SettingsRequest, SettingsReply>,
 ) {
     let Ok(client) = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -285,6 +303,7 @@ async fn run(
                 .await.unwrap_or(Err("The Hub project request timed out."));
             (request, result)
         }) => (),
+        _ = receive_reports(shared, &wake, async |request| shared_settings::fetch(&client, &settings, request).await) => (),
     }
 }
 
@@ -341,8 +360,19 @@ async fn get_json<T: DeserializeOwned>(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|_| unavailable)?;
+    read_json(&mut response, limit).await
+}
+
+async fn read_json<T: DeserializeOwned>(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<T, &'static str> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "The Hub did not provide the report.")?
+    {
         if body.len() + chunk.len() > limit {
             return Err("The Hub report was too large.");
         }
@@ -456,6 +486,8 @@ struct Stats {
     history_preview: Value,
     #[serde(default)]
     all_time_project_revisions: Value,
+    #[serde(default)]
+    sync_settings_revisions: Value,
 }
 
 impl Stats {
@@ -559,6 +591,8 @@ impl Events {
                     return Err(());
                 }
                 let project_revision = report.stats.project_revision();
+                let settings_revisions = crate::hub::shared_settings::Kind::ALL
+                    .map(|kind| report.stats.sync_settings_revisions[kind.key()].as_u64());
                 let history_revision = if report.stats.history_revision.is_empty() {
                     let mut hash = DefaultHasher::new();
                     report.stats.history_preview.hash(&mut hash);
@@ -576,6 +610,7 @@ impl Events {
                     devices: DeviceSummary::read(&report.stats.devices, Utc::now()).into(),
                     history_revision: history_revision.into(),
                     project_revision,
+                    settings_revisions,
                 });
             }
             self.frame_size = 0;

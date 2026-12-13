@@ -233,7 +233,16 @@ impl TrayApp {
                     self.hub_receiver.reset_hosted_removal();
                 }
                 ui.separator();
-                ui.push_id("connected-hub", |ui| self.hub_receiver.ui(ui));
+                match ui
+                    .push_id("connected-hub", |ui| {
+                        self.hub_receiver.ui(ui, &mut self.model_settings)
+                    })
+                    .inner
+                {
+                    model_settings::Change::None => {}
+                    model_settings::Change::Alias => self.session_view.filtered_day = None,
+                    model_settings::Change::Price => self.refresh_model_costs(),
+                }
             }
             Section::Subscriptions => {
                 if ui.button("Open subscriptions").clicked() {
