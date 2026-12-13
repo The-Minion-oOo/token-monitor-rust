@@ -8,7 +8,9 @@ Open a result to see its ID, projects, models, and token breakdown. The date fil
 
 Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. A scan uses the collector’s existing 30-second and 24 MiB report limits. When a refresh fails, the last successful results stay visible with an error.
 
-![Current Windows Sessions list with two synthetic results, token bars, and local cost estimates.](assets/windows-sessions.jpg)
+![Current Sessions list with two synthetic results and the shared view menu.](assets/windows-final-sessions.jpg)
+
+[Earlier window capture](assets/windows-sessions.jpg)
 
 [Original search benchmark graphic](assets/windows-session-history.svg)
 

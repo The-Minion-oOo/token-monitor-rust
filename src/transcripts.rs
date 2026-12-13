@@ -425,6 +425,10 @@ pub struct Turn {
     pub cache_read: u64,
     pub cache_write: u64,
     pub reasoning: u64,
+    #[serde(skip)]
+    pub long_cache_write: Option<u64>,
+    #[serde(skip)]
+    prompt: usize,
 }
 
 impl Turn {
@@ -438,8 +442,15 @@ impl Turn {
 
 pub struct Turns {
     pub rows: Vec<Turn>,
+    pub groups: Vec<PromptGroup>,
     pub complete: bool,
     pub total: u128,
+}
+
+pub struct PromptGroup {
+    pub title: Option<String>,
+    pub replies: std::ops::Range<usize>,
+    pub tokens: u128,
 }
 
 #[derive(Default)]
@@ -447,6 +458,62 @@ struct TurnParser {
     model: Option<String>,
     codex_totals: Option<[u64; 4]>,
     claude_rows: HashMap<(bool, String), usize>,
+    prompts: Vec<String>,
+    next_prompt: Option<String>,
+}
+
+fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
+    let text = match tool {
+        Tool::Codex => {
+            let payload = &value["payload"];
+            if value["type"] != "event_msg" || payload["type"] != "user_message" {
+                return None;
+            }
+            let text = payload["message"].as_str()?;
+            text.split_once("## My request for Codex:")
+                .map_or(text, |(_, prompt)| prompt)
+        }
+        Tool::Claude => {
+            if value["type"] != "user"
+                || value["isMeta"] == true
+                || value["isSidechain"] == true
+                || value["isSynthetic"] == true
+            {
+                return None;
+            }
+            let content = &value["message"]["content"];
+            if let Some(parts) = content.as_array() {
+                if parts.iter().any(|part| part["type"] == "tool_result") {
+                    return None;
+                }
+                parts.iter().find_map(|part| {
+                    (part["type"] == "text")
+                        .then(|| part["text"].as_str())
+                        .flatten()
+                })?
+            } else {
+                content.as_str()?
+            }
+        }
+    }
+    .trim_start();
+    if [
+        "[Image: source:",
+        "[Request interrupted",
+        "Base directory for this skill:",
+        "<command-",
+        "<local-command-",
+        "<bash-",
+        "<system-reminder>",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+    {
+        return None;
+    }
+    // A turn may carry a full transcript-sized prompt. The view only uses a preview.
+    let end = text.floor_char_boundary(text.len().min(512));
+    clean_title(&text[..end])
 }
 
 fn model_name(value: &Value) -> Option<String> {
@@ -547,17 +614,30 @@ impl TurnParser {
         let message = &value["message"];
         let usage = message["usage"].as_object()?;
         let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+        let cache_write = count("cache_creation_input_tokens");
+        let split = &message["usage"]["cache_creation"];
+        let long_cache_write = split["ephemeral_1h_input_tokens"].as_u64().filter(|&long| {
+            split["ephemeral_5m_input_tokens"]
+                .as_u64()
+                .and_then(|short| short.checked_add(long))
+                == Some(cache_write)
+        });
         Some(Turn {
             input: count("input_tokens"),
             output: count("output_tokens"),
             cache_read: count("cache_read_input_tokens"),
-            cache_write: count("cache_creation_input_tokens"),
+            cache_write,
+            long_cache_write,
             model: model_name(&message["model"]),
             ..Turn::default()
         })
     }
 
     fn push(&mut self, tool: Tool, value: &Value, rows: &mut Vec<Turn>) {
+        if let Some(title) = prompt_title(tool, value) {
+            self.next_prompt = Some(title);
+            return;
+        }
         let turn = match tool {
             Tool::Codex => self.codex(value),
             Tool::Claude => Self::claude(value),
@@ -584,7 +664,14 @@ impl TurnParser {
                         row.input = row.input.max(turn.input);
                         row.output = row.output.max(turn.output);
                         row.cache_read = row.cache_read.max(turn.cache_read);
-                        row.cache_write = row.cache_write.max(turn.cache_write);
+                        if turn.cache_write > row.cache_write {
+                            row.cache_write = turn.cache_write;
+                            row.long_cache_write = turn.long_cache_write;
+                        } else if turn.cache_write == row.cache_write
+                            && row.long_cache_write.is_none()
+                        {
+                            row.long_cache_write = turn.long_cache_write;
+                        }
                         if row.model.is_none() {
                             row.model = turn.model;
                         }
@@ -596,6 +683,10 @@ impl TurnParser {
                 }
             }
         }
+        if let Some(title) = self.next_prompt.take() {
+            self.prompts.push(title);
+        }
+        turn.prompt = self.prompts.len();
         rows.push(turn);
     }
 }
@@ -624,9 +715,26 @@ pub fn read_turns(
     })
     .map_err(|_| "Could not read the session transcript.")?;
     rows.retain(|row| row.total() != 0);
-    let total = rows.iter().map(Turn::total).sum();
+    let mut total = 0;
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for group in rows.chunk_by(|left, right| left.prompt == right.prompt) {
+        let tokens = group.iter().map(Turn::total).sum();
+        let end = start + group.len();
+        groups.push(PromptGroup {
+            title: group[0]
+                .prompt
+                .checked_sub(1)
+                .map(|index| std::mem::take(&mut parser.prompts[index])),
+            replies: start..end,
+            tokens,
+        });
+        start = end;
+        total += tokens;
+    }
     Ok(Turns {
         rows,
+        groups,
         complete: scan.complete && records_valid,
         total,
     })
@@ -636,6 +744,36 @@ pub fn read_turns(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prompt_boundaries_skip_tool_results_and_repeated_reply_records() {
+        let mut parser = TurnParser::default();
+        let mut rows = Vec::new();
+        let prompt = |text: &str| json!({"type":"user","message":{"content":text}});
+        let reply =
+            |id: &str| json!({"type":"assistant","message":{"id":id,"usage":{"output_tokens":10}}});
+        parser.push(Tool::Claude, &prompt("First request"), &mut rows);
+        parser.push(Tool::Claude, &reply("a"), &mut rows);
+        parser.push(
+            Tool::Claude,
+            &json!({"type":"user","message":{"content":[
+                {"type":"tool_result"}, {"type":"text","text":"Injected summary"}
+            ]}}),
+            &mut rows,
+        );
+        parser.push(Tool::Claude, &reply("b"), &mut rows);
+        parser.push(Tool::Claude, &prompt("Second request"), &mut rows);
+        parser.push(Tool::Claude, &reply("b"), &mut rows);
+        parser.push(Tool::Claude, &reply("c"), &mut rows);
+        assert_eq!(parser.prompts, ["First request", "Second request"]);
+        assert_eq!(
+            rows.iter().map(|row| row.prompt).collect::<Vec<_>>(),
+            [1, 1, 2]
+        );
+        assert_eq!(prompt_title(Tool::Codex, &json!({"type":"event_msg","payload":{
+            "type":"user_message","message":"Editor context\n## My request for Codex: Summarize the count."
+        }})).as_deref(), Some("Summarize the count."));
+    }
 
     #[test]
     fn codex_keeps_reasoning_in_output_and_skips_repeated_counters() {

@@ -143,8 +143,12 @@ impl TrayApp {
             }
             Section::Main => {
                 let was_live = self.home_settings.show_live_rate();
+                let had_limits = self.home_settings.show_limits();
                 if let Some(range) = self.home_settings.ui(ui) {
                     self.period = range;
+                }
+                if had_limits != self.home_settings.show_limits() {
+                    self.sync_quota_sources();
                 }
                 let live = self.home_settings.show_live_rate();
                 if live != was_live {

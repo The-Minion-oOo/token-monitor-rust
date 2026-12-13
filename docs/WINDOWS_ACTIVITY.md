@@ -4,7 +4,9 @@ Open **Dashboard → Activity** to see the last 370 local dates, including today
 
 The current streak counts consecutive days with recorded tokens through today. It shows zero when today has no usage. The longest streak covers the dates on the calendar. Activity checks the source logs when the tab is open and also reads the totals saved by earlier scans.
 
-![Windows Activity tab showing a 370-day calendar and the Codex and Claude Code totals for the selected date.](assets/windows-activity-calendar.jpg)
+![Dashboard Activity with the calendar and the selected day’s totals.](assets/windows-final-activity.jpg)
+
+[Earlier window capture](assets/windows-activity-calendar.jpg)
 
 At wider window sizes the weeks fit on one row. At compact sizes the calendar wraps to two rows. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
 

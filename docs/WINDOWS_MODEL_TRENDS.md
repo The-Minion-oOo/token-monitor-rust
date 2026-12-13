@@ -2,7 +2,9 @@
 
 Open **Dashboard → Trends** and choose **By model** to see which Codex and Claude Code models contributed to each daily bar. The chart labels the four models with the most tokens in the selected range and groups the rest under **Other models**. Open **Daily details** to read every available model count. Saved tokens without a reliable model breakdown appear as **Model unavailable**.
 
-![Windows Dashboard showing 51,520 tokens over the last 30 days, broken down by model.](assets/windows-model-trends.jpg)
+![Dashboard Trends by model on the current two-session fixture.](assets/windows-final-model-trends.jpg)
+
+[Earlier window capture](assets/windows-model-trends.jpg)
 
 The screenshot uses the 30-day fixture from the [Windows visual pass](WINDOWS_VISUAL_PASS.md). The weekly and rollover checks below use the original model-trend replay.
 

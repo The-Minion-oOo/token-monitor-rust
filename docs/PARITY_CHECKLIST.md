@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 33 steps done · 61 planned PRs left**
+**9 of 18 milestones complete · 34 steps done · 60 planned PRs left**
 
-**Next is the final Windows visual comparison.** [Windows visual pass](#windows-visual-pass)
+**Next is 10.2 Claude Code limits.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -81,7 +81,9 @@ I’m matching the reference app’s visual layout and navigation while keeping 
 - [x] **Home and Dashboard.** Check navigation, density, date filters, themes, charts, projects, and activity on the same generated usage. [Issue #62](https://github.com/The-Minion-oOo/token-monitor-rust/issues/62) · [Results](WINDOWS_VISUAL_PASS.md)
 - [x] **Sessions.** Match the list and single-session layout, date controls, tool filters, and reply rows. [Issue #64](https://github.com/The-Minion-oOo/token-monitor-rust/issues/64) · [Results](WINDOWS_SESSIONS_VISUAL.md)
 - [x] **Settings and Limits.** Match the Settings section list and Codex quota meters in both themes. [Issue #66](https://github.com/The-Minion-oOo/token-monitor-rust/issues/66) · [Results](WINDOWS_SETTINGS_LIMITS_VISUAL.md)
-- [ ] **Final Windows visual comparison.** Check the remaining differences in window chrome, Home’s limits and activity placement, Dashboard navigation, and the Sessions reply rows using matched screenshots.
+- [x] **Final Windows visual comparison.** Verify the Windows frame, Home limits and activity, the Dashboard overview, and prompt-grouped replies. [Issue #68](https://github.com/The-Minion-oOo/token-monitor-rust/issues/68) · [Results](WINDOWS_FINAL_VISUAL.md)
+
+Javis’s interactive workspace flow and wider provider coverage remain ahead. Per-reply cost is available where the local records and saved rates support it.
 
 ### 10. Limits and subscriptions for the first two tools
 

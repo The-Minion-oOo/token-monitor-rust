@@ -1,8 +1,10 @@
 # Windows session titles and turn details
 
-Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Open a result and expand **(session start)** for the recorded replies. Collapse the group to open **Session totals**. Select the title at the top to return to the results.
+Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Open a result and expand a prompt to see its recorded replies. Logs without a captured prompt start in the **(session start)** group. Use **Newest** to change prompt order, or open **Session totals** for the full usage breakdown. Select the title at the top to return to the results.
 
-![Current Windows session detail for Warehouse count audit, with two replies totaling 240 tokens.](assets/windows-session-details.jpg)
+![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)
+
+[Earlier window capture](assets/windows-session-details.jpg)
 
 [Current list, compact window, and keyboard capture](WINDOWS_SESSIONS_VISUAL.md)
 

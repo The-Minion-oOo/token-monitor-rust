@@ -1,12 +1,16 @@
 # Windows Home
 
-![Windows Home with token totals, estimated cost, and usage by model.](assets/windows-home.jpg)
+![Current Windows Home with token totals, Codex quota meters, and the compact activity calendar.](assets/windows-final-home.jpg)
 
-Home puts the date filters at the top and token totals above estimated cost, model usage, and recent sessions. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**. **More dates** opens additional ranges. The chart shows labeled dates and token counts along its axes. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
+[Earlier window capture](assets/windows-home.jpg)
+
+Home puts the date filters at the top and token totals above estimated cost, model usage, and recent sessions. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**. **More dates** opens additional ranges. The Home limits use current Codex windows from local logs. The calendar opens Dashboard Activity, and the chart labels dates and token counts. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
 
 Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
-![Current Home layout controls under Settings Main.](assets/windows-settings-main.jpg)
+![Current Home controls under Main.](assets/windows-final-main-settings.jpg)
+
+[Earlier window capture](assets/windows-settings-main.jpg)
 
 [Original test capture](assets/windows-home-settings.jpg)
 

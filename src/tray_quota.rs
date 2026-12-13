@@ -81,6 +81,10 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn reset_at(self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(self.resets_at, 0)
+    }
+
     pub fn remaining_label(self) -> String {
         let duration = duration_label(self.window_minutes);
         let remaining = 100.0 - self.used_percent;
