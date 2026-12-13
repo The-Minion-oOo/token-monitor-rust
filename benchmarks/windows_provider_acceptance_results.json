@@ -1,0 +1,214 @@
+{
+  "source_commit": "d1fbd92e05e33262bc389b06953b6b3c73f95116",
+  "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+  "app_exe_sha256": "75f5d85ebdd521cb4f1a1ab808fc80af84d0b439968435722fb85af9fefb384d",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "usage_replays": {
+    "windows_database_sources.py": "passed",
+    "windows_cursor_exports.py": "passed",
+    "windows_ide_sources.py": "passed",
+    "windows_cli_sources.py": "passed",
+    "windows_agent_sessions.py": "passed",
+    "windows_desktop_sources.py": "passed",
+    "windows_regional_sources.py": "passed",
+    "windows_cli_archives.py": "passed",
+    "windows_extra_cli_sources.py": "passed"
+  },
+  "quota_replays": {
+    "windows_claude_limits.py": "passed",
+    "windows_codex_switching.py": "passed",
+    "tool_quota_reference.cjs": {
+      "opencode": {
+        "used": [
+          30,
+          100,
+          50
+        ],
+        "resets": [
+          "2027-01-01T04:00:00Z",
+          "2027-01-04T00:00:00Z",
+          "2027-02-01T00:00:00Z"
+        ]
+      },
+      "factory": {
+        "used": [
+          20,
+          40,
+          0,
+          10,
+          15,
+          25
+        ],
+        "resets": [
+          "2027-01-01T04:00:00Z",
+          "2027-01-04T00:00:00Z",
+          null,
+          "2027-01-01T04:00:00Z",
+          "2027-01-04T00:00:00Z",
+          "2027-02-01T00:00:00Z"
+        ],
+        "usdBalance": 12.34
+      },
+      "deepseek": {
+        "currency": "CNY",
+        "balance": 12.34
+      },
+      "minimax": {
+        "used": [
+          25,
+          40
+        ],
+        "resets": [
+          "2027-01-01T04:00:00Z",
+          "2027-01-04T00:00:00Z"
+        ]
+      },
+      "antigravity": [
+        {
+          "used": 75,
+          "reset": "2027-01-01T04:00:00Z"
+        },
+        {
+          "used": 50,
+          "reset": "2027-01-04T00:00:00Z"
+        }
+      ],
+      "muse": {
+        "used": [
+          35,
+          55
+        ],
+        "resets": [
+          "2027-01-01T04:00:00Z",
+          "2027-01-04T00:00:00Z"
+        ],
+        "observed": "2027-01-01T00:00:00Z"
+      }
+    },
+    "cloud_quota_reference.cjs": {
+      "openRouterKey": {
+        "used": [
+          32.5
+        ],
+        "weekSpend": 13.1
+      },
+      "openRouterCredits": 74.75,
+      "ollamaMonthly": {
+        "used": [
+          27.5
+        ],
+        "included": 72.5,
+        "purchased": 25,
+        "reset": "2027-02-01T00:00:00Z"
+      },
+      "ollamaLegacy": {
+        "used": [
+          25,
+          60
+        ],
+        "purchased": 0
+      },
+      "ark": {
+        "Agent Plan": [
+          25,
+          0
+        ],
+        "Coding Plan": [
+          15,
+          25
+        ]
+      },
+      "partial": {
+        "Coding Plan": "ok",
+        "Agent Plan": "unavailable"
+      }
+    },
+    "third_party_quota_reference.cjs": [
+      {
+        "adapter": "newapi-account",
+        "currency": "USD",
+        "amount": 2.5
+      },
+      {
+        "adapter": "newapi-token",
+        "currency": "USD",
+        "amount": 1.5
+      },
+      {
+        "adapter": "sub2api",
+        "currency": "USD",
+        "amount": 4.25
+      },
+      {
+        "adapter": "custom",
+        "currency": "EUR",
+        "amount": 2.5
+      }
+    ],
+    "web_quota_reference.cjs": {
+      "hark": {
+        "windows": [
+          25,
+          20,
+          20
+        ],
+        "topUp": 1.75
+      },
+      "manus": {
+        "windows": [
+          70,
+          40
+        ],
+        "credits": 800
+      },
+      "trae": [
+        15
+      ],
+      "stepFun": [
+        25,
+        50
+      ],
+      "stepFunCredits": [
+        25
+      ],
+      "notion": [
+        25,
+        50
+      ],
+      "openDesign": [
+        30,
+        60
+      ],
+      "ollamaLegacy": [
+        25,
+        60
+      ],
+      "ollamaWallet": {
+        "windows": [
+          12.5
+        ],
+        "balance": 12.34,
+        "spent": 2.5
+      },
+      "alibabaToken": [
+        25,
+        50
+      ]
+    }
+  },
+  "matrix": {
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "tool_rows": 56,
+    "usage_rows": 44,
+    "limits_rows": 34,
+    "limits_only_rows": 12,
+    "session_detail_rows": 10,
+    "usage_ids": 45,
+    "limits_ids": 35,
+    "windows_usage_fixture_rows": 44,
+    "windows_detail_fixture_rows": 10,
+    "windows_limits_fixture_rows": 19,
+    "windows_limits_open_rows": 15,
+    "windows_limits_open_ids": 16
+  }
+}

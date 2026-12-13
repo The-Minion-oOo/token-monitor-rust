@@ -2,7 +2,7 @@
 
 **10 of 18 milestones complete · 52 steps done · 59 planned PRs left**
 
-**Next is 11.15 Provider acceptance.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
+**Next is 12.1 Rust desktop client.** [Multi-device desktop sync](#12-multi-device-desktop-sync)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -135,7 +135,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.12 API and cloud-provider quotas.** Add OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and configured third-party balances. Live account acceptance belongs to 11.15. [Issue #106](https://github.com/The-Minion-oOo/token-monitor-rust/issues/106) · [Results](WINDOWS_CLOUD_QUOTAS.md)
 - [ ] **11.13 Web and desktop account quotas.** Eight providers have fixture results for explicit sessions or Bailian CLI. Live testing and remaining sign-in methods are open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [Results](WINDOWS_WEB_QUOTAS.md)
 - [ ] **11.14 Windows Subsystem for Linux.** Codex and Claude files, mirrored sessions, and a closed Hermes export have WSL2 results. Wider source coverage and a restart after the live replay remain open. [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Results](WINDOWS_WSL_USAGE.md)
-- [ ] **11.15 Provider acceptance.** Check every remaining row of the reference matrix and link its evidence before marking this milestone complete. [Pinned provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail)
+- [ ] **11.15 Provider acceptance.** All 56 reference rows have Windows evidence or an open connection. Live accounts, unimplemented connections and untested host paths remain open. [Issue #112](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112) · [Evidence by tool](PROVIDER_COVERAGE.md)
 
 ### 12. Multi-device desktop sync
 
