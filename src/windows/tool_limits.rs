@@ -36,6 +36,7 @@ enum Source {
     Cline,
     Copilot,
     KiroReport,
+    TypeSafeReport,
     MimoBalance,
     MimoPlanCn,
     ZaiGlobal,
@@ -45,7 +46,6 @@ enum Source {
     Muse,
     ThirdParty(third_party::Mode),
     Web(web::Provider),
-    Pending,
 }
 
 struct Provider {
@@ -178,7 +178,11 @@ const PROVIDERS: &[Provider] = &[
         "Trae CN IDE session",
         Source::Web(web::Provider::Trae),
     ),
-    Provider::new("typesafe", "TypeSafe", Source::Pending),
+    Provider::new(
+        "typesafe",
+        "TypeSafe billing report",
+        Source::TypeSafeReport,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +193,7 @@ enum Error {
     OldCli,
     CopilotCliVersion,
     KiroReport,
+    TypeSafeReport,
     CliFailed,
     CliSignedOut,
     Timeout,
@@ -208,6 +213,7 @@ impl Error {
             Self::KiroReport => {
                 "Paste the Kiro plan header and its credits line from one usage report."
             }
+            Self::TypeSafeReport => "Paste one TypeSafe billing response with a balance and spend.",
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
@@ -478,8 +484,20 @@ impl Limits {
             self.team = Team::default();
         }
         let provider = &PROVIDERS[self.selected];
-        let import_report = provider.source == Source::KiroReport;
-        let qoder_cookie = provider.source == Source::Web(web::Provider::Qoder);
+        let report_labels = match provider.source {
+            Source::KiroReport => Some((
+                "Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.",
+                "Kiro usage report",
+                "Import usage report",
+            )),
+            Source::TypeSafeReport => Some((
+                "Paste the billing JSON from your selected TypeSafe organization. Windows reads the report locally.",
+                "TypeSafe billing JSON",
+                "Import billing report",
+            )),
+            _ => None,
+        };
+        let import_report = report_labels.is_some();
         let mut custom = None;
         let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
@@ -490,9 +508,9 @@ impl Limits {
         } else if provider.source == Source::Copilot {
             ui.label("Use GitHub Copilot CLI 1.0.125 and a GitHub user token for one quota check.");
             Some("GitHub Copilot user token")
-        } else if import_report {
-            ui.label("Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.");
-            Some("Kiro usage report")
+        } else if let Some((instructions, label, _)) = report_labels {
+            ui.label(instructions);
+            Some(label)
         } else if let Source::ThirdParty(mode) = provider.source {
             let changed = self.third_party.ui(ui, mode);
             if changed {
@@ -536,7 +554,7 @@ impl Limits {
             };
             let mut field = edit
                 .id_salt(("tool-quota-key", provider.id))
-                .char_limit(MAX_KEY_LENGTH + usize::from(import_report || qoder_cookie))
+                .char_limit(MAX_KEY_LENGTH + 1)
                 .hint_text(label)
                 .show(ui);
             field.state.clear_undoer();
@@ -544,11 +562,11 @@ impl Limits {
             if field.response.changed() {
                 self.discard_check();
             }
-            if (import_report || qoder_cookie) && self.key.len() > MAX_KEY_LENGTH {
+            if self.key.len() > MAX_KEY_LENGTH {
                 ui.label(if import_report {
                     "The usage report exceeds 8 KiB."
                 } else {
-                    "The Cookie exceeds 8 KiB."
+                    "The credential exceeds 8 KiB."
                 });
                 false
             } else if import_report {
@@ -564,23 +582,23 @@ impl Limits {
             ui.label(format!("Read from your signed-in CLI using {command}."));
             true
         } else {
-            ui.label("Account connection is pending.");
             return;
         };
         if ui
             .add_enabled(
                 input_valid && self.task.is_none() && checks_enabled,
-                egui::Button::new(if import_report {
-                    "Import usage report"
-                } else {
-                    "Check quota"
-                }),
+                egui::Button::new(report_labels.map_or("Check quota", |(_, _, action)| action)),
             )
             .clicked()
         {
             if import_report {
                 let report = Zeroizing::new(std::mem::take(&mut self.key));
-                self.result = Some(kiro::import(&report, Utc::now()));
+                let observed = Utc::now();
+                self.result = Some(if provider.source == Source::TypeSafeReport {
+                    readings::typesafe_report(&report, observed)
+                } else {
+                    kiro::import(&report, observed)
+                });
             } else {
                 self.begin(ui.ctx().clone(), custom);
             }

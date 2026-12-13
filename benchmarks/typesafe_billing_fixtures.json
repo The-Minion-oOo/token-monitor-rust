@@ -1,0 +1,24 @@
+{
+  "account": {
+    "billing": {
+      "balance": 4.98,
+      "spent": 0.01,
+      "cycleLabel": "January 2027",
+      "resetsInDays": 12
+    }
+  },
+  "zero": {
+    "billing": {
+      "balance": 0,
+      "spent": 0,
+      "currency": "USD"
+    }
+  },
+  "adjustment": {
+    "billing": {
+      "balance": -0.12,
+      "spent": 1.3,
+      "currency": "usd"
+    }
+  }
+}

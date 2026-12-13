@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 33 of the 34 quota rows. TypeSafe is the remaining open quota row. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover all 44 usage rows, 10 session-detail rows and all 34 quota rows. These counts cover generated inputs, including a local TypeSafe billing import. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -67,7 +67,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 
 | Tool | Reference account source | Usage IDs | Limits IDs | Details | Checklist step | Windows evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| TypeSafe | Console session for billing and estimated token spend | — | `typesafe` | — | 11.13 | [Limits open](WINDOWS_WEB_QUOTAS.md#account-work-still-open) |
+| TypeSafe | Console session for billing and estimated token spend | — | `typesafe` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | OpenRouter | API key usage and authorized credits balance | — | `openrouter` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |
 | Volcengine | Local `arkcli` profile or explicit Ark API key or AK/SK for Coding Plan and Agent Plan quotas | — | `volcengine` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |
 | Ollama | Cloud API key or web session for included usage and credits | — | `ollama` | — | 11.12, 11.13 | [Limits (cloud)](WINDOWS_CLOUD_QUOTAS.md) · [Limits (web)](WINDOWS_WEB_QUOTAS.md) |
