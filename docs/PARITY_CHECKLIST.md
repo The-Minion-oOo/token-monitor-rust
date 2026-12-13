@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 30 steps done · 60 planned PRs left**
+**9 of 18 milestones complete · 31 steps done · 63 planned PRs left**
 
-**Next is 10.2, Claude Code limits.** [Milestone 10](#10-limits-and-subscriptions-for-the-first-two-tools)
+**Next is the Sessions visual pass.** [Windows visual pass](#windows-visual-pass)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -73,6 +73,15 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 - [x] **9.4 Floating bubble.** Drag a saved shortcut to Home, show Today's tokens, and hide it during fullscreen on either display. [Issue #54](https://github.com/The-Minion-oOo/token-monitor-rust/issues/54) · [Results](WINDOWS_FLOATING_BUBBLE.md)
 - [x] **9.5 Global shortcuts and launch at sign-in.** Show or hide the Windows app with a saved shortcut, handle conflicts, and register the tray startup command. [Issue #56](https://github.com/The-Minion-oOo/token-monitor-rust/issues/56) · [Results](WINDOWS_SHORTCUTS.md)
 - [x] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces. [Issue #58](https://github.com/The-Minion-oOo/token-monitor-rust/issues/58) · [Results](WINDOWS_DESKTOP_ACCEPTANCE.md)
+
+### Windows visual pass
+
+I’m matching the reference app’s visual layout and navigation while keeping the rewrite in Rust. The visual pass comes before Claude Code limits. I’ll compare the same screens at the same size and scaling, rerun the Windows benchmark, and keep earlier test evidence with its original build.
+
+- [x] **Home and Dashboard.** Check navigation, density, date filters, themes, charts, projects, and activity on the same generated usage. [Issue #62](https://github.com/The-Minion-oOo/token-monitor-rust/issues/62) · [Results](WINDOWS_VISUAL_PASS.md)
+- [ ] **Sessions.** Carry the navigation, spacing, and typography into search, session details, and the per-turn view.
+- [ ] **Settings and Limits.** Apply the same layout rules to Settings and Codex limits and refresh their screenshots.
+- [ ] **Final Windows visual comparison.** Check the remaining differences in window chrome, Home’s limits and activity placement, and Dashboard navigation using matched screenshots.
 
 ### 10. Limits and subscriptions for the first two tools
 

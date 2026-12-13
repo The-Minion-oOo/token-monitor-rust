@@ -1,6 +1,6 @@
 # Codex limits on Windows
 
-Open **Codex limits** from Home to see the quota windows for the account currently signed in to Codex. Each row shows the amount left and the reported reset time in local time. Separate model quotas have their own labels. **Refresh** asks Codex for a new reading.
+Open **Home → Codex limits** to see the quota windows for the account currently signed in to Codex. Each row shows the amount left and the reported reset time in local time. Separate model quotas have their own labels. **Refresh** asks Codex for a new reading.
 
 A percentage stops showing at the window’s reset or five minutes after the check, whichever comes first. A failed refresh clears the previous numbers. If Codex omits a reset time, the row shows the remaining percentage for up to five minutes. A fresh reading with no windows has its own message.
 

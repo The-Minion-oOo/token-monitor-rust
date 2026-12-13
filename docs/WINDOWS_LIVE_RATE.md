@@ -2,7 +2,7 @@
 
 Open **Settings → Home**, check **Show live token rate**, and save the layout. The Home card shows output tokens per second and total tokens per minute for Codex and Claude Code. It starts hidden on new and existing profiles until enabled.
 
-![Windows Home showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
+![Compact Windows Home at the largest text setting, showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
 
 The card uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, Home combines their latest samples using the reported durations. Each sample expires after eight seconds. Usage without matching timing still appears in the normal totals.
 

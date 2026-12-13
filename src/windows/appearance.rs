@@ -19,7 +19,7 @@ pub(super) struct Palette {
     pub(super) extra_model: Color32,
     pub(super) model_colors: [Color32; 4],
     pub(super) activity: [Color32; 5],
-    panel: Color32,
+    pub(super) panel: Color32,
     selection: Color32,
 }
 
@@ -83,6 +83,58 @@ impl Palette {
 
     pub(super) fn of(ui: &Ui) -> Self {
         Self::for_dark(ui.visuals().dark_mode)
+    }
+
+    pub(super) fn workspace(ui: &Ui) -> Self {
+        let mut palette = Self::of(ui);
+        if ui.visuals().dark_mode {
+            palette.panel = rgb(42, 42, 44);
+            palette.card = rgb(52, 52, 55);
+            palette.text = rgb(239, 239, 242);
+            palette.secondary = rgb(189, 189, 194);
+            palette.accent = rgb(108, 192, 211);
+            palette.claude = rgb(222, 141, 110);
+            palette.extra_model = rgb(158, 165, 176);
+            palette.model_colors[2] = rgb(148, 208, 134);
+            palette.selection = rgb(64, 71, 76);
+            palette.activity = [
+                rgb(59, 59, 62),
+                rgb(51, 89, 110),
+                rgb(61, 119, 151),
+                rgb(84, 158, 188),
+                palette.accent,
+            ];
+        } else {
+            palette.panel = rgb(245, 245, 247);
+            palette.card = rgb(251, 251, 252);
+            palette.text = rgb(37, 37, 43);
+            palette.secondary = rgb(79, 79, 88);
+            palette.accent = rgb(26, 105, 127);
+            palette.claude = rgb(147, 65, 38);
+            palette.extra_model = rgb(83, 89, 102);
+            palette.model_colors[2] = rgb(42, 117, 64);
+            palette.selection = rgb(218, 227, 234);
+            palette.activity = [
+                rgb(224, 226, 231),
+                rgb(188, 213, 226),
+                rgb(147, 191, 211),
+                rgb(85, 148, 183),
+                palette.accent,
+            ];
+        }
+        palette.model_colors[0] = palette.accent;
+        palette.model_colors[1] = palette.claude;
+        palette
+    }
+
+    pub(super) fn workspace_style(self, ui: &mut Ui) {
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.override_text_color = Some(self.text);
+        visuals.selection.bg_fill = self.selection;
+        visuals.selection.stroke.color = self.text;
+        visuals.widgets.inactive.bg_fill = self.card;
+        visuals.widgets.inactive.weak_bg_fill = self.card;
+        visuals.widgets.hovered.weak_bg_fill = self.selection;
     }
 
     pub(super) fn for_dark(dark: bool) -> Self {

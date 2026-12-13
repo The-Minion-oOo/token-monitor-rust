@@ -18,7 +18,9 @@ These features are in the source tree and will be available in a later Windows p
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](docs/WINDOWS_HOME.md) · [Appearance](docs/WINDOWS_APPEARANCE.md) · [Tray](docs/WINDOWS_TRAY_READOUTS.md) · [Edge Dock](docs/WINDOWS_EDGE_DOCK.md) · [Floating bubble](docs/WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](docs/WINDOWS_SHORTCUTS.md)
 - **Manage usage and costs.** Choose which local folders to scan, set model prices and display currency, and save CSV or JSON exports manually or on a schedule. [Collection](docs/WINDOWS_COLLECTION.md) · [Model pricing](docs/WINDOWS_MODEL_PRICING.md) · [Display currency](docs/WINDOWS_DISPLAY_CURRENCY.md) · [Manual exports](docs/WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
 
-![Windows activity calendar showing daily Codex and Claude Code totals from generated usage data.](docs/assets/windows-activity-calendar.jpg)
+![Windows Home showing token totals, estimated cost, model rows, and daily usage.](docs/assets/windows-home.jpg)
+
+[Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md)
 
 ## How the preview compares
 
