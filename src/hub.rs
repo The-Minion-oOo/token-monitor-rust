@@ -24,6 +24,8 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
 pub(crate) mod history;
+pub(crate) mod project_pages;
+pub(crate) mod projects;
 mod uploads;
 pub(crate) use devices::DeviceSummary;
 
@@ -188,7 +190,11 @@ impl LatestSnapshot {
                 }
                 Arc::new(devices::combined(None, peers, now, day))
             }
-            (false, local) => Arc::new(devices::combined(local.map(Arc::as_ref), peers, now, day)),
+            (false, local) => {
+                let mut wire = devices::combined(local.map(Arc::as_ref), peers, now, day);
+                wire.stats["allTimeProjectRevisions"] = uploads.project_revisions();
+                Arc::new(wire)
+            }
         };
         if self.frame.as_ref().is_some_and(|frame| {
             Arc::ptr_eq(&frame.published, &published) || frame.published == published
@@ -392,6 +398,10 @@ fn routes(state: ServerState) -> Router {
         .route("/api/stats", get(snapshot))
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))
+        .route(
+            "/api/all-time-projects",
+            get(project_pages::get_pages).put(project_pages::put_page),
+        )
         .route("/api/subscriptions", get(snapshot))
         .route("/api/stats/stream", get(stream))
         .with_state(state)

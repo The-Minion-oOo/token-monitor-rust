@@ -1,3 +1,4 @@
+use super::project_pages::{self, PageQuery, PageRequest};
 use super::{ServerState, authorized, devices::Device, reply, unauthorized};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request, State};
@@ -6,10 +7,10 @@ use chrono::{Local, Utc};
 use http::{HeaderValue, StatusCode};
 use json_patch::{Patch, PatchOperation, patch_unsafe};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -49,6 +50,7 @@ pub(super) struct Uploads {
     entries: VecDeque<Producer>,
     bytes: usize,
     projected_bytes: usize,
+    project_pages: project_pages::Store,
 }
 
 pub(super) fn slots() -> Arc<Semaphore> {
@@ -65,7 +67,48 @@ impl Uploads {
     }
 
     pub(super) fn remove(&mut self, id: &str) -> bool {
+        self.project_pages.discard(id);
         self.take(id).is_some()
+    }
+
+    pub(super) fn project_revisions(&self) -> Value {
+        let revisions: Map<String, Value> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let device = &entry.device;
+                self.project_pages
+                    .readable_revision(device.id(), device.project_claim())
+                    .map(|revision| (device.id().to_owned(), revision.into()))
+            })
+            .collect();
+        revisions.into()
+    }
+
+    pub(super) fn project_pages(
+        &self,
+        id: &str,
+        query: PageQuery,
+    ) -> Result<Value, project_pages::Fault> {
+        let claim = self
+            .entries
+            .iter()
+            .find(|entry| entry.device.id() == id)
+            .and_then(|entry| entry.device.project_claim());
+        self.project_pages.get(id, claim, query)
+    }
+
+    pub(super) fn accept_project_page(
+        &mut self,
+        id: &str,
+        page: PageRequest,
+    ) -> Result<(bool, bool), project_pages::Fault> {
+        let claim = self
+            .entries
+            .iter()
+            .find(|entry| entry.device.id() == id)
+            .and_then(|entry| entry.device.project_claim());
+        self.project_pages.accept(id, claim, page, Instant::now())
     }
 
     fn take(&mut self, id: &str) -> Option<Producer> {
@@ -101,6 +144,13 @@ impl Uploads {
             .find(|item| item.device.id() == prepared.device.id());
         let retained_calendar = prepared.device.carry_usage(prior.map(|item| &item.device));
         prepared.device.received(Utc::now());
+        if !prepared.device.projects_enabled() && !prepared.projects_redacted {
+            let mut raw: Value =
+                serde_json::from_slice(&prepared.snapshot).map_err(|_| Fault::BadRequest)?;
+            if redact(&mut raw, true) {
+                prepared.snapshot = serde_json::to_vec(&raw).map_err(|_| Fault::BadRequest)?;
+            }
+        }
         let projected_bytes = prepared.device.projection_size();
         if projected_bytes > PROJECTION_LIMIT {
             return Err(Fault::BodyTooLarge);
@@ -112,11 +162,19 @@ impl Uploads {
         {
             let evicted = self.entries.pop_front().expect("nonempty upload store");
             self.subtract(&evicted);
+            self.project_pages.discard(evicted.device.id());
         }
         let revision = prepared.negotiate.then(Uuid::new_v4);
         let mut ack = json!({"ok": true, "deviceId": prepared.device.id()});
         if retained_calendar {
             ack["historyCalendarRetained"] = true.into();
+        }
+        let id = prepared.device.id();
+        let claim = prepared.device.project_claim();
+        self.project_pages.retain_claim(id, claim);
+        if claim.is_some() {
+            ack["allTimeProjectPages"] = 1.into();
+            ack["allTimeProjectsRevision"] = json!(self.project_pages.readable_revision(id, claim));
         }
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
@@ -172,6 +230,7 @@ struct Prepared {
     snapshot: Vec<u8>,
     against: Option<Uuid>,
     negotiate: bool,
+    projects_redacted: bool,
 }
 
 #[derive(Deserialize)]
@@ -307,7 +366,8 @@ fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared
     if rebuilt.len() > BODY_LIMIT {
         return Err(Fault::BodyTooLarge);
     }
-    let snapshot = if redact(&mut data) {
+    let projects_redacted = data["projectsEnabled"] == false;
+    let snapshot = if redact(&mut data, projects_redacted) {
         serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?
     } else {
         rebuilt
@@ -317,6 +377,7 @@ fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared
         snapshot,
         against,
         negotiate,
+        projects_redacted,
     })
 }
 
@@ -375,28 +436,46 @@ fn valid_device(id: &str) -> bool {
         && id != crate::hub_wire::LOCAL_DEVICE_ID
 }
 
-fn redact(data: &mut Value) -> bool {
+fn redact(data: &mut Value, hide_projects: bool) -> bool {
     let mut stripped = false;
+    if hide_projects && let Some(object) = data.as_object_mut() {
+        for key in [
+            "allTimeProjectsOmitted",
+            "allTimeProjectsIncomplete",
+            "allTimeProjectsRevision",
+            "periodProjectsOmitted",
+        ] {
+            stripped |= object.remove(key).is_some();
+        }
+    }
     for name in ["today", "month", "allTime"] {
         if let Some(period) = data.get_mut(name) {
-            stripped |= redact_period(period);
+            stripped |= redact_period(period, hide_projects);
         }
         if let Some(period) = data
             .get_mut("periods")
             .and_then(|periods| periods.get_mut(name))
         {
-            stripped |= redact_period(period);
+            stripped |= redact_period(period, hide_projects);
         }
     }
     stripped
 }
 
-fn redact_period(period: &mut Value) -> bool {
+fn redact_period(period: &mut Value, hide_projects: bool) -> bool {
     let mut stripped = false;
+    if hide_projects && let Some(object) = period.as_object_mut() {
+        stripped |= object.remove("projects").is_some();
+    }
     let mut session = |value: &mut Value| {
         if let Some(row) = value.as_object_mut() {
             for key in SESSION_TEXT {
                 stripped |= row.remove(*key).is_some();
+            }
+            if hide_projects {
+                for key in ["projectLabel", "project_label", "projectId", "project_id"] {
+                    stripped |= row.remove(key).is_some();
+                }
             }
         }
     };
@@ -661,5 +740,26 @@ mod tests {
             .is_ok()
         );
         assert_eq!(snapshot(&store, "one")["node"], 2);
+    }
+
+    #[test]
+    fn reenable_by_delta_does_not_restore_hidden_projects() {
+        let store = Mutex::new(Uploads::default());
+        let accepted = ingest(&store, Kind::Snapshot { negotiate: true }, json!({
+            "deviceId":"device",
+            "projectsEnabled":false,
+            "today":{"totalTokens":15,"projects":{"private":{"label":"Private","tokens":15}},
+                "sessions":{"one":{"client":"codex","totalTokens":15,"projectLabel":"Private","projectId":"private"}}},
+        })).unwrap();
+        let prior = snapshot(&store, "device");
+        assert!(!prior.to_string().contains("Private"));
+        let change = json!({"deviceId":"device","baseRevision":revision(&accepted),"patch":[
+            {"op":"replace","path":"/projectsEnabled","value":true}
+        ]});
+        ingest(&store, Kind::Delta, change).unwrap();
+        let active = snapshot(&store, "device");
+        assert_eq!(active["projectsEnabled"], true);
+        assert_eq!(active["today"]["totalTokens"], 15);
+        assert!(!active.to_string().contains("Private"));
     }
 }

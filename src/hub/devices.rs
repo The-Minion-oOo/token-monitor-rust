@@ -1,4 +1,5 @@
 use super::history::{self, HistoryUpdate, Source};
+use super::projects::{self, ProjectInfo, ProjectReport};
 use crate::hub_wire::Published;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
@@ -50,6 +51,7 @@ pub(super) struct Device {
     history: HistoryUpdate,
     history_day: Option<NaiveDate>,
     history_cutoff: Option<NaiveDate>,
+    project_info: ProjectInfo,
 }
 
 impl Device {
@@ -60,14 +62,20 @@ impl Device {
             .filter(|value| intervals.contains(value))
             .unwrap_or(0);
         let limits_only = raw["limitsOnly"] == true;
+        let mut project_info = ProjectInfo::read(raw);
         let periods = std::array::from_fn(|idx| {
             let key = PERIODS[idx];
             let data = raw
                 .get(key)
                 .filter(|period| period.is_object())
                 .unwrap_or(&raw["periods"][key]);
-            (!limits_only).then(|| period(data)).flatten()
+            let mut fields = (!limits_only).then(|| period(data)).flatten()?;
+            if project_info.enabled() && projects::add_to_period(&mut fields, data) {
+                project_info.withhold(idx);
+            }
+            Some(fields)
         });
+        project_info.check_overlap(&periods);
         let period_bytes = serde_json::to_vec(&periods)
             .expect("JSON periods serialize")
             .len();
@@ -89,6 +97,7 @@ impl Device {
                 .as_str()
                 .and_then(history::parse_date),
             history_cutoff: None,
+            project_info,
         }
     }
 
@@ -97,6 +106,9 @@ impl Device {
             self.history_cutoff = previous.and_then(|device| device.history_cutoff);
         }
         let retained_calendar = self.history.retain(previous.map(|device| &device.history));
+        if let Some(previous) = previous {
+            self.project_info.preserve_disabled(&previous.project_info);
+        }
         if self.limits_only
             && let Some(previous) = previous
         {
@@ -115,9 +127,17 @@ impl Device {
             self.period_bytes = previous.period_bytes;
             self.usage_unknown = previous.usage_unknown;
             self.history_day = previous.history_day;
+            if self.project_info.enabled() {
+                self.project_info = previous.project_info.clone();
+            }
         } else if self.limits_only {
             self.ends_at = [None; 2];
             self.periods = [None, None, None];
+        }
+        if !self.project_info.enabled() {
+            for period in self.periods.iter_mut().flatten() {
+                period.remove("projects");
+            }
         }
         if let Some(cutoff) = self.check_history_day() {
             self.history_cutoff = Some(
@@ -130,6 +150,14 @@ impl Device {
 
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn project_claim(&self) -> Option<&str> {
+        self.project_info.claim()
+    }
+
+    pub(super) fn projects_enabled(&self) -> bool {
+        self.project_info.enabled()
     }
 
     pub(super) fn received(&mut self, now: DateTime<Utc>) {
@@ -189,6 +217,7 @@ impl Device {
         if let Some(day) = self.history_day {
             object["periodWindows"]["today"]["key"] = json!(day);
         }
+        self.project_info.write(&mut object);
         object
     }
 
@@ -245,7 +274,7 @@ impl Device {
     }
 }
 
-fn expired(
+pub(super) fn expired(
     period: usize,
     end: Option<DateTime<Utc>>,
     observed: Option<DateTime<Utc>>,
@@ -308,7 +337,7 @@ impl DeviceSummary {
     }
 }
 
-fn time(value: &Value) -> Option<DateTime<Utc>> {
+pub(super) fn time(value: &Value) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value.as_str()?)
         .ok()
         .map(|value| value.with_timezone(&Utc))
@@ -443,12 +472,17 @@ fn aggregate_periods<'a>(
             .and_then(period)
             .unwrap_or_default();
         let mut valid = true;
+        let mut projects = ProjectReport::default();
         for device in remote.clone() {
             let Some(source) = device.active_period(idx, now) else {
                 continue;
             };
             for (key, val) in source {
-                if key == "capabilities" {
+                if key == "projects" {
+                    if let Some(rows) = val.as_object() {
+                        projects.add_rows(rows.iter().map(|(label, row)| (label.as_str(), row)));
+                    }
+                } else if key == "capabilities" {
                     let components = merged
                         .get(key)
                         .is_none_or(|value| value["tokenComponents"] == true)
@@ -472,6 +506,9 @@ fn aggregate_periods<'a>(
             }
         }
         if valid && !merged.is_empty() {
+            if !projects.rows.is_empty() {
+                merged.insert("projects".into(), projects.value());
+            }
             aggregate.insert(name.to_owned(), Value::Object(merged));
         }
     }
@@ -492,6 +529,42 @@ pub(super) fn combined(
     });
     let local_periods = local.map(|wire| &wire.stats["periods"]);
     merged.stats["periods"] = aggregate_periods(local_periods, peers.iter().copied(), now);
+    let local_tokens = |key: &str| {
+        local_periods
+            .and_then(|periods| count(&periods[key]["totalTokens"]))
+            .unwrap_or(0)
+    };
+    merged.stats["projectsIncomplete"] = (local_tokens("allTime") > 0
+        || peers.iter().any(|peer| {
+            peer.active_period(2, now).is_some_and(|period| {
+                peer.project_info
+                    .incomplete_all_time(count(&period["totalTokens"]).unwrap_or(0))
+            })
+        }))
+    .into();
+    let omitted: Map<String, Value> = PERIODS
+        .iter()
+        .take(2)
+        .enumerate()
+        .filter_map(|(idx, key)| {
+            let initial = u64::from(local_tokens(key) > 0);
+            let total = peers
+                .iter()
+                .filter_map(|peer| {
+                    let period = peer.active_period(idx, now)?;
+                    Some(
+                        peer.project_info
+                            .omissions(idx, count(&period["totalTokens"]).unwrap_or(0)),
+                    )
+                })
+                .fold(initial, u64::saturating_add)
+                .min(MAX_TOTAL);
+            (total > 0).then(|| ((*key).into(), total.into()))
+        })
+        .collect();
+    if !omitted.is_empty() {
+        merged.stats["periodProjectsOmitted"] = omitted.into();
+    }
     let at = peers
         .iter()
         .map(|peer| peer.received)

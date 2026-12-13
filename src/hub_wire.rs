@@ -281,7 +281,7 @@ pub fn snapshot(
         "deviceId": LOCAL_DEVICE_ID, "hostname": "Token Monitor Rust",
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
         "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
-        "historyAvailable": !history["daily"].as_array().is_none_or(Vec::is_empty), "periods": periods,
+        "historyAvailable": !history["daily"].as_array().is_none_or(Vec::is_empty), "projectsEnabled": false, "periods": periods,
         "periodWindows": {
             "today": {"key": date, "endsAt": window_end(date.succ_opt())},
             "month": {"endsAt": window_end(month_start(date).checked_add_months(Months::new(1)))},
