@@ -1,3 +1,4 @@
+mod agent_sources;
 mod amp_cache;
 mod source_paths;
 
@@ -22,6 +23,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+pub(crate) use agent_sources::pi_header;
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
@@ -56,6 +59,10 @@ pub enum Tool {
     Kimi,
     Qwen,
     Grok,
+    Pi,
+    Omp,
+    Senpi,
+    OpenClaw,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -69,7 +76,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -88,6 +95,10 @@ impl Tool {
         Self::Kimi,
         Self::Qwen,
         Self::Grok,
+        Self::Pi,
+        Self::Omp,
+        Self::Senpi,
+        Self::OpenClaw,
     ];
 
     pub const fn index(self) -> usize {
@@ -118,6 +129,10 @@ impl Tool {
             Self::Kimi => "kimi",
             Self::Qwen => "qwen",
             Self::Grok => "grok",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Senpi => "senpi",
+            Self::OpenClaw => "openclaw",
         }
     }
 
@@ -141,6 +156,10 @@ impl Tool {
             Self::Kimi => "Kimi",
             Self::Qwen => "Qwen",
             Self::Grok => "Grok Build",
+            Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
+            Self::Senpi => "OmO Native",
+            Self::OpenClaw => "OpenClaw",
         }
     }
 
@@ -155,7 +174,12 @@ impl Tool {
                 | Self::Droid
                 | Self::Qwen
                 | Self::Grok
+                | Self::OpenClaw
         )
+    }
+
+    pub(crate) fn uses_pi_transcript(self) -> bool {
+        matches!(self, Self::Pi | Self::Omp | Self::Senpi)
     }
 
     fn model_label(self, model: &str) -> &str {
@@ -578,6 +602,9 @@ pub const OTHER_MODELS: &str = "Other models";
 const MAX_NAMED_MODELS: usize = 128;
 
 pub(crate) fn shared_model_label(model: &str) -> &str {
+    if model == "tools/summaries" {
+        return model;
+    }
     if model.len() > 96 {
         return OTHER_MODELS;
     }
@@ -992,6 +1019,7 @@ fn scan_sessions(
     config: &Config,
     calendar: &Calendar,
     titles: &mut TitleCache,
+    agents: &agent_sources::AgentRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<SessionIndex, &'static str> {
     let bytes = run_report(
@@ -1017,7 +1045,8 @@ fn scan_sessions(
         })
         .collect();
     let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
-    let mut catalog = titles.scan(config, config.roots(), &snapshot.sessions, cancelled);
+    let roots = config.roots().chain(agents.transcripts.iter().cloned());
+    let mut catalog = titles.scan(config, roots, &snapshot.sessions, cancelled);
     for (key, title) in reported_titles {
         if let Some(source) = catalog.sources.get_mut(&key) {
             source.title.get_or_insert(title);
@@ -1549,8 +1578,9 @@ impl Collector {
                 let title_dir = codex_db_dir.clone();
                 let event_roots = roots.clone();
                 let fixed_root_count = roots.len();
-                let kimi_work = Arc::new(Mutex::new(source_paths::kimi_work_root()));
-                let kimi_events = Arc::clone(&kimi_work);
+                let mut agents = agent_sources::AgentRoots::default();
+                let dynamic_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+                let dynamic_events = Arc::clone(&dynamic_roots);
                 let codex_home = config.codex_home.clone();
                 let title_pending = Arc::new(AtomicBool::new(false));
                 let title_event = Arc::clone(&title_pending);
@@ -1587,9 +1617,9 @@ impl Collector {
                                         }
                                         return;
                                     }
-                                    let kimi_root =
-                                        kimi_events.lock().expect("Kimi watch root lock");
-                                    let roots = event_roots.iter().chain(kimi_root.iter());
+                                    let dynamic =
+                                        dynamic_events.lock().expect("Agent watch roots lock");
+                                    let roots = event_roots.iter().chain(dynamic.iter());
                                     let topology = matches!(
                                         event.kind,
                                         EventKind::Create(CreateKind::Folder | CreateKind::Any)
@@ -1758,13 +1788,18 @@ impl Collector {
                         }
                     }
                     if now >= next_today {
+                        agents = agent_sources::roots(&config);
                         let stable_watches = watcher.as_mut().is_some_and(|watcher| {
-                            let next_kimi_root = source_paths::kimi_work_root();
-                            let mut previous = kimi_work.lock().expect("Kimi watch root lock");
-                            let moved = *previous != next_kimi_root;
+                            let next_roots = agents
+                                .watch_paths()
+                                .chain(source_paths::kimi_work_root())
+                                .collect::<Vec<_>>();
+                            let mut previous =
+                                dynamic_roots.lock().expect("Agent watch roots lock");
+                            let moved = *previous != next_roots;
                             roots.truncate(fixed_root_count);
-                            roots.extend(next_kimi_root.iter().cloned());
-                            *previous = next_kimi_root;
+                            roots.extend(next_roots.iter().cloned());
+                            *previous = next_roots;
                             drop(previous);
                             update_watches(
                                 watcher,
@@ -1892,7 +1927,7 @@ impl Collector {
                         };
                         let result = match view {
                             DetailView::Sessions => {
-                                scan_sessions(&config, calendar, &mut titles, cancelled)
+                                scan_sessions(&config, calendar, &mut titles, &agents, cancelled)
                                     .map(DetailReport::Sessions)
                             }
                             DetailView::Projects(range) => {

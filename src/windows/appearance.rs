@@ -50,6 +50,10 @@ impl Palette {
             Tool::Kimi => self.ide_colors[0],
             Tool::Qwen => self.ide_colors[4],
             Tool::Grok => self.secondary,
+            Tool::Pi => self.model_colors[1],
+            Tool::Omp => self.ide_colors[2],
+            Tool::Senpi => self.ide_colors[5],
+            Tool::OpenClaw => self.claude,
         }
     }
 

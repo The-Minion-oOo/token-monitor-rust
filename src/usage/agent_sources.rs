@@ -1,0 +1,229 @@
+use super::{Config, Tool};
+use crate::transcripts::ordinary;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+
+const CONFIG_NAMES: [&str; 2] = ["omo.jsonc", "omo.json"];
+
+#[derive(Default)]
+pub(super) struct AgentRoots {
+    pub(super) transcripts: Vec<(Tool, PathBuf)>,
+    watches: BTreeSet<PathBuf>,
+}
+
+impl AgentRoots {
+    pub(super) fn watch_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.watches.iter().cloned()
+    }
+}
+
+fn configured_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+        .and_then(|path| std::path::absolute(path).ok())
+}
+
+fn folders(path: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .metadata()
+                .is_ok_and(|meta| meta.is_dir() && ordinary(&meta))
+        })
+        .map(|entry| entry.path())
+}
+
+pub(super) fn roots(config: &Config) -> AgentRoots {
+    let home = &config.scanner_home;
+    let senpi = configured_path("SENPI_CODING_AGENT_DIR")
+        .unwrap_or_else(|| home.join(".senpi/agent"))
+        .join("sessions");
+    let native = home.join(".omo/agent/sessions");
+    let memory = home.join(".omo/memory");
+    let home_projects = home.join(".omo/agent/projects");
+    let extra = configured_path("SENPI_CODING_AGENT_SESSION_DIR");
+    let configured = config.extra_roots.get(&Tool::Senpi).into_iter().flatten();
+    let roots = [senpi, native]
+        .into_iter()
+        .chain(extra)
+        .chain(configured.flat_map(|root| [root.clone(), root.join("sessions")]))
+        .collect::<BTreeSet<_>>();
+
+    let mut projects = BTreeSet::from([home.to_owned()]);
+    projects.extend(std::env::current_dir().ok());
+    for folder in roots.iter().flat_map(|root| folders(root)) {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                && let Some(header) = pi_header(&path, 8192, 1)
+                && let Some(cwd) = header["cwd"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|cwd| cwd.is_absolute())
+            {
+                projects.insert(cwd);
+            }
+        }
+    }
+    let inherited = task_state(home).flatten();
+    let mut children = BTreeSet::new();
+    let mut watches = BTreeSet::from([home_projects.clone()]);
+    for project in projects {
+        let directory = match task_state(&project) {
+            Some(dir) => dir,
+            None => inherited.clone(),
+        }
+        .unwrap_or_else(|| project.join(".omo/senpi-task"));
+        children.insert(directory.join("children"));
+        watches.extend(CONFIG_NAMES.map(|name| project.join(".omo").join(name)));
+    }
+    children.extend(folders(&home_projects).map(|root| root.join("senpi-task/children")));
+    let mut transcripts = vec![
+        (Tool::Pi, home.join(".pi/agent/sessions")),
+        (Tool::Omp, home.join(".omp/agent/sessions")),
+    ];
+    transcripts.extend(
+        roots
+            .into_iter()
+            .chain([memory])
+            .chain(children)
+            .map(|root| (Tool::Senpi, root)),
+    );
+    watches.extend(transcripts.iter().map(|(_, root)| root.clone()));
+    watches.extend(
+        [".openclaw", ".clawdbot", ".moltbot", ".moldbot"]
+            .map(|name| home.join(name).join("agents")),
+    );
+    AgentRoots {
+        transcripts,
+        watches,
+    }
+}
+
+// OmO lets a project replace the whole task block, including with an empty
+// block that resets the inherited state directory to the project default.
+fn task_state(project: &Path) -> Option<Option<PathBuf>> {
+    for name in CONFIG_NAMES {
+        let path = project.join(".omo").join(name);
+        let mut contents = Vec::new();
+        let Ok(file) = File::open(path) else { continue };
+        if file
+            .take(256 * 1024 + 1)
+            .read_to_end(&mut contents)
+            .is_err()
+            || contents.len() > 256 * 1024
+        {
+            continue;
+        }
+        if let Some(config) = read_jsonc(&contents) {
+            return config.get("task").map(|task| {
+                task["state_dir"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute())
+            });
+        }
+    }
+    None
+}
+
+fn read_jsonc(input: &[u8]) -> Option<Value> {
+    let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+    let mut json = Vec::with_capacity(input.len());
+    let mut bytes = input.iter().copied().peekable();
+    let mut trailing_comma = None;
+    while let Some(byte) = bytes.next() {
+        match (byte, bytes.peek()) {
+            (b'/', Some(b'/')) => {
+                while bytes.next().is_some_and(|byte| byte != b'\n') {}
+                json.push(b' ');
+            }
+            (b'/', Some(b'*')) => {
+                bytes.next();
+                loop {
+                    if bytes.next()? == b'*' && bytes.peek() == Some(&b'/') {
+                        bytes.next();
+                        break;
+                    }
+                }
+                json.push(b' ');
+            }
+            (b'"', _) => {
+                trailing_comma = None;
+                json.push(byte);
+                loop {
+                    let byte = bytes.next()?;
+                    json.push(byte);
+                    match byte {
+                        b'\\' => json.push(bytes.next()?),
+                        b'"' => break,
+                        _ => (),
+                    }
+                }
+            }
+            (b'}' | b']', _) => {
+                if let Some(index) = trailing_comma.take() {
+                    json[index] = b' ';
+                }
+                json.push(byte);
+            }
+            _ => {
+                if !byte.is_ascii_whitespace() {
+                    trailing_comma = (byte == b',').then_some(json.len());
+                }
+                json.push(byte);
+            }
+        }
+    }
+    serde_json::from_slice(&json).ok()
+}
+
+pub(crate) fn pi_header(path: &Path, max_bytes: u64, max_lines: usize) -> Option<Value> {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && ordinary(&meta)) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut bytes = BufReader::new(file.take(max_bytes));
+    let mut line = Vec::new();
+    for _ in 0..max_lines {
+        line.clear();
+        if bytes.read_until(b'\n', &mut line).ok()? == 0 {
+            break;
+        }
+        let contents = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
+        if let Ok(header) = serde_json::from_slice::<Value>(contents)
+            && header["type"] == "session"
+        {
+            return Some(header);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_jsonc;
+    use serde_json::json;
+
+    #[test]
+    fn reads_omo_comments_and_trailing_commas_without_changing_strings() {
+        let input = br#"{
+            /* configuration */ "task": {
+                "state_dir": "C:/workspace//state/*active*/", // folder
+            },
+        }"#;
+        assert_eq!(
+            read_jsonc(input),
+            Some(json!({"task": {"state_dir": "C:/workspace//state/*active*/"}}))
+        );
+        assert_eq!(read_jsonc(b"{/* unclosed"), None);
+    }
+}

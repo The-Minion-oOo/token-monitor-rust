@@ -1,0 +1,721 @@
+{
+  "rust": {
+    "usage": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "gpt-5.4": 73,
+          "tools/summaries": 15
+        }
+      },
+      "openclaw": {
+        "tokens": 40,
+        "output": 12,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 40
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "senpi": {
+        "tokens": 53,
+        "output": 20,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 53
+        }
+      }
+    },
+    "details": {
+      "pi-fixture": {
+        "rows": [
+          {
+            "input": 20,
+            "output": 12,
+            "cacheRead": 6,
+            "cacheWrite": 4,
+            "reasoning": 5,
+            "total": 42,
+            "operation": null
+          },
+          {
+            "input": 4,
+            "output": 1,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 5,
+            "operation": "tool-usage"
+          },
+          {
+            "input": 6,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 9,
+            "operation": "compaction-summary"
+          },
+          {
+            "input": 4,
+            "output": 2,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 6,
+            "operation": "branch-summary"
+          },
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 8,
+            "cacheWrite": 2,
+            "reasoning": 0,
+            "total": 10,
+            "operation": "cache-warm"
+          },
+          {
+            "input": 10,
+            "output": 6,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 16,
+            "operation": null
+          }
+        ],
+        "groups": [
+          5,
+          1
+        ],
+        "reply_counts": [
+          1,
+          1
+        ]
+      },
+      "omp-fixture": {
+        "rows": [
+          {
+            "input": 11,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 20,
+            "operation": null
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ]
+      },
+      "omo-fixture": {
+        "rows": [
+          {
+            "input": 14,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 23,
+            "operation": null
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ]
+      },
+      "legacy-fixture": {
+        "rows": [
+          {
+            "input": 5,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 8,
+            "operation": null
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ]
+      },
+      "omo-child": {
+        "rows": [
+          {
+            "input": 14,
+            "output": 8,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 22,
+            "operation": null
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ]
+      }
+    },
+    "after_update": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "gpt-5.4": 73,
+          "tools/summaries": 15
+        }
+      },
+      "openclaw": {
+        "tokens": 40,
+        "output": 12,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 40
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "senpi": {
+        "tokens": 60,
+        "output": 24,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 60
+        }
+      }
+    },
+    "write_to_updated_hub_ms": 4655.2,
+    "child_after_update": {
+      "rows": [
+        {
+          "input": 14,
+          "output": 8,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "total": 22,
+          "operation": null
+        },
+        {
+          "input": 3,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "total": 7,
+          "operation": null
+        }
+      ],
+      "groups": [
+        2
+      ],
+      "reply_counts": [
+        2
+      ]
+    }
+  },
+  "reference": {
+    "usage": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "tools/summaries": 15,
+          "gpt-5.4": 73
+        }
+      },
+      "openclaw": {
+        "tokens": 35,
+        "output": 7,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 35
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "senpi": {
+        "tokens": 53,
+        "output": 20,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 53
+        }
+      }
+    },
+    "expected": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "tools/summaries": 15,
+          "gpt-5.4": 73
+        }
+      },
+      "openclaw": {
+        "tokens": 40,
+        "output": 12,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 40
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "senpi": {
+        "tokens": 53,
+        "output": 20,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 53
+        }
+      }
+    },
+    "details": {
+      "pi-fixture": {
+        "groups": [
+          5,
+          1
+        ],
+        "reply_counts": [
+          1,
+          1
+        ],
+        "rows": [
+          {
+            "input": 20,
+            "output": 12,
+            "cacheRead": 6,
+            "cacheWrite": 4,
+            "reasoning": 5,
+            "total": 42,
+            "operation": null
+          },
+          {
+            "input": 4,
+            "output": 1,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 5,
+            "operation": "tool-usage"
+          },
+          {
+            "input": 6,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 9,
+            "operation": "compaction-summary"
+          },
+          {
+            "input": 4,
+            "output": 2,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 6,
+            "operation": "branch-summary"
+          },
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 8,
+            "cacheWrite": 2,
+            "reasoning": 0,
+            "total": 10,
+            "operation": "cache-warm"
+          },
+          {
+            "input": 10,
+            "output": 6,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 16,
+            "operation": null
+          }
+        ]
+      },
+      "omp-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 11,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 20,
+            "operation": null
+          }
+        ]
+      },
+      "omo-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 14,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 23,
+            "operation": null
+          }
+        ]
+      },
+      "legacy-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 5,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 8,
+            "operation": null
+          }
+        ]
+      },
+      "omo-child": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 14,
+            "output": 8,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 22,
+            "operation": null
+          }
+        ]
+      }
+    },
+    "openclaw_scanner_fields": [
+      {
+        "model": "gpt-5.4",
+        "input": 23,
+        "output": 7,
+        "cacheRead": 3,
+        "cacheWrite": 2,
+        "reasoning": 5
+      }
+    ]
+  },
+  "reference_after_update": {
+    "usage": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "tools/summaries": 15,
+          "gpt-5.4": 73
+        }
+      },
+      "senpi": {
+        "tokens": 60,
+        "output": 24,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 60
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "openclaw": {
+        "tokens": 35,
+        "output": 7,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 35
+        }
+      }
+    },
+    "expected": {
+      "pi": {
+        "tokens": 88,
+        "output": 24,
+        "cacheRead": 14,
+        "models": {
+          "tools/summaries": 15,
+          "gpt-5.4": 73
+        }
+      },
+      "senpi": {
+        "tokens": 60,
+        "output": 24,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 60
+        }
+      },
+      "omp": {
+        "tokens": 20,
+        "output": 9,
+        "cacheRead": 0,
+        "models": {
+          "gpt-5.4": 20
+        }
+      },
+      "openclaw": {
+        "tokens": 40,
+        "output": 12,
+        "cacheRead": 3,
+        "models": {
+          "gpt-5.4": 40
+        }
+      }
+    },
+    "details": {
+      "pi-fixture": {
+        "groups": [
+          5,
+          1
+        ],
+        "reply_counts": [
+          1,
+          1
+        ],
+        "rows": [
+          {
+            "input": 20,
+            "output": 12,
+            "cacheRead": 6,
+            "cacheWrite": 4,
+            "reasoning": 5,
+            "total": 42,
+            "operation": null
+          },
+          {
+            "input": 4,
+            "output": 1,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 5,
+            "operation": "tool-usage"
+          },
+          {
+            "input": 6,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 9,
+            "operation": "compaction-summary"
+          },
+          {
+            "input": 4,
+            "output": 2,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 6,
+            "operation": "branch-summary"
+          },
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 8,
+            "cacheWrite": 2,
+            "reasoning": 0,
+            "total": 10,
+            "operation": "cache-warm"
+          },
+          {
+            "input": 10,
+            "output": 6,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 16,
+            "operation": null
+          }
+        ]
+      },
+      "omp-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 11,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 20,
+            "operation": null
+          }
+        ]
+      },
+      "omo-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 14,
+            "output": 9,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 23,
+            "operation": null
+          }
+        ]
+      },
+      "legacy-fixture": {
+        "groups": [
+          1
+        ],
+        "reply_counts": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 5,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 8,
+            "operation": null
+          }
+        ]
+      },
+      "omo-child": {
+        "groups": [
+          2
+        ],
+        "reply_counts": [
+          2
+        ],
+        "rows": [
+          {
+            "input": 14,
+            "output": 8,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 22,
+            "operation": null
+          },
+          {
+            "input": 3,
+            "output": 4,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 7,
+            "operation": null
+          }
+        ]
+      }
+    },
+    "openclaw_scanner_fields": [
+      {
+        "model": "gpt-5.4",
+        "input": 23,
+        "output": 7,
+        "cacheRead": 3,
+        "cacheWrite": 2,
+        "reasoning": 5
+      }
+    ]
+  },
+  "build": {
+    "rust_exe_sha256": "49080e27f18d3e1f36761f7d93b4cb62a6cb7c1162273ac6ec88aeae06b94e5c",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_blobs": {
+      "src/shared/history.js": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+      "src/shared/sessionDetail.js": "0af3df2c7083ebdb5af43f1cb028eb5d511091b9",
+      "src/shared/sessionFiles.js": "dbce9aa3c46d0f24f59f7cb018c7eba749882abd",
+      "src/shared/providers/senpi/paths.js": "431e77d7b3a4dd1fd184829fe913732ceb33f34b"
+    },
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}
