@@ -1,0 +1,831 @@
+use crate::history::activity_start;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+use super::devices::{add_value, cost, count};
+
+const NUMBERS: &[&str] = &[
+    "tokens",
+    "cacheReadTokens",
+    "cacheWriteTokens",
+    "outputTokens",
+    "messages",
+    "activeTimeMs",
+    "unclassifiedTokens",
+    "unpricedTokens",
+];
+const BREAKDOWNS: &[&str] = &["perClient", "perModel"];
+
+#[derive(Clone, Default)]
+enum HistoryChange {
+    #[default]
+    Omitted,
+    Unavailable,
+    Available(Arc<HistoryDocument>),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct HistoryUpdate {
+    availability: Option<bool>,
+    change: HistoryChange,
+}
+
+impl HistoryUpdate {
+    pub(super) fn omitted(&self) -> bool {
+        matches!(self.change, HistoryChange::Omitted)
+    }
+
+    pub(super) fn read(device: &Value) -> Self {
+        let change = match device.get("history") {
+            None => HistoryChange::Omitted,
+            Some(history) => HistoryDocument::read(history)
+                .map(|history| HistoryChange::Available(Arc::new(history)))
+                .unwrap_or(HistoryChange::Unavailable),
+        };
+        Self {
+            availability: device["historyAvailable"].as_bool(),
+            change,
+        }
+    }
+
+    pub(super) fn retain(&mut self, previous: Option<&Self>) -> bool {
+        let mut retained = false;
+        if let Some(previous) = previous {
+            self.availability = self.availability.or(previous.availability);
+            if matches!(self.change, HistoryChange::Omitted) {
+                self.change.clone_from(&previous.change);
+            } else if self.availability != Some(false)
+                && let (HistoryChange::Available(current), HistoryChange::Available(previous)) =
+                    (&mut self.change, &previous.change)
+                && !current.wire["dailyTotals"].is_array()
+                && current.wire["dailyTotalsOmitted"]
+                    .as_u64()
+                    .is_some_and(|omitted| omitted > 0)
+                && current.wire["dailyTotalsRevision"].is_string()
+                && current.wire["dailyTotalsRevision"] == previous.wire["dailyTotalsRevision"]
+                && previous.wire["summary"]["activeDaysComplete"] == true
+                && previous.wire["dailyTotals"].as_array().is_some_and(|rows| {
+                    Some(rows.len() as u64) == current.wire["dailyTotalsOmitted"].as_u64()
+                })
+            {
+                let mut wire = current.wire.clone();
+                wire["dailyTotals"] = previous.wire["dailyTotals"].clone();
+                wire["summary"]["activeDaysComplete"] = true.into();
+                wire.as_object_mut().unwrap().remove("dailyTotalsOmitted");
+                *current = Arc::new(HistoryDocument::new(wire));
+                retained = true;
+            }
+        }
+        if self.availability == Some(false)
+            && let HistoryChange::Available(history) = &mut self.change
+            && history.wire["summary"]["activeDaysComplete"] == true
+        {
+            let mut wire = history.wire.clone();
+            wire["summary"]["activeDaysComplete"] = false.into();
+            *history = Arc::new(HistoryDocument::new(wire));
+        }
+        retained
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.availability != Some(false) && self.wire().is_some()
+    }
+
+    pub(super) fn wire(&self) -> Option<&Value> {
+        match &self.change {
+            HistoryChange::Available(history) => Some(&history.wire),
+            _ => None,
+        }
+    }
+
+    pub(super) fn encoded_size(&self) -> usize {
+        match &self.change {
+            HistoryChange::Available(history) => history.bytes,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct HistoryDocument {
+    wire: Value,
+    bytes: usize,
+}
+
+impl HistoryDocument {
+    fn new(wire: Value) -> Self {
+        let bytes = serde_json::to_vec(&wire)
+            .expect("JSON history serializes")
+            .len();
+        Self { wire, bytes }
+    }
+
+    fn read(raw: &Value) -> Option<Self> {
+        if !raw["daily"].is_array() && !raw["monthly"].is_array() && !raw["dailyTotals"].is_array()
+        {
+            return None;
+        }
+        let daily = normalize_rows(&raw["daily"], "date", true);
+        let monthly = normalize_rows(&raw["monthly"], "month", true);
+        let mut wire =
+            json!({"daily":daily, "monthly":monthly, "summary":{"activeDaysComplete":false}});
+        for field in ["activeDays", "totalTokens"] {
+            if let Some(value) = count(&raw["summary"][field]) {
+                wire["summary"][field] = value.into();
+            }
+        }
+        if raw["dailyTotals"].is_array() {
+            let totals = normalize_rows(&raw["dailyTotals"], "date", false);
+            let has_all_dates = raw["dailyTotals"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == totals.len());
+            wire["dailyTotals"] = totals.into();
+            wire["summary"]["activeDaysComplete"] =
+                (has_all_dates && raw["summary"]["activeDaysComplete"] == true).into();
+        }
+        if let Some(omitted) = count(&raw["dailyTotalsOmitted"]) {
+            wire["dailyTotalsOmitted"] = omitted.into();
+        }
+        if let Some(revision) = raw["dailyTotalsRevision"].as_str()
+            && revision.len() == 64
+            && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            wire["dailyTotalsRevision"] = revision.into();
+        }
+        Some(Self::new(wire))
+    }
+}
+
+pub(crate) fn parse_date(value: &str) -> Option<NaiveDate> {
+    if value.len() != 10 {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    (date.to_string() == value).then_some(date)
+}
+
+fn row_key<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+    let value = row[key].as_str()?;
+    let date = if key == "month" {
+        if value.len() != 7 {
+            return None;
+        }
+        parse_date(&format!("{value}-01"))
+    } else {
+        parse_date(value)
+    };
+    date.map(|_| value)
+}
+
+fn number_fields(raw: &Value) -> Option<Map<String, Value>> {
+    let tokens = count(&raw["tokens"])?;
+    let mut fields: Map<String, Value> = NUMBERS
+        .iter()
+        .filter_map(|&name| count(&raw[name]).map(|number| (name.into(), number.into())))
+        .collect();
+    if let Some(cost) = cost(&raw["cost"]) {
+        fields.insert("cost".into(), json!(cost));
+    }
+    for name in ["unpricedTokens", "unclassifiedTokens"] {
+        if let Some(value) = fields.get_mut(name) {
+            *value = count(value).unwrap_or(0).min(tokens).into();
+        }
+    }
+    if let Some(available) = raw["tokenComponentsAvailable"].as_bool() {
+        fields.insert("tokenComponentsAvailable".into(), available.into());
+    }
+    Some(fields)
+}
+
+fn normalize_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
+    rows(value)
+        .filter_map(|entry| {
+            let key_value = row_key(entry, key)?;
+            let mut row = if detailed {
+                number_fields(entry)?
+            } else {
+                let mut compact = number_fields(entry)?;
+                compact.retain(|name, _| {
+                    matches!(
+                        name.as_str(),
+                        "tokens" | "cost" | "activeTimeMs" | "unpricedTokens"
+                    )
+                });
+                compact
+            };
+            if detailed {
+                for &name in BREAKDOWNS {
+                    if let Some(items) = entry[name].as_object() {
+                        let values: Map<String, Value> = items
+                            .iter()
+                            .filter_map(|(label, fields)| {
+                                if label.is_empty()
+                                    || label.len() > 256
+                                    || label.chars().any(char::is_control)
+                                {
+                                    return None;
+                                }
+                                number_fields(fields).map(|fields| (label.clone(), fields.into()))
+                            })
+                            .collect();
+                        row.insert(name.into(), values.into());
+                    }
+                }
+            }
+            row.insert(key.into(), key_value.into());
+            Some((key_value, row.into()))
+        })
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect()
+}
+
+fn rows(value: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    from: Option<NaiveDate>,
+    through: Option<NaiveDate>,
+    missing_devices: usize,
+    compact_through: Option<NaiveDate>,
+}
+
+fn continuous_coverage(daily: &Value, today: NaiveDate) -> Coverage {
+    let mut dates = rows(daily)
+        .rev()
+        .filter_map(|row| parse_date(row["date"].as_str()?))
+        .filter(|day| *day <= today);
+    let through = dates.next();
+    let mut from = through;
+    for date in dates {
+        if date.succ_opt() != from {
+            break;
+        }
+        from = Some(date);
+    }
+    Coverage {
+        from,
+        through,
+        missing_devices: usize::from(from.is_none()),
+        compact_through: None,
+    }
+}
+
+pub(super) struct Source<'a> {
+    pub history: Option<&'a Value>,
+    pub zero_usage: bool,
+    pub reports_current: bool,
+    pub cutoff: Option<NaiveDate>,
+}
+
+impl Source<'_> {
+    fn empty_zero(&self) -> bool {
+        self.zero_usage
+            && self.history.is_none_or(|history| {
+                ["daily", "monthly", "dailyTotals"]
+                    .iter()
+                    .all(|key| history[*key].as_array().is_none_or(Vec::is_empty))
+                    && [
+                        &history["dailyTotalsOmitted"],
+                        &history["summary"]["activeDays"],
+                        &history["summary"]["totalTokens"],
+                    ]
+                    .iter()
+                    .all(|value| count(value).unwrap_or(0) == 0)
+            })
+    }
+}
+
+fn add_fields(current: &mut Map<String, Value>, additions: &Map<String, Value>) -> Option<()> {
+    if current.contains_key("tokens") && current.contains_key("date") {
+        let available = current
+            .get("tokenComponentsAvailable")
+            .is_some_and(|value| value == true)
+            && additions
+                .get("tokenComponentsAvailable")
+                .is_some_and(|value| value == true);
+        current.insert("tokenComponentsAvailable".into(), available.into());
+    }
+    for (key, value) in additions {
+        if matches!(key.as_str(), "date" | "month" | "tokenComponentsAvailable") {
+            continue;
+        }
+        if let Some(old) = current.get_mut(key) {
+            if BREAKDOWNS.contains(&key.as_str()) {
+                let old = old.as_object_mut()?;
+                for (label, counts) in value.as_object()? {
+                    if let Some(prior) = old.get_mut(label) {
+                        add_fields(prior.as_object_mut()?, counts.as_object()?)?;
+                    } else {
+                        old.insert(label.clone(), counts.clone());
+                    }
+                }
+            } else {
+                add_value(old, value, key == "cost")?;
+            }
+        } else {
+            current.insert(key.clone(), value.clone());
+        }
+    }
+    Some(())
+}
+
+fn merge_rows(
+    sources: &[&Value],
+    field: &str,
+    key: &str,
+    window: Option<(NaiveDate, NaiveDate)>,
+) -> (Vec<Value>, bool) {
+    let mut merged = BTreeMap::<&str, Value>::new();
+    let mut overflow = false;
+    for source in sources {
+        for row in rows(&source[field]) {
+            let Some(label) = row_key(row, key) else {
+                continue;
+            };
+            if window.is_some_and(|(from, through)| {
+                parse_date(label).is_some_and(|date| date < from || date > through)
+            }) {
+                continue;
+            }
+            let entry = merged.entry(label);
+            match entry {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if let Some(current) = entry.get_mut().as_object_mut()
+                        && add_fields(current, row.as_object().unwrap()).is_none()
+                    {
+                        *entry.get_mut() = Value::Null;
+                        overflow = true;
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(row.clone());
+                }
+            }
+        }
+    }
+    (
+        merged
+            .into_values()
+            .filter(|value| !value.is_null())
+            .collect(),
+        overflow,
+    )
+}
+
+pub(super) fn aggregate(sources: &[Source<'_>], today: NaiveDate) -> Value {
+    let sources: Vec<_> = sources
+        .iter()
+        .filter(|source| !source.empty_zero())
+        .collect();
+    let histories: Vec<_> = sources.iter().filter_map(|source| source.history).collect();
+    let (daily, bad_daily) = merge_rows(
+        &histories,
+        "daily",
+        "date",
+        Some((activity_start(today), today)),
+    );
+    let (monthly, bad_monthly) = merge_rows(&histories, "monthly", "month", None);
+    let mut coverage = Coverage {
+        from: Some(activity_start(today)),
+        through: None,
+        missing_devices: usize::from(bad_daily),
+        compact_through: Some(today),
+    };
+    for source in &sources {
+        let Some(history) = source.history else {
+            coverage.missing_devices += 1;
+            coverage.compact_through = None;
+            continue;
+        };
+        let available = continuous_coverage(&history["daily"], today);
+        coverage.missing_devices += available
+            .missing_devices
+            .max(usize::from(!source.reports_current));
+        coverage.from = coverage.from.max(available.from);
+        if let Some(end) = available.through {
+            let end = source.cutoff.map_or(end, |cutoff| end.min(cutoff));
+            coverage.through = Some(coverage.through.map_or(end, |previous| previous.min(end)));
+        }
+        let last_compact = rows(&history["dailyTotals"])
+            .rev()
+            .filter_map(|row| parse_date(row["date"].as_str()?))
+            .find(|date| *date <= today);
+        let end = available.through.max(last_compact);
+        coverage.compact_through = coverage.compact_through.zip(end).map(|(previous, end)| {
+            previous.min(source.cutoff.map_or(end, |cutoff| end.min(cutoff)))
+        });
+    }
+    if coverage.through.is_none() || coverage.through < coverage.from {
+        coverage.from = None;
+        coverage.through = None;
+    }
+    let complete = !histories.is_empty()
+        && sources.iter().all(|source| {
+            source.history.is_some_and(|history| {
+                source.reports_current
+                    && history["dailyTotals"].is_array()
+                    && history["summary"]["activeDaysComplete"] == true
+            })
+        });
+    let (compact, bad_compact) = if complete {
+        merge_rows(&histories, "dailyTotals", "date", None)
+    } else {
+        (Vec::new(), false)
+    };
+    let complete = complete && !bad_compact;
+    let active = if complete { &compact } else { &daily };
+    let total_tokens = (!bad_monthly)
+        .then(|| {
+            monthly
+                .iter()
+                .try_fold(0_u64, |sum, row| sum.checked_add(count(&row["tokens"])?))
+                .filter(|sum| *sum <= i64::MAX as u64)
+        })
+        .flatten();
+    let total_cost = monthly
+        .iter()
+        .filter_map(|row| cost(&row["cost"]))
+        .sum::<f64>();
+    let mut wire = json!({
+        "daily":daily, "monthly":monthly, "coverage":coverage,
+        "summary": {
+            "totalTokens":total_tokens, "totalCost":total_cost,
+            "activeDaysComplete":complete,
+            "activeDays":active.iter().filter(|row| count(&row["tokens"]).unwrap_or(0) > 0).count(),
+            "peakDayTokens":active.iter().filter_map(|row| count(&row["tokens"])).max().unwrap_or(0),
+        },
+    });
+    if complete {
+        wire["dailyTotals"] = compact.into();
+    }
+    wire
+}
+
+pub(crate) fn decorate_stats(stats: &mut Value, history: &Value) {
+    let mut hash = DefaultHasher::new();
+    history.hash(&mut hash);
+    stats["historyRevision"] = format!("{:016x}", hash.finish()).into();
+    let preview = |field: &str, size: usize| {
+        rows(&history[field])
+            .rev()
+            .take(size)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|row| {
+                let mut object = row.as_object().cloned().unwrap_or_default();
+                for field in BREAKDOWNS {
+                    object.remove(*field);
+                }
+                Value::Object(object)
+            })
+            .collect::<Vec<_>>()
+    };
+    stats["historyPreview"] = json!({
+        "daily":preview("daily", 30), "monthly":preview("monthly", 12), "summary":history["summary"],
+    });
+}
+
+pub(super) fn decorate_device_revision(stats: &mut Value, devices: &Value) {
+    let mut hash = DefaultHasher::new();
+    for device in rows(devices) {
+        device["deviceId"].hash(&mut hash);
+        device["historyAvailable"].hash(&mut hash);
+        device["history"].hash(&mut hash);
+    }
+    stats["deviceHistoryRevision"] = format!("{:016x}", hash.finish()).into();
+}
+
+pub(crate) fn keep_local_preview_attribution(stats: &mut Value, history: &Value) {
+    if let Some(daily) = history["daily"].as_array() {
+        stats["historyPreview"]["daily"] = json!(daily[daily.len().saturating_sub(30)..]);
+    }
+}
+
+pub(crate) fn local(daily: Vec<Value>, today: NaiveDate) -> Value {
+    let mut months = BTreeMap::<String, (Map<String, Value>, usize)>::new();
+    for row in &daily {
+        let Some(day) = row_key(row, "date") else {
+            continue;
+        };
+        let month = &day[..7];
+        let (total, observed) = months
+            .entry(month.into())
+            .or_insert_with(|| (Map::from_iter([("month".into(), month.into())]), 0));
+        if add_fields(total, row.as_object().unwrap()).is_none() {
+            continue;
+        }
+        *observed += 1;
+    }
+    // The local collector may have only part of the first or newest month.
+    let through = today.to_string();
+    let monthly = months
+        .into_iter()
+        .filter_map(|(month, (row, observed))| {
+            let first = parse_date(&format!("{month}-01"))?;
+            let last = first
+                .checked_add_months(chrono::Months::new(1))?
+                .pred_opt()?
+                .min(today);
+            let expected = 1 + last.signed_duration_since(first).num_days();
+            (month.as_str() <= &through[..7] && i64::try_from(observed).ok()? == expected)
+                .then_some(row)
+        })
+        .collect::<Vec<_>>();
+    let local = json!({"daily":daily,"monthly":monthly});
+    aggregate(
+        &[Source {
+            history: Some(&local),
+            zero_usage: false,
+            reports_current: true,
+            cutoff: None,
+        }],
+        today,
+    )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RangeHistory {
+    daily: Vec<RangeDay>,
+    #[serde(default, rename = "dailyTotals")]
+    daily_totals: Option<Vec<RangeDay>>,
+    #[serde(default)]
+    coverage: Option<Coverage>,
+    #[serde(default)]
+    summary: RangeHistorySummary,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RangeHistorySummary {
+    #[serde(default)]
+    active_days_complete: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RangeDay {
+    date: NaiveDate,
+    tokens: u64,
+    #[serde(default)]
+    cost: Option<f64>,
+    #[serde(default)]
+    unpriced_tokens: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RangeTotal {
+    pub tokens: u64,
+    pub cost: f64,
+    pub unpriced_tokens: u64,
+    pub reported_days: usize,
+    pub complete: bool,
+}
+
+impl RangeHistory {
+    pub(crate) fn range(&self, from: NaiveDate, through: NaiveDate) -> Option<RangeTotal> {
+        if from > through {
+            return None;
+        }
+        let bounds = from..=through;
+        let mut total = RangeTotal {
+            tokens: 0,
+            cost: 0.0,
+            unpriced_tokens: 0,
+            reported_days: 0,
+            complete: false,
+        };
+        let detailed: BTreeMap<_, _> = self
+            .daily
+            .iter()
+            .filter(|day| bounds.contains(&day.date))
+            .map(|day| (day.date, day))
+            .collect();
+        let compact = self
+            .daily_totals
+            .as_deref()
+            .filter(|rows| {
+                self.summary.active_days_complete
+                    && rows.windows(2).all(|pair| pair[0].date < pair[1].date)
+            })
+            .map(|rows| {
+                rows.iter()
+                    .filter(|day| bounds.contains(&day.date))
+                    .map(|day| (day.date, day))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .filter(|compact| {
+                detailed.iter().all(|(date, row)| {
+                    let amount = compact.get(date).map_or(0, |full| full.tokens);
+                    amount >= row.tokens
+                })
+            });
+        let compact_complete = compact.is_some()
+            && self.coverage.map_or_else(
+                || self.daily.last().is_some_and(|day| day.date >= through),
+                |coverage| coverage.compact_through.is_some_and(|day| day >= through),
+            );
+        // When supplied and consistent, compact totals include every device.
+        // A detailed row can describe only some of those devices on that date.
+        let selected = compact.as_ref().unwrap_or(&detailed);
+        for day in selected.values() {
+            let detail = detailed
+                .get(&day.date)
+                .filter(|detail| detail.tokens == day.tokens);
+            let cost = day
+                .cost
+                .or_else(|| detail.and_then(|row| row.cost))
+                .unwrap_or(0.0);
+            if !cost.is_finite() || cost < 0.0 {
+                return None;
+            }
+            total.tokens = total.tokens.checked_add(day.tokens)?;
+            let unpriced = detail.map_or(day.unpriced_tokens, |row| {
+                row.unpriced_tokens.max(day.unpriced_tokens)
+            });
+            total.unpriced_tokens = total
+                .unpriced_tokens
+                .checked_add(unpriced.min(day.tokens))?;
+            total.cost += cost;
+            total.reported_days += 1;
+        }
+        if total.tokens > i64::MAX as u64 || !total.cost.is_finite() {
+            return None;
+        }
+        total.complete = compact_complete
+            || (self
+                .daily
+                .windows(2)
+                .all(|pair| pair[0].date < pair[1].date)
+                && self.coverage.is_some_and(|coverage| {
+                    coverage.missing_devices == 0
+                        && coverage.from.is_some_and(|date| date <= from)
+                        && coverage.through.is_some_and(|date| date >= through)
+                }));
+        Some(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range_value(report: Value, first: &str, through: &str) -> RangeTotal {
+        serde_json::from_value::<RangeHistory>(report)
+            .unwrap()
+            .range(parse_date(first).unwrap(), parse_date(through).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn complete_compact_rows_do_not_lose_devices_with_no_detail_for_the_date() {
+        let day = "2026-12-12";
+        let partial = json!({
+            "daily":[{"date":day,"tokens":10,"cost":0.1}],
+            "dailyTotals":[{"date":day,"tokens":30,"cost":0.3}],
+            "summary":{"activeDaysComplete":true}
+        });
+        let total = range_value(partial, day, day);
+        assert_eq!(total.tokens, 30);
+        assert_eq!(total.cost, 0.3);
+        assert!(total.complete);
+        let no_calendar = json!({
+            "daily":[{"date":day,"tokens":10}], "summary":{"activeDaysComplete":true}
+        });
+        assert!(!range_value(no_calendar, day, day).complete);
+    }
+
+    #[test]
+    fn history_disable_omission_and_compact_recovery_preserve_the_wire_distinction() {
+        let tag = "a".repeat(64);
+        let day = "2026-12-12";
+        let original = HistoryUpdate::read(&json!({
+            "historyAvailable":true,
+            "history":{
+                "daily":[{"date":day,"tokens":10,"title":"private fixture"}],
+                "dailyTotals":[{"date":day,"tokens":10}],
+                "dailyTotalsRevision":tag,
+                "summary":{"activeDaysComplete":true},
+            },
+        }));
+        assert!(original.available());
+        assert!(original.wire().unwrap()["daily"][0].get("title").is_none());
+        let mut disabled = HistoryUpdate::read(&json!({"historyAvailable":false}));
+        assert!(!disabled.retain(Some(&original)));
+        assert!(!disabled.available());
+        assert_eq!(disabled.wire().unwrap()["daily"][0]["tokens"], 10);
+        assert_eq!(
+            disabled.wire().unwrap()["summary"]["activeDaysComplete"],
+            false
+        );
+
+        let mut reenabled = HistoryUpdate::read(&json!({"historyAvailable":true}));
+        assert!(!reenabled.retain(Some(&disabled)));
+        assert!(reenabled.available());
+        assert_eq!(
+            reenabled.wire().unwrap()["summary"]["activeDaysComplete"],
+            false
+        );
+
+        let mut omitted = HistoryUpdate::read(&json!({"history":{
+            "daily":[{"date":day, "tokens":10}],
+            "dailyTotalsRevision":tag, "dailyTotalsOmitted":1,
+        }}));
+        assert!(omitted.retain(Some(&original)));
+        assert_eq!(omitted.wire().unwrap()["dailyTotals"][0]["tokens"], 10);
+        assert_eq!(
+            omitted.wire().unwrap()["summary"]["activeDaysComplete"],
+            true
+        );
+
+        let mut clear = HistoryUpdate::read(&json!({"history":null}));
+        assert!(!clear.retain(Some(&original)));
+        assert!(clear.wire().is_none());
+    }
+
+    #[test]
+    fn live_coverage_excludes_future_rows_and_keeps_the_subtotal_after_missing_history() {
+        let first = "2026-12-12";
+        let day = "2026-12-13";
+        let local = json!({"daily":[
+            {"date":first,"tokens":10,"tokenComponentsAvailable":true},
+            {"date":day,"tokens":20,"tokenComponentsAvailable":true},
+            {"date":"2099-01-01","tokens":1000},
+        ]});
+        let peer = json!({"daily":[
+            {"date":first,"tokens":4}, {"date":day,"tokens":6}
+        ]});
+        let sources = [
+            Source {
+                history: Some(&local),
+                zero_usage: false,
+                reports_current: true,
+                cutoff: None,
+            },
+            Source {
+                history: Some(&peer),
+                zero_usage: false,
+                reports_current: true,
+                cutoff: None,
+            },
+            Source {
+                history: None,
+                zero_usage: false,
+                reports_current: false,
+                cutoff: None,
+            },
+        ];
+        let today = parse_date(day).unwrap();
+        let full = aggregate(&sources[..2], today);
+        assert_eq!(full["daily"].as_array().unwrap().len(), 2);
+        assert_eq!(full["daily"][0]["tokenComponentsAvailable"], false);
+        let range = range_value(full, first, day);
+        assert_eq!(range.tokens, 40);
+        assert!(range.complete);
+        let partial = range_value(aggregate(&sources, today), first, day);
+        assert_eq!(partial.tokens, 40);
+        assert!(!partial.complete);
+    }
+
+    #[test]
+    fn a_stale_current_day_caps_compact_coverage_and_a_zero_peer_does_not_block_it() {
+        let day = "2026-12-13";
+        let previous = "2026-12-12";
+        let today = parse_date(day).unwrap();
+        let active = json!({"daily":[{"date":previous,"tokens":10},{"date":day,"tokens":20}],
+            "dailyTotals":[{"date":previous,"tokens":10},{"date":day,"tokens":20}],
+            "summary":{"activeDaysComplete":true}});
+        let empty = json!({"daily":[], "monthly":[], "summary":{"activeDaysComplete":false}});
+        let mut sources = [
+            Source {
+                history: Some(&active),
+                zero_usage: false,
+                reports_current: true,
+                cutoff: None,
+            },
+            Source {
+                history: Some(&empty),
+                zero_usage: true,
+                reports_current: true,
+                cutoff: None,
+            },
+        ];
+        let verified = aggregate(&sources, today);
+        assert_eq!(verified["summary"]["activeDaysComplete"], true);
+        assert!(range_value(verified, previous, day).complete);
+        sources[0].cutoff = today.pred_opt();
+        let partial = aggregate(&sources, today);
+        assert_eq!(range_value(partial.clone(), day, day).tokens, 20);
+        assert!(!range_value(partial.clone(), previous, day).complete);
+        assert!(range_value(partial, previous, previous).complete);
+    }
+}

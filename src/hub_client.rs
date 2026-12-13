@@ -1,9 +1,11 @@
 use crate::hub::DeviceSummary;
+use crate::hub::history::RangeHistory;
 use chrono::Utc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, mpsc as results};
@@ -17,6 +19,7 @@ const IDLE_WAIT: Duration = Duration::from_secs(75);
 const RETRY_START: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 32 * 1024 * 1024;
+const MAX_HISTORY: usize = 24 * 1024 * 1024;
 
 pub struct Endpoint {
     stream: Url,
@@ -24,6 +27,16 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    fn resource(&self, parts: &[&str]) -> Url {
+        let mut url = self.stream.clone();
+        url.path_segments_mut()
+            .expect("a validated HTTP endpoint has a path")
+            .pop()
+            .pop()
+            .extend(parts.iter().copied());
+        url
+    }
+
     pub fn address(address: &str) -> Result<Url, &'static str> {
         let address = address.trim();
         if address.len() > 2048 {
@@ -127,12 +140,17 @@ pub struct State {
 pub struct Snapshot {
     pub today: Option<u64>,
     pub devices: Arc<[DeviceSummary]>,
+    pub history_revision: Arc<str>,
 }
+
+pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
 
 pub struct Connection {
     updates: watch::Receiver<State>,
     removals: mpsc::Sender<String>,
     results: results::Receiver<Result<(), &'static str>>,
+    history_requests: mpsc::Sender<Arc<str>>,
+    history_replies: results::Receiver<HistoryReply>,
     _cancel: oneshot::Sender<()>,
 }
 
@@ -145,6 +163,8 @@ impl Connection {
         let (cancel, cancelled) = oneshot::channel();
         let (removals, commands) = mpsc::channel(1);
         let (reply, results) = results::channel();
+        let (history_requests, requested) = mpsc::channel(1);
+        let (respond, history_replies) = results::channel();
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
             .spawn(move || {
@@ -158,7 +178,7 @@ impl Connection {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, commands, reply) => (),
+                        _ = run(settings, send, wake, (commands, reply), (requested, respond)) => (),
                     }
                 });
             })?;
@@ -166,6 +186,8 @@ impl Connection {
             updates,
             removals,
             results,
+            history_requests,
+            history_replies,
             _cancel: cancel,
         })
     }
@@ -180,6 +202,14 @@ impl Connection {
 
     pub fn removal_result(&self) -> Option<Result<(), &'static str>> {
         self.results.try_recv().ok()
+    }
+
+    pub(crate) fn fetch_history(&self, revision: Arc<str>) -> bool {
+        self.history_requests.try_send(revision).is_ok()
+    }
+
+    pub(crate) fn history_reply(&self) -> Option<HistoryReply> {
+        self.history_replies.try_recv().ok()
     }
 }
 
@@ -205,8 +235,11 @@ async fn run(
     settings: Endpoint,
     send: watch::Sender<State>,
     wake: impl Fn(),
-    commands: mpsc::Receiver<String>,
-    results: results::Sender<Result<(), &'static str>>,
+    removal: (
+        mpsc::Receiver<String>,
+        results::Sender<Result<(), &'static str>>,
+    ),
+    history: (mpsc::Receiver<Arc<str>>, results::Sender<HistoryReply>),
 ) {
     let Ok(client) = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -220,7 +253,8 @@ async fn run(
     };
     tokio::select! {
         _ = connect(&client, &settings, &send, &wake) => (),
-        _ = remove_devices(&client, &settings, commands, results, &wake) => (),
+        _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
+        _ = receive_history(&client, &settings, history.0, history.1, &wake) => (),
     }
 }
 
@@ -232,31 +266,57 @@ async fn remove_devices(
     wake: &impl Fn(),
 ) {
     while let Some(id) = commands.recv().await {
-        let mut url = endpoint.stream.clone();
-        let addressed = url
-            .path_segments_mut()
-            .map(|mut path| {
-                path.pop().pop().extend(["devices", &id]);
-            })
-            .is_ok();
-        let result = if addressed {
-            client
-                .delete(url)
-                .header(AUTHORIZATION, endpoint.authorization.clone())
-                .timeout(INITIAL_WAIT)
-                .send()
-                .await
-                .ok()
-                .filter(|response| response.status() == StatusCode::OK)
-                .map_or(Err("The Hub did not remove the device."), |_| Ok(()))
-        } else {
-            Err("The Hub address does not support removal.")
-        };
+        let result = client
+            .delete(endpoint.resource(&["devices", &id]))
+            .header(AUTHORIZATION, endpoint.authorization.clone())
+            .timeout(INITIAL_WAIT)
+            .send()
+            .await
+            .ok()
+            .filter(|response| response.status() == StatusCode::OK)
+            .map_or(Err("The Hub did not remove the device."), |_| Ok(()));
         if replies.send(result).is_err() {
             return;
         }
         wake();
     }
+}
+
+async fn receive_history(
+    client: &Client,
+    endpoint: &Endpoint,
+    mut requests: mpsc::Receiver<Arc<str>>,
+    replies: results::Sender<HistoryReply>,
+    wake: &impl Fn(),
+) {
+    while let Some(revision) = requests.recv().await {
+        let result = load_history(client, endpoint).await;
+        if replies.send((revision, result)).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+async fn load_history(client: &Client, endpoint: &Endpoint) -> Result<RangeHistory, &'static str> {
+    let unavailable = "The Hub did not provide history.";
+    let mut response = client
+        .get(endpoint.resource(&["history"]))
+        .header(AUTHORIZATION, endpoint.authorization.clone())
+        .header(ACCEPT, "application/json")
+        .timeout(INITIAL_WAIT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| unavailable)?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable)? {
+        if body.len() + chunk.len() > MAX_HISTORY {
+            return Err("The Hub history response was too large.");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| "The Hub history response was invalid.")
 }
 
 async fn connect(
@@ -354,9 +414,14 @@ struct Envelope {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Stats {
     devices: Value,
     periods: Option<Periods>,
+    #[serde(default)]
+    history_revision: String,
+    #[serde(default)]
+    history_preview: Value,
 }
 
 #[derive(Deserialize)]
@@ -426,6 +491,14 @@ impl Events {
                 if report.kind != "stats" || !report.stats.devices.is_array() {
                     return Err(());
                 }
+                let history_revision = if report.stats.history_revision.is_empty() {
+                    let mut hash = DefaultHasher::new();
+                    report.stats.history_preview.hash(&mut hash);
+                    report.stats.devices.hash(&mut hash);
+                    format!("{:016x}", hash.finish())
+                } else {
+                    report.stats.history_revision
+                };
                 snapshot(Snapshot {
                     today: report
                         .stats
@@ -433,6 +506,7 @@ impl Events {
                         .and_then(|periods| periods.today)
                         .and_then(|today| today.total_tokens),
                     devices: DeviceSummary::read(&report.stats.devices, Utc::now()).into(),
+                    history_revision: history_revision.into(),
                 });
             }
             self.frame_size = 0;

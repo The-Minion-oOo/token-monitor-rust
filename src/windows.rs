@@ -72,6 +72,7 @@ enum Action {
     DisconnectHub,
     SavedHub(hub_receiver::Command),
     RemoveHubDevice(String),
+    HubHistory(NaiveDate, NaiveDate),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -417,6 +418,19 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 line if line.starts_with("remove-hub-device ") => {
                     Action::RemoveHubDevice(line["remove-hub-device ".len()..].to_owned())
                 }
+                line if line.starts_with("hub-history ") => {
+                    let Some((first, through)) = line["hub-history ".len()..].split_once(' ')
+                    else {
+                        continue;
+                    };
+                    let (Some(first), Some(through)) = (
+                        crate::hub::history::parse_date(first),
+                        crate::hub::history::parse_date(through),
+                    ) else {
+                        continue;
+                    };
+                    Action::HubHistory(first, through)
+                }
                 line if line.starts_with("save-codex-proxy ") => {
                     let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
                         continue;
@@ -528,6 +542,11 @@ enum BenchmarkEvent {
         ids: Vec<u64>,
         status: &'static str,
         error: bool,
+    },
+    HubHistory {
+        from: NaiveDate,
+        through: NaiveDate,
+        total: Option<crate::hub::history::RangeTotal>,
     },
     CodexLimits {
         status: &'static str,
@@ -2524,6 +2543,9 @@ impl eframe::App for TrayApp {
                 Action::DisconnectHub => self.hub_receiver.disconnect(),
                 Action::SavedHub(command) => self.hub_receiver.benchmark_profiles(command, ctx),
                 Action::RemoveHubDevice(device) => self.hub_receiver.remove_remote(device),
+                Action::HubHistory(first, through) => {
+                    self.hub_receiver.benchmark_history(first, through)
+                }
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {

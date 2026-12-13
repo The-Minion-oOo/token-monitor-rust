@@ -99,7 +99,7 @@ impl Uploads {
             .entries
             .iter()
             .find(|item| item.device.id() == prepared.device.id());
-        prepared.device.carry_usage(prior.map(|item| &item.device));
+        let retained_calendar = prepared.device.carry_usage(prior.map(|item| &item.device));
         prepared.device.received(Utc::now());
         let projected_bytes = prepared.device.projection_size();
         if projected_bytes > PROJECTION_LIMIT {
@@ -115,6 +115,9 @@ impl Uploads {
         }
         let revision = prepared.negotiate.then(Uuid::new_v4);
         let mut ack = json!({"ok": true, "deviceId": prepared.device.id()});
+        if retained_calendar {
+            ack["historyCalendarRetained"] = true.into();
+        }
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
         }

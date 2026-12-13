@@ -1,10 +1,12 @@
+mod history_view;
 mod profiles;
 
 use crate::hub::{DeviceSummary, Hub};
 use crate::hub_client::{Connection, Endpoint, State, Status};
 use crate::hub_wire::LOCAL_DEVICE_ID;
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use eframe::egui::{ComboBox, Context, TextEdit, Ui};
+use history_view::HistoryView;
 use profiles::Profiles;
 use serde::Deserialize;
 use std::path::Path;
@@ -46,6 +48,7 @@ pub(super) struct Receiver {
     reported: (State, Option<u64>),
     remote_removal: Option<String>,
     hosted_removal: Option<String>,
+    history: HistoryView,
 }
 
 impl Receiver {
@@ -66,6 +69,7 @@ impl Receiver {
             reported: (State::default(), None),
             remote_removal: None,
             hosted_removal: None,
+            history: HistoryView::default(),
         };
         match receiver.profiles.resume() {
             Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
@@ -149,6 +153,9 @@ impl Receiver {
                 &mut self.remote_removal,
             ) {
                 self.remove_remote(device);
+            }
+            if self.state.status == Status::Connected {
+                self.history.ui(ui);
             }
         }
     }
@@ -285,6 +292,7 @@ impl Receiver {
     pub(super) fn poll(&mut self, benchmark: bool) {
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
+            self.history.poll(connection, &self.state, benchmark);
             if let Some(result) = connection.removal_result() {
                 self.error = result.err();
             }
@@ -322,6 +330,10 @@ impl Receiver {
         self.address = address;
         self.secret = Zeroizing::new(secret);
         self.connect_once(ctx);
+    }
+
+    pub(super) fn benchmark_history(&mut self, first: NaiveDate, through: NaiveDate) {
+        self.history.benchmark(first, through);
     }
 
     pub(super) fn benchmark_profiles(&mut self, command: Command, ctx: &Context) {
@@ -377,6 +389,7 @@ impl Receiver {
         self.state = State::default();
         self.error = None;
         self.remote_removal = None;
+        self.history = HistoryView::default();
     }
 
     fn connect_once(&mut self, ctx: &Context) {

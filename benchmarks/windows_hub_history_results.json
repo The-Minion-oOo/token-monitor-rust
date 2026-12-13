@@ -1,0 +1,88 @@
+{
+  "rust_hub": {
+    "first": {
+      "tokens": 240,
+      "cost": 0.4,
+      "complete": true
+    },
+    "last": {
+      "tokens": 362,
+      "cost": 0.6,
+      "complete": true
+    },
+    "inclusive": {
+      "tokens": 602,
+      "cost": 1.0,
+      "complete": true
+    },
+    "replaced": {
+      "tokens": 606,
+      "cost": 1.05,
+      "complete": true
+    },
+    "partial": {
+      "tokens": 579,
+      "cost": 0.35,
+      "complete": false
+    },
+    "restored": {
+      "tokens": 606,
+      "cost": 1.05,
+      "complete": true
+    },
+    "removed": {
+      "tokens": 579,
+      "cost": 0.35,
+      "complete": true
+    }
+  },
+  "javis_node_hub": {
+    "first": {
+      "tokens": 240,
+      "cost": 0.4,
+      "complete": true
+    },
+    "last": {
+      "tokens": 362,
+      "cost": 0.6,
+      "complete": true
+    },
+    "inclusive": {
+      "tokens": 602,
+      "cost": 1.0,
+      "complete": true
+    },
+    "replaced": {
+      "tokens": 606,
+      "cost": 1.05,
+      "complete": true
+    },
+    "partial": {
+      "tokens": 579,
+      "cost": 0.35,
+      "complete": false
+    },
+    "restored": {
+      "tokens": 606,
+      "cost": 1.05,
+      "complete": true
+    },
+    "removed": {
+      "tokens": 579,
+      "cost": 0.35,
+      "complete": true
+    }
+  },
+  "windows_client_after_switch": {
+    "tokens": 665,
+    "cost": 0.9,
+    "complete": true
+  },
+  "windows_build": "10.0.26300",
+  "from_date": "2026-12-12",
+  "through_date": "2026-12-13",
+  "app_exe_sha256": "4a8aed02b3b81155e2dc69ecc1959e85d8a69caffbfa8172383ad622a9322847",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_history_sha256": "05ce99e2169165f7463448804f76ed10ae81fa431cb2e503dfea6895f462f285"
+}
