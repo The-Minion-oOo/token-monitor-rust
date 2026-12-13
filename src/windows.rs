@@ -60,6 +60,7 @@ enum Action {
     Settings,
     Sessions,
     CodexLimits,
+    CodexAccount(codex_limits::accounts::BenchmarkCommand),
     ClaudeLimits,
     Dashboard(Option<Period>),
     ModelTrends(Period),
@@ -317,6 +318,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "show" => Action::Show,
                 "sessions" => Action::Sessions,
                 "codex-limits" => Action::CodexLimits,
+                "confirm-codex-profile" => {
+                    Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Confirm)
+                }
+                "cancel-codex-profile" => {
+                    Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Cancel)
+                }
                 "claude-limits" => Action::ClaudeLimits,
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
@@ -332,6 +339,23 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("register-codex-profile ") => {
+                    let Ok(profile) =
+                        serde_json::from_str(&line["register-codex-profile ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Register(
+                        profile,
+                    ))
+                }
+                line if line.starts_with("check-codex-profile ") => {
+                    let Ok(choice) = serde_json::from_str(&line["check-codex-profile ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Check(choice))
+                }
                 line if line.starts_with("open-session ") => {
                     Action::OpenSession(line["open-session ".len()..].to_owned())
                 }
@@ -365,6 +389,10 @@ enum BenchmarkEvent {
         status: &'static str,
         rows: Vec<String>,
         history_samples: Option<usize>,
+    },
+    CodexProfile {
+        status: &'static str,
+        selected: codex_limits::accounts::Choice,
     },
     ClaudeLimits {
         status: &'static str,
@@ -2222,6 +2250,12 @@ impl eframe::App for TrayApp {
                     self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::CodexAccount(action)
+                    if self.benchmark && self.page == Page::CodexLimits && self.visible =>
+                {
+                    self.codex_limits.benchmark_account(action, ctx);
+                }
+                Action::CodexAccount(_) => (),
                 Action::SearchSessions(query) => {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
