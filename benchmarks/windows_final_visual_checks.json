@@ -1,0 +1,292 @@
+{
+  "profiles": {
+    "dark": {
+      "window_content": [
+        900,
+        700
+      ],
+      "theme": "dark",
+      "rust_sha256": "698516aee6942be4e3e8dadb4621422c50a3404af24b30a5c235c37bfd71b80f",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    "light": {
+      "window_content": [
+        430,
+        580
+      ],
+      "theme": "light",
+      "rust_sha256": "698516aee6942be4e3e8dadb4621422c50a3404af24b30a5c235c37bfd71b80f",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    }
+  },
+  "history_fixture_date": "2026-12-13",
+  "expected_history": {
+    "yesterday": 18200,
+    "month": 246400,
+    "last30": 553000
+  },
+  "grouped_sessions": {
+    "claude-sonnet-4-6": {
+      "event": "turns",
+      "rows": [
+        {
+          "time": "2026-12-13T06:17:12.365Z",
+          "model": "claude-sonnet-4-6",
+          "input": 75,
+          "output": 35,
+          "cacheRead": 12,
+          "cacheWrite": 8,
+          "reasoning": 0
+        },
+        {
+          "time": "2026-12-13T06:17:12.365Z",
+          "model": "claude-sonnet-4-6",
+          "input": 55,
+          "output": 25,
+          "cacheRead": 80,
+          "cacheWrite": 0,
+          "reasoning": 0
+        }
+      ],
+      "groups": [
+        1,
+        1
+      ],
+      "complete": true
+    },
+    "gpt-5.4": {
+      "event": "turns",
+      "rows": [
+        {
+          "time": "2026-12-01T18:00:00Z",
+          "model": "gpt-5.4",
+          "input": 100,
+          "output": 40,
+          "cacheRead": 20,
+          "cacheWrite": 0,
+          "reasoning": 8
+        },
+        {
+          "time": "2026-12-01T18:00:01Z",
+          "model": "gpt-5.4",
+          "input": 50,
+          "output": 20,
+          "cacheRead": 10,
+          "cacheWrite": 0,
+          "reasoning": 5
+        }
+      ],
+      "groups": [
+        1,
+        1
+      ],
+      "complete": true
+    }
+  },
+  "original_turn_replay": {
+    "rust": {
+      "engine": "rust",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "appSha256": "698516aee6942be4e3e8dadb4621422c50a3404af24b30a5c235c37bfd71b80f",
+      "codex": [
+        [
+          100,
+          40,
+          20,
+          0,
+          8
+        ],
+        [
+          50,
+          20,
+          10,
+          0,
+          5
+        ]
+      ],
+      "claude": [
+        [
+          75,
+          35,
+          12,
+          8,
+          0
+        ],
+        [
+          55,
+          25,
+          80,
+          0,
+          0
+        ]
+      ],
+      "claudeLive": [
+        [
+          75,
+          35,
+          12,
+          8,
+          0
+        ],
+        [
+          55,
+          25,
+          80,
+          0,
+          0
+        ],
+        [
+          25,
+          20,
+          15,
+          5,
+          0
+        ]
+      ],
+      "codexRepeated": [
+        [
+          100,
+          40,
+          20,
+          0,
+          8
+        ],
+        [
+          50,
+          20,
+          10,
+          0,
+          5
+        ]
+      ],
+      "codexTitleUpdated": true
+    },
+    "javis": {
+      "engine": "electron",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+      "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "codex": [
+        [
+          100,
+          40,
+          20,
+          0,
+          8
+        ],
+        [
+          50,
+          20,
+          10,
+          0,
+          5
+        ]
+      ],
+      "claude": [
+        [
+          75,
+          35,
+          12,
+          8,
+          0
+        ],
+        [
+          55,
+          25,
+          80,
+          0,
+          0
+        ]
+      ],
+      "claudeLive": [
+        [
+          75,
+          35,
+          12,
+          8,
+          0
+        ],
+        [
+          55,
+          25,
+          80,
+          0,
+          0
+        ],
+        [
+          25,
+          20,
+          15,
+          5,
+          0
+        ]
+      ],
+      "codexRepeated": [
+        [
+          100,
+          40,
+          20,
+          0,
+          8
+        ],
+        [
+          50,
+          20,
+          10,
+          0,
+          5
+        ],
+        [
+          50,
+          20,
+          10,
+          0,
+          5
+        ]
+      ]
+    }
+  },
+  "observed_window_controls": {
+    "sha256": "7f6df9b1f0438e4af17db9af06e901df3f61e094ca2a2d74dd47adffbb5b3324",
+    "initial_geometry": [
+      40,
+      80,
+      900,
+      700
+    ],
+    "after_title_drag": [
+      150,
+      129,
+      900,
+      700
+    ],
+    "after_corner_resize": [
+      150,
+      129,
+      852,
+      658
+    ],
+    "closed_to_tray_and_reopened": true
+  },
+  "observed_first_reply_usd": 0.000912,
+  "javis_displayed_first_reply_usd": 0.0007,
+  "screenshot_sha256": {
+    "windows-final-activity.jpg": "046753056ff7fb2cf2839d82fd36db2383b08c38a573e95c6501be731c9cf7e9",
+    "windows-final-codex-replies.jpg": "af6c0344808c047db29d9c02f81d040ed264c5ff8c1a82578452343849106232",
+    "windows-final-compact.jpg": "ec2bd9cd8852800cd4eaa930a7f7ca80c745948054b62d562de7a48535f96680",
+    "windows-final-dashboard.jpg": "1cc90d396cd793262218e3e0804824c178306018a0252a2785408dbf0bb79722",
+    "windows-final-home.jpg": "2daea7e3f5326a90070ff1059684475c72d017effcf6e517d8e0fabf55d37c5b",
+    "windows-final-limits.jpg": "004df892993461ae4b16785272086a0cdc4ff0e6bc89532fc0e4dc1dd20a9c6e",
+    "windows-final-main-settings.jpg": "df8590842d6e645c8e0d3712673972084475dc1dd34edc68c1ddab7c67330fda",
+    "windows-final-model-trends.jpg": "0da5a2e7483b0ee29f2d241bc067946d1f2d2b4114974233b7467a14cd409892",
+    "windows-final-projects.jpg": "de3f1bd48dd154377ebee555b4b7e8acd8ffd343b46f4fc8948e0d4b1e4794e7",
+    "windows-final-reference-home.jpg": "2d3508b45b34b8803054122ce9fd32691de0754f12e1d07db9877abbbbb10e90",
+    "windows-final-reference-replies.jpg": "79c490100e4657a98a7b5086a743a10a69071ca91f7cc72c9112fb71f713f1af",
+    "windows-final-replies.jpg": "330ac24f5b66394b86f524fc1968b9f4e6395d392117b18878737ca9584c79fd",
+    "windows-final-second-reply.jpg": "4b2f0139342f3e846eac443b189fd37883669fc42b32f6485a93b0bfba273a17",
+    "windows-final-sessions.jpg": "f0f51936920a01ba29ca8f9dfc2d21b12371d0b13d4c987d2948fe9a5aa3adb7",
+    "windows-final-settings.jpg": "273c7ca17142dd4b52fd90c36e56f0914b25e1fb3ef75bf48bfa26a4e55c4b43",
+    "windows-final-trends.jpg": "1715f52b2a8b6ebfa8831ebc04979a43b22dbc0bd703b0a2085b20908bb4e944"
+  }
+}

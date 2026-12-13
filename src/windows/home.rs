@@ -1,10 +1,78 @@
-use super::{Period, appearance::muted, atomic_file, ordered_rows, profile_json};
+use super::{
+    Period,
+    appearance::{Palette, muted},
+    atomic_file, codex_limits, ordered_rows, profile_json,
+};
+use chrono::Utc;
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE_LIMIT: u64 = 8 * 1024;
+
+pub(super) fn limits(ui: &mut Ui, quota: Option<crate::tray_quota::Observation>) -> bool {
+    let palette = Palette::workspace(ui);
+    let now = Utc::now();
+    ui.separator();
+    let open = ui
+        .horizontal(|ui| {
+            ui.small(RichText::new("LIMITS").strong().monospace());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.small_button("Codex limits").clicked()
+            })
+            .inner
+        })
+        .inner;
+    let Some(quota) = quota else {
+        ui.small(RichText::new("No live limit windows yet").color(palette.secondary));
+        return open;
+    };
+    let (mut limits, next) = quota.current(now);
+    if let Some(wait) = next {
+        ui.ctx()
+            .request_repaint_after(wait.min(std::time::Duration::from_secs(60)));
+    }
+    let Some(first) = limits.next() else {
+        ui.small(RichText::new("No live limit windows yet").color(palette.secondary));
+        return open;
+    };
+    ui.small(RichText::new("Codex").strong());
+    let render = |ui: &mut Ui, limit: crate::tray_quota::Window| {
+        let name = match limit.window_minutes {
+            300 => "Session".into(),
+            10080 => "Weekly".into(),
+            minutes => crate::tray_quota::duration_label(minutes),
+        };
+        let percent = 100.0 - limit.used_percent;
+        ui.horizontal(|ui| {
+            ui.small(RichText::new(name).monospace().color(palette.secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(7.0);
+                ui.small(
+                    RichText::new(format!("{percent:.0}% left"))
+                        .monospace()
+                        .strong(),
+                );
+            });
+        });
+        codex_limits::meter(ui, percent as f32 / 100.0, palette);
+        if let Some(reset) = limit.reset_at() {
+            ui.small(
+                RichText::new(codex_limits::reset_countdown(reset - now)).color(palette.secondary),
+            );
+        }
+    };
+    if let Some(second) = limits.next() {
+        ui.columns(2, |columns| {
+            render(&mut columns[0], first);
+            render(&mut columns[1], second);
+        });
+    } else {
+        render(ui, first);
+    }
+    open
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +102,12 @@ struct Layout {
     default_range: Period,
     #[serde(default)]
     show_live_rate: bool,
+    #[serde(default = "limits_default")]
+    show_limits: bool,
+}
+
+fn limits_default() -> bool {
+    true
 }
 
 impl Default for Layout {
@@ -42,12 +116,13 @@ impl Default for Layout {
             order: [
                 Section::Summary,
                 Section::Models,
-                Section::Trends,
                 Section::Activity,
+                Section::Trends,
             ],
-            hidden: [false, false, false, true],
+            hidden: [false; 4],
             default_range: Period::Today,
             show_live_rate: false,
+            show_limits: true,
         }
     }
 }
@@ -115,6 +190,10 @@ impl Settings {
         self.saved.visible()
     }
 
+    pub(super) fn show_limits(&self) -> bool {
+        self.saved.show_limits
+    }
+
     pub(super) fn show_live_rate(&self) -> bool {
         self.saved.show_live_rate
     }
@@ -141,6 +220,7 @@ impl Settings {
                     .labelled_by(label.id)
             })
             .inner;
+        ui.checkbox(&mut self.draft.show_limits, "Show Codex limits");
         ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
@@ -206,6 +286,15 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let path = root.join("home-layout.json");
         assert_eq!(Settings::open(&root).default_range(), Period::Today);
+        assert_eq!(
+            Settings::open(&root).sections().collect::<Vec<_>>(),
+            [
+                Section::Summary,
+                Section::Models,
+                Section::Activity,
+                Section::Trends
+            ],
+        );
         fs::write(
             &path,
             r#"{"order":["summary","models","trends","activity"],"hidden":[false,false,false,true],"defaultRange":"today"}"#,
@@ -214,7 +303,8 @@ mod tests {
         let previous_layout = Settings::open(&root);
         assert!(!previous_layout.unreadable);
         assert!(!previous_layout.show_live_rate());
-        let mut draft = Layout::default();
+        assert!(previous_layout.show_limits());
+        let mut draft = previous_layout.saved;
         draft.move_row(3, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
         draft.hidden[0] = false;

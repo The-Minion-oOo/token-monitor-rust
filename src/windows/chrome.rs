@@ -1,0 +1,275 @@
+use super::appearance::Palette;
+use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
+};
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_NCDESTROY,
+    WM_NCHITTEST, WS_THICKFRAME,
+};
+
+const CONTROLS_WIDTH: f32 = 142.0;
+
+#[derive(Default)]
+pub(super) struct Chrome {
+    window: Option<HWND>,
+    dark: Option<bool>,
+    glass: bool,
+    pinned: bool,
+}
+
+impl Chrome {
+    pub(super) fn sync(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let Some(window) = super::frame_window(frame) else {
+            return;
+        };
+        let dark = ctx.theme() == egui::Theme::Dark;
+        if self.window != Some(window) {
+            self.window = Some(window);
+            self.dark = None;
+            install_frame(window);
+            attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+            self.glass = attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)
+                && unsafe {
+                    DwmExtendFrameIntoClientArea(
+                        window,
+                        &MARGINS {
+                            cxLeftWidth: -1,
+                            cxRightWidth: -1,
+                            cyTopHeight: -1,
+                            cyBottomHeight: -1,
+                        },
+                    ) >= 0
+                };
+        }
+        if self.dark != Some(dark) {
+            attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
+            self.dark = Some(dark);
+        }
+    }
+
+    pub(super) fn clear(&self) -> [f32; 4] {
+        Color32::TRANSPARENT.to_normalized_gamma_f32()
+    }
+
+    pub(super) fn background(&self, palette: Palette) -> Color32 {
+        let [r, g, b, _] = palette.panel.to_array();
+        Color32::from_rgba_unmultiplied(r, g, b, if self.glass { 221 } else { 255 })
+    }
+
+    pub(super) fn header(&mut self, ui: &mut Ui) {
+        let maximized = ui.input(|input| input.viewport().maximized == Some(true));
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::hover());
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "Σ",
+                egui::TextStyle::Heading.resolve(ui.style()),
+                Palette::workspace(ui).text,
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if control(ui, Control::Close, "Close to tray", false).clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
+                if control(ui, Control::Minimize, "Minimize", false).clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                if control(
+                    ui,
+                    Control::Maximize,
+                    if maximized {
+                        "Restore window"
+                    } else {
+                        "Maximize"
+                    },
+                    maximized,
+                )
+                .clicked()
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                if control(ui, Control::Pin, "Always on top", self.pinned).clicked() {
+                    self.pinned = !self.pinned;
+                    let level = if self.pinned {
+                        egui::WindowLevel::AlwaysOnTop
+                    } else {
+                        egui::WindowLevel::Normal
+                    };
+                    ui.ctx()
+                        .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+                }
+            });
+        });
+    }
+}
+
+fn attribute(window: HWND, name: i32, value: i32) -> bool {
+    // The value is a four-byte DWM enum or BOOL for each attribute used here.
+    unsafe { DwmSetWindowAttribute(window, name as u32, (&raw const value).cast(), 4) >= 0 }
+}
+
+enum Control {
+    Close,
+    Minimize,
+    Maximize,
+    Pin,
+}
+
+fn control(ui: &mut Ui, icon: Control, name: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    let palette = Palette::workspace(ui);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4, palette.card);
+    if response.hovered() || response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            4,
+            egui::Stroke::new(1.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let center = rect.center();
+    let stroke = egui::Stroke::new(1.1, palette.text);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment(
+            [center + egui::vec2(a.0, a.1), center + egui::vec2(b.0, b.1)],
+            stroke,
+        );
+    };
+    match icon {
+        Control::Close => {
+            line((-3.0, -3.0), (3.0, 3.0));
+            line((-3.0, 3.0), (3.0, -3.0));
+        }
+        Control::Minimize => line((-4.0, 0.0), (4.0, 0.0)),
+        Control::Maximize => {
+            let box_at = |center| {
+                painter.rect_stroke(
+                    Rect::from_center_size(center, egui::vec2(7.0, 7.0)),
+                    0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                )
+            };
+            if selected {
+                box_at(center + egui::vec2(1.5, -1.5));
+            }
+            box_at(center);
+        }
+        Control::Pin => {
+            painter.circle(
+                center,
+                3.5,
+                if selected {
+                    palette.accent
+                } else {
+                    Color32::TRANSPARENT
+                },
+                stroke,
+            );
+        }
+    }
+    response.on_hover_text(name)
+}
+
+fn install_frame(window: HWND) {
+    // The root window is owned by the current UI thread. Leave winit's own
+    // non-client sizing procedure in the chain to keep the client frameless.
+    unsafe {
+        if SetWindowSubclass(window, Some(frame_hit_test), 1, 0) != 0 {
+            let style = GetWindowLongPtrW(window, GWL_STYLE);
+            SetWindowLongPtrW(window, GWL_STYLE, style | WS_THICKFRAME as isize);
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn frame_hit_test(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCHITTEST
+        && let Some(region) = hit_region(window, lparam)
+    {
+        return region as LRESULT;
+    }
+    if message == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(window, Some(frame_hit_test), subclass) };
+    }
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
+fn hit_region(window: HWND, cursor: LPARAM) -> Option<u32> {
+    let mut point = POINT {
+        x: cursor as i16 as i32,
+        y: (cursor >> 16) as i16 as i32,
+    };
+    let mut rect = RECT::default();
+    // Both coordinates come from the same HWND and use physical Windows pixels.
+    if unsafe { ScreenToClient(window, &mut point) == 0 || GetClientRect(window, &mut rect) == 0 } {
+        return None;
+    }
+    let x = point.x;
+    let y = point.y;
+    if !(0..rect.right).contains(&x) || !(0..rect.bottom).contains(&y) {
+        return None;
+    }
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+    let px = |logical| logical * dpi / 96;
+    if unsafe { IsZoomed(window) == 0 } {
+        let edge = px(6);
+        let corner = px(13);
+        let left = x < edge;
+        let right = x >= rect.right - edge;
+        let top = y < edge;
+        let bottom = y >= rect.bottom - edge;
+        let region = if (top && x < corner) || (left && y < corner) {
+            Some(HTTOPLEFT)
+        } else if (top && x >= rect.right - corner) || (right && y < corner) {
+            Some(HTTOPRIGHT)
+        } else if (bottom && x < corner) || (left && y >= rect.bottom - corner) {
+            Some(HTBOTTOMLEFT)
+        } else if (bottom && x >= rect.right - corner) || (right && y >= rect.bottom - corner) {
+            Some(HTBOTTOMRIGHT)
+        } else if top {
+            Some(HTTOP)
+        } else if bottom {
+            Some(HTBOTTOM)
+        } else if left {
+            Some(HTLEFT)
+        } else if right {
+            Some(HTRIGHT)
+        } else {
+            None
+        };
+        if region.is_some() {
+            return region;
+        }
+    }
+    (y < px(34) && x < rect.right - px(CONTROLS_WIDTH as i32 + 15)).then_some(HTCAPTION)
+}

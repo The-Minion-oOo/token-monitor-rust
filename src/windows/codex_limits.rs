@@ -198,16 +198,7 @@ fn show_windows(
             });
         });
         if let Some(value) = percent {
-            let (bar, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-            ui.painter().rect_filled(bar, 3, palette.card);
-            if value > 0.0 {
-                let fill = egui::Rect::from_min_size(
-                    bar.min,
-                    egui::vec2(bar.width() * value, bar.height()),
-                );
-                ui.painter().rect_filled(fill, 3, palette.accent);
-            }
+            meter(ui, value, palette);
         }
         if let Some(date) = window.reset.filter(|&date| date > now) {
             ui.small(
@@ -251,7 +242,7 @@ fn local_time(at: DateTime<Utc>) -> String {
         .to_string()
 }
 
-fn reset_countdown(until: TimeDelta) -> String {
+pub(super) fn reset_countdown(until: TimeDelta) -> String {
     let minutes = until.num_minutes();
     let hours = minutes / 60;
     if hours >= 24 {
@@ -262,6 +253,17 @@ fn reset_countdown(until: TimeDelta) -> String {
         format!("Reset {minutes}m")
     } else {
         "Reset in less than 1m".into()
+    }
+}
+
+pub(super) fn meter(ui: &mut Ui, value: f32, palette: Palette) {
+    let (bar, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(bar, 3, palette.card);
+    if value > 0.0 {
+        let fill =
+            egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * value, bar.height()));
+        ui.painter().rect_filled(fill, 3, palette.accent);
     }
 }
 

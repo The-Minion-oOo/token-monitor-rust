@@ -2,9 +2,11 @@ mod activity;
 mod appearance;
 mod atomic_file;
 mod bubble;
+mod chrome;
 mod codex_limits;
 mod collection_settings;
 mod currency;
+mod dashboard;
 mod edge_dock;
 mod export;
 mod home;
@@ -34,7 +36,7 @@ use crate::usage::{
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
-use eframe::egui::{self, Color32, Context, RichText, Ui, ViewportCommand};
+use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
 use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -217,6 +219,8 @@ pub fn run() -> eframe::Result {
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
+        .with_decorations(false)
+        .with_transparent(true)
         .with_inner_size([430.0, 580.0])
         .with_min_inner_size([340.0, 390.0])
         .with_visible(!options.tray_start)
@@ -424,6 +428,7 @@ enum BenchmarkEvent {
     },
     Turns {
         rows: Vec<Turn>,
+        groups: Vec<usize>,
         complete: bool,
     },
     Dashboard {
@@ -649,6 +654,7 @@ enum Page {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 enum DashboardTab {
     #[default]
+    Overview,
     Trends,
     Activity,
     Projects,
@@ -845,7 +851,8 @@ struct SessionView {
     focus_result: Option<(Tool, String)>,
     reset_scroll: bool,
     select_first: bool,
-    show_turns: bool,
+    open_group: Option<usize>,
+    replies_oldest: bool,
     turn_source: Option<Transcript>,
     turn_revision: u64,
     turns: Option<Result<Turns, &'static str>>,
@@ -922,6 +929,8 @@ struct TrayApp {
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
+    dashboard_overview_period: Period,
+    chrome: chrome::Chrome,
     dashboard_period: Period,
     trend_breakdown: TrendBreakdown,
     model_trends: Option<ModelTrends>,
@@ -1000,7 +1009,7 @@ impl TrayApp {
             home_settings.show_live_rate(),
             move || wake.request_repaint(),
         );
-        if tray.shows_quota() || edge_dock.enabled() {
+        if home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled() {
             collector.set_tray_quota(true);
         }
         Ok(Self {
@@ -1025,7 +1034,9 @@ impl TrayApp {
             settings: settings::Navigation::default(),
             page: Page::Usage,
             session_view: SessionView::default(),
-            dashboard_tab: DashboardTab::Trends,
+            dashboard_tab: DashboardTab::Overview,
+            dashboard_overview_period: Period::Today,
+            chrome: chrome::Chrome::default(),
             dashboard_period: Period::Last30,
             trend_breakdown: TrendBreakdown::Tool,
             model_trends: None,
@@ -1113,10 +1124,9 @@ impl TrayApp {
             self.codex_limits.close();
         }
         if page == Page::Settings && self.page != Page::Settings {
-            self.settings.return_to = if self.page == Page::CodexLimits {
-                Page::CodexLimits
-            } else {
-                Page::Usage
+            self.settings.return_to = match self.page {
+                Page::CodexLimits | Page::Dashboard | Page::Sessions => self.page,
+                _ => Page::Usage,
             };
         }
         self.page = page;
@@ -1154,6 +1164,9 @@ impl TrayApp {
                 (Page::Sessions, _) => Some(DetailView::Sessions),
                 (Page::Dashboard, DashboardTab::Projects) => {
                     Some(DetailView::Projects(self.project_view.range))
+                }
+                (Page::Dashboard, DashboardTab::Overview) => {
+                    Some(DetailView::Projects(ProjectRange::Today))
                 }
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
                 (Page::Dashboard, DashboardTab::Trends)
@@ -1198,17 +1211,17 @@ impl TrayApp {
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
-        let (back, refresh) = self.session_view.footer(ui);
-        if back {
-            self.set_page(Page::Usage, ui.ctx());
+        self.workspace_navigation(ui, Page::Sessions);
+        if self.page != Page::Sessions {
+            return;
         }
-        if refresh {
-            self.refresh_detail();
+        if self.session_view.selected.is_some() && self.session_view.turns.is_some() {
+            self.model_settings.prepare_reply_prices();
         }
         if let Some(matches) = self.session_view.results_ui(
             ui,
             Local::now().date_naive(),
-            &self.model_settings.aliases,
+            &self.model_settings,
             self.currency.display(),
         ) && self.benchmark
         {
@@ -1221,26 +1234,31 @@ impl TrayApp {
     }
 
     fn dashboard_ui(&mut self, ui: &mut Ui) {
-        let [back, refresh] = page_header(ui, "Dashboard", ["Back to Home", "Refresh"]);
-        if back {
-            self.set_page(Page::Usage, ui.ctx());
+        self.workspace_navigation(ui, Page::Dashboard);
+        if self.page != Page::Dashboard {
+            return;
         }
-        if refresh {
-            if self.dashboard_tab != DashboardTab::Projects {
-                self.refresh();
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in [
+                (DashboardTab::Overview, "Overview"),
+                (DashboardTab::Trends, "Trends"),
+            ] {
+                ui.selectable_value(&mut self.dashboard_tab, tab, label);
             }
-            if self.dashboard_tab != DashboardTab::Trends
-                || self.trend_breakdown == TrendBreakdown::Model
-            {
-                self.refresh_detail();
+            ui.separator();
+            for (tab, label) in [
+                (DashboardTab::Projects, "Projects"),
+                (DashboardTab::Activity, "Activity"),
+            ] {
+                ui.selectable_value(&mut self.dashboard_tab, tab, label);
             }
-        }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Trends, "Trends");
-            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Activity, "Activity");
-            ui.selectable_value(&mut self.dashboard_tab, DashboardTab::Projects, "Projects");
         });
         ui.add_space(8.0);
+        if self.dashboard_tab == DashboardTab::Overview {
+            self.sync_detail_visibility(ui.ctx());
+            self.dashboard_overview(ui);
+            return;
+        }
         let today = Local::now().date_naive();
         if self.dashboard_tab == DashboardTab::Projects {
             ui.horizontal(|ui| {
@@ -1494,6 +1512,11 @@ impl TrayApp {
         );
         let snapshot = data.snapshot;
         let sections = self.home_settings.sections();
+        let limits = self.home_settings.show_limits();
+        let has_summary = self
+            .home_settings
+            .sections()
+            .any(|section| section == home::Section::Summary);
         let trend_range = match self.period {
             Period::Today | Period::AllTime => Period::Last7,
             period => period,
@@ -1524,11 +1547,15 @@ impl TrayApp {
         }
 
         let mut displayed_cost = None;
+        let mut destination = None;
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut recent_sessions = snapshot.filter(|_| self.period == Period::Today);
+                if limits && !has_summary && home::limits(ui, self.quota) {
+                    destination = Some(Page::CodexLimits);
+                }
                 for section in sections {
                     if matches!(section, home::Section::Trends | home::Section::Activity)
                         && let Some(snapshot) = recent_sessions.take()
@@ -1593,12 +1620,9 @@ impl TrayApp {
                                     );
                                     ui.label(RichText::new(status).color(muted(ui)));
                                 }
-                                price_refresh(
-                                    ui,
-                                    &self.collector,
-                                    &mut self.refreshing_prices,
-                                    &mut self.price_message,
-                                );
+                            }
+                            if limits && home::limits(ui, self.quota) {
+                                destination = Some(Page::CodexLimits);
                             }
                         }
                         home::Section::Models => {
@@ -1629,14 +1653,9 @@ impl TrayApp {
                             }
                         }
                         home::Section::Activity => {
-                            self.activity_view.ui(
-                                ui,
-                                today,
-                                data.history,
-                                snapshot,
-                                self.appearance.text_size(),
-                                self.benchmark,
-                            );
+                            if self.activity_view.home(ui, today, data.history, snapshot) {
+                                destination = Some(Page::Dashboard);
+                            }
                         }
                     }
                     ui.separator();
@@ -1649,7 +1668,7 @@ impl TrayApp {
                         &self.model_settings.aliases,
                     );
                 }
-                if self.home_settings.sections().next().is_none() {
+                if !limits && self.home_settings.sections().next().is_none() {
                     ui.label("Choose sections under Settings → Main.");
                 }
             });
@@ -1669,6 +1688,12 @@ impl TrayApp {
             self.reported_currency = Some(amount.clone());
             emit_benchmark(BenchmarkEvent::Currency { amount });
         }
+        if let Some(page) = destination {
+            if page == Page::Dashboard {
+                self.dashboard_tab = DashboardTab::Activity;
+            }
+            self.set_page(page, ui.ctx());
+        }
     }
 
     fn workspace_navigation(&mut self, ui: &mut Ui, current: Page) {
@@ -1682,12 +1707,16 @@ impl TrayApp {
                     .inner_margin(egui::Margin::symmetric(0, 6)),
             )
             .show(ui, |ui| {
+                if current == Page::Sessions && !is_settings {
+                    self.session_view.tool_filters(ui, palette);
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let label = if current == Page::CodexLimits {
-                        "Limits"
-                    } else {
-                        "Home"
+                    let label = match current {
+                        Page::CodexLimits => "Limits",
+                        Page::Dashboard => "Dashboard",
+                        Page::Sessions => "Sessions",
+                        _ => "Home",
                     };
                     ui.menu_button(label, |ui| {
                         for (label, page) in [
@@ -1697,6 +1726,9 @@ impl TrayApp {
                             ("Codex limits", Page::CodexLimits),
                         ] {
                             if page != current && ui.button(label).clicked() {
+                                if page == Page::Dashboard {
+                                    self.dashboard_tab = DashboardTab::Overview;
+                                }
                                 self.set_page(page, ui.ctx());
                                 ui.close();
                             }
@@ -1717,6 +1749,13 @@ impl TrayApp {
                         if !is_settings && ui.button("Refresh").clicked() {
                             if current == Page::CodexLimits {
                                 self.codex_limits.refresh(ui.ctx());
+                            } else if current == Page::Sessions {
+                                self.refresh_detail();
+                            } else if current == Page::Dashboard {
+                                if self.dashboard_tab != DashboardTab::Projects {
+                                    self.refresh();
+                                }
+                                self.refresh_detail();
                             } else {
                                 self.refresh();
                                 if self.detail_view == Some(DetailView::Activity) {
@@ -1724,12 +1763,30 @@ impl TrayApp {
                                 }
                             }
                         }
+                        if !is_settings
+                            && current == Page::Usage
+                            && matches!(
+                                self.period,
+                                Period::Today | Period::Month | Period::AllTime
+                            )
+                        {
+                            price_refresh(
+                                ui,
+                                &self.collector,
+                                &mut self.refreshing_prices,
+                                &mut self.price_message,
+                            );
+                        }
                     });
                 });
             });
     }
 
     fn workspace_total(&self, ui: &mut Ui) {
+        self.period_total(ui, self.period);
+    }
+
+    fn period_total(&self, ui: &mut Ui, period: Period) {
         let current = UsageView::current(
             Local::now().date_naive(),
             self.snapshot.as_ref(),
@@ -1737,8 +1794,8 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let usage = match self.period {
-            Period::Today | Period::AllTime => current.range(self.period, None),
+        let usage = match period {
+            Period::Today | Period::AllTime => current.range(period, None),
             period => current.selected_range(period).1,
         };
         let palette = Palette::workspace(ui);
@@ -1823,7 +1880,8 @@ impl TrayApp {
     }
 
     fn sync_quota_sources(&mut self) {
-        let enabled = self.tray.shows_quota() || self.edge_dock.enabled();
+        let enabled =
+            self.home_settings.show_limits() || self.tray.shows_quota() || self.edge_dock.enabled();
         if !enabled {
             self.quota = None;
         }
@@ -1863,16 +1921,12 @@ impl TrayApp {
 }
 
 impl eframe::App for TrayApp {
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if visuals.dark_mode {
-            Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
-        } else {
-            Palette::light_background()
-        }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.chrome.clear()
     }
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        self.appearance.sync_caption(frame);
+        self.chrome.sync(ctx, frame);
         self.currency.poll(ctx);
         if let Some(result) = self.export.poll()
             && self.benchmark
@@ -1988,6 +2042,11 @@ impl eframe::App for TrayApp {
                         {
                             emit_benchmark(BenchmarkEvent::Turns {
                                 rows: turns.rows.clone(),
+                                groups: turns
+                                    .groups
+                                    .iter()
+                                    .map(|group| group.replies.len())
+                                    .collect(),
                                 complete: turns.complete,
                             });
                         }
@@ -2233,11 +2292,13 @@ impl eframe::App for TrayApp {
         }
         let palette = Palette::workspace(ui);
         egui::Frame::new()
-            .fill(palette.panel)
-            .inner_margin(16)
+            .fill(self.chrome.background(palette))
+            .inner_margin(egui::Margin::symmetric(15, 9))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
+                self.chrome.header(ui);
+                ui.add_space(5.0);
                 match self.page {
                     Page::Settings => {
                         self.settings_ui(ui, frame);
@@ -2294,40 +2355,6 @@ fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
     let handle = frame_window(frame)?;
     // The window handle is valid for the lifetime of this frame borrow.
     Some(unsafe { IsWindowVisible(handle) } != 0)
-}
-
-fn page_header<const N: usize>(ui: &mut Ui, title: &str, actions: [&str; N]) -> [bool; N] {
-    let width = |text: &str, style: egui::TextStyle| {
-        ui.painter()
-            .layout_no_wrap(text.into(), style.resolve(ui.style()), Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let gap = ui.spacing().item_spacing.x;
-    let padding = 2.0 * ui.spacing().button_padding.x;
-    let min_button = ui.spacing().interact_size.x;
-    let inline_width =
-        actions
-            .iter()
-            .fold(width(title, egui::TextStyle::Heading), |total, action| {
-                total + (width(action, egui::TextStyle::Button) + padding).max(min_button) + gap
-            });
-    let buttons = |ui: &mut Ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            actions.map(|label| ui.button(label).clicked())
-        })
-        .inner
-    };
-    if inline_width <= ui.available_width() {
-        ui.horizontal(|ui| {
-            ui.heading(title);
-            buttons(ui)
-        })
-        .inner
-    } else {
-        ui.heading(title);
-        ui.horizontal(buttons).inner
-    }
 }
 
 fn format_rate(value: f64) -> String {
@@ -2864,9 +2891,10 @@ mod tests {
     }
 
     #[test]
-    fn largest_text_keeps_the_narrow_session_header_in_two_rows() {
+    fn window_controls_fit_on_one_row_at_largest_text() {
         let ctx = Context::default();
         let mut heights = Vec::new();
+        let mut chrome = chrome::Chrome::default();
         for width in [296.0, 430.0] {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -2881,13 +2909,13 @@ mod tests {
                         font.size *= 1.2;
                     }
                     let start = ui.next_widget_position().y;
-                    page_header(ui, "Session history", ["Back to Home", "Refresh"]);
+                    chrome.header(ui);
                     heights.push(ui.next_widget_position().y - start);
                 },
             );
             output.textures_delta.clear();
         }
-        assert!(heights[0] > heights[1] + 10.0);
+        assert!((heights[0] - heights[1]).abs() < 1.0);
         assert!(heights[0] < 70.0);
     }
 

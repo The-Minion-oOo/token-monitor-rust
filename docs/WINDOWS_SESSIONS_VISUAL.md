@@ -1,5 +1,7 @@
 # Windows Sessions visual pass
 
+[Latest screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+
 I opened Javis v0.108.0 and Rust with the same Codex archive and live Claude Code fixture. I compared both Windows views at 900 × 700 content size and 100% scaling. I also checked compact Rust at 430 × 580 in light mode with the largest text setting.
 
 The Sessions list follows the reference layout. Date choices and the period total sit above search and sort. Each row shows the title, model, activity date, token count, and its share of the largest result as a colored bar. Tool filters sit at the bottom. The cost estimates come from the existing session scan. The app keeps one in-memory search index and draws the visible rows.

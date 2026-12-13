@@ -1,5 +1,7 @@
 # Windows visual pass
 
+[Latest screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+
 I compared Windows Home and Dashboard with Javis v0.108.0 before changing their layout. Both apps ran side by side with 900 × 700 content areas at 100% Windows scaling and the same generated usage. Rust’s native title bar remains visible in the window captures. I checked light and dark themes, and also checked compact Rust Home at 430 × 580 with the largest text setting.
 
 | Screen | What I compared | What changed in Rust |

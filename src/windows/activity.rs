@@ -40,17 +40,12 @@ impl ActivityView {
         self.reported = false;
     }
 
-    pub(super) fn ui(
-        &mut self,
-        ui: &mut Ui,
+    fn days<'a>(
+        &'a self,
         today: NaiveDate,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
-        text_size: TextSize,
-        benchmark: bool,
-    ) {
-        let palette = Palette::workspace(ui);
-        let scale = text_size.factor();
+    ) -> (NaiveDate, Option<&'a History>, Vec<ChartDay>) {
         let first = history::activity_start(today);
         let saved = self.history.as_ref().filter(|data| data.through == today);
         let today_tokens = self
@@ -71,6 +66,53 @@ impl ActivityView {
                 },
             })
             .collect();
+        (first, saved, days)
+    }
+
+    pub(super) fn home(
+        &mut self,
+        ui: &mut Ui,
+        today: NaiveDate,
+        recent: Option<&History>,
+        snapshot: Option<&Snapshot>,
+    ) -> bool {
+        let (_, _, days) = self.days(today, recent, snapshot);
+        let active = days
+            .iter()
+            .filter(|day| day.total().unwrap_or(0) > 0)
+            .count();
+        let mut open = false;
+        ui.horizontal(|ui| {
+            ui.small(RichText::new("ACTIVITY").strong().monospace());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                open = ui
+                    .small_button(format!("{active} active days"))
+                    .on_hover_text("Open activity calendar")
+                    .clicked();
+            });
+        });
+        let mut selected = self.selected.unwrap_or(today);
+        activity_grid(ui, &days, &mut selected, 1.0, true);
+        if selected != self.selected.unwrap_or(today) {
+            self.selected = Some(selected);
+            open = true;
+        }
+        open
+    }
+
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        today: NaiveDate,
+        recent: Option<&History>,
+        snapshot: Option<&Snapshot>,
+        text_size: TextSize,
+        benchmark: bool,
+    ) {
+        let palette = Palette::workspace(ui);
+        let scale = text_size.factor();
+        let (first, saved, days) = self.days(today, recent, snapshot);
+        let saved = saved.is_some();
         let [current, longest] = activity_streaks(&days);
         let active = days
             .iter()
@@ -113,7 +155,7 @@ impl ActivityView {
             ui.label(RichText::new("Checking activity…").color(muted(ui)));
         }
         ui.add_space(9.0);
-        activity_grid(ui, &days, &mut selected, scale);
+        activity_grid(ui, &days, &mut selected, scale, false);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Less").small().color(muted(ui)));
             for color in palette.activity {
@@ -146,8 +188,7 @@ impl ActivityView {
             }
         });
         self.selected = (selected != today).then_some(selected);
-        if benchmark && saved.is_some() && !self.loading && self.warning.is_none() && !self.reported
-        {
+        if benchmark && saved && !self.loading && self.warning.is_none() && !self.reported {
             self.reported = true;
             emit_benchmark(BenchmarkEvent::Activity {
                 first,
@@ -179,13 +220,19 @@ fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
     [current, longest]
 }
 
-fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale: f32) {
+fn activity_grid(
+    ui: &mut Ui,
+    days: &[ChartDay],
+    selected: &mut NaiveDate,
+    scale: f32,
+    compact: bool,
+) {
     let palette = Palette::workspace(ui);
     let lead = days[0].date.weekday().num_days_from_monday() as usize;
     let weeks = (days.len() + lead).div_ceil(7);
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
-    let label_width = 26.0 * scale;
-    let height = 14.0 * scale;
+    let label_width = if compact { 0.0 } else { 26.0 * scale };
+    let height = if compact { 10.0 } else { 14.0 * scale };
     let available = (ui.available_width() - label_width).max(1.0);
     let rows = if available >= height * weeks as f32 {
         1
@@ -200,7 +247,13 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
         egui::vec2(ui.available_width(), (row_height + 4.0) * rows as f32 - 4.0),
         egui::Sense::hover(),
     );
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     for row in 0..rows {
+        if compact {
+            break;
+        }
         let y = rect.top() + row as f32 * (row_height + 4.0);
         for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
             ui.painter().text(

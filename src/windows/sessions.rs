@@ -1,6 +1,6 @@
 use super::appearance::Palette;
 use super::currency;
-use super::model_settings::{Aliases, label as model_label};
+use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::{SessionView, format_tokens, session_usage};
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
@@ -10,59 +10,35 @@ use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
 
 impl SessionView {
-    pub(super) fn footer(&mut self, ui: &mut Ui) -> (bool, bool) {
-        let mut back = false;
-        let mut refresh = false;
-        let palette = Palette::workspace(ui);
-        egui::Panel::bottom("sessions-navigation")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.panel)
-                    .inner_margin(egui::Margin::symmetric(0, 6)),
-            )
-            .show(ui, |ui| {
-                if self.selected.is_none() {
-                    ui.horizontal(|ui| {
-                        let options = [
-                            (None, "All tools"),
-                            (Some(Tool::Claude), Tool::Claude.name()),
-                            (Some(Tool::Codex), Tool::Codex.name()),
-                        ];
-                        let font = egui::TextStyle::Button.resolve(ui.style());
-                        let group = options.iter().fold(0.0, |width, (_, label)| {
-                            width
-                                + ui.painter()
-                                    .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
-                                    .size()
-                                    .x
-                                + 2.0 * ui.spacing().button_padding.x
-                                + ui.spacing().item_spacing.x
-                        });
-                        ui.add_space(((ui.available_width() - group) * 0.5).max(0.0));
-                        let old = self.tool;
-                        for (filter, label) in options {
-                            ui.selectable_value(&mut self.tool, filter, label);
-                        }
-                        if old != self.tool {
-                            self.invalidate_results();
-                        }
-                    });
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.menu_button("Sessions", |ui| {
-                        if ui.button("Back to Home").clicked() {
-                            back = true;
-                            ui.close();
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        refresh = ui.button("Refresh").clicked();
-                    });
-                });
+    pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
+        if self.selected.is_some() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            let options = [
+                (None, "All tools"),
+                (Some(Tool::Claude), Tool::Claude.name()),
+                (Some(Tool::Codex), Tool::Codex.name()),
+            ];
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let group = options.iter().fold(0.0, |width, (_, label)| {
+                width
+                    + ui.painter()
+                        .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
+                        .size()
+                        .x
+                    + 2.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x
             });
-        (back, refresh)
+            ui.add_space(((ui.available_width() - group) * 0.5).max(0.0));
+            let old = self.tool;
+            for (filter, label) in options {
+                ui.selectable_value(&mut self.tool, filter, label);
+            }
+            if old != self.tool {
+                self.invalidate_results();
+            }
+        });
     }
 
     fn invalidate_results(&mut self) {
@@ -212,7 +188,7 @@ impl SessionView {
         &mut self,
         ui: &mut Ui,
         today: NaiveDate,
-        aliases: &Aliases,
+        models: &ModelSettings,
         currency: currency::Display,
     ) -> Option<usize> {
         self.dates(ui);
@@ -224,7 +200,7 @@ impl SessionView {
         let index = self.index.as_ref()?;
         let changed = self.filtered_day != Some(today);
         if changed {
-            self.matches = index.search(&self.query, self.tool, self.range, today, aliases);
+            self.matches = index.search(&self.query, self.tool, self.range, today, &models.aliases);
             if self.by_tokens {
                 self.matches
                     .sort_unstable_by_key(|&i| (Reverse(index.rows[i].session.tokens.total()), i));
@@ -245,13 +221,13 @@ impl SessionView {
             && let Some(&position) = self.matches.first()
         {
             self.selected = Some(position);
-            self.show_turns = true;
+            self.open_group = Some(0);
             self.focus_details = true;
         }
         if let Some(position) = self.selected {
-            self.detail(ui, position, aliases, currency);
+            self.detail(ui, position, models, currency);
         } else {
-            self.list(ui, aliases, currency);
+            self.list(ui, &models.aliases, currency);
         }
         changed.then_some(self.matches.len())
     }
@@ -294,7 +270,7 @@ impl SessionView {
                 }
                 if response.clicked() {
                     self.selected = Some(i);
-                    self.show_turns = false;
+                    self.open_group = None;
                     self.focus_details = !response.clicked_by(egui::PointerButton::Primary);
                     ui.ctx().request_repaint();
                 }
@@ -310,7 +286,7 @@ impl SessionView {
         &mut self,
         ui: &mut Ui,
         position: usize,
-        aliases: &Aliases,
+        models: &ModelSettings,
         currency: currency::Display,
     ) {
         let row = &self
@@ -320,8 +296,27 @@ impl SessionView {
             .rows[position];
         let palette = Palette::workspace(ui);
         let back = ui
-            .button(format!("‹ {}", row.title))
-            .on_hover_text("Back to Sessions");
+            .horizontal(|ui| {
+                let back = ui
+                    .button(format!("‹ {}", row.title))
+                    .on_hover_text("Back to Sessions");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.replies_oldest {
+                        "Oldest"
+                    } else {
+                        "Newest"
+                    };
+                    if ui
+                        .button(label)
+                        .on_hover_text("Change prompt order")
+                        .clicked()
+                    {
+                        self.replies_oldest = !self.replies_oldest;
+                    }
+                });
+                back
+            })
+            .inner;
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
@@ -344,60 +339,28 @@ impl SessionView {
             .as_ref()
             .filter(|_| self.turn_source.as_ref() == row.transcript.as_ref());
         ui.separator();
-        ui.horizontal(|ui| {
-            let group = ui.selectable_label(self.show_turns, "    (session start)");
-            if group.clicked() {
-                self.show_turns = !self.show_turns;
+        egui::CollapsingHeader::new("Session totals")
+            .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
+            .show(ui, |ui| session_usage(ui, &row.session, &models.aliases));
+        match turns {
+            Some(Ok(turns)) => show_turns(
+                ui,
+                turns,
+                &row.session,
+                models,
+                currency,
+                &mut self.open_group,
+                self.replies_oldest,
+            ),
+            Some(Err(error)) => {
+                ui.label(*error);
             }
-            let center = egui::pos2(group.rect.left() + 8.0, group.rect.center().y);
-            let offsets = if self.show_turns {
-                [(-3.0, -1.5), (0.0, 1.5), (3.0, -1.5)]
-            } else {
-                [(-1.5, -3.0), (1.5, 0.0), (-1.5, 3.0)]
-            };
-            let points = offsets.map(|(x, y)| center + egui::vec2(x, y));
-            ui.painter()
-                .line_segment([points[0], points[1]], (1.0, palette.secondary));
-            ui.painter()
-                .line_segment([points[1], points[2]], (1.0, palette.secondary));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.strong(format_tokens(row.session.tokens.total()));
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.small(RichText::new(&row.activity).color(palette.secondary));
-            if let Some(Ok(turns)) = turns {
-                ui.small(
-                    RichText::new(format!("{} turns", format_tokens(turns.rows.len())))
-                        .color(palette.secondary),
-                );
+            None if row.transcript.is_none() => {
+                ui.label("Session transcript is unavailable.");
             }
-            if let Some(price) = session_cost(currency, &row.session) {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.small(RichText::new(price).color(palette.secondary));
-                });
+            None => {
+                ui.label("Reading turn usage…");
             }
-        });
-        let (area, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-        paint_bar(ui, area, 1.0, tool_color(row.session.tool, palette));
-        if self.show_turns {
-            match turns {
-                Some(Ok(turns)) => show_turns(ui, turns, &row.session, aliases),
-                Some(Err(error)) => {
-                    ui.label(*error);
-                }
-                None if row.transcript.is_none() => {
-                    ui.label("Session transcript is unavailable.");
-                }
-                None => {
-                    ui.label("Reading turn usage…");
-                }
-            }
-        } else {
-            egui::CollapsingHeader::new("Session totals")
-                .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
-                .show(ui, |ui| session_usage(ui, &row.session, aliases));
         }
     }
 }
@@ -568,7 +531,15 @@ fn session_row(
     response.on_hover_text(name)
 }
 
-fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) {
+fn show_turns(
+    ui: &mut Ui,
+    turns: &Turns,
+    session: &Session,
+    models: &ModelSettings,
+    currency: currency::Display,
+    open_group: &mut Option<usize>,
+    oldest: bool,
+) {
     let palette = Palette::workspace(ui);
     if turns.rows.is_empty() {
         ui.label("No turn usage recorded.");
@@ -578,67 +549,199 @@ fn show_turns(ui: &mut Ui, turns: &Turns, session: &Session, aliases: &Aliases) 
     } else if turns.total != u128::from(session.tokens.total()) {
         ui.label("Recorded turns do not add up to the session total.");
     }
-    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 14.0;
+    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+    let group_at = |position| {
+        if oldest {
+            position
+        } else {
+            turns.groups.len() - position - 1
+        }
+    };
+    let expanded = open_group.and_then(|index| {
+        turns
+            .groups
+            .get(index)
+            .map(|group| (group_at(index), &group.replies))
+    });
+    let extra = expanded.map_or(0, |(_, replies)| replies.len());
+    let peak = turns
+        .groups
+        .iter()
+        .map(|group| group.tokens)
+        .max()
+        .unwrap_or(1)
+        .max(1);
     egui::ScrollArea::vertical()
         .id_salt(("session-turns", session.tool.name(), &session.id))
         .auto_shrink([false, false])
-        .show_rows(ui, height, turns.rows.len(), |ui, visible| {
-            for index in visible {
-                let turn = &turns.rows[index];
-                let inherited_width = ui.available_width();
-                ui.allocate_ui(egui::vec2(inherited_width, height), |ui| {
+        .show_rows(ui, height, turns.groups.len() + extra, |ui, visible| {
+            for position in visible {
+                let width = ui.available_width();
+                ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
-                    ui.indent("reply", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("AI Reply #{}", index + 1));
+                    let mut group_index = position;
+                    if let Some((opened, range)) = expanded
+                        && position > opened
+                    {
+                        if position <= opened + range.len() {
+                            let index = range.start + position - opened - 1;
+                            let turn = &turns.rows[index];
+                            let price = models
+                                .reply_cost(turn)
+                                .or_else(|| {
+                                    (turns.complete
+                                        && turns.rows.len() == 1
+                                        && turns.total == u128::from(session.tokens.total())
+                                        && session.local_cost.unpriced == 0
+                                        && session.local_cost.usd > 0.0)
+                                        .then_some(session.local_cost.usd)
+                                })
+                                .map(|usd| currency.cost(usd, turn.total(), 0));
+                            reply_ui(ui, index, turn, price, palette, &models.aliases);
+                            return;
+                        }
+                        group_index -= range.len();
+                    }
+                    let group_index = group_at(group_index);
+                    let group = &turns.groups[group_index];
+                    let expanded = *open_group == Some(group_index);
+                    ui.horizontal(|ui| {
+                        let icon = if expanded { "⌄" } else { "›" };
+                        let title = group.title.as_deref().unwrap_or("(session start)");
+                        let label = format!("{icon}  {title}");
+                        let width = (ui.available_width() - 132.0).max(100.0);
+                        let (rect, button) =
+                            ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::click());
+                        button.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                expanded,
+                                title,
+                            )
+                        });
+                        if button.hovered() || button.has_focus() {
+                            ui.painter().rect_filled(rect, 4, palette.card);
+                        }
+                        if button.has_focus() {
+                            ui.painter().rect_stroke(
+                                rect,
+                                4,
+                                egui::Stroke::new(1.0, palette.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let title_text =
+                            egui::WidgetText::from(RichText::new(label).monospace().strong())
+                                .into_galley(
+                                    ui,
+                                    Some(egui::TextWrapMode::Truncate),
+                                    width - 12.0,
+                                    egui::TextStyle::Body,
+                                );
+                        ui.painter().galley(
+                            egui::pos2(
+                                rect.left() + 6.0,
+                                rect.center().y - title_text.size().y / 2.0,
+                            ),
+                            title_text,
+                            palette.text,
+                        );
+                        if button.on_hover_text(title).clicked() {
+                            *open_group = (!expanded).then_some(group_index);
+                            ui.ctx().request_repaint();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.strong(format_tokens(group.tokens));
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let count = if group.replies.len() == 1 {
+                            "1 reply".into()
+                        } else {
+                            format!("{} replies", group.replies.len())
+                        };
+                        ui.small(RichText::new(count).color(palette.secondary));
+                        if turns.groups.len() == 1
+                            && let Some(price) = session_cost(currency, session)
+                        {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.strong(format_tokens(turn.total()));
+                                    ui.small(RichText::new(price).color(palette.secondary));
                                 },
                             );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for (label, count) in [
-                                ("in", turn.input),
-                                ("out", turn.output),
-                                ("cache", turn.cache_read),
-                                ("write", turn.cache_write),
-                                ("reason", turn.reasoning),
-                            ] {
-                                if count != 0 {
-                                    let detail = ui.small(
-                                        RichText::new(format!("{label} {}", format_tokens(count)))
-                                            .color(palette.secondary),
-                                    );
-                                    if label == "reason" {
-                                        detail.on_hover_text(
-                                            "Reasoning tokens are included in output.",
-                                        );
-                                    }
-                                }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(model) = &turn.model {
-                                ui.small(
-                                    RichText::new(model_label(aliases, model))
-                                        .color(palette.secondary),
-                                );
-                            }
-                            if let Some(time) = turn.time {
-                                ui.small(
-                                    RichText::new(
-                                        time.with_timezone(&Local)
-                                            .format("%Y-%m-%d %H:%M")
-                                            .to_string(),
-                                    )
-                                    .color(palette.secondary),
-                                );
-                            }
-                        });
+                        }
                     });
+                    let (area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 6.0),
+                        egui::Sense::hover(),
+                    );
+                    paint_bar(
+                        ui,
+                        area,
+                        group.tokens as f32 / peak as f32,
+                        tool_color(session.tool, palette),
+                    );
                 });
             }
         });
+}
+
+fn reply_ui(
+    ui: &mut Ui,
+    index: usize,
+    turn: &crate::transcripts::Turn,
+    price: Option<String>,
+    palette: Palette,
+    aliases: &Aliases,
+) {
+    ui.indent("reply", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("AI Reply #{}", index + 1)).monospace());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.strong(format_tokens(turn.total()));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, count) in [
+                ("in", turn.input),
+                ("out", turn.output),
+                ("cache", turn.cache_read),
+                ("write", turn.cache_write),
+                ("reason", turn.reasoning),
+            ] {
+                if count != 0 {
+                    let detail = ui.small(
+                        RichText::new(format!("{label} {}", format_tokens(count)))
+                            .color(palette.secondary),
+                    );
+                    if label == "reason" {
+                        detail.on_hover_text("Reasoning tokens are included in output.");
+                    }
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if let Some(model) = &turn.model {
+                ui.small(RichText::new(model_label(aliases, model)).color(palette.secondary));
+            }
+            if let Some(time) = turn.time {
+                ui.small(
+                    RichText::new(
+                        time.with_timezone(&Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string(),
+                    )
+                    .color(palette.secondary),
+                );
+            }
+            if let Some(price) = price {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.small(RichText::new(price).color(palette.secondary))
+                        .on_hover_text("Estimated reply cost");
+                });
+            }
+        });
+    });
 }

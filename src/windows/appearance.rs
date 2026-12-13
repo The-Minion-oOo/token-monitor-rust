@@ -4,10 +4,6 @@ use eframe::egui::{self, Color32, Context, Theme, ThemePreference, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
-};
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -139,10 +135,6 @@ impl Palette {
 
     pub(super) fn for_dark(dark: bool) -> Self {
         if dark { Self::DARK } else { Self::LIGHT }
-    }
-
-    pub(super) fn light_background() -> [f32; 4] {
-        Self::LIGHT.panel.to_normalized_gamma_f32()
     }
 
     pub(super) fn configure(ctx: &Context) {
@@ -300,7 +292,6 @@ pub(super) struct Settings {
     draft: Profile,
     unreadable: bool,
     message: Option<&'static str>,
-    light_caption: bool,
 }
 
 impl Settings {
@@ -318,7 +309,6 @@ impl Settings {
             draft: saved,
             unreadable,
             message: None,
-            light_caption: false,
         }
     }
 
@@ -332,23 +322,6 @@ impl Settings {
 
     pub(super) fn theme_name(&self) -> &'static str {
         self.saved.theme.name()
-    }
-
-    pub(super) fn sync_caption(&mut self, frame: &eframe::Frame) {
-        let light = self.saved.theme == ThemeChoice::Light;
-        if self.light_caption == light {
-            return;
-        }
-        let Some(window) = super::frame_window(frame) else {
-            return;
-        };
-        self.light_caption = light;
-        for (attribute, color) in [
-            (DWMWA_CAPTION_COLOR, Palette::LIGHT.panel),
-            (DWMWA_TEXT_COLOR, Palette::LIGHT.text),
-        ] {
-            set_caption_color(window, attribute, light.then_some(color));
-        }
     }
 
     fn save(&mut self, ctx: &Context) -> io::Result<()> {
@@ -407,22 +380,6 @@ impl Settings {
             ui.label(egui::RichText::new(message).color(muted(ui)));
         }
     }
-}
-
-fn set_caption_color(window: HWND, attribute: i32, color: Option<Color32>) {
-    let value = color.map_or(u32::MAX, |color| {
-        u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
-    });
-    // Windows 11 supports a paired caption and text color. Older builds retain
-    // the framework's native theme if DWM does not recognize these attributes.
-    unsafe {
-        DwmSetWindowAttribute(
-            window,
-            attribute as u32,
-            std::ptr::from_ref(&value).cast(),
-            size_of::<u32>() as u32,
-        )
-    };
 }
 
 #[cfg(test)]

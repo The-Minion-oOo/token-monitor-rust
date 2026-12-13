@@ -9,7 +9,9 @@ I checked keyboard navigation, Windows Narrator, and the Edge Dock and floating 
 - Windows Narrator’s speech recap included **Search sessions**, its edit role, **Clear**, the tool and date filters, and the Codex session result. I checked speech on an earlier build of this change and retested keyboard focus on the replayed build.
 - The Edge Dock hover cards and floating bubble are pointer controls. **Home**, **Sessions**, and **Settings → Window → Edge Dock** expose the dock’s usage, recent sessions, and local Codex quota through labeled controls and text. The global shortcut opens Home without using the bubble.
 
-![Current Windows Session details with keyboard focus on the breadcrumb back to the results.](assets/windows-sessions-keyboard.jpg)
+![Current session detail with keyboard focus on its breadcrumb.](assets/windows-final-codex-replies.jpg)
+
+[Earlier window capture](assets/windows-sessions-keyboard.jpg)
 
 The current Sessions check verified keyboard focus into the detail view and back onto the same filtered result. [Current Sessions check](WINDOWS_SESSIONS_VISUAL.md) · [Original acceptance capture with focus on Close details](assets/windows-desktop-acceptance.jpg)
 

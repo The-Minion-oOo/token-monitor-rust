@@ -6,9 +6,13 @@ Choose **Projects** to see usage from the logs currently available to Tokscale. 
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
-![Windows Dashboard showing searchable project usage and its date filter.](assets/windows-projects.jpg)
+Overview shows total usage, the token breakdown, and links to the current workspace. Choose **Trends**, **Projects**, or **Activity** to switch views.
 
-[Current Trends and Activity screenshots](WINDOWS_VISUAL_PASS.md) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
+![Dashboard Overview showing totals, token categories, and the local workspace.](assets/windows-final-dashboard.jpg)
+
+[Earlier window capture](assets/windows-projects.jpg)
+
+[Current Projects](assets/windows-final-projects.jpg) · [Current Trends and Activity](WINDOWS_FINAL_VISUAL.md) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
 
 ## Compare with Javis
 
