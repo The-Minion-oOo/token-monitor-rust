@@ -35,6 +35,10 @@ pub(super) struct HistoryUpdate {
 }
 
 impl HistoryUpdate {
+    pub(super) fn omitted(&self) -> bool {
+        matches!(self.change, HistoryChange::Omitted)
+    }
+
     pub(super) fn read(device: &Value) -> Self {
         let change = match device.get("history") {
             None => HistoryChange::Omitted,

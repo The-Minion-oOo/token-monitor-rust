@@ -49,6 +49,7 @@ pub(super) struct Device {
     period_bytes: usize,
     history: HistoryUpdate,
     history_day: Option<NaiveDate>,
+    history_cutoff: Option<NaiveDate>,
 }
 
 impl Device {
@@ -87,15 +88,18 @@ impl Device {
             history_day: raw["periodWindows"]["today"]["key"]
                 .as_str()
                 .and_then(history::parse_date),
+            history_cutoff: None,
         }
     }
 
     pub(super) fn carry_usage(&mut self, previous: Option<&Self>) -> bool {
-        let retained_calendar = self.history.retain(previous.map(|device| &device.history));
-        if !self.limits_only {
-            return retained_calendar;
+        if self.history.omitted() {
+            self.history_cutoff = previous.and_then(|device| device.history_cutoff);
         }
-        if let Some(previous) = previous {
+        let retained_calendar = self.history.retain(previous.map(|device| &device.history));
+        if self.limits_only
+            && let Some(previous) = previous
+        {
             if self.name.is_none() {
                 self.name.clone_from(&previous.name);
             }
@@ -111,9 +115,15 @@ impl Device {
             self.period_bytes = previous.period_bytes;
             self.usage_unknown = previous.usage_unknown;
             self.history_day = previous.history_day;
-        } else {
+        } else if self.limits_only {
             self.ends_at = [None; 2];
             self.periods = [None, None, None];
+        }
+        if let Some(cutoff) = self.check_history_day() {
+            self.history_cutoff = Some(
+                self.history_cutoff
+                    .map_or(cutoff, |known| known.min(cutoff)),
+            );
         }
         retained_calendar
     }
@@ -182,33 +192,36 @@ impl Device {
         object
     }
 
-    fn history_source(&self, now: DateTime<Utc>) -> Source<'_> {
+    fn check_history_day(&self) -> Option<NaiveDate> {
+        let history = self.history.wire()?;
+        let day = self
+            .history_day
+            .unwrap_or_else(|| self.updated.unwrap_or(self.received).date_naive());
+        let today_tokens = count(&self.periods[0].as_ref()?["totalTokens"])?;
+        let day_key = day.to_string();
+        let retained = ["daily", "dailyTotals"]
+            .iter()
+            .filter_map(|field| history[*field].as_array())
+            .flatten()
+            .find(|row| row["date"] == day_key)
+            .and_then(|row| count(&row["tokens"]));
+        if retained == Some(today_tokens) {
+            None
+        } else {
+            day.pred_opt()
+        }
+    }
+
+    fn history_source(&self) -> Source<'_> {
         let total = |idx: usize| {
             self.periods[idx]
                 .as_ref()
                 .and_then(|fields| count(&fields["totalTokens"]))
         };
-        let report = self.history.wire();
-        let cutoff = report.and_then(|history| {
-            let day = self
-                .history_day
-                .or_else(|| self.updated.map(|at| at.date_naive()))?;
-            let today_tokens = count(&self.active_period(0, now)?["totalTokens"])?;
-            let day_key = day.to_string();
-            let retained = ["daily", "dailyTotals"]
-                .iter()
-                .filter_map(|field| history[*field].as_array())
-                .flatten()
-                .find(|row| row["date"] == day_key)
-                .and_then(|row| count(&row["tokens"]));
-            (retained != Some(today_tokens))
-                .then(|| day.pred_opt())
-                .flatten()
-        });
         Source {
-            history: report,
+            history: self.history.wire(),
             reports_current: self.history.available(),
-            cutoff,
+            cutoff: self.history_cutoff,
             zero_usage: !self.usage_unknown
                 && total(2) == Some(0)
                 && (0..2).all(|idx| total(idx).unwrap_or(0) == 0),
@@ -506,7 +519,7 @@ pub(super) fn combined(
         if let Some(devices) = merged.stats["devices"].as_array_mut() {
             devices.push(device.clone());
         }
-        let source = peer.history_source(now);
+        let source = peer.history_source();
         if let Some(history) = source.history {
             device["history"] = history.clone();
         }
@@ -655,10 +668,30 @@ mod tests {
             }),
             now,
         );
-        assert_eq!(first.history_source(now).cutoff, None);
+        assert_eq!(first.history_source().cutoff, None);
         advanced.carry_usage(Some(&first));
-        let source = advanced.history_source(now);
+        let source = advanced.history_source();
         assert_eq!(source.history.unwrap()["daily"][0]["tokens"], 10);
         assert_eq!(source.cutoff, now.date_naive().pred_opt());
+
+        let midnight = instant("2027-01-02T00:00:00Z");
+        assert!(advanced.active_period(0, midnight).is_none());
+        assert_eq!(
+            advanced.history_source().cutoff,
+            now.date_naive().pred_opt()
+        );
+        let mut tomorrow = Device::new(
+            "peer",
+            &json!({
+                "updatedAt":midnight,"today":{"totalTokens":2},
+                "periodWindows":{"today":{"key":"2027-01-02"}},
+            }),
+            midnight,
+        );
+        tomorrow.carry_usage(Some(&advanced));
+        assert_eq!(
+            tomorrow.history_source().cutoff,
+            now.date_naive().pred_opt()
+        );
     }
 }
