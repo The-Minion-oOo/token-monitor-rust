@@ -57,6 +57,28 @@ impl Currency {
     }
 }
 
+pub(super) fn codes() -> impl Iterator<Item = &'static str> {
+    CURRENCIES.iter().map(|currency| currency.code)
+}
+
+pub(super) fn price_digits(code: &str) -> Option<u32> {
+    CURRENCIES
+        .iter()
+        .find(|currency| currency.code == code)
+        .map(|currency| currency.digits)
+}
+
+pub(super) fn recorded_price(code: &str, hundredths: u64) -> String {
+    let currency = Currency::find(code);
+    let whole = hundredths / 100;
+    let fraction = hundredths % 100;
+    if currency.digits == 0 && fraction == 0 {
+        format!("{}{whole} {code}", currency.symbol)
+    } else {
+        format!("{}{whole}.{fraction:02} {code}", currency.symbol)
+    }
+}
+
 fn valid_rate(rate: f64) -> bool {
     rate.is_finite() && rate > 0.0
 }
@@ -232,7 +254,17 @@ impl Settings {
     }
 
     pub(super) fn display(&self) -> Display {
-        let currency = Currency::find(&self.saved.currency);
+        self.display_for(&self.saved.currency)
+    }
+
+    pub(super) fn subscription_usd(&self, hundredths: u64, code: &str) -> Option<f64> {
+        let _ = price_digits(code)?;
+        let value = (hundredths as f64 / 100.0) / self.display_for(code).rate;
+        value.is_finite().then_some(value)
+    }
+
+    fn display_for(&self, code: &str) -> Display {
+        let currency = Currency::find(code);
         let (rate, source) = if currency.code == "USD" {
             (1.0, Source::Usd)
         } else if let Some(&rate) = self.saved.overrides.get(currency.code) {

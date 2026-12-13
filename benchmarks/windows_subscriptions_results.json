@@ -1,0 +1,727 @@
+{
+  "exe_sha256": "7e17f1d24cc0464a9dc8014d85157d21a0435380a577580208d354f6e159a61d",
+  "observations": [
+    {
+      "scenario": "February month end and leap-year annual anchor",
+      "date": "2026-02-28",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$240.00 USD",
+            "next_renewal": "2026-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46153846153845,
+        "error": null,
+        "elapsed_ms": 13.1
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46153846153845
+      }
+    },
+    {
+      "scenario": "original day after the short month",
+      "date": "2026-03-01",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-03-31",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$240.00 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46153846153845,
+        "error": null,
+        "elapsed_ms": 13.3
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-03-31",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46153846153845
+      }
+    },
+    {
+      "scenario": "one-off renewal override",
+      "date": "2026-03-01",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-03-03",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512,
+        "error": null,
+        "elapsed_ms": 11.0
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-03-03",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512
+      }
+    },
+    {
+      "scenario": "expired override returns to original day",
+      "date": "2026-03-04",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-03-31",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512,
+        "error": null,
+        "elapsed_ms": 3.8
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-03-31",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512
+      }
+    },
+    {
+      "scenario": "quarterly charge due today",
+      "date": "2026-04-15",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512,
+        "error": null,
+        "elapsed_ms": 1.5
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 108.46070512820512
+      }
+    },
+    {
+      "scenario": "end boundary excludes cancelled plan from monthly total",
+      "date": "2026-04-30",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-07-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": null,
+        "elapsed_ms": 4.3
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-07-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512
+      }
+    },
+    {
+      "scenario": "leap day restored when available",
+      "date": "2028-02-01",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": null,
+        "elapsed_ms": 4.0
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512
+      }
+    },
+    {
+      "scenario": "duplicate provider and account",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "That provider and account already have a saved plan.",
+        "elapsed_ms": 1.6
+      }
+    },
+    {
+      "scenario": "invalid date",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "Enter a first charge date on or before today (YYYY-MM-DD).",
+        "elapsed_ms": 13.8
+      }
+    },
+    {
+      "scenario": "fractional zero-decimal currency",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "Enter a positive whole-unit price.",
+        "elapsed_ms": 12.8
+      }
+    },
+    {
+      "scenario": "externally changed file stays intact",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "Subscriptions changed on disk. Cancel this change and reload the saved plans.",
+        "elapsed_ms": 13.8
+      }
+    },
+    {
+      "scenario": "unreadable file stays intact",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "Could not read subscriptions on disk. Reload saved plans before trying again.",
+        "elapsed_ms": 12.5
+      }
+    },
+    {
+      "scenario": "unknown saved field stays intact",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2028-02-29",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2028-04-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": "Could not read subscriptions on disk. Reload saved plans before trying again.",
+        "elapsed_ms": 16.9
+      }
+    },
+    {
+      "scenario": "saved plan price, renewal and end date after restart",
+      "date": "2026-04-30",
+      "windows": {
+        "event": "subscriptions",
+        "rows": [
+          {
+            "tool": "codex",
+            "account": "Personal",
+            "price": "$20.00 USD",
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Annual",
+            "price": "$239.99 USD",
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "tool": "claude",
+            "account": "Quarterly",
+            "price": "HK$900.00 HKD",
+            "next_renewal": "2026-07-15",
+            "ends": null
+          },
+          {
+            "tool": "codex",
+            "account": "Ended in April",
+            "price": "$30.00 USD",
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512,
+        "error": null,
+        "elapsed_ms": 179.2
+      },
+      "reference": {
+        "dates": [
+          {
+            "next_renewal": "2026-04-30",
+            "ends": null
+          },
+          {
+            "next_renewal": "2027-02-28",
+            "ends": null
+          },
+          {
+            "next_renewal": "2026-07-15",
+            "ends": null
+          },
+          {
+            "next_renewal": null,
+            "ends": "2026-04-30"
+          }
+        ],
+        "monthly_usd": 78.46070512820512
+      }
+    }
+  ]
+}

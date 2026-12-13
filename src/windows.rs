@@ -18,6 +18,7 @@ mod sessions;
 mod settings;
 mod shortcuts;
 mod startup;
+mod subscriptions;
 mod surface;
 mod tray;
 
@@ -62,6 +63,10 @@ enum Action {
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
     ClaudeLimits,
+    Subscriptions(
+        Option<NaiveDate>,
+        Option<(Option<usize>, subscriptions::Draft)>,
+    ),
     Dashboard(Option<Period>),
     ModelTrends(Period),
     Activity,
@@ -325,6 +330,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Cancel)
                 }
                 "claude-limits" => Action::ClaudeLimits,
+                "subscriptions" => Action::Subscriptions(None, None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30),
@@ -339,6 +345,29 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "hide" => Action::Hide,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("subscriptions ") => {
+                    let Ok(day) = line["subscriptions ".len()..].parse() else {
+                        continue;
+                    };
+                    Action::Subscriptions(Some(day), None)
+                }
+                line if line.starts_with("save-subscription ") => {
+                    let Some((index, payload)) = line["save-subscription ".len()..].split_once(' ')
+                    else {
+                        continue;
+                    };
+                    let Ok(draft) = serde_json::from_str(payload) else {
+                        continue;
+                    };
+                    let index = if index == "new" {
+                        None
+                    } else if let Ok(index) = index.parse() {
+                        Some(index)
+                    } else {
+                        continue;
+                    };
+                    Action::Subscriptions(None, Some((index, draft)))
+                }
                 line if line.starts_with("register-codex-profile ") => {
                     let Ok(profile) =
                         serde_json::from_str(&line["register-codex-profile ".len()..])
@@ -398,6 +427,11 @@ enum BenchmarkEvent {
         status: &'static str,
         rows: Vec<String>,
         history_samples: Option<usize>,
+    },
+    Subscriptions {
+        rows: Vec<subscriptions::Row>,
+        monthly_usd: Option<f64>,
+        error: Option<&'static str>,
     },
     ShortcutRegistration {
         status: &'static str,
@@ -712,6 +746,7 @@ enum Page {
     Sessions,
     CodexLimits,
     ClaudeLimits,
+    Subscriptions,
     Dashboard,
     Settings,
 }
@@ -992,6 +1027,7 @@ struct TrayApp {
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
+    subscriptions: subscriptions::Subscriptions,
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
@@ -1111,6 +1147,7 @@ impl TrayApp {
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
             settings: settings::Navigation::default(),
+            subscriptions: subscriptions::Subscriptions::open(&state_root),
             page: Page::Usage,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
@@ -1216,9 +1253,11 @@ impl TrayApp {
         }
         if page == Page::Settings && self.page != Page::Settings {
             self.settings.return_to = match self.page {
-                Page::CodexLimits | Page::ClaudeLimits | Page::Dashboard | Page::Sessions => {
-                    self.page
-                }
+                Page::CodexLimits
+                | Page::ClaudeLimits
+                | Page::Dashboard
+                | Page::Sessions
+                | Page::Subscriptions => self.page,
                 _ => Page::Usage,
             };
         }
@@ -1789,6 +1828,7 @@ impl TrayApp {
                         (Page::CodexLimits | Page::ClaudeLimits, _) => "Limits",
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
+                        (Page::Subscriptions, _) => "Subscriptions",
                         _ => "Home",
                     };
                     let button = egui::Button::new(label);
@@ -1805,6 +1845,7 @@ impl TrayApp {
                                 ("Sessions", Page::Sessions),
                                 ("Codex limits", Page::CodexLimits),
                                 ("Claude Code limits", Page::ClaudeLimits),
+                                ("Subscriptions", Page::Subscriptions),
                             ] {
                                 if page != current && ui.button(label).clicked() {
                                     if page == Page::Dashboard {
@@ -1871,7 +1912,10 @@ impl TrayApp {
                                 ui.ctx(),
                             );
                         }
-                        if !is_settings && ui.button("Refresh").clicked() {
+                        if !is_settings
+                            && current != Page::Subscriptions
+                            && ui.button("Refresh").clicked()
+                        {
                             if let Some(limits) = self.limits(current) {
                                 limits.refresh(ui.ctx());
                             } else if current == Page::Sessions {
@@ -2256,6 +2300,11 @@ impl eframe::App for TrayApp {
                     self.codex_limits.benchmark_account(action, ctx);
                 }
                 Action::CodexAccount(_) => (),
+                Action::Subscriptions(day, draft) => {
+                    self.subscriptions.benchmark(day, draft);
+                    self.set_page(Page::Subscriptions, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::SearchSessions(query) => {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
@@ -2468,6 +2517,13 @@ impl eframe::App for TrayApp {
                     }
                     Page::Dashboard => {
                         self.dashboard_ui(ui);
+                        return;
+                    }
+                    Page::Subscriptions => {
+                        self.workspace_navigation(ui, Page::Subscriptions);
+                        if self.page == Page::Subscriptions {
+                            self.subscriptions.ui(ui, &self.currency);
+                        }
                         return;
                     }
                     Page::Usage => (),
