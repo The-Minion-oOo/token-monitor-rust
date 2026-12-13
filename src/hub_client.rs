@@ -21,7 +21,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    pub fn new(address: &str, secret: &str) -> Result<Self, &'static str> {
+    pub fn address(address: &str) -> Result<Url, &'static str> {
         let address = address.trim();
         if address.len() > 2048 {
             return Err("The Hub address is too long.");
@@ -49,6 +49,11 @@ impl Endpoint {
                 .set_host(Some("127.0.0.1"))
                 .map_err(|_| "Enter the Hub HTTP or HTTPS address.")?;
         }
+        Ok(stream)
+    }
+
+    pub fn new(address: &str, secret: &str) -> Result<Self, &'static str> {
+        let mut stream = Self::address(address)?;
         if secret.is_empty() || secret.len() > 512 || !secret.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err("Enter the Hub secret as a token without spaces.");

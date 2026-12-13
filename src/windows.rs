@@ -70,6 +70,7 @@ enum Action {
     CodexProxy(proxy::Saved),
     ConnectHub(String, String),
     DisconnectHub,
+    SavedHub(hub_receiver::Command),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -406,6 +407,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::ConnectHub(address.to_owned(), secret.to_owned())
                 }
+                line if line.starts_with("saved-hub ") => {
+                    let Ok(command) = serde_json::from_str(&line["saved-hub ".len()..]) else {
+                        continue;
+                    };
+                    Action::SavedHub(command)
+                }
                 line if line.starts_with("save-codex-proxy ") => {
                     let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
                         continue;
@@ -508,6 +515,14 @@ enum BenchmarkEvent {
         status: &'static str,
         today: Option<u64>,
         devices: Option<usize>,
+        profile: Option<u64>,
+    },
+    HubProfiles {
+        selected: Option<u64>,
+        active: Option<u64>,
+        ids: Vec<u64>,
+        status: &'static str,
+        error: bool,
     },
     CodexLimits {
         status: &'static str,
@@ -1258,7 +1273,7 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
-            hub_receiver: hub_receiver::Receiver::default(),
+            hub_receiver: hub_receiver::Receiver::open(&state_root, &ctx),
             home_settings,
             appearance,
             model_settings,
@@ -2502,6 +2517,7 @@ impl eframe::App for TrayApp {
                     self.hub_receiver.benchmark(address, secret, ctx)
                 }
                 Action::DisconnectHub => self.hub_receiver.disconnect(),
+                Action::SavedHub(command) => self.hub_receiver.benchmark_profiles(command, ctx),
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
