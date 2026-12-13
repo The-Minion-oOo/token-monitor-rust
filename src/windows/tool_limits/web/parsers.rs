@@ -211,6 +211,84 @@ pub(super) fn devin(body: &Value, organization: &str) -> Result<Vec<Reading>, Er
     Ok(rows)
 }
 
+pub(super) fn grok_credits(body: &Value, user_id: &str) -> Result<Vec<Reading>, Error> {
+    let config = &body["config"];
+    if !config.is_object() {
+        return Err(Error::Unavailable);
+    }
+    if [body, config].into_iter().any(|value| {
+        ["userId", "user_id"]
+            .into_iter()
+            .any(|key| !value[key].is_null() && value[key] != user_id)
+    }) {
+        return Err(Error::Invalid);
+    }
+    let cents = |value: &Value| {
+        let fields = value.as_object()?;
+        if fields.is_empty() {
+            Some(0)
+        } else {
+            fields.get("val")?.as_u64()
+        }
+    };
+    let mut rows = Vec::new();
+    let (used, start, end, kind) = if !config["creditUsagePercent"].is_null() {
+        let used = config["creditUsagePercent"]
+            .as_f64()
+            .filter(|n| (0.0..=100.0).contains(n))
+            .ok_or(Error::Invalid)?;
+        let period = &config["currentPeriod"];
+        (
+            Some(used),
+            time(&period["start"]),
+            time(&period["end"]),
+            period["type"].as_str(),
+        )
+    } else {
+        let used = cents(&config["used"]);
+        let cap = cents(&config["monthlyLimit"]).filter(|value| *value > 0);
+        (
+            used.zip(cap)
+                .map(|(used, cap)| (used.min(cap) as f64 / cap as f64) * 100.0),
+            time(&config["billingPeriodStart"]),
+            time(&config["billingPeriodEnd"]),
+            Some("USAGE_PERIOD_TYPE_MONTHLY"),
+        )
+    };
+    if let Some(used) = used {
+        let minutes = start.zip(end).and_then(|(start, end)| {
+            let minutes = (end - start).num_minutes();
+            (minutes > 0).then_some(minutes)
+        });
+        let label = match kind {
+            Some("USAGE_PERIOD_TYPE_WEEKLY") => "Weekly",
+            Some("USAGE_PERIOD_TYPE_MONTHLY") => "Monthly",
+            _ => "Billing period",
+        };
+        let mut row = meter(
+            label,
+            Amount::Used(used),
+            end.filter(|end| start.is_none_or(|start| *end > start)),
+        );
+        row.minutes = minutes.map(|value| value as f64);
+        if config["isUnifiedBillingUser"] == true {
+            row.detail = Some("Shared credits".into());
+        }
+        rows.push(row);
+    }
+    if let Some(prepaid) = cents(&config["prepaidBalance"]) {
+        rows.push(meter(
+            "Prepaid credits",
+            Amount::Balance {
+                currency: "USD".into(),
+                total: format!("{}.{:02}", prepaid / 100, prepaid % 100),
+            },
+            None,
+        ));
+    }
+    Ok(rows)
+}
+
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
     let current = &body["current_usage"];
     if !current.is_object() {
