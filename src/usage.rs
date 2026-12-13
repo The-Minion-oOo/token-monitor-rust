@@ -81,6 +81,13 @@ pub enum Tool {
     Dsh,
     Devin,
     Fx,
+    Mcode,
+    Mistral,
+    #[serde(rename = "prime-agent")]
+    PrimeAgent,
+    Jcode,
+    Junie,
+    OpenCodeReview,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -98,7 +105,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 45] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -138,6 +145,12 @@ impl Tool {
         Self::Dsh,
         Self::Devin,
         Self::Fx,
+        Self::Mcode,
+        Self::Mistral,
+        Self::PrimeAgent,
+        Self::Jcode,
+        Self::Junie,
+        Self::OpenCodeReview,
     ];
 
     pub const fn index(self) -> usize {
@@ -189,6 +202,12 @@ impl Tool {
             Self::Dsh => "dsh",
             Self::Devin => "devin",
             Self::Fx => "fx",
+            Self::Mcode => "mcode",
+            Self::Mistral => "mistral",
+            Self::PrimeAgent => "prime-agent",
+            Self::Jcode => "jcode",
+            Self::Junie => "junie",
+            Self::OpenCodeReview => "opencodereview",
         }
     }
 
@@ -196,6 +215,7 @@ impl Tool {
         match self {
             Self::Mimo => "micode",
             Self::Devin => "devin-cli",
+            Self::Mistral => "vibe",
             _ => self.id(),
         }
     }
@@ -241,6 +261,12 @@ impl Tool {
             Self::Dsh => "DeepSeek Harness",
             Self::Devin => "Devin",
             Self::Fx => "fx",
+            Self::Mcode => "MiniMax Code",
+            Self::Mistral => "Mistral Vibe",
+            Self::PrimeAgent => "Prime Agent",
+            Self::Jcode => "Jcode",
+            Self::Junie => "Junie",
+            Self::OpenCodeReview => "OpenCodeReview",
         }
     }
 
@@ -267,6 +293,10 @@ impl Tool {
                 | Self::Zcode
                 | Self::Reasonix
                 | Self::Dsh
+                | Self::Mcode
+                | Self::Mistral
+                | Self::Jcode
+                | Self::Junie
         )
     }
 
@@ -299,7 +329,7 @@ impl Tool {
     }
 }
 
-const SCANNER_ALIASES: [(&str, Tool); 7] = [
+const SCANNER_ALIASES: [(&str, Tool); 8] = [
     ("kilocode", Tool::Kilo),
     ("antigravity-cli", Tool::Antigravity),
     ("antigravity-extension", Tool::Antigravity),
@@ -307,6 +337,7 @@ const SCANNER_ALIASES: [(&str, Tool); 7] = [
     ("micode-desktop", Tool::Mimo),
     ("devin-cli", Tool::Devin),
     ("devin-desktop", Tool::Devin),
+    ("vibe", Tool::Mistral),
 ];
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -1944,6 +1975,7 @@ impl Collector {
                             let next_roots = agents
                                 .watch_paths()
                                 .chain(source_paths::kimi_work_root())
+                                .chain(source_paths::extra_cli_roots(&config.scanner_home))
                                 .collect::<Vec<_>>();
                             let mut previous =
                                 dynamic_roots.lock().expect("Agent watch roots lock");
