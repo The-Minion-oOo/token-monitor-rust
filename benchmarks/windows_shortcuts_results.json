@@ -1,0 +1,415 @@
+{
+  "javisTrayShortcutRenderer": [
+    {
+      "event": "identity",
+      "engine": "electron",
+      "displays": 2,
+      "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "javiswindow",
+      "hidden": true,
+      "focused": false,
+      "total": "0",
+      "shortcut": "registered"
+    },
+    {
+      "event": "javiswindow",
+      "hidden": false,
+      "focused": true,
+      "total": "400",
+      "shortcut": "registered"
+    },
+    {
+      "event": "javiswindow",
+      "hidden": true,
+      "focused": false,
+      "total": "400",
+      "shortcut": "registered"
+    }
+  ],
+  "finalRustDualDisplayAppEvents": [
+    {
+      "event": "identity",
+      "engine": "rust",
+      "displays": 2,
+      "appSha256": "5b2789d3a25ad32761ec6475bf6a7ec5e0b83567e4e2281cc0ecd4c3328bc30a",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "shortcutregistration",
+      "status": "registered",
+      "active": true
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 Usage unavailable \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 $0.003 USD"
+      ]
+    },
+    {
+      "event": "history",
+      "yesterday": 260,
+      "month": 660,
+      "last30": 660
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "appearance",
+      "dark": true,
+      "text_size": "standard",
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "total": 400
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "shortcut",
+      "show": false,
+      "was_focused": true
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "shortcut",
+      "show": false,
+      "was_focused": true
+    },
+    {
+      "event": "hidden"
+    }
+  ],
+  "finalRustSingleDisplayNativeObservations": [
+    {
+      "event": "identity",
+      "engine": "rust-portable",
+      "displays": 1,
+      "appSha256": "5b2789d3a25ad32761ec6475bf6a7ec5e0b83567e4e2281cc0ecd4c3328bc30a",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "no-visible-home-at-portable-start"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "saved-F10-summoned-home"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "recorded-and-saved-F9"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "saved-F9-hid-focused-window"
+    }
+  ],
+  "finalRustPortableRestartNativeObservations": [
+    {
+      "event": "identity",
+      "engine": "rust-portable",
+      "displays": 2,
+      "appSha256": "5b2789d3a25ad32761ec6475bf6a7ec5e0b83567e4e2281cc0ecd4c3328bc30a",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "no-visible-home-at-portable-restart"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "saved-F9-summoned-home-after-restart"
+    }
+  ],
+  "earlierRustDualDisplayConflictAndRefocusAppEvents": [
+    {
+      "event": "identity",
+      "engine": "rust",
+      "displays": 2,
+      "appSha256": "c1571cfefdc112897e7d3771dabf2f4f10a0baa11fa4fbe619842d8e530bbf03",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "shortcutregistration",
+      "status": "registered",
+      "active": true
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 Usage unavailable \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "appearance",
+      "dark": true,
+      "text_size": "standard",
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "total": 400
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 $0.003 USD"
+      ]
+    },
+    {
+      "event": "history",
+      "yesterday": 260,
+      "month": 660,
+      "last30": 660
+    },
+    {
+      "event": "nativeObservation",
+      "label": "start-secondary"
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "nativeObservation",
+      "label": "refocus-visible-from-primary"
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "shortcut",
+      "show": false,
+      "was_focused": true
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "nativeObservation",
+      "label": "start-primary"
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "shortcutregistration",
+      "status": "unavailable",
+      "active": true
+    },
+    {
+      "event": "nativeObservation",
+      "label": "old-binding-after-conflict"
+    },
+    {
+      "event": "shortcut",
+      "show": false,
+      "was_focused": true
+    },
+    {
+      "event": "hidden"
+    }
+  ],
+  "earlierRustSingleDisplayAppEvents": [
+    {
+      "event": "identity",
+      "engine": "rust",
+      "displays": 1,
+      "appSha256": "c1571cfefdc112897e7d3771dabf2f4f10a0baa11fa4fbe619842d8e530bbf03",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "shortcutregistration",
+      "status": "registered",
+      "active": true
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 Usage unavailable \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "appearance",
+      "dark": true,
+      "text_size": "standard",
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "total": 400
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 $0.003 USD"
+      ]
+    },
+    {
+      "event": "history",
+      "yesterday": 260,
+      "month": 660,
+      "last30": 660
+    },
+    {
+      "event": "nativeObservation",
+      "label": "start-single"
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    },
+    {
+      "event": "shortcut",
+      "show": false,
+      "was_focused": true
+    },
+    {
+      "event": "hidden"
+    }
+  ],
+  "earlierRustTrayLaunchAppEvents": [
+    {
+      "event": "identity",
+      "engine": "rust",
+      "displays": 2,
+      "appSha256": "27e48116685c44a68791fd34c7e018e257639ec06fe20f9c62159ed8c5cd4b4c",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "shortcutregistration",
+      "status": "registered",
+      "active": true
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 Usage unavailable \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "hidden"
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 Cost unavailable"
+      ]
+    },
+    {
+      "event": "trayreadouts",
+      "rows": [
+        "Today \u00b7 400 tokens \u00b7 $0.003 USD"
+      ]
+    },
+    {
+      "event": "history",
+      "yesterday": 260,
+      "month": 660,
+      "last30": 660
+    },
+    {
+      "event": "shortcut",
+      "show": true,
+      "was_focused": false
+    },
+    {
+      "event": "appearance",
+      "dark": true,
+      "text_size": "standard",
+      "tools": [
+        "codex",
+        "claude"
+      ],
+      "total": 400
+    },
+    {
+      "event": "render",
+      "tokens": 400
+    }
+  ],
+  "extendedDesktopRestored": true
+}
