@@ -23,6 +23,148 @@ fn expected_meters(rows: &[Reading], expected: &[f64]) {
 }
 
 #[test]
+fn qoder_checks_only_the_copied_usage_url_and_uses_its_quota() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/qoder_quota_fixtures.json"
+    ))
+    .unwrap();
+    let token = "Cookie: qoderuid=fixture-account; sample_session=fixture";
+    for host in ["qoder.com", "qoder.com.cn"] {
+        for (sample, route, label, used, reset) in [
+            (
+                "personal",
+                QODER_CREDITS_ROUTE,
+                "Credits",
+                25.0,
+                "2027-01-01T00:00:00Z",
+            ),
+            (
+                "team",
+                QODER_TEAM_ROUTE,
+                "Team credits",
+                20.0,
+                "2027-01-04T00:00:00Z",
+            ),
+        ] {
+            let origin = format!("https://{host}");
+            let url = format!("{origin}{route}");
+            let mut requests = 0;
+            let report = Provider::Qoder
+                .check_with(
+                    token,
+                    &url,
+                    &AtomicBool::new(false),
+                    |sent_host, sent_route, method, headers| {
+                        requests += 1;
+                        assert_eq!((sent_host, sent_route), (host, route));
+                        assert!(matches!(method, http::Method::Get));
+                        assert!(headers.contains(&("Origin", origin.as_str())));
+                        assert!(headers.contains(&(
+                            "Cookie",
+                            "qoderuid=fixture-account; sample_session=fixture"
+                        )));
+                        Ok(serde_json::to_vec(&fixture[sample]).unwrap())
+                    },
+                )
+                .unwrap();
+            assert_eq!(requests, 1);
+            assert_eq!(report.rows.len(), 1);
+            let row = &report.rows[0];
+            assert_eq!(row.label, label);
+            assert_eq!(row.amount, Amount::Used(used));
+            assert_eq!(row.resets_at, Some(reset.parse().unwrap()));
+            let expected_remaining = if sample == "team" {
+                "40 remaining"
+            } else {
+                "75 remaining"
+            };
+            assert!(row.detail.as_deref().unwrap().ends_with(expected_remaining));
+        }
+    }
+
+    assert!(
+        parsers::qoder_credits(&fixture["zero"], false)
+            .unwrap()
+            .is_empty()
+    );
+    let overage = parsers::qoder_credits(&fixture["overage"], false).unwrap();
+    assert_eq!(overage[0].amount, Amount::Used(100.0));
+    assert_eq!(
+        overage[0].detail.as_deref(),
+        Some("22.5 of 20 credits used · 0 remaining")
+    );
+    assert_eq!(
+        parsers::qoder_credits(&fixture["overage"], true),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        parsers::qoder_credits(&fixture["team"], false),
+        Err(Error::Invalid)
+    );
+}
+
+#[test]
+fn qoder_rejects_unbound_urls_and_unsafe_cookie_input_before_sending() {
+    let valid = format!("https://qoder.com{QODER_CREDITS_ROUTE}");
+    let long = format!(
+        "session=fixture; extra={}; Domain=other.invalid",
+        "x".repeat(super::super::MAX_KEY_LENGTH)
+    );
+    let alternative = [
+        format!("http://qoder.com{QODER_CREDITS_ROUTE}"),
+        format!("https://qoder.com.invalid{QODER_CREDITS_ROUTE}"),
+        format!("https://qoder.com:443{QODER_CREDITS_ROUTE}"),
+        format!("https://qoder.com@qoder.com.cn{QODER_CREDITS_ROUTE}"),
+        format!("{valid}?different=true"),
+        format!("{valid}#"),
+        "https://qoder.com/account/usage".to_owned(),
+    ];
+    for url in &alternative {
+        assert!(!Provider::Qoder.configured("session=fixture", url));
+        assert_eq!(
+            Provider::Qoder.check_with(
+                "session=fixture",
+                url,
+                &AtomicBool::new(false),
+                |_, _, _, _| { panic!("an unbound Qoder host or path was used") }
+            ),
+            Err(Error::Invalid)
+        );
+    }
+    for token in [
+        "Set-Cookie: session=fixture; Domain=qoder.com",
+        "Cookie: session=fixture; domain=qoder.com",
+        "Cookie: session=fixture; Path=/",
+        "Cookie: session=fixture; session=other",
+        "Cookie: session=fixture\r\nCookie: other=fixture",
+        "Cookie: session=",
+        &long,
+    ] {
+        assert!(!Provider::Qoder.configured(token, &valid));
+        assert_eq!(
+            Provider::Qoder.check_with(token, &valid, &AtomicBool::new(false), |_, _, _, _| {
+                panic!("invalid Qoder cookies were forwarded")
+            }),
+            Err(Error::Unauthorized)
+        );
+    }
+    let mut requests = 0;
+    assert_eq!(
+        Provider::Qoder.check_with(
+            "session=fixture",
+            &valid,
+            &AtomicBool::new(false),
+            |_, _, _, _| {
+                requests += 1;
+                Err(http::Error::Status(302))
+            }
+        ),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(requests, 1);
+}
+
+#[test]
 fn grok_build_uses_a_scoped_bearer_and_keeps_prepaid_credits_separate() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/grok_quota_fixtures.json"

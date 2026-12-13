@@ -15,6 +15,8 @@ use super::{Error, http, readings::Snapshot};
 
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
 const WORKBUDDY_PAGE_SIZE: usize = 100;
+const QODER_CREDITS_ROUTE: &str = "/api/v2/me/usages/big_model_credits";
+const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_credits";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
@@ -28,6 +30,7 @@ pub(super) enum Provider {
     Notion,
     Ollama,
     OpenDesign,
+    Qoder,
     StepFun,
     Trae,
     WorkBuddyCn,
@@ -36,8 +39,8 @@ pub(super) enum Provider {
 }
 
 impl Provider {
-    pub fn host(self) -> &'static str {
-        match self {
+    pub fn host(self, scope: &str) -> Option<&'static str> {
+        Some(match self {
             Self::CommandCode => "api.commandcode.ai",
             Self::CursorLegacy => "cursor.com",
             Self::Devin => "app.devin.ai",
@@ -48,12 +51,13 @@ impl Provider {
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
             Self::OpenDesign => "amr-api.open-design.ai",
+            Self::Qoder => qoder_target(scope)?.0,
             Self::StepFun => "platform.stepfun.com",
             Self::Trae => "api.trae.cn",
             Self::WorkBuddyCn => "copilot.tencent.com",
             Self::WorkBuddyInternational => "www.workbuddy.ai",
             Self::Zed => "cloud.zed.dev",
-        }
+        })
     }
 
     pub fn input_label(self) -> &'static str {
@@ -68,6 +72,7 @@ impl Provider {
             Self::Notion => "Notion token_v2",
             Self::Ollama => "Ollama session Cookie",
             Self::OpenDesign => "OpenDesign API Cookie",
+            Self::Qoder => "Qoder usage request Cookie",
             Self::StepFun => "StepFun Oasis-Token and Oasis-Webid Cookie",
             Self::Trae => "Trae CN access token",
             Self::WorkBuddyCn => "WorkBuddy CN personal access token",
@@ -81,6 +86,7 @@ impl Provider {
             Self::Notion => Some(("Workspace ID", 36)),
             Self::Devin => Some(("Organization ID", usize::MAX)),
             Self::Grok => Some(("Grok user ID", usize::MAX)),
+            Self::Qoder => Some(("Qoder usage request URL", usize::MAX)),
             _ => None,
         }
     }
@@ -90,6 +96,7 @@ impl Provider {
             Self::Notion => workspace_id(workspace).is_some(),
             Self::Devin => devin_organization(workspace).is_some(),
             Self::Grok => grok_user_id(workspace).is_some(),
+            Self::Qoder => qoder_target(workspace).is_some(),
             _ => true,
         };
         valid_scope && session(self, credential).is_some()
@@ -124,11 +131,12 @@ impl Provider {
         ) -> Result<Vec<u8>, http::Error>,
     ) -> Result<Snapshot, Error> {
         let credential = session(self, credential).ok_or(Error::Unauthorized)?;
+        let host = self.host(workspace).ok_or(Error::Invalid)?;
         let mut get = |route: &str, method, headers: &[(&str, &str)]| {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Unavailable);
             }
-            let result = request(self.host(), route, method, headers)?;
+            let result = request(host, route, method, headers)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Unavailable);
             }
@@ -192,6 +200,20 @@ impl Provider {
                 ];
                 let body = get("/v1/billing?format=credits", http::Method::Get, &headers)?;
                 parsers::grok_credits(&json(&body)?, user_id)?
+            }
+            Self::Qoder => {
+                let (_, route) = qoder_target(workspace).ok_or(Error::Invalid)?;
+                let origin = format!("https://{host}");
+                let referer = format!("{origin}/account/usage");
+                let headers = [
+                    cookie[0],
+                    cookie[1],
+                    ("Origin", origin.as_str()),
+                    ("Referer", referer.as_str()),
+                    ("X-Requested-With", "XMLHttpRequest"),
+                ];
+                let body = get(route, http::Method::Get, &headers)?;
+                parsers::qoder_credits(&json(&body)?, route == QODER_TEAM_ROUTE)?
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
@@ -366,6 +388,23 @@ fn grok_user_id(input: &str) -> Option<&str> {
     .then_some(input)
 }
 
+fn qoder_target(input: &str) -> Option<(&'static str, &'static str)> {
+    let (host, path) = input.trim().strip_prefix("https://")?.split_once('/')?;
+    let host = match host {
+        "qoder.com" => "qoder.com",
+        "qoder.com.cn" => "qoder.com.cn",
+        _ => return None,
+    };
+    let route = if QODER_CREDITS_ROUTE.strip_prefix('/') == Some(path) {
+        QODER_CREDITS_ROUTE
+    } else if QODER_TEAM_ROUTE.strip_prefix('/') == Some(path) {
+        QODER_TEAM_ROUTE
+    } else {
+        return None;
+    };
+    Some((host, route))
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -505,6 +544,33 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             jwt(raw).then(|| format!("Bearer {raw}"))?
         }
         Provider::Notion => format!("token_v2={}", named_cookie(raw, "token_v2")?),
+        Provider::Qoder => {
+            let pairs = cookie_pairs(raw)?;
+            if !pairs.iter().any(|(_, value)| !value.is_empty())
+                || pairs.iter().any(|(name, _)| {
+                    [
+                        "Domain",
+                        "Path",
+                        "Expires",
+                        "Max-Age",
+                        "SameSite",
+                        "Secure",
+                        "HttpOnly",
+                        "Partitioned",
+                        "Priority",
+                    ]
+                    .iter()
+                    .any(|attribute| name.eq_ignore_ascii_case(attribute))
+                })
+            {
+                return None;
+            }
+            pairs
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
         Provider::Ollama | Provider::OpenDesign => {
             let pairs = cookie_pairs(raw)?;
             let cookies: Vec<_> = pairs
