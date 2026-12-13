@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{Error, http, readings::Snapshot};
 
@@ -17,6 +18,8 @@ const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%2
 const WORKBUDDY_PAGE_SIZE: usize = 100;
 const QODER_CREDITS_ROUTE: &str = "/api/v2/me/usages/big_model_credits";
 const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_credits";
+const TRAE_TOKEN_ROUTE: &str = "/cloudide/api/v3/common/GetUserToken";
+const TRAE_SUMMARY_ROUTE: &str = "/trae/api/v2/pay/user_current_entitlement_list";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
@@ -33,6 +36,7 @@ pub(super) enum Provider {
     Qoder,
     StepFun,
     Trae,
+    TraeBrowser,
     WorkBuddyCn,
     WorkBuddyInternational,
     Zed,
@@ -53,7 +57,7 @@ impl Provider {
             Self::OpenDesign => "amr-api.open-design.ai",
             Self::Qoder => qoder_target(scope)?.0,
             Self::StepFun => "platform.stepfun.com",
-            Self::Trae => "api.trae.cn",
+            Self::Trae | Self::TraeBrowser => "api.trae.cn",
             Self::WorkBuddyCn => "copilot.tencent.com",
             Self::WorkBuddyInternational => "www.workbuddy.ai",
             Self::Zed => "cloud.zed.dev",
@@ -75,6 +79,7 @@ impl Provider {
             Self::Qoder => "Qoder usage request Cookie",
             Self::StepFun => "StepFun Oasis-Token and Oasis-Webid Cookie",
             Self::Trae => "Trae CN access token",
+            Self::TraeBrowser => "Trae CN dashboard request Cookie",
             Self::WorkBuddyCn => "WorkBuddy CN personal access token",
             Self::WorkBuddyInternational => "WorkBuddy International personal access token",
             Self::Zed => "Zed dashboard Cookie",
@@ -246,6 +251,47 @@ impl Provider {
                 ];
                 let body = get("/trae/api/v2/pay/ide_user_ent_usage", empty, &headers)?;
                 parsers::trae(&json(&body)?)?
+            }
+            Self::TraeBrowser => {
+                let headers = [
+                    cookie[0],
+                    cookie[1],
+                    ("Origin", "https://www.trae.cn"),
+                    ("Referer", "https://www.trae.cn/"),
+                ];
+                let exchange = Zeroizing::new(get(TRAE_TOKEN_ROUTE, empty, &headers)?);
+                let mut exchange = json(&exchange)?;
+                if exchange["code"] == 1001 {
+                    return Err(Error::Unauthorized);
+                }
+                let token = exchange
+                    .get_mut("Result")
+                    .and_then(|result| result.get_mut("Token"))
+                    .map(std::mem::take);
+                let Some(Value::String(token)) = token else {
+                    return Err(Error::Invalid);
+                };
+                let token = Zeroizing::new(token);
+                if !super::valid_key(token.as_str()) {
+                    return Err(Error::Invalid);
+                }
+                if Instant::now() >= deadline {
+                    return Err(Error::Timeout);
+                }
+                let authorization = Zeroizing::new(format!("Cloud-IDE-JWT {}", token.as_str()));
+                let headers = [
+                    headers[0],
+                    headers[1],
+                    headers[2],
+                    headers[3],
+                    ("Authorization", authorization.as_str()),
+                ];
+                let summary = get(
+                    TRAE_SUMMARY_ROUTE,
+                    http::Method::PostJson(br#"{"require_usage":true,"full_data":true}"#),
+                    &headers,
+                )?;
+                parsers::trae_browser(&json(&summary)?)?
             }
             Self::StepFun => {
                 let device = credential.device.as_deref().ok_or(Error::Invalid)?;
@@ -491,7 +537,7 @@ fn hark_token(raw: &str) -> Option<&str> {
 }
 
 struct Session {
-    header: String,
+    header: Zeroizing<String>,
     device: Option<String>,
 }
 
@@ -544,7 +590,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             jwt(raw).then(|| format!("Bearer {raw}"))?
         }
         Provider::Notion => format!("token_v2={}", named_cookie(raw, "token_v2")?),
-        Provider::Qoder => {
+        Provider::Qoder | Provider::TraeBrowser => {
             let pairs = cookie_pairs(raw)?;
             if !pairs.iter().any(|(_, value)| !value.is_empty())
                 || pairs.iter().any(|(name, _)| {
@@ -606,7 +652,10 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                 .then(|| format!("Bearer {raw}"))?
         }
     };
-    Some(Session { header, device })
+    Some(Session {
+        header: Zeroizing::new(header),
+        device,
+    })
 }
 
 fn dashboard_cookie(source: Provider, raw: &str) -> Option<String> {

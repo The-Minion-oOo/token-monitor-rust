@@ -16,6 +16,7 @@ QUOTA_ALIASES = {
     "alibaba-token": "alibaba",
     "alibaba-coding": "alibaba",
     "alibaba-team": "alibaba",
+    "trae-web": "trae",
     "openrouter-credits": "openrouter",
     "ollama-web": "ollama",
     "newapi-account": "thirdparty",
