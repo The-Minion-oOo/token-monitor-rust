@@ -1,0 +1,317 @@
+use super::*;
+use crate::windows::tool_limits::readings::{Amount, Reading, parse};
+
+fn fixtures() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../benchmarks/web_quota_fixtures.json"
+    ))
+    .unwrap()
+}
+
+fn expected_meters(rows: &[Reading], expected: &[f64]) {
+    let actual: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row.amount {
+            Amount::Used(amount) => Some(amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+}
+
+#[test]
+fn manual_sessions_route_only_the_requested_credentials_to_their_fixed_hosts() {
+    let fixture = fixtures();
+    for (provider, input, host, route, sample, expected_header, expected, post) in [
+        (
+            Provider::Hark,
+            "Cookie: noise=unused; __Secure-hark.session_token=abcdefghijklmnop.abcdefghijklmnop",
+            "hark.com",
+            "/api/billing/summary",
+            "hark",
+            (
+                "Cookie",
+                "__Secure-hark.session_token=abcdefghijklmnop.abcdefghijklmnop",
+            ),
+            &[25.0, 20.0, 20.0][..],
+            false,
+        ),
+        (
+            Provider::Manus,
+            "session_id=header.payload.signature",
+            "api.manus.im",
+            "/user.v1.UserService/GetAvailableCredits",
+            "manus",
+            ("Authorization", "Bearer header.payload.signature"),
+            &[70.0, 40.0],
+            true,
+        ),
+        (
+            Provider::Trae,
+            "header.payload.signature",
+            "api.trae.cn",
+            "/trae/api/v2/pay/ide_user_ent_usage",
+            "trae",
+            ("Authorization", "Cloud-IDE-JWT header.payload.signature"),
+            &[15.0],
+            true,
+        ),
+        (
+            Provider::StepFun,
+            "Oasis-Webid=fixture-device; analytics=other; Oasis-Token=fixture_token",
+            "platform.stepfun.com",
+            "/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit",
+            "stepfun",
+            (
+                "Cookie",
+                "Oasis-Token=fixture_token; Oasis-Webid=fixture-device",
+            ),
+            &[25.0, 50.0],
+            true,
+        ),
+    ] {
+        let result = provider
+            .check_with(
+                input,
+                "",
+                &AtomicBool::new(false),
+                |sent_host, sent_route, method, headers| {
+                    assert_eq!((sent_host, sent_route), (host, route));
+                    assert!(headers.contains(&expected_header));
+                    if post {
+                        assert!(matches!(method, http::Method::PostJson(b"{}")));
+                    } else {
+                        assert!(matches!(method, http::Method::Get));
+                    }
+                    Ok(serde_json::to_vec(&fixture[sample]).unwrap())
+                },
+            )
+            .unwrap();
+        expected_meters(&result.rows, expected);
+    }
+    expected_meters(
+        &parsers::stepfun(&fixture["stepfun_credits"]).unwrap(),
+        &[25.0],
+    );
+}
+
+#[test]
+fn notion_does_not_request_allowances_for_an_unverified_workspace() {
+    let fixture = fixtures();
+    let id = fixture["notion_workspace"].as_str().unwrap();
+    let mut calls = 0;
+    let valid = Provider::Notion
+        .check_with(
+            "token_v2=fixture; ignored=other",
+            id,
+            &AtomicBool::new(false),
+            |host, route, method, headers| {
+                calls += 1;
+                assert_eq!(host, "app.notion.com");
+                assert!(headers.contains(&("Cookie", "token_v2=fixture")));
+                let http::Method::PostJson(body) = method else {
+                    panic!("expected JSON");
+                };
+                let body: Value = serde_json::from_slice(body).unwrap();
+                if calls == 1 {
+                    assert_eq!(route, "/api/v3/getSpaces");
+                    assert_eq!(body, json!({}));
+                    Ok(serde_json::to_vec(&fixture["notion_spaces"]).unwrap())
+                } else {
+                    assert_eq!(route, "/api/v3/getCreditRateLimitStatus");
+                    assert_eq!(body["spaceId"], id);
+                    Ok(serde_json::to_vec(&fixture["notion"]).unwrap())
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 2);
+    expected_meters(&valid.rows, &[25.0, 50.0]);
+
+    let other = "d64f17e6-ffe1-4c19-878b-982ed97355b8";
+    let invalid = Provider::Notion.check_with(
+        "token_v2=fixture",
+        other,
+        &AtomicBool::new(false),
+        |_, route, _, _| {
+            assert_eq!(route, "/api/v3/getSpaces");
+            Ok(serde_json::to_vec(&fixture["notion_spaces"]).unwrap())
+        },
+    );
+    assert_eq!(invalid, Err(Error::Forbidden));
+}
+
+#[test]
+fn opendesign_checks_the_returned_workspace_and_ollama_keeps_the_wallet_separate() {
+    let fixture = fixtures();
+    let source = Provider::OpenDesign;
+    let result = source
+        .check_with(
+            "OpenDesignSession=fixture",
+            "",
+            &AtomicBool::new(false),
+            |host, route, method, headers| {
+                assert_eq!(host, "amr-api.open-design.ai");
+                assert!(matches!(method, http::Method::Get));
+                assert!(headers.contains(&("Cookie", "OpenDesignSession=fixture")));
+                if route == "/api/v1/workspaces/current" {
+                    return Ok(serde_json::to_vec(&fixture["opendesign_current"]).unwrap());
+                }
+                assert_eq!(
+                    route,
+                    "/api/v1/workspaces/workspace-fixture/billing/coding-plan-usage"
+                );
+                assert!(headers.contains(&("X-Vela-Workspace-Id", "workspace-fixture")));
+                Ok(serde_json::to_vec(&fixture["opendesign"]).unwrap())
+            },
+        )
+        .unwrap();
+    expected_meters(&result.rows, &[30.0, 60.0]);
+    assert_eq!(
+        parsers::opendesign(&fixture["opendesign"], "other-workspace"),
+        Err(Error::Unavailable)
+    );
+    let source = Provider::Ollama;
+    let result = source
+        .check_with(
+            "ollama_session=fixture; unrelated=discard",
+            "",
+            &AtomicBool::new(false),
+            |host, route, method, headers| {
+                assert_eq!((host, route), ("ollama.com", "/settings"));
+                assert!(matches!(method, http::Method::Get));
+                assert!(headers.contains(&("Cookie", "ollama_session=fixture")));
+                Ok(fixture["ollama_monthly"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec())
+            },
+        )
+        .unwrap();
+    expected_meters(&result.rows, &[12.5]);
+    assert_eq!(
+        result.rows[1].amount,
+        Amount::Balance {
+            currency: "USD".into(),
+            total: "12.34".into()
+        }
+    );
+    assert_eq!(result.rows[2].label, "Monthly credits used");
+    assert_eq!(result.rows.len(), 3);
+    let legacy = parsers::ollama(fixture["ollama_legacy"].as_str().unwrap()).unwrap();
+    expected_meters(&legacy, &[25.0, 60.0]);
+}
+
+#[test]
+fn quota_checks_fail_closed_on_bad_sessions_and_cancelled_requests() {
+    for (provider, input, workspace) in [
+        (Provider::Hark, "Cookie: note=wrong-header", ""),
+        (Provider::Manus, "session_id=not-a-jwt", ""),
+        (Provider::StepFun, "Oasis-Token=fixture", ""),
+        (Provider::Ollama, "unknown=fixture", ""),
+        (Provider::Notion, "token_v2=fixture", "wrong"),
+        (
+            Provider::Notion,
+            "token_v2=",
+            "3b4dbb93-c754-4ba1-b0ad-ad622ae0224e",
+        ),
+        (
+            Provider::Notion,
+            "token_v2=abc\n",
+            "3b4dbb93-c754-4ba1-b0ad-ad622ae0224e",
+        ),
+        (Provider::OpenDesign, "fixture=one\nsecond=two", ""),
+    ] {
+        assert!(!provider.configured(input, workspace));
+        assert!(
+            provider
+                .check_with(
+                    input,
+                    workspace,
+                    &AtomicBool::new(false),
+                    |_, _, _, _| panic!("unexpected network request")
+                )
+                .is_err()
+        );
+    }
+    let cancel = AtomicBool::new(true);
+    assert_eq!(
+        Provider::Manus.check_with(
+            "header.payload.signature",
+            "",
+            &cancel,
+            |_, _, _, _| panic!("cancelled request")
+        ),
+        Err(Error::Unavailable)
+    );
+}
+
+#[test]
+fn ollama_wallet_amounts_do_not_cross_unrelated_labels() {
+    for body in [
+        "<section><h3>Usage credits</h3><span>Previous Monthly credits used</span><span>$99.00</span></section>",
+        "<section><h3>Usage credits</h3><span>Monthly credits used</span><span>Unrelated label</span><span>$99.00</span></section>",
+        "<section><h3>Usage credits</h3><p>$99.00</p></section>",
+        "<section><h3>Usage credits</h3><div><span>Monthly credits used</span></div><span>$99.00</span></section>",
+        "<section><h3>Usage credits</h3><span>Monthly credits used</span><span></span><span>$99.00</span></section>",
+    ] {
+        assert!(parsers::ollama(body).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn notion_drops_invalid_personal_resets_and_rejects_conflicting_legacy_windows() {
+    let now = "2027-01-01T00:02:00Z".parse().unwrap();
+    let mut response = fixtures()["notion"].clone();
+    response["allowances"][0]["periodEndMs"] = Value::Null;
+    let result = parsers::notion(&response, now).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].label, "Select");
+
+    let mut legacy = json!({
+        "status":"within_limit","resetsInSeconds":-1,
+        "window":{"creditType":"basic_ai_credits","scope":"per_user","window":"6h","used":20,"limit":100}
+    });
+    assert_eq!(parsers::notion(&legacy, now), Err(Error::Invalid));
+    legacy["resetsInSeconds"] = json!(600);
+    let result = parsers::notion(&legacy, now).unwrap();
+    assert_eq!(
+        result[0].resets_at,
+        Some("2027-01-01T00:12:00Z".parse().unwrap())
+    );
+    legacy["window"]["cadence"] = json!("billing_period");
+    assert_eq!(parsers::notion(&legacy, now), Err(Error::Invalid));
+}
+
+#[test]
+fn bailian_console_outputs_keep_reset_and_usage_windows() {
+    let fixture = fixtures();
+    for (source, key, expected) in [
+        (
+            super::super::Source::AlibabaToken,
+            "alibaba_token",
+            &[25.0, 50.0][..],
+        ),
+        (
+            super::super::Source::AlibabaCoding,
+            "alibaba_coding",
+            &[25.0, 50.0, 25.0],
+        ),
+    ] {
+        let snapshot = parse(
+            source,
+            &serde_json::to_vec(&fixture[key]).unwrap(),
+            "2027-01-01T00:02:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        expected_meters(&snapshot.rows, expected);
+        assert_eq!(
+            snapshot.rows[0].resets_at,
+            Some("2027-01-01T04:00:00Z".parse().unwrap())
+        );
+    }
+}

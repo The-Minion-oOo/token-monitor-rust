@@ -1,0 +1,418 @@
+mod ollama_html;
+
+pub(super) use ollama_html::ollama;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{Error, workspace_id};
+use crate::windows::tool_limits::readings::{Amount, Reading, meter, number};
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    value
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|date| date.with_timezone(&Utc))
+}
+
+fn seconds(value: &Value) -> Option<DateTime<Utc>> {
+    let value = value.as_i64().or_else(|| value.as_str()?.parse().ok())?;
+    (value > 0)
+        .then(|| DateTime::from_timestamp(value, 0))
+        .flatten()
+}
+
+fn milliseconds(value: f64) -> Option<i64> {
+    (value.is_finite() && value >= 0.0 && value < i64::MAX as f64).then_some(value as i64)
+}
+
+fn notion_expiry(row: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+    row.get("periodEndMs")
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|&time| time > 0.0)
+                .and_then(milliseconds)
+                .and_then(DateTime::from_timestamp_millis)
+                .ok_or(Error::Invalid)
+        })
+        .transpose()
+}
+
+fn quota(
+    label: impl Into<String>,
+    used: f64,
+    limit: f64,
+    reset: Option<DateTime<Utc>>,
+    units: &str,
+) -> Result<Reading, Error> {
+    if !used.is_finite() || used < 0.0 || !limit.is_finite() || limit <= 0.0 {
+        return Err(Error::Invalid);
+    }
+    let mut row = meter(
+        label,
+        Amount::Used((used / limit * 100.0).min(100.0)),
+        reset,
+    );
+    row.detail = Some(format!("{used} of {limit} {units} used"));
+    Ok(row)
+}
+
+pub(super) fn hark(body: &Value) -> Result<Vec<Reading>, Error> {
+    let plan = &body["plan"];
+    let meters = &body["meters"];
+    if !plan.is_object() || !meters.is_object() {
+        return Err(Error::Invalid);
+    }
+    let mut rows = Vec::new();
+    if plan["unlimited"] == true {
+        rows.push(meter("Hark tokens", Amount::Unlimited, None));
+    } else {
+        let data = &meters["harkTokens"];
+        for (label, used, total, reset) in [
+            ("Daily tokens", "dailyUsed", "dailyLimit", "dailyResetsAt"),
+            ("Monthly tokens", "poolUsed", "poolLimit", "poolResetsAt"),
+        ] {
+            let ceiling = number(&data[total]).ok_or(Error::Invalid)?;
+            if ceiling > 0.0 {
+                rows.push(quota(
+                    label,
+                    number(&data[used]).ok_or(Error::Invalid)?,
+                    ceiling,
+                    time(&data[reset]),
+                    "tokens",
+                )?);
+            }
+        }
+        if let Some(features) = meters["perFeature"].as_array() {
+            for row in features.iter().take(64) {
+                if row["meter"] == "instances" {
+                    continue;
+                }
+                let period = match row["period"].as_str() {
+                    Some("day") => "Daily",
+                    Some("month") => "Monthly",
+                    _ => continue,
+                };
+                let Some(feature) = row["feature"].as_str().filter(|name| {
+                    !name.trim().is_empty()
+                        && name.len() <= 80
+                        && !name.chars().any(char::is_control)
+                }) else {
+                    continue;
+                };
+                let feature = if feature == "message" {
+                    "Messages"
+                } else {
+                    feature
+                };
+                for (used, limit, units) in [
+                    ("countUsed", "countLimit", "uses"),
+                    ("harkUsed", "harkLimit", "tokens"),
+                ] {
+                    if let Some(ceiling) = number(&row[limit]).filter(|&value| value > 0.0) {
+                        rows.push(quota(
+                            format!("{period} {feature} · {units}"),
+                            number(&row[used]).ok_or(Error::Invalid)?,
+                            ceiling,
+                            time(&row["resetsAt"]),
+                            units,
+                        )?);
+                    }
+                }
+            }
+        }
+    }
+    let top_up = &body["autoTopup"];
+    if top_up["enabled"] == true
+        && let Some(spent) = number(&top_up["spentThisPeriodMinor"]).filter(|&value| value > 0.0)
+    {
+        rows.push(meter(
+            "Top-up spend",
+            Amount::Balance {
+                currency: "USD".into(),
+                total: format!("{:.2}", spent / 100.0),
+            },
+            None,
+        ));
+    }
+    Ok(rows)
+}
+
+pub(super) fn manus(body: &Value) -> Result<Vec<Reading>, Error> {
+    let names = [
+        "totalCredits",
+        "freeCredits",
+        "refreshCredits",
+        "maxRefreshCredits",
+        "periodicCredits",
+        "proMonthlyCredits",
+    ];
+    if !body.is_object() || !names.iter().any(|name| !body[name].is_null()) {
+        return Err(Error::Invalid);
+    }
+    let credits = |key| {
+        let value = &body[key];
+        if value.is_null() {
+            Ok(0.0)
+        } else {
+            number(value).filter(|&n| n >= 0.0).ok_or(Error::Invalid)
+        }
+    };
+    let _ = credits("freeCredits")?;
+    let mut rows = Vec::new();
+    for (label, remaining, cap, reset) in [
+        (
+            if body["refreshInterval"] == "daily" {
+                "Daily"
+            } else {
+                "Refresh"
+            },
+            "refreshCredits",
+            "maxRefreshCredits",
+            time(&body["nextRefreshTime"]),
+        ),
+        ("Monthly", "periodicCredits", "proMonthlyCredits", None),
+    ] {
+        let remaining = credits(remaining)?;
+        let cap = credits(cap)?;
+        if cap > 0.0 {
+            rows.push(quota(
+                label,
+                (cap - remaining).max(0.0),
+                cap,
+                reset,
+                "credits",
+            )?);
+        }
+    }
+    rows.push(meter(
+        "Available credits",
+        Amount::Balance {
+            currency: "Credits".into(),
+            total: credits("totalCredits")?.to_string(),
+        },
+        None,
+    ));
+    Ok(rows)
+}
+
+pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
+    let packs = body["user_entitlement_pack_list"]
+        .as_array()
+        .or_else(|| body["userEntitlementPackList"].as_array())
+        .ok_or(Error::Invalid)?;
+    let (mut total, mut used) = (0.0, 0.0);
+    for pack in packs {
+        let info = pack
+            .get("entitlement_base_info")
+            .or_else(|| pack.get("entitlementBaseInfo"))
+            .ok_or(Error::Invalid)?;
+        let allowance = &info["quota"];
+        let ceiling = allowance
+            .get("credits_limit")
+            .or_else(|| allowance.get("creditsLimit"));
+        let used_value = pack["usage"]
+            .get("credits_amount")
+            .or_else(|| pack["usage"].get("creditsAmount"));
+        if allowance.is_object() && ceiling.is_none() && used_value.is_none() {
+            continue;
+        }
+        let ceiling = ceiling.and_then(number).ok_or(Error::Invalid)?;
+        let consumed = match used_value {
+            Some(value) => number(value).ok_or(Error::Invalid)?,
+            None => 0.0,
+        };
+        if ceiling < 0.0 || consumed < 0.0 || (ceiling == 0.0 && consumed > 0.0) {
+            return Err(Error::Invalid);
+        }
+        total += ceiling;
+        used += consumed;
+    }
+    Ok(vec![quota("Credits", used, total, None, "credits")?])
+}
+
+fn used_from_remaining(value: &Value) -> Option<f64> {
+    number(value)
+        .filter(|left| (0.0..=1.0).contains(left))
+        .map(|left| (1.0 - left) * 100.0)
+}
+
+pub(super) fn stepfun(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["status"].as_u64() != Some(1) {
+        return Err(Error::Unavailable);
+    }
+    let session = seconds(&body["five_hour_usage_reset_time"]);
+    let week = seconds(&body["weekly_usage_reset_time"]);
+    let credits = &body["plan_credit_rate_limit"];
+    if session.is_none()
+        && week.is_none()
+        && (credits.is_object() || number(&body["plan_family"]) == Some(2.0))
+    {
+        let reset = seconds(&credits["subscription_credit_reset_time"]);
+        if let Some(buckets) = credits["credit_buckets"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+        {
+            let (mut total, mut balance) = (0.0, 0.0);
+            for bucket in buckets {
+                let end = number(&bucket["credit_total"])
+                    .filter(|&n| n > 0.0)
+                    .ok_or(Error::Invalid)?;
+                let remaining = number(&bucket["credit_residual"])
+                    .filter(|&n| (0.0..=end).contains(&n))
+                    .ok_or(Error::Invalid)?;
+                total += end;
+                balance += remaining;
+            }
+            return Ok(vec![quota(
+                "Credits",
+                total - balance,
+                total,
+                reset,
+                "credits",
+            )?]);
+        }
+        let used = used_from_remaining(&credits["subscription_credit_left_rate"])
+            .or_else(|| used_from_remaining(&credits["topup_credit_left_rate"]))
+            .ok_or(Error::Invalid)?;
+        return Ok(vec![meter("Credits", Amount::Used(used), reset)]);
+    }
+    let hour = used_from_remaining(&body["five_hour_usage_left_rate"]).ok_or(Error::Invalid)?;
+    let weekly = used_from_remaining(&body["weekly_usage_left_rate"]).ok_or(Error::Invalid)?;
+    let session = session.ok_or(Error::Invalid)?;
+    let week = week.ok_or(Error::Invalid)?;
+    Ok(vec![
+        meter("5-hour", Amount::Used(hour), Some(session)),
+        meter("Weekly", Amount::Used(weekly), Some(week)),
+    ])
+}
+
+pub(super) fn opendesign(body: &Value, id: &str) -> Result<Vec<Reading>, Error> {
+    if body["eligible"] != true || body["workspaceId"].as_str() != Some(id) {
+        return Err(Error::Unavailable);
+    }
+    let entries = body["windows"].as_array().ok_or(Error::Invalid)?;
+    let mut rows = Vec::new();
+    for (duration, label) in [(18_000, "5-hour"), (604_800, "Weekly")] {
+        let mut windows = entries
+            .iter()
+            .filter(|window| window["durationSeconds"].as_u64() == Some(duration));
+        if let Some(window) = windows.next() {
+            if windows.next().is_some() {
+                return Err(Error::Invalid);
+            }
+            rows.push(quota(
+                label,
+                number(&window["usedCredits"]).ok_or(Error::Invalid)?,
+                number(&window["limitCredits"]).ok_or(Error::Invalid)?,
+                time(&window["resetsAt"]),
+                "credits",
+            )?);
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<(), Error> {
+    let map = body
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .ok_or(Error::Invalid)?;
+    let (user, container) = map.iter().next().ok_or(Error::Invalid)?;
+    let user = workspace_id(user).ok_or(Error::Invalid)?;
+    for (name, id) in [("notion_user", user), ("space", expected)] {
+        let records = container[name].as_object().ok_or(Error::Invalid)?;
+        let mut matching = records
+            .iter()
+            .filter(|(key, _)| workspace_id(key) == Some(id));
+        let (_, mut value) = matching.next().ok_or(Error::Forbidden)?;
+        if matching.next().is_some() {
+            return Err(Error::Invalid);
+        }
+        for _ in 0..2 {
+            if let Some(wrapper) = value.get("value") {
+                value = wrapper;
+            }
+        }
+        if value["id"].as_str().and_then(workspace_id) != Some(id) {
+            return Err(Error::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
+    let status = body["status"].as_str().ok_or(Error::Invalid)?;
+    if !matches!(status, "not_applicable" | "within_limit")
+        || body
+            .get("enforcement")
+            .is_some_and(|mode| !mode.is_string())
+    {
+        return Err(Error::Unavailable);
+    }
+    let mut rows = Vec::new();
+    if let Some(allowances) = body["allowances"].as_array() {
+        for (bucket, label) in [("auto", "Standard"), ("flex", "Select")] {
+            let mut entries = allowances.iter().filter(|entry| {
+                entry["bucketId"] == bucket && entry["cadence"] == "billing_period"
+            });
+            if let Some(entry) = entries.next()
+                && entries.next().is_none()
+                && entry["state"] == "resolved"
+                && let (Some(used), Some(limit)) = (
+                    entry["credits"]["used"].as_f64(),
+                    entry["credits"]["limit"].as_f64(),
+                )
+                && let Ok(end) = notion_expiry(entry)
+                && let Ok(window) = quota(label, used, limit, end, "credits")
+            {
+                rows.push(window);
+            }
+        }
+    }
+    if !rows.is_empty() || status == "not_applicable" {
+        return Ok(rows);
+    }
+    let rolling_end = body
+        .get("resetsInSeconds")
+        .map(|delay| {
+            delay
+                .as_f64()
+                .and_then(|delay| milliseconds(delay * 1000.0))
+                .and_then(TimeDelta::try_milliseconds)
+                .and_then(|delay| now.checked_add_signed(delay))
+                .ok_or(Error::Invalid)
+        })
+        .transpose()?;
+    for (key, label) in [("window", "Rolling"), ("billingPeriodWindow", "Monthly")] {
+        let Some(row) = body.get(key) else {
+            continue;
+        };
+        let rolling = key == "window";
+        if row["creditType"] != "basic_ai_credits"
+            || row["scope"] != "per_user"
+            || (rolling
+                && (row["window"] != "6h"
+                    || row.get("cadence").is_some()
+                    || row.get("periodEndMs").is_some()))
+            || (!rolling && (row["cadence"] != "billing_period" || row.get("window").is_some()))
+        {
+            return Err(Error::Invalid);
+        }
+        let end = if rolling {
+            rolling_end
+        } else {
+            notion_expiry(row)?
+        };
+        rows.push(quota(
+            label,
+            row["used"].as_f64().ok_or(Error::Invalid)?,
+            row["limit"].as_f64().ok_or(Error::Invalid)?,
+            end,
+            "credits",
+        )?);
+    }
+    Ok(rows)
+}

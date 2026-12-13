@@ -3,6 +3,7 @@ mod readings;
 #[cfg(test)]
 mod tests;
 mod third_party;
+mod web;
 
 use chrono::{Local, Utc};
 use eframe::egui::{self, Context, Ui};
@@ -23,12 +24,15 @@ enum Source {
     OpenRouterCredits,
     Ollama,
     Ark,
+    AlibabaToken,
+    AlibabaCoding,
     Factory,
     DeepSeek,
     MiniMax,
     Antigravity,
     Muse,
     ThirdParty(third_party::Mode),
+    Web(web::Provider),
     Pending,
 }
 
@@ -45,6 +49,12 @@ impl Provider {
 }
 
 const PROVIDERS: &[Provider] = &[
+    Provider::new("alibaba-token", "Alibaba Token Plan", Source::AlibabaToken),
+    Provider::new(
+        "alibaba-coding",
+        "Alibaba Coding Plan",
+        Source::AlibabaCoding,
+    ),
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
     Provider::new("cline", "Cline", Source::Pending),
     Provider::new("commandcode", "Command Code", Source::Pending),
@@ -94,6 +104,38 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("zai", "Z.ai / GLM", Source::Pending),
     Provider::new("zaiteam", "Z.ai / GLM Team", Source::Pending),
     Provider::new("zed", "Zed", Source::Pending),
+    Provider::new("hark", "Hark web session", Source::Web(web::Provider::Hark)),
+    Provider::new(
+        "manus",
+        "Manus web session",
+        Source::Web(web::Provider::Manus),
+    ),
+    Provider::new(
+        "notion",
+        "Notion AI web session",
+        Source::Web(web::Provider::Notion),
+    ),
+    Provider::new(
+        "ollama-web",
+        "Ollama web session",
+        Source::Web(web::Provider::Ollama),
+    ),
+    Provider::new(
+        "opendesign",
+        "OpenDesign web session",
+        Source::Web(web::Provider::OpenDesign),
+    ),
+    Provider::new(
+        "stepfun",
+        "StepFun web session",
+        Source::Web(web::Provider::StepFun),
+    ),
+    Provider::new(
+        "trae",
+        "Trae CN IDE session",
+        Source::Web(web::Provider::Trae),
+    ),
+    Provider::new("typesafe", "TypeSafe", Source::Pending),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +162,8 @@ impl Error {
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
-            Self::Unauthorized => "The provider rejected the key.",
-            Self::Forbidden => "This key cannot read the requested account or plan.",
+            Self::Unauthorized => "The provider rejected the credential.",
+            Self::Forbidden => "This credential cannot read the requested account or plan.",
             Self::Throttled => "The provider is limiting requests. Try again later.",
         }
     }
@@ -173,6 +215,8 @@ impl Source {
             Self::Antigravity => Some("agy usage --json"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
+            Self::AlibabaToken => Some("bl usage token-plan --output json"),
+            Self::AlibabaCoding => Some("bl usage coding-plan --output json"),
             _ => None,
         }
     }
@@ -193,6 +237,7 @@ fn valid_key(key: &str) -> bool {
 pub(super) struct Limits {
     selected: usize,
     key: String,
+    workspace: String,
     third_party: third_party::Draft,
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
@@ -213,6 +258,10 @@ impl Drop for Task {
 impl Limits {
     pub fn close(&mut self) {
         self.key.clear();
+        self.discard_check();
+    }
+
+    fn discard_check(&mut self) {
         self.result = None;
         // WinHTTP can finish an in-flight read after cancellation. Keep its
         // receiver until it finishes so repeated navigation cannot stack jobs.
@@ -224,6 +273,7 @@ impl Limits {
     fn begin(&mut self, ctx: Context, custom: Option<third_party::Request>) {
         let source = PROVIDERS[self.selected].source;
         let key = std::mem::take(&mut self.key);
+        let workspace = self.workspace.clone();
         let (sender, result) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         self.task = Some(Task {
@@ -235,6 +285,8 @@ impl Limits {
         std::thread::spawn(move || {
             let result = if let Some(request) = custom {
                 request.check(&key, &cancelled)
+            } else if let Source::Web(provider) = source {
+                provider.check(&key, &workspace, &cancelled)
             } else {
                 check(source, &key, &cancelled)
             };
@@ -289,6 +341,7 @@ impl Limits {
         if before != self.selected {
             self.close();
             self.third_party = third_party::Draft::default();
+            self.workspace.clear();
         }
         let provider = &PROVIDERS[self.selected];
         let mut custom = None;
@@ -308,6 +361,22 @@ impl Limits {
                 ));
             }
             Some(mode.key_label())
+        } else if let Source::Web(web) = provider.source {
+            ui.label(format!(
+                "Read from {}. The session is used for one check.",
+                web.host()
+            ));
+            if web.needs_workspace() {
+                let label = ui.label("Workspace ID");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.workspace).char_limit(36))
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    self.close();
+                }
+            }
+            Some(web.input_label())
         } else {
             None
         };
@@ -320,8 +389,15 @@ impl Limits {
                 .show(ui);
             field.state.clear_undoer();
             field.state.store(ui.ctx(), field.response.id);
-            valid_key(&self.key)
-                && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
+            if field.response.changed() {
+                self.discard_check();
+            }
+            if let Source::Web(web) = provider.source {
+                web.configured(&self.key, &self.workspace)
+            } else {
+                valid_key(&self.key)
+                    && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
+            }
         } else if let Some(command) = provider.source.local_command() {
             ui.label(format!("Read from your signed-in CLI using {command}."));
             true
