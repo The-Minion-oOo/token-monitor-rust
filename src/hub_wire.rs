@@ -7,6 +7,8 @@ use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
+
 #[derive(Clone)]
 pub struct Published {
     pub stats: Value,
@@ -277,7 +279,7 @@ pub fn snapshot(
         .map(Tool::id)
         .collect();
     let mut device = json!({
-        "deviceId": "rust-desktop", "hostname": "Token Monitor Rust",
+        "deviceId": LOCAL_DEVICE_ID, "hostname": "Token Monitor Rust",
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
         "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
         "historyAvailable": !daily.is_empty(), "periods": periods,
