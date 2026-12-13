@@ -18,6 +18,8 @@ GitHub Copilot uses Copilot CLI 1.0.125 from PATH and a user token for one accou
 
 Kiro usage report imports the included plan credits from text you copy from an interactive `/usage` result. Windows processes the pasted report locally and displays the billing reset in UTC. Automatic refresh, bonus credits and overages remain open. [Kiro usage command](https://kiro.dev/docs/reference/slash-commands/#usage) · [Billing dates](https://kiro.dev/docs/billing/related-questions/)
 
+Cursor legacy personal spend accepts the single `WorkosCursorSessionToken` cookie for one check. It verifies a legacy plan before showing individual on-demand spend, the cap and the billing reset. Team pools, unified plans and desktop sign-in remain open. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -33,11 +35,10 @@ Kiro usage report imports the included plan credits from text you copy from an i
 
 ## Account work still open
 
-Seventeen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the four IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Eighteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the three IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `cursor` | Cursor dashboard session or Cursor desktop sign-in |
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
 | `qoder` | Qoder global or CN web session |
