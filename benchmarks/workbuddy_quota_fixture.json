@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "data": {
+    "TotalCount": 3,
+    "Accounts": [
+      {"Status": 0, "UserId": "fixture-user", "CycleCapacitySizePrecise": "100", "CycleCapacityRemainPrecise": "70", "CycleCapacityUsedPrecise": "30"},
+      {"status": "0", "userId": "fixture-user", "cycleCapacitySizePrecise": 50, "cycleCapacityRemainPrecise": 20},
+      {"Status": 3, "UserId": "fixture-user", "CycleCapacitySizePrecise": 900, "CycleCapacityRemainPrecise": 0}
+    ]
+  }
+}

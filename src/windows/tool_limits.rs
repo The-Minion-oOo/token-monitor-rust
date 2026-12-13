@@ -116,7 +116,16 @@ const PROVIDERS: &[Provider] = &[
         Source::ThirdParty(third_party::Mode::Custom),
     ),
     Provider::new("volcengine", "Volcengine Ark", Source::Ark),
-    Provider::new("workbuddy", "WorkBuddy", Source::Pending),
+    Provider::new(
+        "workbuddy",
+        "WorkBuddy Personal (CN)",
+        Source::Web(web::Provider::WorkBuddyCn),
+    ),
+    Provider::new(
+        "workbuddy-international",
+        "WorkBuddy Personal (International)",
+        Source::Web(web::Provider::WorkBuddyInternational),
+    ),
     Provider::new("zai", "Z.ai / GLM Global", Source::ZaiGlobal),
     Provider::new("zai-cn", "Z.ai / GLM China", Source::ZaiChina),
     Provider::new("zaiteam", "Z.ai / GLM Team", Source::ZaiTeam),
