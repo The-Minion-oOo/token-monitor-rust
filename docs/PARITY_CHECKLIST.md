@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 35 steps done · 76 planned PRs left**
+**9 of 18 milestones complete · 36 steps done · 75 planned PRs left**
 
-**Next is the Home limits panel.** [Windows visual parity](#windows-visual-parity-open)
+**Next is 10.3 Account and quota history.** [Limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -76,7 +76,7 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 
 ### Windows visual parity (open)
 
-I reopened visual parity after checking the two builds again with the same generated logs, date range, theme, window size, and scaling. The earlier comparisons are linked below. The new checklist tracks the gaps screen by screen before I move on to Claude Code limits. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
+I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. I’m finishing the development milestones through 18.6 before returning to the remaining visual work. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
 
 - [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
 - [ ] **V2 Home limits panel.** Compare the empty panel and populated quota bars against the same local response, including resets and stale data.
@@ -110,7 +110,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 ### 10. Limits and subscriptions for the first two tools
 
 - [x] **10.1 Codex limits.** Show quota windows, remaining usage, and reset times with stale-data handling. [Issue #60](https://github.com/The-Minion-oOo/token-monitor-rust/issues/60) · [Results](WINDOWS_CODEX_LIMITS.md)
-- [ ] **10.2 Claude Code limits.** Show supported quota windows, remaining usage, and reset times against the same fixture.
+- [x] **10.2 Claude Code limits.** Show the five-hour and weekly windows, remaining usage, and reset times from the Claude Code status line. [Issue #72](https://github.com/The-Minion-oOo/token-monitor-rust/issues/72) · [Results](WINDOWS_CLAUDE_LIMITS.md)
 - [ ] **10.3 Account and quota history.** Store and display history per account and verify account isolation.
 - [ ] **10.4 Explicit Codex account switching.** Test switching, confirmation, and failed switches with test accounts.
 - [ ] **10.5 Subscription plans and renewals.** Verify recurring dates and saved subscription costs.

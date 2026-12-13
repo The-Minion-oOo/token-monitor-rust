@@ -1,3 +1,4 @@
+pub(super) mod claude;
 mod rpc;
 
 use super::appearance::Palette;
@@ -33,15 +34,23 @@ enum State {
 }
 
 pub(super) struct Limits {
+    source: Source,
     home: PathBuf,
     state: State,
     workers: Vec<thread::JoinHandle<()>>,
     reported: Option<(String, Vec<String>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Codex,
+    Claude,
+}
+
 impl Limits {
-    pub fn new(home: PathBuf) -> Self {
+    pub fn new(source: Source, home: PathBuf) -> Self {
         Self {
+            source,
             home,
             state: State::Idle,
             workers: Vec::new(),
@@ -64,10 +73,14 @@ impl Limits {
         let worker_cancelled = Arc::clone(&cancelled);
         let ctx = ctx.clone();
         let home = self.home.clone();
+        let source = self.source;
         let worker = thread::Builder::new()
-            .name("codex-limits".into())
+            .name("quota-limits".into())
             .spawn(move || {
-                let reading = rpc::read(&home, &worker_cancelled);
+                let reading = match source {
+                    Source::Codex => rpc::read(&home, &worker_cancelled),
+                    Source::Claude => claude::read(&home),
+                };
                 if send.send(reading).is_ok() {
                     ctx.request_repaint();
                 }
@@ -100,7 +113,7 @@ impl Limits {
         let palette = Palette::workspace(ui);
         let now = Utc::now();
         let mut rows = Vec::new();
-        let status = egui::ScrollArea::vertical().id_salt("codex-quota-windows").show(ui, |ui| {
+        let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {
             let status = match &self.state {
                 State::Idle | State::Reading(_) => "reading",
                 State::Failed(_) => "unavailable",
@@ -109,13 +122,15 @@ impl Limits {
                 State::Loaded(_) => "current",
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Codex").strong().monospace());
+                let label = match self.source { Source::Codex => "Codex", Source::Claude => "Claude Code" };
+                ui.label(RichText::new(label).strong().monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match status {
                         "reading" => "Reading…",
                         "unavailable" => "Unavailable",
                         "stale" => "Out of date",
                         "empty" => "No quota windows",
+                        _ if self.source == Source::Claude => "Latest status line",
                         _ => "Current account",
                     };
                     ui.small(RichText::new(label).monospace().color(palette.secondary));
@@ -124,17 +139,23 @@ impl Limits {
             match &self.state {
                 State::Idle | State::Reading(_) => {}
                 State::Failed(error) => {
-                    ui.small(match error {
-                        rpc::Error::Missing => "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh.",
-                        rpc::Error::Start => "Could not start Codex. Check the installation, then refresh.",
-                        rpc::Error::Unavailable => "Check that Codex is signed in, then refresh.",
-                        rpc::Error::TimedOut => "Codex did not respond in time. Try refreshing again.",
+                    ui.small(match (self.source, error) {
+                        (Source::Claude, rpc::Error::Missing) => "Set up the Claude Code status line, then refresh after a reply.",
+                        (Source::Claude, _) => "Could not read the Claude Code status line. Check the setup, then refresh.",
+                        (_, rpc::Error::Missing) => "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh.",
+                        (_, rpc::Error::Start) => "Could not start Codex. Check the installation, then refresh.",
+                        (_, rpc::Error::Unavailable) => "Check that Codex is signed in, then refresh.",
+                        (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
                     });
                 }
                 State::Loaded(reading) => {
-                    ui.small(RichText::new(format!("Checked {}", local_time(reading.checked))).monospace().color(palette.secondary));
+                    let time_label = match self.source { Source::Codex => "Checked", Source::Claude => "Captured" };
+                    ui.small(RichText::new(format!("{time_label} {}", local_time(reading.checked))).monospace().color(palette.secondary));
                     if status == "stale" {
-                        ui.label("Refresh to check the current limits.");
+                        ui.label(match self.source {
+                            Source::Codex => "Refresh to check the current limits.",
+                            Source::Claude => "Get a new reply in Claude Code, then refresh.",
+                        });
                     } else {
                         let expiry = reading.windows.iter()
                             .filter_map(|window| window.reset)
@@ -156,9 +177,10 @@ impl Limits {
         if benchmark {
             let report = (status.to_owned(), rows);
             if self.reported.as_ref() != Some(&report) {
-                emit_benchmark(BenchmarkEvent::CodexLimits {
-                    status,
-                    rows: report.1.clone(),
+                let rows = report.1.clone();
+                emit_benchmark(match self.source {
+                    Source::Codex => BenchmarkEvent::CodexLimits { status, rows },
+                    Source::Claude => BenchmarkEvent::ClaudeLimits { status, rows },
                 });
                 self.reported = Some(report);
             }

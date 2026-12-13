@@ -72,7 +72,7 @@ impl TrayApp {
                 "Collection",
                 "Sources, models and export",
             ),
-            (Section::Limits, "AI Tool Limits", "Codex"),
+            (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
             (
                 Section::Sync,
                 "Multi-device Sync",
@@ -208,6 +208,9 @@ impl TrayApp {
             Section::Limits => {
                 if ui.button("Open Codex limits").clicked() {
                     self.set_page(Page::CodexLimits, ui.ctx());
+                }
+                if ui.button("Open Claude Code limits").clicked() {
+                    self.set_page(Page::ClaudeLimits, ui.ctx());
                 }
             }
             Section::Sync => {

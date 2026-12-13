@@ -1,0 +1,75 @@
+{
+  "reference": [
+    {
+      "kind": "session",
+      "usedPercent": 12,
+      "resetsAt": "2026-12-13T09:47:35.000Z"
+    },
+    {
+      "kind": "weekly",
+      "usedPercent": 34.5,
+      "resetsAt": "2026-12-14T09:47:35.000Z"
+    }
+  ],
+  "input": {
+    "five_hour": {
+      "used_percentage": 12,
+      "resets_at": 1797155255
+    },
+    "seven_day": {
+      "used_percentage": 34.5,
+      "resets_at": 1797241655
+    }
+  },
+  "rust_scenarios": [
+    {
+      "status": "unavailable",
+      "rows": [],
+      "refresh_ms": 191.4
+    },
+    {
+      "status": "current",
+      "rows": [
+        "Session",
+        "88% left",
+        "Resets Dec 13, 3:47 AM (-06:00)",
+        "Weekly",
+        "65.5% left",
+        "Resets Dec 14, 3:47 AM (-06:00)"
+      ],
+      "refresh_ms": 1.4
+    },
+    {
+      "status": "current",
+      "rows": [
+        "Weekly",
+        "65.5% left",
+        "Resets Dec 14, 3:47 AM (-06:00)"
+      ],
+      "refresh_ms": 0.6
+    },
+    {
+      "status": "current",
+      "rows": [
+        "Session",
+        "Awaiting a new reading",
+        "Reset time passed · Refresh to check again"
+      ],
+      "refresh_ms": 0.6
+    },
+    {
+      "status": "stale",
+      "rows": [],
+      "refresh_ms": 22.4
+    },
+    {
+      "status": "empty",
+      "rows": [],
+      "refresh_ms": 0.5
+    }
+  ],
+  "profile_isolation": true,
+  "status_line": "Claude Code 5h 88.0% left · 7d 65.5% left",
+  "exe_sha256": "5f91eff5d3a12d2277afb257bb82e7d11ada3d18e6fe0f547737053d792f11cf",
+  "reference_mapper_sha256": "16eb9274932687dab51e2ed81f6a220d077a3f894e9c3ad14680266f303616ac"
+}

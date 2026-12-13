@@ -60,6 +60,7 @@ enum Action {
     Settings,
     Sessions,
     CodexLimits,
+    ClaudeLimits,
     Dashboard(Option<Period>),
     ModelTrends(Period),
     Activity,
@@ -75,6 +76,7 @@ enum Action {
 struct Options {
     config: Config,
     benchmark: bool,
+    claude_statusline: bool,
     tray_start: bool,
     hub: Option<HubSettings>,
 }
@@ -89,6 +91,7 @@ fn options() -> io::Result<Options> {
     let mut args = env::args_os().skip(1);
     let mut scanner = None;
     let mut benchmark = false;
+    let mut claude_statusline = false;
     let mut start_in_tray = false;
     let mut enable_hub = false;
     let mut hub_address = None;
@@ -103,6 +106,7 @@ fn options() -> io::Result<Options> {
                 })?));
             }
             Some("--benchmark") => benchmark = true,
+            Some("--claude-statusline") => claude_statusline = true,
             Some("--start-in-tray") => start_in_tray = true,
             Some("--hub") => enable_hub = true,
             Some("--hub-bind") => {
@@ -194,6 +198,7 @@ fn options() -> io::Result<Options> {
             preserve_deleted: true,
         },
         benchmark,
+        claude_statusline,
         tray_start: !benchmark || start_in_tray,
         hub,
     })
@@ -201,6 +206,14 @@ fn options() -> io::Result<Options> {
 
 pub fn run() -> eframe::Result {
     let options = options().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    if options.claude_statusline {
+        return codex_limits::claude::record(
+            &options.config.claude_home,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
+    }
     let state_dir = options.config.state_root();
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
@@ -288,6 +301,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "show" => Action::Show,
                 "sessions" => Action::Sessions,
                 "codex-limits" => Action::CodexLimits,
+                "claude-limits" => Action::ClaudeLimits,
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30),
@@ -332,6 +346,10 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 enum BenchmarkEvent {
     Hidden,
     CodexLimits {
+        status: &'static str,
+        rows: Vec<String>,
+    },
+    ClaudeLimits {
         status: &'static str,
         rows: Vec<String>,
     },
@@ -647,6 +665,7 @@ enum Page {
     Usage,
     Sessions,
     CodexLimits,
+    ClaudeLimits,
     Dashboard,
     Settings,
 }
@@ -914,6 +933,7 @@ struct TrayApp {
     startup: startup::Settings,
     quota: Option<Observation>,
     codex_limits: codex_limits::Limits,
+    claude_limits: codex_limits::Limits,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -995,7 +1015,14 @@ impl TrayApp {
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
         let export = export::Settings::new(options.config.home.clone(), &state_root);
-        let codex_limits = codex_limits::Limits::new(options.config.codex_home.clone());
+        let codex_limits = codex_limits::Limits::new(
+            codex_limits::Source::Codex,
+            options.config.codex_home.clone(),
+        );
+        let claude_limits = codex_limits::Limits::new(
+            codex_limits::Source::Claude,
+            options.config.claude_home.clone(),
+        );
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -1020,6 +1047,7 @@ impl TrayApp {
             startup,
             quota: None,
             codex_limits,
+            claude_limits,
             collector,
             hub,
             android_sync,
@@ -1080,12 +1108,24 @@ impl TrayApp {
         })
     }
 
+    fn limits(&mut self, page: Page) -> Option<&mut codex_limits::Limits> {
+        match page {
+            Page::CodexLimits => Some(&mut self.codex_limits),
+            Page::ClaudeLimits => Some(&mut self.claude_limits),
+            _ => None,
+        }
+    }
+
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
         if !visible {
             self.shortcuts.stop_recording();
-            self.codex_limits.close();
-        } else if !self.visible && self.page == Page::CodexLimits {
-            self.codex_limits.refresh(ctx);
+            if let Some(limits) = self.limits(self.page) {
+                limits.close();
+            }
+        } else if !self.visible
+            && let Some(limits) = self.limits(self.page)
+        {
+            limits.refresh(ctx);
         }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -1120,18 +1160,20 @@ impl TrayApp {
         if self.page == page && page != Page::Settings {
             return;
         }
-        if self.page == Page::CodexLimits {
-            self.codex_limits.close();
+        if let Some(limits) = self.limits(self.page) {
+            limits.close();
         }
         if page == Page::Settings && self.page != Page::Settings {
             self.settings.return_to = match self.page {
-                Page::CodexLimits | Page::Dashboard | Page::Sessions => self.page,
+                Page::CodexLimits | Page::ClaudeLimits | Page::Dashboard | Page::Sessions => {
+                    self.page
+                }
                 _ => Page::Usage,
             };
         }
         self.page = page;
-        if page == Page::CodexLimits {
-            self.codex_limits.refresh(ctx);
+        if let Some(limits) = self.limits(page) {
+            limits.refresh(ctx);
         }
         if page == Page::Settings && self.settings.is_general() {
             self.startup.refresh();
@@ -1693,7 +1735,7 @@ impl TrayApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let label = match (current, is_home) {
-                        (Page::CodexLimits, _) => "Limits",
+                        (Page::CodexLimits | Page::ClaudeLimits, _) => "Limits",
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
                         _ => "Home",
@@ -1711,6 +1753,7 @@ impl TrayApp {
                                 ("Dashboard", Page::Dashboard),
                                 ("Sessions", Page::Sessions),
                                 ("Codex limits", Page::CodexLimits),
+                                ("Claude Code limits", Page::ClaudeLimits),
                             ] {
                                 if page != current && ui.button(label).clicked() {
                                     if page == Page::Dashboard {
@@ -1778,8 +1821,8 @@ impl TrayApp {
                             );
                         }
                         if !is_settings && ui.button("Refresh").clicked() {
-                            if current == Page::CodexLimits {
-                                self.codex_limits.refresh(ui.ctx());
+                            if let Some(limits) = self.limits(current) {
+                                limits.refresh(ui.ctx());
                             } else if current == Page::Sessions {
                                 self.refresh_detail();
                             } else if current == Page::Dashboard {
@@ -2142,11 +2185,18 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::CodexLimits => {
-                    if self.page == Page::CodexLimits {
-                        self.codex_limits.refresh(ctx);
+                Action::CodexLimits | Action::ClaudeLimits => {
+                    let page = if matches!(action, Action::CodexLimits) {
+                        Page::CodexLimits
+                    } else {
+                        Page::ClaudeLimits
+                    };
+                    if self.page == page
+                        && let Some(limits) = self.limits(page)
+                    {
+                        limits.refresh(ctx);
                     }
-                    self.set_page(Page::CodexLimits, ctx);
+                    self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::SearchSessions(query) => {
@@ -2210,6 +2260,7 @@ impl eframe::App for TrayApp {
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
                     self.codex_limits.close();
+                    self.claude_limits.close();
                     self.quitting = true;
                     if self.export.in_progress() {
                         self.message = Some("Finishing the export before quitting.");
@@ -2331,9 +2382,9 @@ impl eframe::App for TrayApp {
                         self.session_history_ui(ui);
                         return;
                     }
-                    Page::CodexLimits => {
-                        self.workspace_navigation(ui, Page::CodexLimits);
-                        if self.page == Page::CodexLimits {
+                    page @ (Page::CodexLimits | Page::ClaudeLimits) => {
+                        self.workspace_navigation(ui, page);
+                        if self.page == page {
                             ui.horizontal(|ui| {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -2351,7 +2402,10 @@ impl eframe::App for TrayApp {
                             ui.add_space(12.0);
                             self.workspace_total(ui);
                             ui.add_space(10.0);
-                            self.codex_limits.ui(ui, self.benchmark);
+                            let benchmark = self.benchmark;
+                            if let Some(limits) = self.limits(page) {
+                                limits.ui(ui, benchmark);
+                            }
                         }
                         return;
                     }
