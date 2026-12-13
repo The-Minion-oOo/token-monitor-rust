@@ -1,0 +1,21 @@
+[
+  {
+    "kind": "session",
+    "usedPercent": 12.5,
+    "resetsAt": "2027-01-01T04:00:00.000Z",
+    "windowMinutes": 300
+  },
+  {
+    "kind": "weekly",
+    "usedPercent": 100,
+    "resetsAt": "2027-01-04T00:00:00.000Z",
+    "windowMinutes": 10080
+  },
+  {
+    "kind": "billing",
+    "label": "Monthly",
+    "usedPercent": 0,
+    "resetsAt": null,
+    "windowMinutes": null
+  }
+]
