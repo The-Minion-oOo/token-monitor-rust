@@ -8,6 +8,8 @@ At the start of milestone 11, Rust registers Codex and Claude Code. The Windows 
 
 ## Usage and session sources
 
+The Windows tool quota page has fixture results for OpenCode Go, Factory Droid, DeepSeek, MiniMax Token Plan, Antigravity CLI and Muse Code CLI. Remaining integrations and live account checks are tracked separately. [Tool quota evidence](WINDOWS_TOOL_QUOTAS.md)
+
 In the Usage and Limits columns, identifiers name the registrations in the reference. The Details column follows the published session-details flag. Session titles or list metadata can be available without turn details. The source column shows the primary local data for usage. Per-tool overrides and alternative platform paths are in the reference discovery code. [Host discovery](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientSources.js) · [Session detail resolver](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/sessionDetailResolver.js)
 
 | Tool | Primary usage source | Usage IDs | Limits IDs | Details | Checklist step |

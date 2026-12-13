@@ -10,6 +10,7 @@ mod dashboard;
 mod edge_dock;
 mod export;
 mod home;
+mod http;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
@@ -21,6 +22,7 @@ mod shortcuts;
 mod startup;
 mod subscriptions;
 mod surface;
+mod tool_limits;
 mod top_ups;
 mod tray;
 
@@ -840,6 +842,7 @@ enum Page {
     Sessions,
     CodexLimits,
     ClaudeLimits,
+    ToolLimits,
     Subscriptions,
     TopUps,
     Dashboard,
@@ -1110,6 +1113,7 @@ struct TrayApp {
     quota: Option<Observation>,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
+    tool_limits: tool_limits::Limits,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1231,6 +1235,7 @@ impl TrayApp {
             quota: None,
             codex_limits,
             claude_limits,
+            tool_limits: tool_limits::Limits::default(),
             collector,
             hub,
             android_sync,
@@ -1333,6 +1338,7 @@ impl TrayApp {
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
         if !visible {
             self.shortcuts.stop_recording();
+            self.tool_limits.close();
             if let Some(limits) = self.limits(self.page) {
                 limits.close();
             }
@@ -1377,10 +1383,14 @@ impl TrayApp {
         if let Some(limits) = self.limits(self.page) {
             limits.close();
         }
+        if self.page == Page::ToolLimits {
+            self.tool_limits.close();
+        }
         if page == Page::Settings && self.page != Page::Settings {
             self.settings.return_to = match self.page {
                 Page::CodexLimits
                 | Page::ClaudeLimits
+                | Page::ToolLimits
                 | Page::Dashboard
                 | Page::Sessions
                 | Page::Subscriptions
@@ -1952,7 +1962,7 @@ impl TrayApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let label = match (current, is_home) {
-                        (Page::CodexLimits | Page::ClaudeLimits, _) => "Limits",
+                        (Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits, _) => "Limits",
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
                         (Page::Subscriptions, _) => "Subscriptions",
@@ -1973,6 +1983,7 @@ impl TrayApp {
                                 ("Sessions", Page::Sessions),
                                 ("Codex limits", Page::CodexLimits),
                                 ("Claude Code limits", Page::ClaudeLimits),
+                                ("Tool quotas", Page::ToolLimits),
                                 ("Subscriptions", Page::Subscriptions),
                                 ("Top-ups", Page::TopUps),
                             ] {
@@ -2512,6 +2523,7 @@ impl eframe::App for TrayApp {
                 Action::Quit => {
                     self.codex_limits.close();
                     self.claude_limits.close();
+                    self.tool_limits.close();
                     self.quitting = true;
                     if self.export.in_progress() {
                         self.message = Some("Finishing the export before quitting.");
@@ -2519,7 +2531,8 @@ impl eframe::App for TrayApp {
                 }
             }
         }
-        if self.quitting && !self.export.in_progress() {
+        let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
+        if self.quitting && !self.export.in_progress() && !finishing_cli {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -2653,6 +2666,13 @@ impl eframe::App for TrayApp {
                             if let Some(limits) = self.limits(page) {
                                 limits.ui(ui, benchmark);
                             }
+                        }
+                        return;
+                    }
+                    Page::ToolLimits => {
+                        self.workspace_navigation(ui, Page::ToolLimits);
+                        if self.page == Page::ToolLimits {
+                            self.tool_limits.ui(ui, !self.benchmark && !self.quitting);
                         }
                         return;
                     }

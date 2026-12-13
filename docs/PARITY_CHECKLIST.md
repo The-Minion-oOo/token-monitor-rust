@@ -2,7 +2,7 @@
 
 **10 of 18 milestones complete · 51 steps done · 60 planned PRs left**
 
-**Next is 11.11 Tool quotas.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
+**Next is 11.12 API and cloud-provider quotas.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -131,7 +131,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.8 Regional and workspace tools.** Test CodeBuddy, WorkBuddy, Qoder, Proma, CatPaw, and ZCode, including supported session details. [Issue #98](https://github.com/The-Minion-oOo/token-monitor-rust/issues/98) · [Results](WINDOWS_REGIONAL_SOURCES.md)
 - [x] **11.9 Additional CLI sessions.** Test Command Code, Reasonix, DeepSeek Harness, Devin, and fx, including archived or compressed data where supported. [Issue #100](https://github.com/The-Minion-oOo/token-monitor-rust/issues/100) · [Results](WINDOWS_CLI_ARCHIVES.md)
 - [x] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview. [Issue #102](https://github.com/The-Minion-oOo/token-monitor-rust/issues/102) · [Results](WINDOWS_EXTRA_CLI_SOURCES.md)
-- [ ] **11.11 Tool quotas.** Verify the remaining quotas exposed by coding tools such as OpenCode, Cursor, Antigravity, Cline, and Factory Droid.
+- [ ] **11.11 Tool quotas.** Six connections have fixture results. The other account connections and live checks are open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Results](WINDOWS_TOOL_QUOTAS.md)
 - [ ] **11.12 API and cloud-provider quotas.** Add supported account and balance checks for API-key and cloud-provider sources.
 - [ ] **11.13 Web and desktop account quotas.** Verify the remaining reference adapters with their supported sign-in methods and account isolation.
 - [ ] **11.14 Windows Subsystem for Linux.** Test supported file and database-backed collection, including duplicate handling across Windows and WSL.

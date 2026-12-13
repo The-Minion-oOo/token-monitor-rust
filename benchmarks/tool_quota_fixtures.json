@@ -1,0 +1,147 @@
+{
+  "opencode": {
+    "usage": {
+      "rolling": {
+        "status": "ok",
+        "percent": 30,
+        "resetsAt": "2027-01-01T04:00:00.000Z"
+      },
+      "weekly": {
+        "status": "rate-limited",
+        "percent": 100,
+        "resetsAt": "2027-01-04T00:00:00.000Z"
+      },
+      "monthly": {
+        "status": "ok",
+        "percent": 50,
+        "resetsAt": "2027-02-01T00:00:00.000Z"
+      }
+    }
+  },
+  "factory": {
+    "usesTokenRateLimitsBilling": true,
+    "hasActiveSubscription": true,
+    "limits": {
+      "standard": {
+        "fiveHour": {
+          "usedPercent": 20,
+          "windowEnd": "2027-01-01T04:00:00.000Z",
+          "secondsRemaining": 14280
+        },
+        "weekly": {
+          "usedPercent": 40,
+          "windowEnd": "2027-01-04T00:00:00.000Z",
+          "secondsRemaining": 259080
+        },
+        "monthly": {
+          "usedPercent": 0,
+          "windowEnd": null,
+          "secondsRemaining": null,
+          "unlimited": true
+        }
+      },
+      "core": {
+        "fiveHour": {
+          "usedPercent": 10,
+          "windowEnd": "2027-01-01T04:00:00.000Z",
+          "secondsRemaining": 14280
+        },
+        "weekly": {
+          "usedPercent": 15,
+          "windowEnd": "2027-01-04T00:00:00.000Z",
+          "secondsRemaining": 259080
+        },
+        "monthly": {
+          "usedPercent": 25,
+          "windowEnd": "2027-02-01T00:00:00.000Z",
+          "secondsRemaining": 2678280
+        }
+      }
+    },
+    "canManageOverage": true,
+    "extraUsageBalanceCents": 1234
+  },
+  "deepseek": {
+    "is_available": true,
+    "balance_infos": [
+      {
+        "currency": "USD",
+        "total_balance": "10.123456789012345678",
+        "granted_balance": "0",
+        "topped_up_balance": "10.123456789012345678"
+      },
+      {
+        "currency": "CNY",
+        "total_balance": "12.3400",
+        "granted_balance": "0",
+        "topped_up_balance": "12.3400"
+      }
+    ]
+  },
+  "minimax": {
+    "data": {
+      "model_remains": [
+        {
+          "model_name": "video",
+          "current_interval_remaining_percent": 10
+        },
+        {
+          "model_name": "general",
+          "current_interval_remaining_percent": 75,
+          "end_time": 1798776000,
+          "current_weekly_remaining_percent": "60",
+          "weekly_end_time": 1799020800000
+        }
+      ]
+    }
+  },
+  "antigravity": {
+    "status": "SUCCESS",
+    "num_turns": 0,
+    "command": {
+      "data": {
+        "groups": [
+          {
+            "name": "Gemini Pro",
+            "buckets": [
+              {
+                "id": "five_hour",
+                "window": "5h",
+                "remaining_fraction": 0.25,
+                "reset_time": "2027-01-01T04:00:00.000Z"
+              },
+              {
+                "id": "weekly",
+                "window": "weekly",
+                "remaining_fraction": 0.5,
+                "reset_time": "2027-01-04T00:00:00.000Z"
+              },
+              {
+                "id": "other",
+                "window": "weekly",
+                "remaining_fraction": 1,
+                "disabled": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "muse": {
+    "schemaVersion": 1,
+    "allowance": {
+      "asOfMs": 1798761600000,
+      "window": {
+        "usedPercent": 35,
+        "resetsAtMs": 1798776000000,
+        "windowDurationMins": 300
+      },
+      "weekly": {
+        "usedPercent": 55,
+        "resetsAtMs": 1799020800000,
+        "windowDurationMins": 10080
+      }
+    }
+  }
+}
