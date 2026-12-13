@@ -9,6 +9,8 @@ mod history;
 #[cfg(windows)]
 mod hub;
 #[cfg(windows)]
+mod hub_client;
+#[cfg(windows)]
 mod hub_stream;
 #[cfg(windows)]
 mod hub_wire;

@@ -1,0 +1,31 @@
+{
+  "rust_hub": {
+    "initial_today": 350,
+    "live_today": 560,
+    "recovered_today": 770,
+    "resumed_today": 980,
+    "connect_ms": 2.2,
+    "live_ms": 1567.3,
+    "restart_recovery_ms": 503.6,
+    "resumed_ms": 1577.0,
+    "disconnect_cleared": true,
+    "wrong_secret_rejected": true
+  },
+  "javis_node_hub": {
+    "initial_today": 100,
+    "live_today": 210,
+    "recovered_today": 390,
+    "resumed_today": 450,
+    "connect_ms": 2.2,
+    "live_ms": 110.9,
+    "restart_recovery_ms": 510.3,
+    "resumed_ms": 107.4,
+    "disconnect_cleared": true,
+    "wrong_secret_rejected": true
+  },
+  "local_hub_today": 350,
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "a38bdb59332b1f65ab6d17e5fe5b4e0e7b122b0e07ef229efeefcfd969e908a6",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_server_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145"
+}

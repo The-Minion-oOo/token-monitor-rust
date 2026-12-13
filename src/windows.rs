@@ -11,6 +11,7 @@ mod edge_dock;
 mod export;
 mod home;
 mod http;
+mod hub_receiver;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
@@ -67,6 +68,8 @@ enum Action {
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
     CodexProxy(proxy::Saved),
+    ConnectHub(String, String),
+    DisconnectHub,
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -393,8 +396,16 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "projects-last30" => Action::Projects(ProjectRange::Last30),
                 "projects-all" => Action::Projects(ProjectRange::AllTime),
                 "hide" => Action::Hide,
+                "disconnect-hub" => Action::DisconnectHub,
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
+                line if line.starts_with("connect-hub ") => {
+                    let Some((address, secret)) = line["connect-hub ".len()..].split_once(' ')
+                    else {
+                        continue;
+                    };
+                    Action::ConnectHub(address.to_owned(), secret.to_owned())
+                }
                 line if line.starts_with("save-codex-proxy ") => {
                     let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
                         continue;
@@ -493,6 +504,11 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    HubClient {
+        status: &'static str,
+        today: Option<u64>,
+        devices: Option<usize>,
+    },
     CodexLimits {
         status: &'static str,
         rows: Vec<String>,
@@ -1119,6 +1135,7 @@ struct TrayApp {
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
+    hub_receiver: hub_receiver::Receiver,
     home_settings: home::Settings,
     appearance: appearance::Settings,
     model_settings: model_settings::Settings,
@@ -1241,6 +1258,7 @@ impl TrayApp {
             collector,
             hub,
             android_sync,
+            hub_receiver: hub_receiver::Receiver::default(),
             home_settings,
             appearance,
             model_settings,
@@ -2480,6 +2498,10 @@ impl eframe::App for TrayApp {
                     self.session_view.reset_scroll = true;
                     self.session_view.select_first = true;
                 }
+                Action::ConnectHub(address, secret) => {
+                    self.hub_receiver.benchmark(address, secret, ctx)
+                }
+                Action::DisconnectHub => self.hub_receiver.disconnect(),
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
@@ -2533,6 +2555,7 @@ impl eframe::App for TrayApp {
                 }
             }
         }
+        self.hub_receiver.poll(self.benchmark);
         let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
         if self.quitting && !self.export.in_progress() && !finishing_cli {
             ctx.send_viewport_cmd(ViewportCommand::Close);
