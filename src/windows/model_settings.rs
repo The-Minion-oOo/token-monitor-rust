@@ -281,6 +281,7 @@ impl Settings {
             self.model = model;
             self.message = self.load_model().err();
         }
+        let model_label = ui.label("Model ID");
         ui.horizontal(|ui| {
             if ui
                 .add(
@@ -289,6 +290,7 @@ impl Settings {
                         .desired_width(220.0)
                         .char_limit(96),
                 )
+                .labelled_by(model_label.id)
                 .changed()
             {
                 self.editor = None;
@@ -302,13 +304,15 @@ impl Settings {
         let mut rates = None;
         if let Some(editor) = &mut self.editor {
             ui.add_space(8.0);
+            let name_label = ui.label("Model display name");
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut editor.alias)
                         .hint_text("Display name")
                         .desired_width(200.0)
                         .char_limit(64),
-                );
+                )
+                .labelled_by(name_label.id);
                 alias = ui
                     .button("Save name")
                     .on_hover_text("Leave blank to use the model ID.")
@@ -320,12 +324,13 @@ impl Settings {
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
                     for ((name, _, _), field) in RATES.iter().zip(&mut editor.rates) {
-                        ui.label(*name);
+                        let rate_label = ui.label(*name);
                         ui.add(
                             egui::TextEdit::singleline(field)
                                 .desired_width(95.0)
                                 .char_limit(32),
-                        );
+                        )
+                        .labelled_by(rate_label.id);
                         ui.end_row();
                     }
                 });

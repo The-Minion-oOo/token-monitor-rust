@@ -182,6 +182,7 @@ impl Schedule {
                         }
                     });
             });
+            let folder_label = ui.label("Scheduled export folder");
             ui.horizontal(|ui| {
                 if ui
                     .add(
@@ -189,6 +190,7 @@ impl Schedule {
                             .hint_text("Export folder")
                             .desired_width((ui.available_width() - 85.0).max(100.0)),
                     )
+                    .labelled_by(folder_label.id)
                     .changed()
                 {
                     self.draft.folder = PathBuf::from(self.folder.trim().trim_matches('"'));

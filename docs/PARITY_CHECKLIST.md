@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**8 of 18 milestones complete · 28 steps done · 62 planned PRs left**
+**9 of 18 milestones complete · 29 steps done · 61 planned PRs left**
 
-**Next is 9.6, Windows desktop acceptance.** [Milestone 9](#9-windows-desktop-surfaces)
+**Next is 10.1, Codex limits.** [Milestone 10](#10-limits-and-subscriptions-for-the-first-two-tools)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -72,7 +72,7 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 - [x] **9.3 Edge Dock.** Check left and right edges, auto-hide, and usage, session, and local quota cards on one and two displays. [Issue #52](https://github.com/The-Minion-oOo/token-monitor-rust/issues/52) · [Results](WINDOWS_EDGE_DOCK.md)
 - [x] **9.4 Floating bubble.** Drag a saved shortcut to Home, show Today's tokens, and hide it during fullscreen on either display. [Issue #54](https://github.com/The-Minion-oOo/token-monitor-rust/issues/54) · [Results](WINDOWS_FLOATING_BUBBLE.md)
 - [x] **9.5 Global shortcuts and launch at sign-in.** Show or hide the Windows app with a saved shortcut, handle conflicts, and register the tray startup command. [Issue #56](https://github.com/The-Minion-oOo/token-monitor-rust/issues/56) · [Results](WINDOWS_SHORTCUTS.md)
-- [ ] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces.
+- [x] **9.6 Windows desktop acceptance.** Check keyboard and screen-reader use, mixed DPI, multiple monitors, and fullscreen across the new surfaces. [Issue #58](https://github.com/The-Minion-oOo/token-monitor-rust/issues/58) · [Results](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
 ### 10. Limits and subscriptions for the first two tools
 

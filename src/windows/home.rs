@@ -123,16 +123,24 @@ impl Settings {
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft;
         ui.heading("Home layout");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Default usage range");
-            egui::ComboBox::from_id_salt("home-default-range")
-                .selected_text(self.draft.default_range.label())
-                .show_ui(ui, |ui| {
-                    for period in Period::HOME {
-                        ui.selectable_value(&mut self.draft.default_range, period, period.label());
-                    }
-                });
-        });
+        let range = ui
+            .horizontal_wrapped(|ui| {
+                let label = ui.label("Default usage range");
+                egui::ComboBox::from_id_salt("home-default-range")
+                    .selected_text(self.draft.default_range.label())
+                    .show_ui(ui, |ui| {
+                        for period in Period::HOME {
+                            ui.selectable_value(
+                                &mut self.draft.default_range,
+                                period,
+                                period.label(),
+                            );
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id)
+            })
+            .inner;
         ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
@@ -146,13 +154,11 @@ impl Settings {
         ui.add_space(10.0);
         let mut new_range = None;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.draft != self.saved || self.unreadable,
-                    egui::Button::new("Save layout"),
-                )
-                .clicked()
-            {
+            let save = ui.add_enabled(
+                self.draft != self.saved || self.unreadable,
+                egui::Button::new("Save layout"),
+            );
+            if save.clicked() {
                 match self.draft.save(&self.path) {
                     Ok(()) => {
                         new_range = (self.saved.default_range != self.draft.default_range)
@@ -160,6 +166,9 @@ impl Settings {
                         self.saved = self.draft;
                         self.unreadable = false;
                         self.message = Some("Home layout saved.");
+                        if !save.clicked_by(egui::PointerButton::Primary) {
+                            range.request_focus();
+                        }
                     }
                     Err(_) => self.message = Some("Could not save the Home layout. Try again."),
                 }

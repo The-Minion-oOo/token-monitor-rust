@@ -4,102 +4,27 @@ use crate::windows::{
     appearance::Palette,
     compact_tokens, emit_benchmark,
     surface::{
-        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, invalidate, paint,
-        popup_message, px, rect, select_display, text,
+        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
+        paint, popup_message, px, rect, select_display, text,
     },
 };
-use std::cell::Cell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, HDC, MONITOR_DEFAULTTONULL, MonitorFromWindow, SetBkMode,
-    SetWindowRgn, TRANSPARENT,
+    CreateRoundRectRgn, DeleteObject, HDC, SetBkMode, SetWindowRgn, TRANSPARENT,
 };
-use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::core::BOOL;
 use windows_sys::w;
 
-const VISIBILITY_CHANGED: u32 = WM_APP + 2;
 const DRAG_TIMER: usize = 1;
-const FALLBACK_VISIBILITY_TIMER: usize = 2;
-
-thread_local! {
-    static BUBBLE: Cell<HWND> = const { Cell::new(null_mut()) };
-    static FULLSCREEN: Cell<HWND> = const { Cell::new(null_mut()) };
-}
-
-struct ForegroundEvents([HWINEVENTHOOK; 3]);
-
-impl ForegroundEvents {
-    fn watch(window: HWND) -> Self {
-        BUBBLE.set(window);
-        let hooks = [
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_OBJECT_HIDE,
-        ]
-        .map(|event| unsafe {
-            SetWinEventHook(
-                event,
-                event,
-                null_mut(),
-                Some(window_event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        });
-        if hooks.iter().any(|hook| hook.is_null()) {
-            // Use a timer only on systems where foreground notifications cannot be set up.
-            unsafe { SetTimer(window, FALLBACK_VISIBILITY_TIMER, 250, None) };
-        }
-        Self(hooks)
-    }
-}
-
-impl Drop for ForegroundEvents {
-    fn drop(&mut self) {
-        BUBBLE.set(null_mut());
-        FULLSCREEN.set(null_mut());
-        for hook in self.0.into_iter().filter(|hook| !hook.is_null()) {
-            unsafe { UnhookWinEvent(hook) };
-        }
-    }
-}
-
-unsafe extern "system" fn window_event(
-    _: HWINEVENTHOOK,
-    event: u32,
-    window: HWND,
-    object: i32,
-    child: i32,
-    _: u32,
-    _: u32,
-) {
-    if event == EVENT_SYSTEM_FOREGROUND
-        || (object == OBJID_WINDOW
-            && child == 0
-            && !window.is_null()
-            && (window == FULLSCREEN.get() || window == unsafe { GetForegroundWindow() }))
-    {
-        let bubble = BUBBLE.get();
-        if !bubble.is_null() {
-            unsafe { PostMessageW(bubble, VISIBILITY_CHANGED, 0, 0) };
-        }
-    }
-}
 
 pub(super) struct Window {
-    _events: ForegroundEvents,
+    _events: fullscreen::Watch,
     popup: Popup<State>,
 }
 
@@ -150,7 +75,7 @@ impl Window {
                 benchmark,
             },
         )?;
-        let events = ForegroundEvents::watch(popup.window);
+        let events = fullscreen::Watch::new(popup.window);
         Some(Self {
             _events: events,
             popup,
@@ -262,38 +187,20 @@ impl State {
     }
 
     fn sync_visibility(&mut self, window: HWND, new_display: bool) {
-        let foreground = unsafe { GetForegroundWindow() };
         let previous = self.fullscreen;
-        self.fullscreen = self.target.map_or(null_mut(), |target| {
-            let display = &self.displays[target];
-            if fullscreen_window(foreground, display.bounds) {
-                foreground
-            } else if unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) }
-                == display.monitor
-            {
-                null_mut()
-            } else if fullscreen_window(previous, display.bounds) {
-                previous
-            } else if new_display {
-                fullscreen_on_display(display.bounds)
-            } else {
-                null_mut()
-            }
-        });
-        FULLSCREEN.set(self.fullscreen);
+        let display = self.target.and_then(|target| self.displays.get(target));
+        self.fullscreen = fullscreen::tracked_window(window, display, previous, new_display);
         let suppressed = !self.fullscreen.is_null();
-        let show = self.bounds.is_some() && !suppressed;
-        let changed = show != (unsafe { IsWindowVisible(window) } != 0);
-        if changed {
-            let focus = unsafe { GetForegroundWindow() };
-            unsafe { ShowWindow(window, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
-            if self.benchmark {
-                emit_benchmark(BenchmarkEvent::BubbleVisibility {
-                    visible: show,
-                    fullscreen: suppressed,
-                    focus_preserved: focus == unsafe { GetForegroundWindow() },
-                });
-            }
+        let visible = self.bounds.is_some() && !suppressed;
+        let changed = fullscreen::show(window, visible);
+        if self.benchmark
+            && let Some(focus_preserved) = changed
+        {
+            emit_benchmark(BenchmarkEvent::BubbleVisibility {
+                visible,
+                fullscreen: suppressed,
+                focus_preserved,
+            });
         }
         if suppressed && previous.is_null() && self.press.is_some() {
             self.release_pointer(window);
@@ -410,114 +317,6 @@ fn dpi(window: HWND) -> u32 {
     }
 }
 
-fn covers_display(frame: RECT, display: Rect) -> bool {
-    const TOLERANCE: i32 = 1;
-    frame.left <= display.x + TOLERANCE
-        && frame.top <= display.y + TOLERANCE
-        && frame.right >= display.x + display.width - TOLERANCE
-        && frame.bottom >= display.y + display.height - TOLERANCE
-}
-
-fn fullscreen_window(window: HWND, display: Rect) -> bool {
-    visible_frame(window).is_some_and(|frame| fullscreen_frame(window, frame, display))
-}
-
-fn fullscreen_frame(window: HWND, frame: RECT, display: Rect) -> bool {
-    covers_display(frame, display)
-        && unsafe {
-            IsZoomed(window) == 0
-                || GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION != WS_CAPTION
-        }
-}
-
-fn fullscreen_on_display(display: Rect) -> HWND {
-    struct Search {
-        display: Rect,
-        found: HWND,
-    }
-    unsafe extern "system" fn top_at_center(window: HWND, search: LPARAM) -> BOOL {
-        let search = unsafe { &mut *(search as *mut Search) };
-        let area = search.display;
-        let (x, y) = (area.x + area.width / 2, area.y + area.height / 2);
-        if let Some(frame) = visible_frame(window)
-            && frame.left <= x
-            && x < frame.right
-            && frame.top <= y
-            && y < frame.bottom
-        {
-            if fullscreen_frame(window, frame, area) {
-                search.found = window;
-            }
-            return 0;
-        }
-        1
-    }
-    // The first visible foreign window at the center wins. Ignore fullscreen
-    // windows already behind a normal app on that display.
-    let mut search = Search {
-        display,
-        found: null_mut(),
-    };
-    unsafe {
-        EnumWindows(
-            Some(top_at_center),
-            std::ptr::from_mut(&mut search) as LPARAM,
-        )
-    };
-    search.found
-}
-
-fn visible_frame(window: HWND) -> Option<RECT> {
-    unsafe {
-        if window.is_null()
-            || window == GetShellWindow()
-            || window == GetDesktopWindow()
-            || IsWindowVisible(window) == 0
-            || IsIconic(window) != 0
-        {
-            return None;
-        }
-        let mut process = 0;
-        GetWindowThreadProcessId(window, &mut process);
-        if process == std::process::id() {
-            return None;
-        }
-        let mut cloaked = 0u32;
-        if DwmGetWindowAttribute(
-            window,
-            DWMWA_CLOAKED as u32,
-            std::ptr::from_mut(&mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        ) >= 0
-            && cloaked != 0
-        {
-            return None;
-        }
-        let mut class = [0u16; 32];
-        let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-        if len > 0
-            && matches!(
-                String::from_utf16_lossy(&class[..len as usize]).as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
-        {
-            return None;
-        }
-        let mut frame = RECT::default();
-        if DwmGetWindowAttribute(
-            window,
-            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-            std::ptr::from_mut(&mut frame).cast(),
-            size_of::<RECT>() as u32,
-        ) < 0
-            && GetWindowRect(window, &mut frame) == 0
-        {
-            return None;
-        }
-        Some(frame)
-    }
-}
-
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -537,8 +336,8 @@ unsafe extern "system" fn window_proc(
                         state.reflow(window);
                     }
                 }
-                VISIBILITY_CHANGED => state.sync_visibility(window, false),
-                WM_TIMER if wparam == FALLBACK_VISIBILITY_TIMER => {
+                fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
+                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
                     state.sync_visibility(window, false)
                 }
                 WM_TIMER if wparam == DRAG_TIMER => {
@@ -624,30 +423,5 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
             palette.accent,
             true,
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fullscreen_matches_the_monitor_and_not_its_work_area() {
-        let display = Rect {
-            x: -1920,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        let frame = rect(display);
-        assert!(covers_display(frame, display));
-        assert!(!covers_display(
-            RECT {
-                bottom: 1032,
-                ..frame
-            },
-            display
-        ));
-        assert!(!covers_display(frame, Rect { x: 0, ..display }));
     }
 }

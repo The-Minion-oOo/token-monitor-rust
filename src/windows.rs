@@ -356,6 +356,11 @@ enum BenchmarkEvent {
     DockCard {
         card: &'static str,
     },
+    DockVisibility {
+        visible: bool,
+        fullscreen: bool,
+        focus_preserved: bool,
+    },
     DockTransition {
         kind: &'static str,
         elapsed_ms: u128,
@@ -702,6 +707,7 @@ impl ProjectView {
         if self.error.is_some() {
             ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
         }
+        let search_label = ui.label("Search projects");
         let changed = ui
             .add(
                 egui::TextEdit::singleline(&mut self.search)
@@ -709,6 +715,7 @@ impl ProjectView {
                     .desired_width(f32::INFINITY)
                     .char_limit(256),
             )
+            .labelled_by(search_label.id)
             .changed();
         if changed || self.dirty {
             let query = self.search.to_lowercase();
@@ -823,6 +830,8 @@ struct SessionView {
     loading: bool,
     error: Option<&'static str>,
     focus_search: bool,
+    focus_details: bool,
+    focus_result: Option<(Tool, String)>,
     reset_scroll: bool,
     select_first: bool,
     show_turns: bool,
@@ -879,14 +888,17 @@ impl SessionView {
 
     fn results_ui(&mut self, ui: &mut Ui, today: NaiveDate, aliases: &Aliases) -> Option<usize> {
         ui.add_space(8.0);
+        let search_label = ui.label("Search sessions");
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 49.0).max(100.0);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search title, project, model, ID, or date")
-                    .desired_width(width)
-                    .char_limit(256),
-            );
+            let search = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search title, project, model, ID, or date")
+                        .desired_width(width)
+                        .char_limit(256),
+                )
+                .labelled_by(search_label.id);
             if std::mem::take(&mut self.focus_search) {
                 search.request_focus();
             }
@@ -952,6 +964,7 @@ impl SessionView {
             let session = &index.rows[position].session;
             self.selected = Some((session.tool, session.id.clone()));
             self.show_turns = true;
+            self.focus_details = true;
         }
         ui.label(
             RichText::new(format!(
@@ -965,6 +978,9 @@ impl SessionView {
             ui.label("No matching sessions.");
         }
 
+        // The details panel is still part of the frame that closes it. Restore
+        // focus against the result layout rendered on the following frame.
+        let mut focus_result = self.focus_result.take();
         if let Some(selected) = &self.selected {
             if let Some(row) = self
                 .matches
@@ -973,13 +989,21 @@ impl SessionView {
                 .find(|row| row.session.tool == selected.0 && row.session.id == selected.1)
             {
                 let mut close = false;
+                let focus_details = std::mem::take(&mut self.focus_details);
+                let mut return_focus = false;
                 egui::Frame::new()
                     .fill(Palette::of(ui).card)
                     .inner_margin(10)
                     .corner_radius(8)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            close = ui.small_button("Close details").clicked();
+                            let button = ui.small_button("Close details");
+                            if focus_details {
+                                button.request_focus();
+                            }
+                            close = button.clicked();
+                            return_focus =
+                                close && !button.clicked_by(egui::PointerButton::Primary);
                             ui.strong(format!(
                                 "{} tokens",
                                 format_tokens(row.session.tokens.total())
@@ -1027,10 +1051,15 @@ impl SessionView {
                         }
                     });
                 if close {
+                    if return_focus {
+                        self.focus_result = self.selected.clone();
+                        ui.ctx().request_repaint();
+                    }
                     self.selected = None;
                 }
             } else {
                 self.selected = None;
+                self.focus_details = false;
             }
         }
 
@@ -1050,17 +1079,27 @@ impl SessionView {
                         *tool == row.session.tool && *id == row.session.id
                     });
                     let width = (ui.available_width() - 126.0).max(100.0);
-                    if ui
+                    let button = ui
                         .add_sized(
                             [width, row_height],
                             egui::Button::new(&row.title).selected(selected).truncate(),
                         )
-                        .on_hover_text(&row.title)
-                        .clicked()
-                    {
+                        .on_hover_text(&row.title);
+                    if focus_result.as_ref().is_some_and(|(tool, id)| {
+                        row.session.tool == *tool && row.session.id == *id
+                    }) {
+                        button.request_focus();
+                        focus_result = None;
+                    }
+                    if button.clicked() {
                         self.selected =
                             (!selected).then(|| (row.session.tool, row.session.id.clone()));
                         self.show_turns = true;
+                        self.focus_details =
+                            !selected && !button.clicked_by(egui::PointerButton::Primary);
+                        if self.focus_details {
+                            ui.ctx().request_repaint();
+                        }
                     }
                     ui.vertical(|ui| {
                         ui.small(&row.activity);
@@ -1072,6 +1111,10 @@ impl SessionView {
                 });
             }
         });
+        if focus_result.is_some() {
+            self.focus_search = true;
+            ui.ctx().request_repaint();
+        }
         changed.then_some(self.matches.len())
     }
 }
@@ -1873,7 +1916,7 @@ impl TrayApp {
                     self.sync_quota_sources();
                 }
             } else if self.settings_tab == SettingsTab::EdgeDock {
-                if self.edge_dock.ui(ui) {
+                if self.edge_dock.ui(ui, self.quota) {
                     self.sync_quota_sources();
                 }
             } else if self.settings_tab == SettingsTab::Bubble {

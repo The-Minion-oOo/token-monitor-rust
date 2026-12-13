@@ -24,6 +24,7 @@ struct Layout {
     edge: Edge,
     display: Option<String>,
     auto_hide: bool,
+    hide_on_fullscreen: bool,
 }
 
 impl Default for Layout {
@@ -33,6 +34,7 @@ impl Default for Layout {
             edge: Edge::Right,
             display: None,
             auto_hide: true,
+            hide_on_fullscreen: true,
         }
     }
 }
@@ -99,7 +101,7 @@ impl Dock {
         self.dirty = true;
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>) -> bool {
         let enabled = self.enabled();
         ui.heading("Edge Dock");
         ui.checkbox(&mut self.draft.enabled, "Enable Edge Dock");
@@ -110,7 +112,7 @@ impl Dock {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Display");
+            let display_label = ui.label("Display");
             let monitors = self.displays.get_or_insert_with(displays);
             let name = self.draft.display.as_deref().map_or_else(
                 || "Primary display".into(),
@@ -133,12 +135,15 @@ impl Dock {
                             monitor.label(),
                         );
                     }
-                });
+                })
+                .response
+                .labelled_by(display_label.id);
         });
         ui.checkbox(
             &mut self.draft.auto_hide,
             "Auto-hide to a small edge handle",
         );
+        ui.checkbox(&mut self.draft.hide_on_fullscreen, "Hide during fullscreen");
         ui.label(RichText::new("Hover over the edge handle or rail for Today, recent sessions, and local Codex quota.").color(muted(ui)));
         if ui
             .add_enabled(
@@ -167,6 +172,21 @@ impl Dock {
                 .then_some("Could not read saved Edge Dock settings."))
         } {
             ui.label(message);
+        }
+        if self.enabled() {
+            ui.separator();
+            ui.heading("Local Codex quota");
+            let mut windows = quota
+                .iter()
+                .flat_map(|quota| quota.current(Utc::now()).0)
+                .peekable();
+            if windows.peek().is_none() {
+                ui.label("No recent local quota reading.");
+            } else {
+                for window in windows {
+                    ui.label(window.remaining_label());
+                }
+            }
         }
         self.enabled() != enabled
     }
@@ -281,5 +301,20 @@ impl Dock {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_layouts_gain_fullscreen_hiding_and_allow_opt_out() {
+        let previous: Layout =
+            serde_json::from_str(r#"{"enabled":true,"edge":"left","autoHide":false}"#).unwrap();
+        assert!(previous.enabled && previous.hide_on_fullscreen);
+        assert!(!previous.auto_hide);
+        let opted_out: Layout = serde_json::from_str(r#"{"hideOnFullscreen":false}"#).unwrap();
+        assert!(!opted_out.hide_on_fullscreen);
     }
 }

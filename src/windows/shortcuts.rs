@@ -292,7 +292,7 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         ui.heading("Global shortcut");
-        ui.label("Show or hide the Token Monitor window");
+        let shortcut_label = ui.label("Show or hide window shortcut");
         if !ui.input(|input| input.focused) {
             self.stop_recording();
         }
@@ -349,6 +349,7 @@ impl Settings {
                         .desired_width(138.0)
                         .hint_text("Ctrl+Alt+T"),
                 )
+                .labelled_by(shortcut_label.id)
                 .changed()
             {
                 self.message = None;

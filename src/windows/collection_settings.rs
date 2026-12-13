@@ -147,13 +147,15 @@ impl Settings {
                     }
                 });
         });
+        let folder_label = ui.label("Extra source folder");
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.input)
                     .hint_text("Full folder path")
                     .desired_width((ui.available_width() - 86.0).max(100.0))
                     .char_limit(4096),
-            );
+            )
+            .labelled_by(folder_label.id);
             if ui
                 .add_enabled(
                     !self.input.trim().is_empty(),

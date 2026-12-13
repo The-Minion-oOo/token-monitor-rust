@@ -4,8 +4,8 @@ use crate::windows::{
     appearance::Palette,
     emit_benchmark,
     surface::{
-        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, invalidate, paint,
-        popup_message, px, rect, select_display, text,
+        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
+        paint, popup_message, px, rect, select_display, text,
     },
 };
 use std::ptr::null_mut;
@@ -28,7 +28,10 @@ const HIDE: usize = 2;
 const REVEAL_MS: u32 = 140;
 const HIDE_MS: u32 = 320;
 
-pub(super) struct Window(Popup<State>);
+pub(super) struct Window {
+    watch: Option<fullscreen::Watch>,
+    popup: Popup<State>,
+}
 
 struct State {
     layout: Layout,
@@ -40,6 +43,7 @@ struct State {
     hide_at: Option<Instant>,
     tracking: bool,
     dpi: u32,
+    fullscreen: HWND,
     on_open: Box<dyn Fn(Card)>,
     benchmark: bool,
 }
@@ -59,23 +63,25 @@ impl Window {
             hide_at: None,
             tracking: false,
             dpi: 96,
+            fullscreen: null_mut(),
             on_open: Box::new(on_open),
             benchmark,
         };
-        Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state).map(Self)
+        Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state)
+            .map(|popup| Self { watch: None, popup })
     }
 
     pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
-        let mut state = self.0.state.borrow_mut();
+        let window = self.popup.window;
+        if layout.hide_on_fullscreen && self.watch.is_none() {
+            self.watch = Some(fullscreen::Watch::new(window));
+        } else if !layout.hide_on_fullscreen {
+            self.watch = None;
+        }
+        let mut state = self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
         if changed {
-            state.active = None;
-            state.pending = None;
-            state.hide_at = None;
-            unsafe {
-                KillTimer(self.0.window, REVEAL);
-                KillTimer(self.0.window, HIDE);
-            }
+            state.cancel_hover(window);
             state.layout = layout.clone();
         }
         if state.data.as_ref() != Some(&data) {
@@ -86,22 +92,20 @@ impl Window {
                 });
             }
             state.data = Some(data);
-            invalidate(self.0.window);
+            invalidate(window);
         }
         if changed || state.geometry.is_none() {
             state.displays = displays();
-            state.reflow(self.0.window);
+            state.reflow(window, true);
         }
     }
 }
 
 impl State {
-    fn reflow(&mut self, window: HWND) {
+    fn reflow(&mut self, window: HWND, recheck_display: bool) {
         let Some(display) = select_display(&self.displays, self.layout.display.as_deref()) else {
             self.geometry = None;
-            unsafe {
-                ShowWindow(window, SW_HIDE);
-            }
+            self.sync_visibility(window, recheck_display);
             return;
         };
         let dpi = unsafe { GetDpiForWindow(window) };
@@ -115,6 +119,7 @@ impl State {
         );
         if Some(geometry) == self.geometry {
             invalidate(window);
+            self.sync_visibility(window, recheck_display);
             return;
         }
         let Rect {
@@ -131,22 +136,11 @@ impl State {
             null_mut()
         };
         self.geometry = Some(geometry);
-        let placed = unsafe {
-            SetWindowPos(
-                window,
-                HWND_TOPMOST,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-        };
+        let placed =
+            unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE) };
         if placed == 0 {
             self.geometry = None;
-            unsafe {
-                ShowWindow(window, SW_HIDE);
-            }
+            self.sync_visibility(window, recheck_display);
             return;
         }
         if self.benchmark {
@@ -163,6 +157,46 @@ impl State {
             });
         }
         invalidate(window);
+        self.sync_visibility(window, recheck_display);
+    }
+
+    fn cancel_hover(&mut self, window: HWND) {
+        self.active = None;
+        self.pending = None;
+        self.hide_at = None;
+        unsafe {
+            KillTimer(window, REVEAL);
+            KillTimer(window, HIDE);
+        }
+    }
+
+    fn sync_visibility(&mut self, window: HWND, recheck_display: bool) {
+        let previous = self.fullscreen;
+        self.fullscreen = if self.layout.hide_on_fullscreen {
+            let display = select_display(&self.displays, self.layout.display.as_deref());
+            fullscreen::tracked_window(window, display, previous, recheck_display)
+        } else {
+            null_mut()
+        };
+        let suppressed = !self.fullscreen.is_null();
+        let visible = self.geometry.is_some() && !suppressed;
+        let changed = fullscreen::show(window, visible);
+        if self.benchmark
+            && let Some(focus_preserved) = changed
+        {
+            emit_benchmark(BenchmarkEvent::DockVisibility {
+                visible,
+                fullscreen: suppressed,
+                focus_preserved,
+            });
+        }
+        if suppressed && previous.is_null() {
+            let was_open = self.active.is_some();
+            self.cancel_hover(window);
+            if was_open {
+                self.reflow(window, false);
+            }
+        }
     }
 
     fn motion(&mut self, window: HWND) {
@@ -228,13 +262,13 @@ impl State {
                     .and_then(|at| geometry.rail_item(at.x, at.y))
                     .filter(|&item| item == pending);
                 if self.active.is_some() {
-                    self.reflow(window);
+                    self.reflow(window, false);
                     self.record_transition("reveal", start);
                 }
             }
             HIDE if cursor().is_none_or(|at| !geometry.window.contains(at.x, at.y)) => {
                 self.active = None;
-                self.reflow(window);
+                self.reflow(window, false);
                 if let Some(start) = self.hide_at.take() {
                     self.record_transition("hide", start);
                 }
@@ -264,7 +298,11 @@ unsafe extern "system" fn window_proc(
             match message {
                 LAYOUT_CHANGED => {
                     state.displays = displays();
-                    state.reflow(window);
+                    state.reflow(window, true);
+                }
+                fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
+                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
+                    state.sync_visibility(window, false)
                 }
                 WM_MOUSEMOVE => state.motion(window),
                 WM_MOUSELEAVE => state.leave(window),
