@@ -249,6 +249,8 @@ fn options() -> io::Result<Options> {
             amp_exports,
             amp_mirror: Default::default(),
             catpaw: false,
+            scan_wsl: false,
+            wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
             preserve_deleted: true,

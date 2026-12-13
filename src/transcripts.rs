@@ -897,6 +897,9 @@ pub fn read_turns(
     source: &Transcript,
     cancelled: impl Fn() -> bool,
 ) -> Result<Turns, &'static str> {
+    if !crate::usage::wsl::path_is_available(&source.path) {
+        return Err("The WSL distribution is stopped.");
+    }
     match &source.backing {
         Backing::Dsh => return dsh::read_turns(source, cancelled),
         Backing::Reasonix => return reasonix::read_turns(source, cancelled),
