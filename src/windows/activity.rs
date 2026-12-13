@@ -4,7 +4,7 @@ use super::{
     snapshot_totals,
 };
 use crate::history::{self, DailyTotal, History};
-use crate::usage::Snapshot;
+use crate::usage::{Snapshot, Tool};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 
@@ -51,7 +51,7 @@ impl ActivityView {
         let today_tokens = self
             .today
             .filter(|row| row.day == today)
-            .map(|row| [row.codex, row.claude])
+            .map(|row| row.tokens)
             .or_else(|| saved_tokens(saved, today))
             .or_else(|| snapshot.filter(|s| s.day == today).map(snapshot_totals));
         let days: Vec<_> = first
@@ -168,20 +168,20 @@ impl ActivityView {
         let index = (selected - first).num_days() as usize;
         data_card(ui, |ui| {
             ui.label(RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong());
-            if let Some([codex, claude]) = days[index].tokens {
+            if let Some(tokens) = days[index].tokens {
                 ui.label(format!(
                     "{} tokens",
-                    format_tokens(u128::from(codex) + u128::from(claude))
+                    format_tokens(tokens.into_iter().map(u128::from).sum::<u128>())
                 ));
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("Codex {}", format_tokens(codex)))
-                            .color(palette.accent),
-                    );
-                    ui.label(
-                        RichText::new(format!("Claude Code {}", format_tokens(claude)))
-                            .color(palette.claude),
-                    );
+                    for (tool, count) in Tool::ALL.into_iter().zip(tokens) {
+                        if tool.is_core() || count > 0 {
+                            ui.label(
+                                RichText::new(format!("{} {}", tool.name(), format_tokens(count)))
+                                    .color(palette.tool_color(tool)),
+                            );
+                        }
+                    }
                 });
             } else {
                 ui.label(RichText::new("No recorded usage").color(muted(ui)));
@@ -199,7 +199,8 @@ impl ActivityView {
                     .into_iter()
                     .filter_map(|day| {
                         let tokens = day.tokens?;
-                        (tokens != [0, 0]).then_some((day.date, tokens))
+                        (tokens.iter().any(|&count| count > 0))
+                            .then_some((day.date, [tokens[0], tokens[1]]))
                     })
                     .collect(),
             });
@@ -325,15 +326,21 @@ mod tests {
     #[test]
     fn activity_streaks_break_on_missing_and_zero_days_and_end_today() {
         let first = NaiveDate::from_ymd_opt(2024, 2, 27).unwrap();
-        let mut days: Vec<_> = [Some([1, 0]), Some([0, 1]), Some([2, 3]), None, Some([4, 0])]
-            .into_iter()
-            .zip(first.iter_days())
-            .map(|(tokens, date)| ChartDay { date, tokens })
-            .collect();
+        let mut days: Vec<_> = [
+            Some([1, 0, 0, 0, 0]),
+            Some([0, 1, 0, 0, 0]),
+            Some([2, 3, 0, 0, 0]),
+            None,
+            Some([4, 0, 0, 0, 0]),
+        ]
+        .into_iter()
+        .zip(first.iter_days())
+        .map(|(tokens, date)| ChartDay { date, tokens })
+        .collect();
         assert_eq!(activity_streaks(&days), [1, 3]);
         days.push(ChartDay {
             date: days.last().unwrap().date.succ_opt().unwrap(),
-            tokens: Some([0, 0]),
+            tokens: Some([0; Tool::ALL.len()]),
         });
         assert_eq!(activity_streaks(&days), [0, 3]);
         assert_eq!(activity_streaks(&[]), [0, 0]);

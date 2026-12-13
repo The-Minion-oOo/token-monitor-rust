@@ -33,7 +33,7 @@ use crate::session_history::{SessionIndex, SessionRange, SessionTotals};
 use crate::transcripts::{Transcript, Turn, Turns};
 use crate::tray_quota::Observation;
 use crate::usage::{
-    Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
+    ByTool, Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
     RecentModelReports, Session, Snapshot, Tool, Update, month_start,
 };
 use activity::ActivityView;
@@ -655,19 +655,19 @@ impl Period {
     }
 }
 
-fn snapshot_totals(snapshot: &Snapshot) -> [u64; 2] {
-    [Tool::Codex, Tool::Claude].map(|tool| snapshot.tools.get(&tool).map_or(0, |t| t.total()))
+fn snapshot_totals(snapshot: &Snapshot) -> ByTool<u64> {
+    Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |t| t.total()))
 }
 
-fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<[u64; 2]> {
+fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64>> {
     let days = &history?.days;
     let row = days[days.binary_search_by_key(&date, |d| d.day).ok()?];
-    Some([row.codex, row.claude])
+    Some(row.tokens)
 }
 
 struct ChartDay {
     date: NaiveDate,
-    tokens: Option<[u64; 2]>,
+    tokens: Option<ByTool<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -710,7 +710,7 @@ impl<'a> UsageView<'a> {
         (days, range)
     }
 
-    fn range(self, period: Period, daily_totals: Option<[u128; 2]>) -> RangeUsage<'a> {
+    fn range(self, period: Period, daily_totals: Option<ByTool<u128>>) -> RangeUsage<'a> {
         let totals = match period {
             Period::Today => self.snapshot.map(|s| snapshot_totals(s).map(u128::from)),
             Period::AllTime => self.lifetime.map(ModelReport::tool_totals),
@@ -729,26 +729,28 @@ impl<'a> UsageView<'a> {
 }
 
 struct RangeUsage<'a> {
-    totals: Option<[u128; 2]>,
+    totals: Option<ByTool<u128>>,
     pricing: Option<&'a ModelReport>,
 }
 
 impl ChartDay {
     fn total(&self) -> Option<u128> {
-        self.tokens.map(|[c, a]| u128::from(c) + u128::from(a))
+        self.tokens
+            .map(|counts| counts.into_iter().map(u128::from).sum())
     }
 
     fn label(&self) -> String {
-        let usage = match self.tokens {
-            Some([c, a]) => format!(
-                "{} tokens · Codex {} · Claude Code {}",
-                format_tokens(u128::from(c) + u128::from(a)),
-                format_tokens(c),
-                format_tokens(a)
-            ),
-            None => "Usage unavailable".into(),
+        let date = self.date.format("%b %-d, %Y");
+        let Some(total) = self.total() else {
+            return format!("{date} · Usage unavailable");
         };
-        format!("{} · {usage}", self.date.format("%b %-d, %Y"))
+        let mut label = format!("{date} · {} tokens", format_tokens(total));
+        for (tool, count) in Tool::ALL.into_iter().zip(self.tokens.unwrap_or_default()) {
+            if tool.is_core() || count > 0 {
+                let _ = write!(label, " · {} {}", tool.name(), format_tokens(count));
+            }
+        }
+        label
     }
 }
 
@@ -775,11 +777,14 @@ fn chart_days(
         .collect()
 }
 
-fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
-    days.iter().try_fold([0, 0], |[codex, claude], d| {
-        let [c, a] = d.tokens?;
-        Some([codex + u128::from(c), claude + u128::from(a)])
-    })
+fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
+    days.iter()
+        .try_fold(ByTool::<u128>::default(), |mut totals, day| {
+            for (total, count) in totals.iter_mut().zip(day.tokens?) {
+                *total += u128::from(count);
+            }
+            Some(totals)
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -850,7 +855,7 @@ impl ProjectView {
         ui: &mut Ui,
         today: NaiveDate,
         aliases: &Aliases,
-    ) -> Option<(usize, [u128; 2])> {
+    ) -> Option<(usize, ByTool<u128>)> {
         if let Some(error) = self.error {
             ui.label(error);
         } else if self.loading {
@@ -1086,7 +1091,7 @@ struct TrayApp {
     project_view: ProjectView,
     detail_view: Option<DetailView>,
     detail_revision: u64,
-    reported_dashboard: Option<(usize, [u128; 2])>,
+    reported_dashboard: Option<(usize, ByTool<u128>)>,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     actions: Receiver<Action>,
@@ -1481,7 +1486,7 @@ impl TrayApp {
                     .labelled_by(label.id);
             });
             self.sync_detail_visibility(ui.ctx());
-            if let Some((groups, [codex, claude])) =
+            if let Some((groups, [codex, claude, ..])) =
                 self.project_view
                     .results_ui(ui, today, &self.model_settings.aliases)
                 && self.benchmark
@@ -1596,7 +1601,7 @@ impl TrayApp {
         let rendered = totals.map(|totals| (days.len(), totals));
         if self.benchmark && rendered != self.reported_dashboard {
             self.reported_dashboard = rendered;
-            if let Some((days, [codex, claude])) = rendered {
+            if let Some((days, [codex, claude, ..])) = rendered {
                 emit_benchmark(BenchmarkEvent::Dashboard {
                     days,
                     codex,
@@ -2135,7 +2140,7 @@ impl TrayApp {
         let [Some(yesterday), Some(month), Some(last30)] =
             [Period::Yesterday, Period::Month, Period::Last30].map(|period| {
                 range_totals(&chart_days(period, today, Some(history), Some(snapshot)))
-                    .map(|[codex, claude]| codex + claude)
+                    .map(|totals| totals.into_iter().sum())
             })
         else {
             return;
@@ -2743,7 +2748,7 @@ fn data_card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 
 fn home_summary(
     ui: &mut Ui,
-    totals: [u128; 2],
+    totals: ByTool<u128>,
     tools: ToolRows,
     cost: Option<(&str, u128, currency::Display)>,
 ) {
@@ -2756,7 +2761,7 @@ fn home_summary(
             .color(palette.secondary),
     );
     ui.label(
-        RichText::new(format_tokens(totals[0] + totals[1]))
+        RichText::new(format_tokens(totals.into_iter().sum::<u128>()))
             .size(size)
             .strong()
             .color(palette.text),
@@ -2767,18 +2772,18 @@ fn home_summary(
     tool_summary(ui, totals, tools);
 }
 
-fn tool_summary(ui: &mut Ui, totals: [u128; 2], tools: ToolRows) {
+fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
     let palette = Palette::workspace(ui);
     ui.horizontal_wrapped(|ui| {
-        for tool in tools.visible() {
-            let (total, color) = match tool {
-                Tool::Codex => (totals[0], palette.accent),
-                Tool::Claude => (totals[1], palette.claude),
-            };
+        let additional = Tool::ALL
+            .into_iter()
+            .filter(|tool| !tool.is_core() && totals[tool.index()] > 0);
+        for tool in tools.visible().chain(additional) {
+            let total = totals[tool.index()];
             ui.label(
                 RichText::new(format!("{}  {}", tool.name(), format_tokens(total)))
                     .small()
-                    .color(color),
+                    .color(palette.tool_color(tool)),
             );
         }
     });
@@ -2879,7 +2884,12 @@ fn show_models(
     }
 }
 
-fn show_range_summary(ui: &mut Ui, days: &[ChartDay], totals: Option<[u128; 2]>, tools: ToolRows) {
+fn show_range_summary(
+    ui: &mut Ui,
+    days: &[ChartDay],
+    totals: Option<ByTool<u128>>,
+    tools: ToolRows,
+) {
     if let Some(totals) = totals {
         ui.label(
             RichText::new(format!(
@@ -2947,10 +2957,16 @@ fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMo
         ui.label("No tokens recorded in this period.");
     }
     if !matches!(mode, BarMode::Total) {
-        let tools = [
-            (Tool::Codex.name(), palette.accent),
-            (Tool::Claude.name(), palette.claude),
-        ];
+        let tools: Vec<_> = Tool::ALL
+            .into_iter()
+            .filter(|tool| {
+                tool.is_core()
+                    || days
+                        .iter()
+                        .any(|day| day.tokens.is_some_and(|n| n[tool.index()] > 0))
+            })
+            .map(|tool| (tool.name(), palette.tool_color(tool)))
+            .collect();
         let (legend, aliases) = match mode {
             BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
             _ => (tools.as_slice(), None),
@@ -3048,16 +3064,20 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                         bottom = top;
                     }
                 } else if matches!(mode, BarMode::Tool)
-                    && let Some([codex, _]) = day.tokens
+                    && let Some(counts) = day.tokens
                 {
-                    painter.rect_filled(bar, 2.0, palette.claude);
-                    if codex > 0 {
-                        let portion = height * (codex as f32 / n as f32);
-                        let codex_bar = egui::Rect::from_min_max(
-                            bar.min,
-                            egui::pos2(bar.right(), bar.top() + portion),
+                    let mut top = bar.top();
+                    for (tool, count) in Tool::ALL.into_iter().zip(counts).filter(|(_, n)| *n > 0) {
+                        let bottom = (top + height * (count as f32 / n as f32)).min(bar.bottom());
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(bar.left(), top),
+                                egui::pos2(bar.right(), bottom),
+                            ),
+                            2.0,
+                            palette.tool_color(tool),
                         );
-                        painter.rect_filled(codex_bar, 2.0, palette.accent);
+                        top = bottom;
                     }
                 } else {
                     painter.rect_filled(bar, 2.0, palette.accent);
@@ -3284,8 +3304,7 @@ mod tests {
             through: sunday,
             days: Arc::from([DailyTotal {
                 day: saturday,
-                codex: 140,
-                claude: 0,
+                tokens: [140, 0, 0, 0, 0],
             }]),
         };
         let snapshot = Snapshot {
@@ -3302,11 +3321,11 @@ mod tests {
             sessions: Vec::new(),
         };
         let week = chart_days(Period::Week, sunday, Some(&history), Some(&snapshot));
-        assert_eq!(range_totals(&week), Some([0, 210]));
+        assert_eq!(range_totals(&week), Some([0, 210, 0, 0, 0]));
         let last7 = chart_days(Period::Last7, sunday, Some(&history), Some(&snapshot));
         assert_eq!(last7.len(), 7);
-        assert_eq!(last7[5].tokens, Some([140, 0]));
-        assert_eq!(last7[6].tokens, Some([0, 210]));
+        assert_eq!(last7[5].tokens, Some([140, 0, 0, 0, 0]));
+        assert_eq!(last7[6].tokens, Some([0, 210, 0, 0, 0]));
     }
 
     #[test]
@@ -3317,13 +3336,11 @@ mod tests {
             days: Arc::from([
                 DailyTotal {
                     day: today - Days::new(1),
-                    codex: 0,
-                    claude: 0,
+                    tokens: [0; Tool::ALL.len()],
                 },
                 DailyTotal {
                     day: today,
-                    codex: 10,
-                    claude: 25,
+                    tokens: [10, 25, 0, 0, 0],
                 },
             ]),
         };
@@ -3344,9 +3361,9 @@ mod tests {
         assert_eq!(days.len(), 3);
         assert_eq!(days[0].tokens, None);
         assert_eq!(days[1].total(), Some(0));
-        assert_eq!(days[2].tokens, Some([0, 32]));
+        assert_eq!(days[2].tokens, Some([0, 32, 0, 0, 0]));
         assert_eq!(range_totals(&days), None);
-        assert_eq!(range_totals(&days[1..]), Some([0, 32]));
+        assert_eq!(range_totals(&days[1..]), Some([0, 32, 0, 0, 0]));
         snapshot.day = today - Days::new(1);
         let days = chart_days(Period::Month, today, Some(&history), Some(&snapshot));
         assert_eq!(days[1].total(), Some(0));

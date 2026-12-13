@@ -1,0 +1,321 @@
+{
+  "rust": {
+    "today": {
+      "hermes": {
+        "total": 1650,
+        "output": 400,
+        "cache": 200
+      },
+      "opencode": {
+        "total": 230,
+        "output": 82,
+        "cache": 13
+      },
+      "goose": {
+        "total": 1540,
+        "output": 340,
+        "cache": 0
+      }
+    },
+    "render_ms": 505.1,
+    "prior_day": {
+      "opencode": 151,
+      "goose": 100
+    },
+    "details": {
+      "current-database-session": {
+        "rows": [
+          {
+            "input": 90,
+            "output": 40,
+            "cacheRead": 11,
+            "cacheWrite": 9,
+            "reasoning": 12,
+            "total": 150
+          },
+          {
+            "input": 15,
+            "output": 7,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 22
+          }
+        ],
+        "groups": [
+          2
+        ],
+        "normalized_total": 186
+      },
+      "other-database-session": {
+        "rows": [
+          {
+            "input": 20,
+            "output": 15,
+            "cacheRead": 2,
+            "cacheWrite": 1,
+            "reasoning": 6,
+            "total": 38
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "normalized_total": 44
+      },
+      "legacy-database-session": {
+        "rows": [
+          {
+            "input": 101,
+            "output": 29,
+            "cacheRead": 10,
+            "cacheWrite": 2,
+            "reasoning": 9,
+            "total": 142
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "normalized_total": 151
+      }
+    },
+    "after_wal_update": {
+      "hermes": {
+        "total": 1650,
+        "output": 400,
+        "cache": 200
+      },
+      "opencode": {
+        "total": 230,
+        "output": 82,
+        "cache": 13
+      },
+      "goose": {
+        "total": 1640,
+        "output": 380,
+        "cache": 0
+      }
+    },
+    "wal_update_ms": 1600.8,
+    "after_opencode_wal_update": {
+      "hermes": {
+        "total": 1650,
+        "output": 400,
+        "cache": 200
+      },
+      "opencode": {
+        "total": 266,
+        "output": 89,
+        "cache": 14
+      },
+      "goose": {
+        "total": 1640,
+        "output": 380,
+        "cache": 0
+      }
+    },
+    "updated_open_turns": {
+      "rows": [
+        {
+          "input": 90,
+          "output": 40,
+          "cacheRead": 11,
+          "cacheWrite": 9,
+          "reasoning": 12,
+          "total": 150
+        },
+        {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 2,
+          "total": 22
+        },
+        {
+          "input": 26,
+          "output": 7,
+          "cacheRead": 1,
+          "cacheWrite": 2,
+          "reasoning": 0,
+          "total": 36
+        }
+      ],
+      "groups": [
+        3
+      ],
+      "normalized_total": 222
+    }
+  },
+  "reference": {
+    "usage": [
+      {
+        "hermes": {
+          "total": 1650,
+          "output": 400,
+          "cache": 200
+        },
+        "opencode": {
+          "total": 230,
+          "output": 82,
+          "cache": 13
+        },
+        "goose": {
+          "total": 1540,
+          "output": 340,
+          "cache": 0
+        }
+      },
+      {
+        "opencode": {
+          "total": 151,
+          "output": 38,
+          "cache": 10
+        },
+        "goose": {
+          "total": 100,
+          "output": 20,
+          "cache": 0
+        }
+      }
+    ],
+    "details": [
+      [
+        {
+          "input": 90,
+          "output": 40,
+          "cacheRead": 11,
+          "cacheWrite": 9,
+          "reasoning": 12,
+          "total": 150
+        },
+        {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 2,
+          "total": 22
+        }
+      ],
+      [
+        {
+          "input": 20,
+          "output": 15,
+          "cacheRead": 2,
+          "cacheWrite": 1,
+          "reasoning": 6,
+          "total": 38
+        }
+      ],
+      [
+        {
+          "input": 101,
+          "output": 29,
+          "cacheRead": 10,
+          "cacheWrite": 2,
+          "reasoning": 9,
+          "total": 142
+        }
+      ]
+    ]
+  },
+  "reference_after_wal_update": {
+    "hermes": {
+      "total": 1650,
+      "output": 400,
+      "cache": 200
+    },
+    "opencode": {
+      "total": 230,
+      "output": 82,
+      "cache": 13
+    },
+    "goose": {
+      "total": 1640,
+      "output": 380,
+      "cache": 0
+    }
+  },
+  "reference_after_opencode_wal_update": {
+    "usage": [
+      {
+        "hermes": {
+          "total": 1650,
+          "output": 400,
+          "cache": 200
+        },
+        "opencode": {
+          "total": 266,
+          "output": 89,
+          "cache": 14
+        },
+        "goose": {
+          "total": 1640,
+          "output": 380,
+          "cache": 0
+        }
+      }
+    ],
+    "details": [
+      [
+        {
+          "input": 90,
+          "output": 40,
+          "cacheRead": 11,
+          "cacheWrite": 9,
+          "reasoning": 12,
+          "total": 150
+        },
+        {
+          "input": 15,
+          "output": 7,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 2,
+          "total": 22
+        },
+        {
+          "input": 26,
+          "output": 7,
+          "cacheRead": 1,
+          "cacheWrite": 2,
+          "reasoning": 0,
+          "total": 36
+        }
+      ],
+      [
+        {
+          "input": 20,
+          "output": 15,
+          "cacheRead": 2,
+          "cacheWrite": 1,
+          "reasoning": 6,
+          "total": 38
+        }
+      ],
+      [
+        {
+          "input": 101,
+          "output": 29,
+          "cacheRead": 10,
+          "cacheWrite": 2,
+          "reasoning": 9,
+          "total": 142
+        }
+      ]
+    ]
+  },
+  "build": {
+    "rust_exe_sha256": "8542bee4c1e85c6020d3327fc199a1d094b2a003086cbe6cd90e7905944ec78b",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_git_blobs": {
+      "src/shared/history.js": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+      "src/shared/providers/opencode/session.js": "c657554d65ccd9d3cdcc1cea8a3265ec3dc484b8"
+    },
+    "windows": "10.0.26300",
+    "samples": 1
+  }
+}

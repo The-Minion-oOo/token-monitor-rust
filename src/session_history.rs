@@ -1,5 +1,5 @@
 use crate::transcripts::{SessionSource, Sources, Transcript};
-use crate::usage::{Session, Tool, month_start};
+use crate::usage::{ByTool, Session, Tool, month_start};
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -100,6 +100,7 @@ impl IndexedSession {
 pub struct SessionIndex {
     pub rows: Vec<IndexedSession>,
     pub more_titles: bool,
+    pub tools: ByTool<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -111,8 +112,13 @@ pub struct SessionTotals {
 
 impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
+        let mut tools = ByTool::default();
+        for session in &sessions {
+            tools[session.tool.index()] = true;
+        }
         Self {
             more_titles: false,
+            tools,
             rows: sessions
                 .into_iter()
                 .map(|session| {

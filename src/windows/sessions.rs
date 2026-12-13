@@ -14,12 +14,26 @@ impl SessionView {
         if self.selected.is_some() {
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let additional = Tool::ALL
+                .into_iter()
+                .filter(|tool| {
+                    !tool.is_core()
+                        && (self.tool == Some(*tool)
+                            || self
+                                .index
+                                .as_ref()
+                                .is_some_and(|index| index.tools[tool.index()]))
+                })
+                .map(|tool| (Some(tool), tool.name()));
             let options = [
                 (None, "All tools"),
                 (Some(Tool::Claude), Tool::Claude.name()),
                 (Some(Tool::Codex), Tool::Codex.name()),
-            ];
+            ]
+            .into_iter()
+            .chain(additional)
+            .collect::<Vec<_>>();
             let font = egui::TextStyle::Button.resolve(ui.style());
             let group = options.iter().fold(0.0, |width, (_, label)| {
                 width
@@ -390,13 +404,6 @@ fn session_cost(currency: currency::Display, session: &Session) -> Option<String
     )
 }
 
-fn tool_color(tool: Tool, palette: Palette) -> egui::Color32 {
-    match tool {
-        Tool::Codex => palette.accent,
-        Tool::Claude => palette.claude,
-    }
-}
-
 fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
     let height = 4.0;
     let bar = egui::Rect::from_min_size(area.left_top(), egui::vec2(area.width(), height));
@@ -421,7 +428,7 @@ fn session_row(
     currency: currency::Display,
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
-    let color = tool_color(row.session.tool, palette);
+    let color = palette.tool_color(row.session.tool);
     let (area, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
@@ -586,8 +593,9 @@ fn show_turns(
                         if position <= opened + range.len() {
                             let index = range.start + position - opened - 1;
                             let turn = &turns.rows[index];
-                            let price = models
-                                .reply_cost(turn)
+                            let price = turn
+                                .reported_cost
+                                .or_else(|| models.reply_cost(turn))
                                 .or_else(|| {
                                     (turns.complete
                                         && turns.rows.len() == 1
@@ -681,7 +689,7 @@ fn show_turns(
                         ui,
                         area,
                         group.tokens as f32 / peak as f32,
-                        tool_color(session.tool, palette),
+                        palette.tool_color(session.tool),
                     );
                 });
             }
@@ -717,7 +725,11 @@ fn reply_ui(
                             .color(palette.secondary),
                     );
                     if label == "reason" {
-                        detail.on_hover_text("Reasoning tokens are included in output.");
+                        detail.on_hover_text(if turn.reasoning_separate {
+                            "Reasoning tokens are counted separately from output."
+                        } else {
+                            "Reasoning tokens are included in output."
+                        });
                     }
                 }
             }
@@ -739,9 +751,16 @@ fn reply_ui(
             if let Some(price) = price {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.small(RichText::new(price).color(palette.secondary))
-                        .on_hover_text("Estimated reply cost");
+                        .on_hover_text(if turn.reported_cost.is_some() {
+                            "Reported reply cost"
+                        } else {
+                            "Estimated reply cost"
+                        });
                 });
             }
         });
+        if !turn.tools.is_empty() {
+            ui.small(RichText::new(turn.tools.join(", ")).color(palette.secondary));
+        }
     });
 }

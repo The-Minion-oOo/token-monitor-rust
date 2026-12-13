@@ -55,7 +55,10 @@ impl Layout {
             let period = self.period.label();
             if self.by_tool {
                 let totals = usage.totals.unwrap_or_default();
-                for (tool, tokens) in [Tool::Codex, Tool::Claude].into_iter().zip(totals) {
+                for (tool, tokens) in Tool::ALL.into_iter().zip(totals) {
+                    if !tool.is_core() && tokens == 0 {
+                        continue;
+                    }
                     let price = usage.pricing.map(|report| {
                         let row = report.tools.get(&tool).copied().unwrap_or_default();
                         (row.cost_usd, u128::from(row.unpriced_tokens))
@@ -70,7 +73,7 @@ impl Layout {
             } else {
                 rows.push(self.usage_row(
                     period.into(),
-                    usage.totals.map(|[codex, claude]| codex + claude),
+                    usage.totals.map(|totals| totals.into_iter().sum()),
                     usage.pricing.map(|report| report.pricing_totals()),
                     currency,
                 ));
@@ -440,7 +443,7 @@ mod tests {
             models: BTreeMap::new(),
         };
         assert_eq!(
-            rows(Some([0, 0]), Some(&report)),
+            rows(Some([0; Tool::ALL.len()]), Some(&report)),
             ["Today · 0 tokens · $0.00 USD"]
         );
         let priced = ModelReport {
@@ -459,7 +462,7 @@ mod tests {
             models: BTreeMap::new(),
         };
         assert_eq!(
-            rows(Some([100, 0]), Some(&priced)),
+            rows(Some([100, 0, 0, 0, 0]), Some(&priced)),
             ["Today · 100 tokens · $0.05 USD (partial)"]
         );
     }

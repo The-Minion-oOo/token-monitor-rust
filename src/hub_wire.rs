@@ -1,6 +1,6 @@
 use crate::history::{DailyTotal, History};
 use crate::usage::{
-    ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, month_start,
+    ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, month_start,
 };
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -16,23 +16,32 @@ pub struct Published {
 
 // The archive retains totals by tool. Only the live observation has component counts.
 struct Breakdown {
-    totals: [u64; 2],
-    components: Option<[Tokens; 2]>,
+    totals: ByTool<u64>,
+    components: Option<ByTool<Tokens>>,
 }
 
-fn clients([codex, claude]: [u64; 2]) -> Value {
-    json!({ "codex": codex, "claude": claude })
+fn clients<T: Default + PartialEq + serde::Serialize>(values: ByTool<T>) -> Value {
+    Tool::ALL
+        .into_iter()
+        .zip(values)
+        .filter(|(tool, value)| {
+            matches!(tool, Tool::Codex | Tool::Claude) || *value != T::default()
+        })
+        .map(|(tool, value)| (tool.id().into(), json!(value)))
+        .collect::<Map<_, _>>()
+        .into()
 }
 
 impl Breakdown {
     fn total(&self) -> Option<u64> {
         // Android reads JSON counters as signed Longs.
-        self.totals[0]
-            .checked_add(self.totals[1])
+        self.totals
+            .into_iter()
+            .try_fold(0, u64::checked_add)
             .filter(|n| i64::try_from(*n).is_ok())
     }
 
-    fn unclassified(&self) -> [u64; 2] {
+    fn unclassified(&self) -> ByTool<u64> {
         let known = self.components.unwrap_or_default();
         std::array::from_fn(|i| self.totals[i] - known[i].total())
     }
@@ -50,7 +59,7 @@ impl Breakdown {
             "clients": clients(self.totals),
             "unpricedTokens": total,
             "clientUnpricedTokens": clients(self.totals),
-            "capabilities": { "tokenComponents": unknown == [0, 0], "throughput": false },
+            "capabilities": { "tokenComponents": unknown == ByTool::<u64>::default(), "throughput": false },
             "cacheReadTokens": reads.iter().sum::<u64>(),
             "cacheWriteTokens": writes.iter().sum::<u64>(),
             "outputTokens": outputs.iter().sum::<u64>(),
@@ -65,8 +74,12 @@ impl Breakdown {
     fn history_point(&self, date: NaiveDate) -> Option<Value> {
         let total = self.total()?;
         let mut point = json!({ "date": date, "tokens": total, "unpricedTokens": total });
-        for (i, name) in ["codex", "claude"].into_iter().enumerate() {
+        for tool in Tool::ALL {
+            let i = tool.index();
             let tokens = self.totals[i];
+            if tokens == 0 && !matches!(tool, Tool::Codex | Tool::Claude) {
+                continue;
+            }
             let mut attribution = json!({ "tokens": tokens, "unpricedTokens": tokens });
             if let Some(known) = self.components {
                 attribution["cacheReadTokens"] = known[i].cache_read.into();
@@ -74,7 +87,7 @@ impl Breakdown {
                 attribution["outputTokens"] = (known[i].output + known[i].reasoning).into();
                 attribution["tokenComponentsAvailable"] = true.into();
             }
-            point["perClient"][name] = attribution;
+            point["perClient"][tool.id()] = attribution;
         }
         if let Some(known) = self.components {
             point["cacheReadTokens"] = known.iter().map(|t| t.cache_read).sum::<u64>().into();
@@ -130,10 +143,7 @@ fn add_model_fields(period: &mut Value, report: &ModelReport) {
     let mut client_costs = Map::new();
     let mut client_unpriced = Map::new();
     for (tool, rows) in &report.models {
-        let client = match tool {
-            Tool::Codex => "codex",
-            Tool::Claude => "claude",
-        };
+        let client = tool.id();
         let mut fields = ModelFields::default();
         for (model, usage) in rows {
             if totals.entry(model).or_default().add(*usage).is_err() {
@@ -167,18 +177,17 @@ fn add_model_fields(period: &mut Value, report: &ModelReport) {
 }
 
 fn model_period(report: &ModelReport) -> Option<Value> {
-    let usage = [Tool::Codex, Tool::Claude]
-        .map(|tool| report.tools.get(&tool).copied().unwrap_or_default());
+    let usage = Tool::ALL.map(|tool| report.tools.get(&tool).copied().unwrap_or_default());
     let components = usage.map(|usage| usage.tokens);
     let counts = Breakdown {
         totals: components.map(Tokens::total),
         components: Some(components),
     };
     let mut period = counts.period()?;
-    let [codex, claude] = usage.map(|usage| usage.cost_usd);
+    let costs = usage.map(|usage| usage.cost_usd);
     let unpriced = usage.map(|usage| usage.unpriced_tokens);
-    period["costUsd"] = json!(codex + claude);
-    period["clientCosts"] = json!({ "codex": codex, "claude": claude });
+    period["costUsd"] = json!(costs.iter().sum::<f64>());
+    period["clientCosts"] = clients(costs);
     period["unpricedTokens"] = unpriced.iter().sum::<u64>().into();
     period["clientUnpricedTokens"] = clients(unpriced);
     add_model_fields(&mut period, report);
@@ -195,18 +204,17 @@ pub fn snapshot(
     let date = snapshot.day;
     let mut days = BTreeMap::new();
     if let Some(history) = history.filter(|h| h.through == date) {
-        for &DailyTotal { day, codex, claude } in history.days.iter().filter(|row| row.day < date) {
+        for &DailyTotal { day, tokens } in history.days.iter().filter(|row| row.day < date) {
             days.insert(
                 day,
                 Breakdown {
-                    totals: [codex, claude],
+                    totals: tokens,
                     components: None,
                 },
             );
         }
     }
-    let components = [Tool::Codex, Tool::Claude]
-        .map(|tool| snapshot.tools.get(&tool).copied().unwrap_or_default());
+    let components = Tool::ALL.map(|tool| snapshot.tools.get(&tool).copied().unwrap_or_default());
     let today = Breakdown {
         totals: components.map(Tokens::total),
         components: Some(components),
@@ -217,21 +225,23 @@ pub fn snapshot(
     if let Some(period) = today_models.or_else(|| today.period()) {
         periods["today"] = period;
     }
-    if let Some(period) = lifetime
-        .filter(|row| row.covers_today(snapshot))
-        .and_then(model_period)
-    {
+    let lifetime = lifetime.filter(|row| row.covers_today(snapshot));
+    if let Some(period) = lifetime.and_then(model_period) {
         periods["allTime"] = period;
     }
     days.insert(date, today);
 
     let month = days.range(month_start(date)..=date);
     if month.clone().count() == date.day() as usize {
-        let totals = month
-            .map(|(_, d)| d.totals)
-            .try_fold([0_u64; 2], |[c, a], [codex, claude]| {
-                Some([c.checked_add(codex)?, a.checked_add(claude)?])
-            });
+        let totals =
+            month
+                .map(|(_, d)| d.totals)
+                .try_fold(ByTool::<u64>::default(), |mut sum, totals| {
+                    for (value, more) in sum.iter_mut().zip(totals) {
+                        *value = value.checked_add(more)?;
+                    }
+                    Some(sum)
+                });
         if let Some(period) = totals.and_then(|totals| {
             let models = recent
                 .map(|recent| &recent.month)
@@ -256,10 +266,19 @@ pub fn snapshot(
     let preview = &daily[daily.len().saturating_sub(30)..];
     let history = json!({ "daily": daily, "monthly": [] });
     let updated = observed.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let tracked: Vec<_> = Tool::ALL
+        .into_iter()
+        .filter(|tool| {
+            matches!(tool, Tool::Codex | Tool::Claude)
+                || days.values().any(|day| day.totals[tool.index()] > 0)
+                || lifetime.is_some_and(|report| report.tools.contains_key(tool))
+        })
+        .map(Tool::id)
+        .collect();
     let mut device = json!({
         "deviceId": "rust-desktop", "hostname": "Token Monitor Rust",
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
-        "trackedClients": ["codex", "claude"], "updatedAt": updated, "receivedAt": updated,
+        "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
         "historyAvailable": !daily.is_empty(), "periods": periods,
     });
     let stats = json!({
@@ -309,8 +328,7 @@ mod tests {
                 .iter()
                 .map(|&(date, codex, claude)| DailyTotal {
                     day: date.parse().unwrap(),
-                    codex,
-                    claude,
+                    tokens: [codex, claude, 0, 0, 0],
                 })
                 .collect(),
         };
@@ -343,7 +361,7 @@ mod tests {
         assert_eq!(periods["month"]["unpricedTokens"], 18);
         assert_eq!(
             periods["month"]["clientUnclassifiedTokens"],
-            clients([1, 6])
+            clients([1, 6, 0, 0, 0])
         );
         assert!(periods.get("allTime").is_none());
         assert_eq!(wire.history["daily"][1]["tokens"], 0);
@@ -422,7 +440,7 @@ mod tests {
             all_time["clientCosts"],
             json!({ "codex": 0.03125, "claude": 0.125 })
         );
-        assert_eq!(all_time["clientUnpricedTokens"], clients([0, 300]));
+        assert_eq!(all_time["clientUnpricedTokens"], clients([0, 300, 0, 0, 0]));
         assert_eq!(wire.stats["devices"][0]["periods"]["allTime"], *all_time);
         assert_eq!(wire.devices["devices"][0]["periods"]["allTime"], *all_time);
         assert_eq!(wire.history["daily"].as_array().unwrap().len(), 1);
@@ -534,8 +552,7 @@ mod tests {
             through: day,
             days: vec![DailyTotal {
                 day: previous_day,
-                codex: 900,
-                claude: 0,
+                tokens: [900, 0, 0, 0, 0],
             }]
             .into(),
         };

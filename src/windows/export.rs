@@ -136,10 +136,11 @@ impl UsageExport {
             totals.into_iter().sum(),
             range.pricing.map(|report| report.pricing_totals()),
         )];
-        for ((tool, key), tokens) in [(Tool::Codex, "codex"), (Tool::Claude, "claude")]
-            .into_iter()
-            .zip(totals)
-        {
+        for (tool, tokens) in Tool::ALL.into_iter().zip(totals) {
+            if !tool.is_core() && tokens == 0 {
+                continue;
+            }
+            let key = tool.id();
             let pricing = range.pricing.map(|report| {
                 let row = report.tools.get(&tool).copied().unwrap_or_default();
                 model_price(row)
@@ -167,7 +168,11 @@ impl UsageExport {
         }
         for day in days {
             if let Some(tokens) = day.tokens {
-                for (key, tokens) in ["codex", "claude"].into_iter().zip(tokens) {
+                for (tool, tokens) in Tool::ALL.into_iter().zip(tokens) {
+                    if !tool.is_core() && tokens == 0 {
+                        continue;
+                    }
+                    let key = tool.id();
                     rows.push(Row::new(
                         Dimension::Day,
                         key,
@@ -676,7 +681,7 @@ mod tests {
         for period in [Period::Week, Period::Month] {
             let days = view.days(period);
             let totals = range_totals(&days);
-            assert_eq!(totals, Some([5, 0]));
+            assert_eq!(totals, Some([5, 0, 0, 0, 0]));
             assert!(UsageExport::new(period, today, &days, view.range(period, totals)).is_none());
         }
     }
