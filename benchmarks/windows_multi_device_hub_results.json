@@ -1,0 +1,153 @@
+{
+  "rust_hub": {
+    "snapshots": [
+      {
+        "today": 350,
+        "devices": [
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 450,
+        "devices": [
+          "producer-a",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 490,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 500,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 500,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 390,
+        "devices": [
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 510,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      }
+    ],
+    "old_delta_after_removal": 409,
+    "legacy_period": {
+      "totalTokens": 40,
+      "outputTokens": 13,
+      "unclassifiedTokens": 27,
+      "costUsd": 0.01
+    }
+  },
+  "javis_node_hub": {
+    "snapshots": [
+      {
+        "today": 350,
+        "devices": [
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 450,
+        "devices": [
+          "producer-a",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 490,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 500,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 500,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 390,
+        "devices": [
+          "producer-b",
+          "rust-desktop"
+        ]
+      },
+      {
+        "today": 510,
+        "devices": [
+          "producer-a",
+          "producer-b",
+          "rust-desktop"
+        ]
+      }
+    ],
+    "old_delta_after_removal": 409,
+    "legacy_period": {
+      "totalTokens": 40,
+      "outputTokens": 13,
+      "unclassifiedTokens": 27,
+      "costUsd": 0.01
+    }
+  },
+  "reference_clock": {
+    "lease": {
+      "stale": false,
+      "today": 100,
+      "month": 200,
+      "lifetime": 300
+    },
+    "stale": {
+      "stale": true,
+      "today": 100,
+      "month": 200,
+      "lifetime": 300
+    },
+    "expired": {
+      "stale": true,
+      "today": 0,
+      "month": 0,
+      "lifetime": 300
+    }
+  },
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "3d36972274a55b1dc5cc123428c42534e31d5729d521adcfc247b2f188d2e7f5",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_aggregation_sha256": "2beef0c8dc3474b2804072f41fe6fd6bb7236d905a60e182a10fc15d690b7967"
+}

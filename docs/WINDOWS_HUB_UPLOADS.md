@@ -6,7 +6,7 @@ Send later changes to `POST /api/ingest/delta` with the device ID, the last ackn
 
 The Windows Hub keeps up to 32 producer snapshots in memory with a total 32 MiB serialized budget. A request or reconstructed snapshot can be up to 2 MiB. The Hub strips titles, previews and message text fields from the Today, This Month and All Time session records before storing a snapshot. Replacing the Hub secret invalidates the upload baselines. The built-in local collector keeps its own device ID and usage.
 
-This checkpoint returns the minimal acknowledgment that the Javis producer uses. Javis can also return aggregated stats with its default acknowledgment. Device views, aggregation and history requests have separate checklist steps. [Multi-device checklist](PARITY_CHECKLIST.md#12-multi-device-desktop-sync)
+Send `x-token-monitor-response: minimal` for a small acknowledgment. The default acknowledgment includes the current combined stats. The Hub also limits retained producer summaries to 12 MiB, evicting the oldest accepted entries first. [Windows Hub devices](WINDOWS_HUB_DEVICES.md)
 
 ## Windows replay
 
