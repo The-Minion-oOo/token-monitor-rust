@@ -1,10 +1,14 @@
 mod profiles;
 
+use crate::hub::{DeviceSummary, Hub};
 use crate::hub_client::{Connection, Endpoint, State, Status};
+use crate::hub_wire::LOCAL_DEVICE_ID;
+use chrono::Local;
 use eframe::egui::{ComboBox, Context, TextEdit, Ui};
 use profiles::Profiles;
 use serde::Deserialize;
 use std::path::Path;
+use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{BenchmarkEvent, emit_benchmark, format_tokens};
@@ -40,6 +44,8 @@ pub(super) struct Receiver {
     connection: Option<Connection>,
     state: State,
     reported: (State, Option<u64>),
+    remote_removal: Option<String>,
+    hosted_removal: Option<String>,
 }
 
 impl Receiver {
@@ -58,6 +64,8 @@ impl Receiver {
             connection: None,
             state: State::default(),
             reported: (State::default(), None),
+            remote_removal: None,
+            hosted_removal: None,
         };
         match receiver.profiles.resume() {
             Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
@@ -119,7 +127,7 @@ impl Receiver {
         if let Some(error) = self.error {
             ui.label(error);
         }
-        if let Some(snapshot) = self.state.snapshot {
+        if let Some(snapshot) = &self.state.snapshot {
             let label = if self.state.status == Status::Reconnecting {
                 "Last received Today usage"
             } else {
@@ -130,7 +138,53 @@ impl Receiver {
                 |total| format!("{} tokens", format_tokens(total)),
             );
             ui.label(format!("{label} · {total}"));
-            ui.label(format!("Devices · {}", format_tokens(snapshot.devices)));
+            ui.label(format!(
+                "Devices · {}",
+                format_tokens(snapshot.devices.len())
+            ));
+            if let Some(device) = device_rows(
+                ui,
+                &snapshot.devices,
+                self.state.status == Status::Connected,
+                &mut self.remote_removal,
+            ) {
+                self.remove_remote(device);
+            }
+        }
+    }
+
+    pub(super) fn hosted_devices(&mut self, ui: &mut Ui, hub: &Hub) {
+        ui.separator();
+        ui.heading("Hosted devices");
+        let devices = hub.devices();
+        if devices.is_empty() {
+            ui.label("Waiting for the first device report.");
+        }
+        if let Some(device) = device_rows(ui, &devices, true, &mut self.hosted_removal) {
+            hub.remove_device(&device);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    pub(super) fn reset_hosted_removal(&mut self) {
+        self.hosted_removal = None;
+    }
+
+    pub(super) fn remove_remote(&mut self, device: String) {
+        if device == LOCAL_DEVICE_ID
+            || self.state.status != Status::Connected
+            || !self
+                .state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.devices.iter().any(|row| row.id == device))
+        {
+            return;
+        }
+        if let Some(connection) = &self.connection
+            && !connection.remove(device)
+        {
+            self.error = Some("Could not request device removal.");
         }
     }
 
@@ -231,18 +285,33 @@ impl Receiver {
     pub(super) fn poll(&mut self, benchmark: bool) {
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
+            if let Some(result) = connection.removal_result() {
+                self.error = result.err();
+            }
             if self.state.status.finished() {
                 self.connection = None;
                 self.pause_resume();
             }
         }
-        let visible = (self.state, self.active);
-        if benchmark && visible != self.reported {
-            self.reported = visible;
+        if benchmark && (self.state != self.reported.0 || self.active != self.reported.1) {
+            self.reported = (self.state.clone(), self.active);
             emit_benchmark(BenchmarkEvent::HubClient {
                 status: self.state.status.code(),
-                today: self.state.snapshot.and_then(|snapshot| snapshot.today),
-                devices: self.state.snapshot.map(|snapshot| snapshot.devices),
+                today: self
+                    .state
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.today),
+                devices: self
+                    .state
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.devices.len()),
+                device_ids: self
+                    .state
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.devices.iter().map(|row| row.id.clone()).collect()),
                 profile: self.active,
             });
         }
@@ -307,6 +376,7 @@ impl Receiver {
         self.active = None;
         self.state = State::default();
         self.error = None;
+        self.remote_removal = None;
     }
 
     fn connect_once(&mut self, ctx: &Context) {
@@ -378,4 +448,57 @@ impl Receiver {
             Err(_) => self.error = Some("Could not start the Hub connection."),
         }
     }
+}
+
+fn device_rows(
+    ui: &mut Ui,
+    devices: &[DeviceSummary],
+    can_remove: bool,
+    pending: &mut Option<String>,
+) -> Option<String> {
+    if !can_remove
+        || pending
+            .as_ref()
+            .is_some_and(|id| !devices.iter().any(|row| &row.id == id))
+    {
+        *pending = None;
+    }
+    let mut confirmed = None;
+    for device in devices {
+        ui.push_id(&device.id, |ui| {
+            ui.group(|ui| {
+                ui.strong(&device.name);
+                ui.small(&device.id);
+                let today = device.today.map_or_else(
+                    || "Today usage unavailable".to_owned(),
+                    |total| format!("Today · {} tokens", format_tokens(total)),
+                );
+                ui.label(today);
+                if let Some(at) = device.received_at {
+                    ui.small(format!(
+                        "Last reported {}",
+                        at.with_timezone(&Local).format("%b %e, %H:%M")
+                    ));
+                }
+                if device.stale {
+                    ui.small("Stale");
+                }
+                if can_remove && device.id != LOCAL_DEVICE_ID {
+                    ui.horizontal_wrapped(|ui| {
+                        if pending.as_ref() == Some(&device.id) {
+                            if ui.button("Confirm removal").clicked() {
+                                confirmed = pending.take();
+                            }
+                            if ui.button("Cancel").clicked() {
+                                *pending = None;
+                            }
+                        } else if ui.button("Remove device").clicked() {
+                            *pending = Some(device.id.clone());
+                        }
+                    });
+                }
+            });
+        });
+    }
+    confirmed
 }

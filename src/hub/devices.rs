@@ -1,0 +1,539 @@
+use crate::hub_wire::Published;
+use chrono::{DateTime, Datelike, Utc};
+use serde_json::{Map, Value, json};
+
+const PERIODS: [&str; 3] = ["today", "month", "allTime"];
+const MAX_TOTAL: u64 = i64::MAX as u64;
+const DEFAULT_STALE_MS: i64 = 10 * 60 * 1000;
+const COMPONENTS: &[(&str, &str)] = &[
+    ("cacheReadTokens", "cache_read_tokens"),
+    ("cacheWriteTokens", "cache_write_tokens"),
+    ("outputTokens", "output_tokens"),
+];
+const COUNT_MAPS: &[(&str, usize)] = &[
+    ("clients", 1),
+    ("clientCacheReads", 1),
+    ("clientCacheWrites", 1),
+    ("clientOutputs", 1),
+    ("clientUnclassifiedTokens", 1),
+    ("clientUnpricedTokens", 1),
+    ("models", 1),
+    ("modelUnclassifiedTokens", 1),
+    ("modelUnpricedTokens", 1),
+    ("modelCacheReads", 1),
+    ("modelCacheWrites", 1),
+    ("modelOutputs", 1),
+    ("clientModels", 2),
+    ("clientModelUnpricedTokens", 2),
+];
+const COST_MAPS: &[(&str, usize)] = &[
+    ("clientCosts", 1),
+    ("modelCosts", 1),
+    ("clientModelCosts", 2),
+];
+
+#[derive(Clone)]
+pub(super) struct Device {
+    id: String,
+    name: Option<String>,
+    platform: Option<String>,
+    kind: Option<String>,
+    updated: Option<DateTime<Utc>>,
+    received: DateTime<Utc>,
+    interval_ms: i64,
+    limits_only: bool,
+    ends_at: [Option<DateTime<Utc>>; 2],
+    periods: [Option<Map<String, Value>>; 3],
+    period_bytes: usize,
+}
+
+impl Device {
+    pub(super) fn new(id: &str, raw: &Value, now: DateTime<Utc>) -> Self {
+        let intervals = [0, 600_000, 1_200_000, 1_800_000];
+        let interval_ms = raw["syncUploadIntervalMs"]
+            .as_i64()
+            .filter(|value| intervals.contains(value))
+            .unwrap_or(0);
+        let limits_only = raw["limitsOnly"] == true;
+        let periods = std::array::from_fn(|idx| {
+            let key = PERIODS[idx];
+            let data = raw
+                .get(key)
+                .filter(|period| period.is_object())
+                .unwrap_or(&raw["periods"][key]);
+            (!limits_only).then(|| period(data)).flatten()
+        });
+        let period_bytes = serde_json::to_vec(&periods)
+            .expect("JSON periods serialize")
+            .len();
+        Self {
+            id: id.to_owned(),
+            name: display_text(&raw["hostname"], 120),
+            platform: display_text(&raw["platform"], 24),
+            kind: display_text(&raw["deviceKind"], 24),
+            updated: time(&raw["updatedAt"]),
+            received: now,
+            interval_ms,
+            limits_only,
+            ends_at: std::array::from_fn(|idx| time(&raw["periodWindows"][PERIODS[idx]]["endsAt"])),
+            periods,
+            period_bytes,
+        }
+    }
+
+    pub(super) fn carry_usage(&mut self, previous: Option<&Self>) {
+        if !self.limits_only {
+            return;
+        }
+        if let Some(previous) = previous {
+            if self.name.is_none() {
+                self.name.clone_from(&previous.name);
+            }
+            if self.platform.is_none() {
+                self.platform.clone_from(&previous.platform);
+            }
+            if self.kind.is_none() {
+                self.kind.clone_from(&previous.kind);
+            }
+            self.updated = Some(previous.updated.unwrap_or(previous.received));
+            self.ends_at = previous.ends_at;
+            self.periods.clone_from(&previous.periods);
+            self.period_bytes = previous.period_bytes;
+        } else {
+            self.ends_at = [None; 2];
+            self.periods = [None, None, None];
+        }
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn received(&mut self, now: DateTime<Utc>) {
+        self.received = now;
+    }
+
+    pub(super) fn stale(&self, now: DateTime<Utc>) -> bool {
+        (now - self.received).num_milliseconds() > DEFAULT_STALE_MS.max(self.interval_ms * 2)
+    }
+
+    pub(super) fn projection_size(&self) -> usize {
+        // Include inactive periods, since an explicit producer window can use a
+        // different time zone and a corrected clock may make a period visible.
+        self.period_bytes + 2048
+    }
+
+    fn active_period(&self, idx: usize, now: DateTime<Utc>) -> Option<&Map<String, Value>> {
+        let period = self.periods[idx].as_ref()?;
+        let ends = self.ends_at.get(idx).copied().flatten();
+        let expired = expired(idx, ends, Some(self.updated.unwrap_or(self.received)), now);
+        (!expired).then_some(period)
+    }
+
+    pub(super) fn wire(&self, now: DateTime<Utc>) -> Value {
+        let periods: Map<String, Value> = PERIODS
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &key)| {
+                self.active_period(idx, now)
+                    .map(|period| (key.to_owned(), Value::Object(period.clone())))
+            })
+            .collect();
+        let mut object = json!({
+            "deviceId": self.id, "hostname": self.name.as_deref().unwrap_or(&self.id),
+            "updatedAt": self.updated.unwrap_or(self.received), "receivedAt": self.received,
+            "stale": self.stale(now), "historyAvailable": false, "periods": periods,
+        });
+        if let Some(platform) = &self.platform {
+            object["platform"] = platform.as_str().into();
+        }
+        if let Some(kind) = &self.kind {
+            object["deviceKind"] = kind.as_str().into();
+        }
+        for (index, end) in self.ends_at.iter().enumerate() {
+            if let Some(end) = end {
+                object["periodWindows"][PERIODS[index]]["endsAt"] = json!(end);
+            }
+        }
+        object
+    }
+}
+
+fn expired(
+    period: usize,
+    end: Option<DateTime<Utc>>,
+    observed: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    if period == 2 {
+        return false;
+    }
+    if let Some(end) = end {
+        return now >= end;
+    }
+    observed.is_some_and(|observed| {
+        if period == 0 {
+            now.date_naive() != observed.date_naive()
+        } else {
+            (now.year(), now.month()) != (observed.year(), observed.month())
+        }
+    })
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DeviceSummary {
+    pub id: String,
+    pub name: String,
+    pub today: Option<u64>,
+    pub received_at: Option<DateTime<Utc>>,
+    pub stale: bool,
+}
+
+impl DeviceSummary {
+    pub(crate) fn read(devices: &Value, now: DateTime<Utc>) -> Vec<Self> {
+        let Some(devices) = devices.as_array() else {
+            return Vec::new();
+        };
+        devices
+            .iter()
+            .filter_map(|row| {
+                let id = row["deviceId"].as_str()?;
+                if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));
+                let end = time(&row["periodWindows"]["today"]["endsAt"]);
+                let updated = time(&row["updatedAt"]).or(received_at);
+                let today = if expired(0, end, updated, now) {
+                    None
+                } else {
+                    let period = &row["periods"]["today"];
+                    count(field(period, "totalTokens", "total_tokens"))
+                };
+                Some(Self {
+                    id: id.to_owned(),
+                    name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
+                    today,
+                    received_at,
+                    stale: row["stale"] == true,
+                })
+            })
+            .collect()
+    }
+}
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.as_str()?)
+        .ok()
+        .map(|value| value.with_timezone(&Utc))
+}
+
+fn display_text(value: &Value, limit: usize) -> Option<String> {
+    let value: String = value
+        .as_str()?
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(limit)
+        .collect();
+    (!value.is_empty()).then_some(value)
+}
+
+fn count(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&n| n <= MAX_TOTAL)
+}
+
+fn cost(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|&n| n.is_finite() && n >= 0.0)
+}
+
+fn field<'a>(source: &'a Value, key: &str, alias: &str) -> &'a Value {
+    source
+        .get(key)
+        .filter(|value| !value.is_null())
+        .unwrap_or(&source[alias])
+}
+
+fn numeric_map(value: &Value, depth: usize, decimal: bool) -> Option<Value> {
+    if depth > 0 {
+        let object = value
+            .as_object()?
+            .iter()
+            .filter_map(|(key, item)| {
+                if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+                    return None;
+                }
+                numeric_map(item, depth - 1, decimal).map(|clean| (key.clone(), clean))
+            })
+            .collect();
+        Some(Value::Object(object))
+    } else if decimal {
+        cost(value).map(|number| json!(number))
+    } else {
+        count(value).map(Value::from)
+    }
+}
+
+fn period(source: &Value) -> Option<Map<String, Value>> {
+    let total = count(field(source, "totalTokens", "total_tokens"))?;
+    let mut fields = Map::from_iter([("totalTokens".into(), total.into())]);
+    let mut known = 0_u64;
+    for &(key, alias) in COMPONENTS {
+        if let Some(number) = count(field(source, key, alias)) {
+            known = known.saturating_add(number);
+            fields.insert(key.into(), number.into());
+        }
+    }
+    let token_components = source["capabilities"]["tokenComponents"]
+        .as_bool()
+        .unwrap_or(total == 0 || fields.len() > 1);
+    let remaining = total.saturating_sub(known);
+    if let Some(number) = count(field(source, "unclassifiedTokens", "unclassified_tokens")) {
+        fields.insert("unclassifiedTokens".into(), number.min(remaining).into());
+    } else if !token_components {
+        fields.insert("unclassifiedTokens".into(), remaining.into());
+    }
+    let has_cost = cost(field(source, "costUsd", "cost_usd")).or_else(|| cost(&source["cost"]));
+    if let Some(cost) = has_cost {
+        fields.insert("costUsd".into(), json!(cost));
+    }
+    if let Some(number) = count(field(source, "unpricedTokens", "unpriced_tokens")) {
+        fields.insert("unpricedTokens".into(), number.min(total).into());
+    } else if has_cost.is_none() {
+        fields.insert("unpricedTokens".into(), total.into());
+    }
+    for (list, decimal) in [(COUNT_MAPS, false), (COST_MAPS, true)] {
+        for &(key, depth) in list {
+            if let Some(map) = numeric_map(&source[key], depth, decimal) {
+                fields.insert(key.into(), map);
+            }
+        }
+    }
+    fields.insert(
+        "capabilities".into(),
+        json!({
+            "tokenComponents": token_components,
+            "throughput": false,
+        }),
+    );
+    Some(fields)
+}
+
+fn add_value(total: &mut Value, added: &Value, decimal: bool) -> Option<()> {
+    if let Some(added) = added.as_object() {
+        let total = total.as_object_mut()?;
+        for (key, value) in added {
+            if let Some(current) = total.get_mut(key) {
+                add_value(current, value, decimal)?;
+            } else {
+                total.insert(key.clone(), value.clone());
+            }
+        }
+    } else if decimal {
+        let sum = cost(total)? + cost(added)?;
+        if !sum.is_finite() {
+            return None;
+        }
+        *total = json!(sum);
+    } else {
+        let sum = count(total)?.checked_add(count(added)?)?;
+        if sum > MAX_TOTAL {
+            return None;
+        }
+        *total = sum.into();
+    }
+    Some(())
+}
+
+fn aggregate_periods<'a>(
+    local: Option<&Value>,
+    remote: impl IntoIterator<Item = &'a Device> + Clone,
+    now: DateTime<Utc>,
+) -> Value {
+    let mut aggregate = Map::new();
+    for (idx, &name) in PERIODS.iter().enumerate() {
+        let mut merged = local
+            .and_then(|periods| periods.get(name))
+            .and_then(period)
+            .unwrap_or_default();
+        let mut valid = true;
+        for device in remote.clone() {
+            let Some(source) = device.active_period(idx, now) else {
+                continue;
+            };
+            for (key, val) in source {
+                if key == "capabilities" {
+                    let components = merged
+                        .get(key)
+                        .is_none_or(|value| value["tokenComponents"] == true)
+                        && val["tokenComponents"] == true;
+                    merged.insert(
+                        key.clone(),
+                        json!({"tokenComponents":components, "throughput":false}),
+                    );
+                } else if let Some(current) = merged.get_mut(key) {
+                    let decimal = key == "costUsd" || COST_MAPS.iter().any(|(name, _)| name == key);
+                    if add_value(current, val, decimal).is_none() {
+                        valid = false;
+                        break;
+                    }
+                } else {
+                    merged.insert(key.clone(), val.clone());
+                }
+            }
+            if !valid {
+                break;
+            }
+        }
+        if valid && !merged.is_empty() {
+            aggregate.insert(name.to_owned(), Value::Object(merged));
+        }
+    }
+    Value::Object(aggregate)
+}
+
+pub(super) fn combined(
+    local: Option<&Published>,
+    peers: Vec<&Device>,
+    now: DateTime<Utc>,
+) -> Published {
+    let mut merged = local.cloned().unwrap_or_else(|| Published {
+        stats: json!({"devices": [], "projectsIncomplete": true}),
+        devices: json!({"devices": []}),
+        history: json!({"daily": [], "monthly": []}),
+        subscriptions: json!({"subscriptions": []}),
+    });
+    let local_periods = local.map(|wire| &wire.stats["periods"]);
+    merged.stats["periods"] = aggregate_periods(local_periods, peers.iter().copied(), now);
+    let at = peers
+        .iter()
+        .map(|peer| peer.received)
+        .chain(local.and_then(|local| time(&local.stats["updatedAt"])))
+        .max()
+        .unwrap_or(now);
+    merged.stats["updatedAt"] = json!(at);
+    for peer in peers {
+        let device = peer.wire(now);
+        if let Some(devices) = merged.stats["devices"].as_array_mut() {
+            devices.push(device.clone());
+        }
+        if let Some(devices) = merged.devices["devices"].as_array_mut() {
+            devices.push(device);
+        }
+    }
+    for devices in [&mut merged.stats["devices"], &mut merged.devices["devices"]] {
+        if let Some(devices) = devices.as_array_mut() {
+            devices.sort_by(|a, b| a["deviceId"].as_str().cmp(&b["deviceId"].as_str()));
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+
+    fn instant(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn device_windows_and_staleness_follow_the_producer_and_hub_clocks() {
+        let now = instant("2027-01-01T00:05:00Z");
+        let device = Device::new(
+            "one",
+            &json!({
+                "hostname":"Machine", "updatedAt":"2026-12-31T23:50:00Z",
+                "syncUploadIntervalMs":1_200_000,
+                "today":{"totalTokens":100,"clients":{"codex":100}},
+                "month":{"totalTokens":200}, "allTime":{"totalTokens":300},
+                "periodWindows":{"today":{"endsAt":"2027-01-01T06:00:00Z"},
+                                 "month":{"endsAt":"2027-01-01T06:00:00Z"}},
+            }),
+            now,
+        );
+        assert!(!device.stale(now + TimeDelta::minutes(40)));
+        let late = now + TimeDelta::minutes(41);
+        assert!(device.stale(late));
+        let stale = combined(None, vec![&device], late);
+        assert_eq!(stale.stats["periods"]["today"]["totalTokens"], 100);
+        assert_eq!(stale.stats["devices"][0]["stale"], true);
+        let ended = combined(None, vec![&device], instant("2027-01-01T06:00:00Z"));
+        assert!(ended.stats["periods"].get("today").is_none());
+        assert!(ended.stats["periods"].get("month").is_none());
+        assert_eq!(ended.stats["periods"]["allTime"]["totalTokens"], 300);
+    }
+
+    #[test]
+    fn same_names_stay_separate_and_a_limits_update_keeps_previous_usage() {
+        let now = instant("2027-01-01T12:00:00Z");
+        let one = Device::new(
+            "a",
+            &json!({
+                "hostname":"Machine", "today":{"totalTokens":100,"clients":{"codex":100},
+                  "sessions":{"codex:demo":{"title":"generated title"}}},
+            }),
+            now,
+        );
+        let two = Device::new(
+            "b",
+            &json!({
+                "hostname":"Machine", "today":{"totalTokens":40,"clients":{"codex":40},
+                  "sessions":{"codex:demo":{"title":"generated title"}}},
+            }),
+            now,
+        );
+        let mut next = Device::new(
+            "a",
+            &json!({
+                "limitsOnly":true, "today":{"totalTokens":700}, "secret":"generated secret",
+            }),
+            now + TimeDelta::seconds(5),
+        );
+        next.carry_usage(Some(&one));
+        let merged = combined(None, vec![&two, &next], now);
+        assert_eq!(merged.stats["periods"]["today"]["totalTokens"], 140);
+        assert_eq!(merged.stats["periods"]["today"]["clients"]["codex"], 140);
+        assert_eq!(merged.stats["devices"][0]["deviceId"], "a");
+        assert_eq!(merged.stats["devices"][1]["deviceId"], "b");
+        assert_eq!(merged.stats["devices"][0]["hostname"], "Machine");
+        assert_eq!(merged.stats["devices"][1]["hostname"], "Machine");
+        assert!(merged.stats["periods"]["today"].get("sessions").is_none());
+        assert!(merged.stats["devices"][0].get("secret").is_none());
+
+        let next_day = now + TimeDelta::days(1);
+        let mut after_midnight = Device::new("a", &json!({"limitsOnly": true}), next_day);
+        after_midnight.carry_usage(Some(&one));
+        assert!(after_midnight.active_period(0, next_day).is_none());
+    }
+
+    #[test]
+    fn legacy_components_keep_their_known_counts() {
+        let legacy = |capabilities: Value| {
+            period(&json!({
+                "total_tokens":100, "cache_read_tokens":10, "output_tokens":30,
+                "cost_usd":0.01, "capabilities":capabilities,
+                "modelUnclassifiedTokens":{"demo":60},
+            }))
+            .unwrap()
+        };
+        let partial = legacy(json!({"tokenComponents":false}));
+        assert_eq!(partial["totalTokens"], 100);
+        assert_eq!(partial["cacheReadTokens"], 10);
+        assert_eq!(partial["outputTokens"], 30);
+        assert_eq!(partial["unclassifiedTokens"], 60);
+        assert_eq!(partial["modelUnclassifiedTokens"]["demo"], 60);
+        assert_eq!(partial["costUsd"], 0.01);
+        let inferred = legacy(Value::Null);
+        assert_eq!(inferred["capabilities"]["tokenComponents"], true);
+        assert!(!inferred.contains_key("unclassifiedTokens"));
+        let clamped = period(&json!({
+            "totalTokens":100, "outputTokens":50, "unclassifiedTokens":100,
+        }))
+        .unwrap();
+        assert_eq!(clamped["unclassifiedTokens"], 50);
+    }
+}

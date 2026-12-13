@@ -2,13 +2,13 @@ use crate::history::History;
 use crate::hub_stream::StreamUpdate;
 use crate::hub_wire::{self, Published};
 use crate::usage::{ModelReport, RecentModelReports, Snapshot};
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde_json::{Value, json};
@@ -22,7 +22,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
+mod devices;
 mod uploads;
+pub(crate) use devices::DeviceSummary;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
@@ -68,35 +70,38 @@ pub fn allowed_bind(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
 }
 
+#[derive(Clone)]
 struct Observation {
     at: DateTime<Utc>,
     stale: bool,
     max_age_ms: i64,
-    published: Published,
+    published: Arc<Published>,
 }
 
 impl Observation {
     fn mark_stale(&mut self, stale: bool) {
         self.stale = stale;
-        self.published.stats["staleAfterMs"] = self.max_age_ms.into();
-        self.published.stats["devices"][0]["stale"] = stale.into();
-        self.published.devices["devices"][0]["stale"] = stale.into();
+        let local = Arc::make_mut(&mut self.published);
+        local.stats["staleAfterMs"] = self.max_age_ms.into();
+        local.stats["devices"][0]["stale"] = stale.into();
+        local.devices["devices"][0]["stale"] = stale.into();
     }
 
-    fn expired(&self) -> bool {
-        (Utc::now() - self.at).num_milliseconds() >= self.max_age_ms
+    fn expired(&self, now: DateTime<Utc>) -> bool {
+        (now - self.at).num_milliseconds() >= self.max_age_ms
     }
 }
 
 struct Frame {
     day: NaiveDate,
-    observation: Observation,
+    published: Arc<Published>,
     update: StreamUpdate,
 }
 
 #[derive(Clone, Default)]
 struct LatestSnapshot {
     generation: u64,
+    local: Option<(NaiveDate, Observation)>,
     frame: Option<Arc<Frame>>,
     secret: Arc<[u8]>,
 }
@@ -108,62 +113,92 @@ impl LatestSnapshot {
             .filter(|frame| frame.day == Local::now().date_naive())
     }
 
-    fn reset(&mut self) {
+    fn reset_local(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.local = None;
         self.frame = None;
     }
 
-    fn publish(&mut self, day: NaiveDate, observation: Observation) {
-        if self.frame.as_ref().is_some_and(|frame| frame.day != day) {
-            self.reset();
+    fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
+        let rolled_over = self.frame.as_ref().is_some_and(|frame| frame.day != day);
+        if rolled_over {
+            self.frame = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+        if self.local.as_ref().is_some_and(|(date, _)| *date != day) {
+            self.local = None;
+        }
+        if let Some((_, local)) = &mut self.local
+            && !local.stale
+            && local.expired(now)
+        {
+            local.mark_stale(true);
+        }
+        let local = self
+            .local
+            .as_ref()
+            .map(|(_, observation)| &observation.published);
+        let peers = uploads.devices();
+        let local_only = peers.is_empty();
+        let published = match (local_only, local) {
+            (true, Some(local)) => Arc::clone(local),
+            (true, None) => {
+                // Publish the removal before the local collector finishes. An
+                // empty stream would leave receivers showing the old devices.
+                let Some(frame) = &self.frame else {
+                    return rolled_over;
+                };
+                if frame.published.stats["devices"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                {
+                    return false;
+                }
+                Arc::new(devices::combined(None, peers, now))
+            }
+            (false, local) => Arc::new(devices::combined(local.map(Arc::as_ref), peers, now)),
+        };
+        if self.frame.as_ref().is_some_and(|frame| {
+            Arc::ptr_eq(&frame.published, &published) || frame.published == published
+        }) {
+            return false;
         }
         let previous = self
             .frame
             .as_ref()
-            .map(|frame| (frame.update.revision, &frame.observation.published.stats));
-        let update = StreamUpdate::new(&observation.published.stats, observation.at, previous);
+            .map(|frame| (frame.update.revision, &frame.published.stats));
+        let at = self
+            .local
+            .as_ref()
+            .filter(|_| local_only)
+            .map_or(now, |(_, local)| local.at);
+        let update = StreamUpdate::new(&published.stats, at, previous);
         self.frame = Some(Arc::new(Frame {
             day,
-            observation,
+            published,
             update,
         }));
-    }
-
-    fn tick(&mut self, day: NaiveDate) -> bool {
-        let Some(frame) = &self.frame else {
-            return false;
-        };
-        if frame.day != day {
-            self.reset();
-            return true;
-        }
-        let previous = &frame.observation;
-        if previous.stale || !previous.expired() {
-            return false;
-        }
-        let mut observation = Observation {
-            at: previous.at,
-            stale: true,
-            max_age_ms: previous.max_age_ms,
-            published: previous.published.clone(),
-        };
-        observation.mark_stale(true);
-        self.publish(day, observation);
         true
     }
 }
 
-async fn update_staleness(latest: watch::Sender<LatestSnapshot>) {
+async fn update_staleness(
+    latest: watch::Sender<LatestSnapshot>,
+    uploads: Arc<Mutex<uploads::Uploads>>,
+) {
     let mut timer = tokio::time::interval(HEARTBEAT);
     loop {
         timer.tick().await;
-        latest.send_if_modified(|state| state.tick(Local::now().date_naive()));
+        latest.send_if_modified(|state| {
+            let uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
+            state.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+        });
     }
 }
 
 #[derive(Clone)]
 struct ServerState {
-    latest: watch::Receiver<LatestSnapshot>,
+    latest: watch::Sender<LatestSnapshot>,
     subscribers: Arc<Semaphore>,
     uploads: Arc<Mutex<uploads::Uploads>>,
     upload_slots: Arc<Semaphore>,
@@ -186,15 +221,16 @@ impl Hub {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (latest, receiver) = watch::channel(LatestSnapshot {
+        let (latest, _) = watch::channel(LatestSnapshot {
             secret: settings.secret.into(),
             ..LatestSnapshot::default()
         });
         let aging = latest.clone();
         let (shutdown, stopping) = oneshot::channel();
         let uploads = Arc::new(Mutex::new(uploads::Uploads::default()));
+        let aging_uploads = Arc::clone(&uploads);
         let router = routes(ServerState {
-            latest: receiver,
+            latest: latest.clone(),
             subscribers: Arc::new(Semaphore::new(MAX_SUBSCRIBERS)),
             uploads: Arc::clone(&uploads),
             upload_slots: uploads::slots(),
@@ -207,7 +243,7 @@ impl Hub {
                         tokio::select! {
                             _ = axum::serve(listener, router) => {},
                             _ = stopping => {},
-                            _ = update_staleness(aging) => {},
+                            _ = update_staleness(aging, aging_uploads) => {},
                         }
                     }
                 });
@@ -243,26 +279,64 @@ impl Hub {
             at: observed,
             stale,
             max_age_ms: self.max_age_ms,
-            published: hub_wire::snapshot(snapshot, history, lifetime, recent, observed),
+            published: Arc::new(hub_wire::snapshot(
+                snapshot, history, lifetime, recent, observed,
+            )),
         };
-        observation.mark_stale(stale || observation.expired());
-        self.latest
-            .send_modify(|latest| latest.publish(snapshot.day, observation));
+        let now = Utc::now();
+        observation.mark_stale(stale || observation.expired(now));
+        self.latest.send_if_modified(|latest| {
+            latest.local = Some((snapshot.day, observation));
+            let uploads = self
+                .uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            latest.refresh(snapshot.day, now, &uploads)
+        });
     }
 
     pub fn reset(&self) {
-        self.latest.send_modify(LatestSnapshot::reset);
+        self.latest.send_modify(|latest| {
+            latest.reset_local();
+            let uploads = self
+                .uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+        });
     }
 
     pub fn replace_secret(&self, secret: String) {
         self.latest.send_modify(|latest| {
             latest.secret = secret.into_bytes().into();
             latest.generation = latest.generation.wrapping_add(1);
-            self.uploads
+            let mut uploads = self
+                .uploads
                 .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .clear();
+                .unwrap_or_else(|poison| poison.into_inner());
+            uploads.clear();
+            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
         });
+    }
+
+    pub(crate) fn devices(&self) -> Vec<DeviceSummary> {
+        let frame = self.latest.borrow().current().cloned();
+        frame.map_or_else(Vec::new, |frame| {
+            DeviceSummary::read(&frame.published.stats["devices"], Utc::now())
+        })
+    }
+
+    pub(crate) fn remove_device(&self, id: &str) {
+        if id != hub_wire::LOCAL_DEVICE_ID {
+            self.latest.send_if_modified(|latest| {
+                let mut uploads = self
+                    .uploads
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                uploads.remove(id)
+                    && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+            });
+        }
     }
 }
 
@@ -282,6 +356,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/health", get(health))
         .route("/api/ingest", post(uploads::full))
         .route("/api/ingest/delta", post(uploads::delta))
+        .route("/api/devices/{device}", delete(remove_device))
         .route("/api/stats", get(snapshot))
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))
@@ -330,6 +405,12 @@ fn unavailable() -> Response {
 }
 
 async fn health(State(state): State<ServerState>) -> Response {
+    let device_count = state
+        .latest
+        .borrow()
+        .current()
+        .and_then(|frame| frame.published.stats["devices"].as_array())
+        .map_or(0, Vec::len);
     reply(
         StatusCode::OK,
         json!({
@@ -338,7 +419,7 @@ async fn health(State(state): State<ServerState>) -> Response {
             "runtime": "rust-hub",
             "version": 1,
             "secretRequired": true,
-            "deviceCount": usize::from(state.latest.borrow().current().is_some()),
+            "deviceCount": device_count,
             "now": Utc::now(),
         }),
     )
@@ -353,7 +434,7 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
         return unavailable();
     };
     drop(latest);
-    let published = &frame.observation.published;
+    let published = &frame.published;
     let body = match uri.path() {
         "/api/stats" => &published.stats,
         "/api/devices" => &published.devices,
@@ -385,7 +466,7 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
     let mut previous_revision = None;
     // Only the newest published snapshot is retained for a slow receiver. A
     // calendar reset and pairing-secret rotation both end existing streams.
-    let events = WatchStream::new(state.latest)
+    let events = WatchStream::new(state.latest.subscribe())
         .take_while(move |latest| latest.generation == generation && latest.current().is_some())
         .filter_map(move |latest| {
             let _permit = &permit;
@@ -399,6 +480,34 @@ async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Respons
             .keep_alive(KeepAlive::new().interval(HEARTBEAT).text("hb"))
             .into_response(),
     )
+}
+
+async fn remove_device(
+    State(state): State<ServerState>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let mut result = StatusCode::OK;
+    state.latest.send_if_modified(|latest| {
+        if !authorized(&headers, &latest.secret) {
+            result = StatusCode::UNAUTHORIZED;
+            return false;
+        }
+        if device == hub_wire::LOCAL_DEVICE_ID {
+            result = StatusCode::BAD_REQUEST;
+            return false;
+        }
+        let mut uploads = state
+            .uploads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        uploads.remove(&device) && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+    });
+    match result {
+        StatusCode::UNAUTHORIZED => unauthorized(),
+        StatusCode::BAD_REQUEST => reply(result, json!({"error":"local_device"})),
+        _ => reply(result, json!({"ok":true,"deviceId":device})),
+    }
 }
 
 #[cfg(test)]
@@ -632,14 +741,15 @@ mod tests {
         for path in ["/api/stats", "/api/devices"] {
             assert!(response(&hub, "GET", path, &auth).contains("\"stale\":true"));
         }
-        assert_eq!(
-            hub.latest.borrow().current().unwrap().observation.at,
-            observed
-        );
+        assert_eq!(hub.latest.borrow().local.as_ref().unwrap().1.at, observed);
         hub.publish(&snapshot, Utc::now(), None, None, None, false);
         assert!(response(&hub, "GET", "/api/stats", &auth).contains("\"stale\":false"));
         hub.latest.send_modify(|latest| {
-            assert!(latest.tick(snapshot.day.succ_opt().unwrap()));
+            assert!(latest.refresh(
+                snapshot.day.succ_opt().unwrap(),
+                Utc::now(),
+                &uploads::Uploads::default()
+            ));
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
@@ -666,5 +776,31 @@ mod tests {
         let stats = response(&hub, "GET", "/api/stats", &auth);
         assert!(stats.contains("\"staleAfterMs\":600000"));
         assert!(stats.contains("\"stale\":true"));
+    }
+
+    #[test]
+    fn last_producer_removal_clears_receivers_before_local_collection() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let body = r#"{"deviceId":"only-peer","today":{"totalTokens":17}}"#;
+        let headers = format!(
+            "{auth}Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        let mut socket = request(&hub, "POST", "/api/ingest", &headers);
+        socket.write_all(body.as_bytes()).unwrap();
+        let mut result = String::new();
+        socket.read_to_string(&mut result).unwrap();
+        assert!(result.starts_with("HTTP/1.1 200"));
+
+        let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
+        let first = read_event(&mut stream, "snapshot");
+        assert_eq!(first["stats"]["devices"][0]["deviceId"], "only-peer");
+        let removed = response(&hub, "DELETE", "/api/devices/only-peer", &auth);
+        assert!(removed.starts_with("HTTP/1.1 200"));
+        let empty = read_event(&mut stream, "stats");
+        assert_eq!(empty["stats"]["devices"], json!([]));
+        assert_eq!(empty["stats"]["periods"], json!({}));
+        assert_eq!(hub.latest.borrow().current().unwrap().update.revision, 2);
     }
 }

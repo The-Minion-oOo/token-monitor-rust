@@ -219,6 +219,7 @@ impl TrayApp {
             Section::Sync => {
                 if let Some(settings) = &mut self.android_sync {
                     if settings.ui(ui, &mut self.hub) {
+                        self.hub_receiver.reset_hosted_removal();
                         self.publish_hub();
                     }
                 } else if let Some(hub) = &self.hub {
@@ -226,8 +227,13 @@ impl TrayApp {
                     ui.label("This Hub was started from the command line.");
                     ui.monospace(format!("http://{}", hub.address));
                 }
+                if let Some(hub) = &self.hub {
+                    ui.push_id("hosted-hub", |ui| self.hub_receiver.hosted_devices(ui, hub));
+                } else {
+                    self.hub_receiver.reset_hosted_removal();
+                }
                 ui.separator();
-                self.hub_receiver.ui(ui);
+                ui.push_id("connected-hub", |ui| self.hub_receiver.ui(ui));
             }
             Section::Subscriptions => {
                 if ui.button("Open subscriptions").clicked() {

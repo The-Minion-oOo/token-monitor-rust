@@ -1,12 +1,15 @@
+use crate::hub::DeviceSummary;
+use chrono::Utc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::Value;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, mpsc as results};
 use std::thread;
 use std::time::Duration;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout_at};
 
 const INITIAL_WAIT: Duration = Duration::from_secs(15);
@@ -114,20 +117,22 @@ impl Status {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct State {
     pub status: Status,
     pub snapshot: Option<Snapshot>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Snapshot {
     pub today: Option<u64>,
-    pub devices: usize,
+    pub devices: Arc<[DeviceSummary]>,
 }
 
 pub struct Connection {
     updates: watch::Receiver<State>,
+    removals: mpsc::Sender<String>,
+    results: results::Receiver<Result<(), &'static str>>,
     _cancel: oneshot::Sender<()>,
 }
 
@@ -138,6 +143,8 @@ impl Connection {
             snapshot: None,
         });
         let (cancel, cancelled) = oneshot::channel();
+        let (removals, commands) = mpsc::channel(1);
+        let (reply, results) = results::channel();
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
             .spawn(move || {
@@ -151,18 +158,28 @@ impl Connection {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = connect(settings, send, wake) => (),
+                        _ = run(settings, send, wake, commands, reply) => (),
                     }
                 });
             })?;
         Ok(Self {
             updates,
+            removals,
+            results,
             _cancel: cancel,
         })
     }
 
     pub fn state(&mut self) -> State {
-        *self.updates.borrow_and_update()
+        self.updates.borrow_and_update().clone()
+    }
+
+    pub fn remove(&self, id: String) -> bool {
+        self.removals.try_send(id).is_ok()
+    }
+
+    pub fn removal_result(&self) -> Option<Result<(), &'static str>> {
+        self.results.try_recv().ok()
     }
 }
 
@@ -184,7 +201,13 @@ fn report(
     }
 }
 
-async fn connect(settings: Endpoint, send: watch::Sender<State>, wake: impl Fn()) {
+async fn run(
+    settings: Endpoint,
+    send: watch::Sender<State>,
+    wake: impl Fn(),
+    commands: mpsc::Receiver<String>,
+    results: results::Sender<Result<(), &'static str>>,
+) {
     let Ok(client) = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -195,20 +218,67 @@ async fn connect(settings: Endpoint, send: watch::Sender<State>, wake: impl Fn()
         report(&send, Status::Rejected, None, &wake);
         return;
     };
+    tokio::select! {
+        _ = connect(&client, &settings, &send, &wake) => (),
+        _ = remove_devices(&client, &settings, commands, results, &wake) => (),
+    }
+}
+
+async fn remove_devices(
+    client: &Client,
+    endpoint: &Endpoint,
+    mut commands: mpsc::Receiver<String>,
+    replies: results::Sender<Result<(), &'static str>>,
+    wake: &impl Fn(),
+) {
+    while let Some(id) = commands.recv().await {
+        let mut url = endpoint.stream.clone();
+        let addressed = url
+            .path_segments_mut()
+            .map(|mut path| {
+                path.pop().pop().extend(["devices", &id]);
+            })
+            .is_ok();
+        let result = if addressed {
+            client
+                .delete(url)
+                .header(AUTHORIZATION, endpoint.authorization.clone())
+                .timeout(INITIAL_WAIT)
+                .send()
+                .await
+                .ok()
+                .filter(|response| response.status() == StatusCode::OK)
+                .map_or(Err("The Hub did not remove the device."), |_| Ok(()))
+        } else {
+            Err("The Hub address does not support removal.")
+        };
+        if replies.send(result).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+async fn connect(
+    client: &Client,
+    settings: &Endpoint,
+    send: &watch::Sender<State>,
+    wake: &impl Fn(),
+) {
     let mut retry = RETRY_START;
     let mut last = None;
     loop {
-        let failure = read_stream(&client, &settings, |snapshot| {
-            last = Some(snapshot);
+        let failure = read_stream(client, settings, |snapshot| {
+            last = Some(snapshot.clone());
             retry = RETRY_START;
-            report(&send, Status::Connected, last, &wake);
+            report(send, Status::Connected, Some(snapshot), wake);
         })
         .await;
         if failure.finished() {
-            report(&send, failure, None, &wake);
+            report(send, failure, None, wake);
             return;
         }
-        report(&send, Status::Reconnecting, last, &wake);
+        report(send, Status::Reconnecting, last.clone(), wake);
         sleep(retry).await;
         retry = (retry * 2).min(RETRY_MAX);
     }
@@ -285,7 +355,7 @@ struct Envelope {
 
 #[derive(Deserialize)]
 struct Stats {
-    devices: Vec<IgnoredAny>,
+    devices: Value,
     periods: Option<Periods>,
 }
 
@@ -353,7 +423,7 @@ impl Events {
         if line.is_empty() {
             if self.is_stats && !self.data.is_empty() {
                 let report: Envelope = serde_json::from_slice(&self.data).map_err(|_| ())?;
-                if report.kind != "stats" {
+                if report.kind != "stats" || !report.stats.devices.is_array() {
                     return Err(());
                 }
                 snapshot(Snapshot {
@@ -362,7 +432,7 @@ impl Events {
                         .periods
                         .and_then(|periods| periods.today)
                         .and_then(|today| today.total_tokens),
-                    devices: report.stats.devices.len(),
+                    devices: DeviceSummary::read(&report.stats.devices, Utc::now()).into(),
                 });
             }
             self.frame_size = 0;
@@ -437,7 +507,7 @@ mod tests {
             "data: \"stats\":{\"devices\":[],\"periods\":{}}}\r\n\r\n",
             ": heartbeat\n\n",
             "event: stats\r",
-            "data: {\"type\":\"stats\",\"stats\":{\"devices\":[{\"name\":\"Puṇe\"}],",
+            "data: {\"type\":\"stats\",\"stats\":{\"devices\":[{\"deviceId\":\"one\",\"hostname\":\"Puṇe\"}],",
             "\"periods\":{\"today\":{\"totalTokens\":0}}}}\r\r",
         );
         let mut snapshots = Vec::new();
@@ -447,19 +517,11 @@ mod tests {
                 .push(&[byte], |snapshot| snapshots.push(snapshot))
                 .unwrap();
         }
-        assert_eq!(
-            snapshots,
-            [
-                Snapshot {
-                    today: None,
-                    devices: 0
-                },
-                Snapshot {
-                    today: Some(0),
-                    devices: 1
-                }
-            ]
-        );
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].today, None);
+        assert!(snapshots[0].devices.is_empty());
+        assert_eq!(snapshots[1].today, Some(0));
+        assert_eq!(snapshots[1].devices[0].name, "Puṇe");
     }
 
     #[test]

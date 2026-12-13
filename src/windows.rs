@@ -71,6 +71,7 @@ enum Action {
     ConnectHub(String, String),
     DisconnectHub,
     SavedHub(hub_receiver::Command),
+    RemoveHubDevice(String),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -413,6 +414,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::SavedHub(command)
                 }
+                line if line.starts_with("remove-hub-device ") => {
+                    Action::RemoveHubDevice(line["remove-hub-device ".len()..].to_owned())
+                }
                 line if line.starts_with("save-codex-proxy ") => {
                     let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
                         continue;
@@ -515,6 +519,7 @@ enum BenchmarkEvent {
         status: &'static str,
         today: Option<u64>,
         devices: Option<usize>,
+        device_ids: Option<Vec<String>>,
         profile: Option<u64>,
     },
     HubProfiles {
@@ -2518,6 +2523,7 @@ impl eframe::App for TrayApp {
                 }
                 Action::DisconnectHub => self.hub_receiver.disconnect(),
                 Action::SavedHub(command) => self.hub_receiver.benchmark_profiles(command, ctx),
+                Action::RemoveHubDevice(device) => self.hub_receiver.remove_remote(device),
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
