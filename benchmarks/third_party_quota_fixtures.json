@@ -1,0 +1,38 @@
+{
+  "status": {
+    "success": true,
+    "data": {
+      "quota_per_unit": 1000
+    }
+  },
+  "newapi_account": {
+    "success": true,
+    "data": {
+      "id": 7,
+      "quota": 2500,
+      "used_quota": 500
+    }
+  },
+  "newapi_token": {
+    "code": true,
+    "data": {
+      "total_available": 1500,
+      "total_used": 500,
+      "expires_at": 1799020800
+    }
+  },
+  "sub2api": {
+    "code": 0,
+    "data": {
+      "id": 7,
+      "balance": "4.25"
+    }
+  },
+  "custom": {
+    "data": {
+      "left": 250,
+      "spent": 50,
+      "limit": 300
+    }
+  }
+}

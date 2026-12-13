@@ -1,0 +1,304 @@
+use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
+use serde_json::Value;
+
+use super::{Amount, Reading, iso, meter, number, percentage};
+use crate::windows::tool_limits::Error;
+
+fn nonnegative(value: &Value) -> Option<f64> {
+    number(value).filter(|&value| value >= 0.0)
+}
+
+fn money(dollars: f64) -> String {
+    let shown = format!("{dollars:.8}");
+    let trimmed = shown.trim_end_matches('0');
+    let fraction = trimmed.split_once('.').map_or("", |(_, fraction)| fraction);
+    if fraction.len() < 2 {
+        format!("{dollars:.2}")
+    } else {
+        trimmed.into()
+    }
+}
+
+fn usd(label: &'static str, dollars: f64) -> Reading {
+    meter(
+        label,
+        Amount::Balance {
+            currency: "USD".into(),
+            total: money(dollars),
+        },
+        None,
+    )
+}
+
+fn usage_meter(
+    label: &'static str,
+    used: f64,
+    total: f64,
+    reset: Option<DateTime<Utc>>,
+) -> Reading {
+    let percent = if total == 0.0 {
+        100.0
+    } else {
+        (used / total * 100.0).min(100.0)
+    };
+    meter(label, Amount::Used(percent), reset)
+}
+
+pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
+    let data = &body["data"];
+    if !data.is_object() {
+        return Err(Error::Invalid);
+    }
+    let today = observed.date_naive();
+    let days_until_monday = 7 - today.weekday().num_days_from_monday();
+    let (year, month) = if today.month() == 12 {
+        (today.year() + 1, 1)
+    } else {
+        (today.year(), today.month() + 1)
+    };
+    let at_midnight = |date: Option<NaiveDate>| {
+        date.and_then(|date| date.and_hms_opt(0, 0, 0))
+            .map(|date| date.and_utc())
+    };
+    let daily = at_midnight(today.succ_opt());
+    let weekly = at_midnight(today.checked_add_days(Days::new(days_until_monday.into())));
+    let monthly = at_midnight(NaiveDate::from_ymd_opt(year, month, 1));
+    let period = data["limit_reset"].as_str();
+    let (label, usage_field, next) = match period {
+        Some("daily") => ("Daily key limit", "usage_daily", daily),
+        Some("weekly") => ("Weekly key limit", "usage_weekly", weekly),
+        Some("monthly") => ("Monthly key limit", "usage_monthly", monthly),
+        Some(_) => ("API key limit", "", None),
+        None => ("API key limit", "usage", None),
+    };
+    let mut rows = Vec::new();
+    if let Some(total) = nonnegative(&data["limit"]) {
+        let provider_remaining = data["limit_remaining"]
+            .as_f64()
+            .filter(|amount| amount.is_finite());
+        let fallback = || {
+            if usage_field.is_empty() || !data["limit_remaining"].is_null() {
+                return None;
+            }
+            let usage = nonnegative(&data[usage_field])?;
+            let byok = match data["include_byok_in_limit"].as_bool() {
+                Some(true) => nonnegative(&data[format!("byok_{usage_field}")])?,
+                Some(false) => 0.0,
+                None => return None,
+            };
+            let used = usage + byok;
+            used.is_finite().then_some(used)
+        };
+        if let Some(used) = provider_remaining
+            .map(|remaining| (total - remaining).max(0.0))
+            .filter(|amount| amount.is_finite())
+            .or_else(fallback)
+        {
+            let mut row = usage_meter(label, used, total, next);
+            row.detail = Some(format!("USD {} used of {}", money(used), money(total)));
+            rows.push(row);
+        }
+    } else if data.get("limit") == Some(&Value::Null) {
+        rows.push(meter(label, Amount::NoKeyCap, None));
+    }
+    let budget = &data["effective_budget"];
+    if let (Some(total), Some(remaining)) = (
+        nonnegative(&budget["limit_usd"]),
+        nonnegative(&budget["remaining_usd"]),
+    ) {
+        let reset = iso(&budget["resets_at"]).ok().flatten();
+        let mut row = usage_meter(
+            "Effective budget",
+            (total - remaining).max(0.0),
+            total,
+            reset,
+        );
+        row.detail = Some(format!(
+            "USD {} remaining of {}",
+            money(remaining),
+            money(total)
+        ));
+        rows.push(row);
+    }
+    for (field, label, reset) in [
+        ("usage_daily", "Key spend today", daily),
+        ("usage_weekly", "Key spend this week", weekly),
+        ("usage_monthly", "Key spend this month", monthly),
+        ("usage", "Key spend all time", None),
+    ] {
+        if let Some(amount) = nonnegative(&data[field]) {
+            let mut row = usd(label, amount);
+            row.resets_at = reset;
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn openrouter_credits(body: &Value) -> Result<Vec<Reading>, Error> {
+    let data = &body["data"];
+    let total = nonnegative(&data["total_credits"]).ok_or(Error::Invalid)?;
+    let used = nonnegative(&data["total_usage"]).ok_or(Error::Invalid)?;
+    let mut balance = usd("Account credit balance", (total - used).max(0.0));
+    balance.detail = Some(format!(
+        "USD {} used of {} purchased",
+        money(used),
+        money(total)
+    ));
+    Ok(vec![balance])
+}
+
+pub(super) fn ollama(body: &Value, notices: &mut Vec<&'static str>) -> Result<Vec<Reading>, Error> {
+    if !body.is_object() {
+        return Err(Error::Invalid);
+    }
+    let mut rows = Vec::new();
+    let included = &body["included"];
+    if let Some(balance) = nonnegative(&included["balance_usd"]) {
+        let end = iso(&included["period"]["until"]).unwrap_or_else(|_| {
+            notices.push("The provider returned an unreadable monthly reset time.");
+            None
+        });
+        let mut remaining = usd("Monthly included balance", balance);
+        remaining.resets_at = end;
+        rows.push(remaining);
+        if let Some(allowance) =
+            nonnegative(&included["allowance_usd"]).filter(|&amount| amount > 0.0)
+        {
+            let used = (allowance - balance).max(0.0);
+            let mut row = usage_meter("Monthly included usage", used, allowance, end);
+            row.detail = Some(format!("USD {} used of {}", money(used), money(allowance)));
+            rows.push(row);
+        }
+    } else {
+        for (key, label) in [("session", "5-hour"), ("weekly", "Weekly")] {
+            let window = &included[key];
+            if !window.is_null() {
+                match (
+                    percentage(window["remaining_percent"].as_f64()),
+                    iso(&window["resets_at"]),
+                ) {
+                    (Ok(remaining), Ok(reset)) => {
+                        rows.push(meter(label, Amount::Used(100.0 - remaining), reset))
+                    }
+                    _ => notices.push("An included quota window was unavailable for this check."),
+                }
+            }
+        }
+    }
+    if let Some(purchased) = nonnegative(&body["purchased"]["balance_usd"]) {
+        rows.push(usd("Purchased credit balance", purchased));
+    }
+    Ok(rows)
+}
+
+pub(super) fn ark(body: &Value, notices: &mut Vec<&'static str>) -> Result<Vec<Reading>, Error> {
+    let viewer = &body["viewer"];
+    match viewer["auth_method"].as_str() {
+        Some("none") => return Err(Error::CliSignedOut),
+        Some("aksk" | "apikey") => (),
+        Some(method)
+            if !method.trim().is_empty()
+                && viewer["account_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty()) => {}
+        _ => return Err(Error::Invalid),
+    }
+    let items = body["items"].as_array().ok_or(Error::Invalid)?;
+    if items.len() > 24 {
+        return Err(Error::Invalid);
+    }
+    let mut rows = Vec::new();
+    for (product, name, failure) in [
+        (
+            "coding-plan",
+            "Coding Plan",
+            "Coding Plan was unavailable for this check.",
+        ),
+        (
+            "agent-plan",
+            "Agent Plan",
+            "Agent Plan was unavailable for this check.",
+        ),
+    ] {
+        let mut matching = items.iter().filter(|item| item["product"] == product);
+        if let Some(item) = matching.next() {
+            if matching.next().is_some() {
+                notices.push(failure);
+                continue;
+            }
+            match ark_plan(item, name) {
+                Ok(plan) => rows.extend(plan),
+                Err(_) => notices.push(failure),
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn ark_plan(item: &Value, name: &'static str) -> Result<Vec<Reading>, Error> {
+    if item
+        .get("error")
+        .is_some_and(|error| !error.is_null() && error.as_str() != Some(""))
+    {
+        return Err(Error::Unavailable);
+    }
+    match item["subscribed"].as_bool() {
+        Some(true) => (),
+        Some(false) => return Ok(Vec::new()),
+        None => return Err(Error::Invalid),
+    }
+    let periods = item["periods"].as_array().ok_or(Error::Invalid)?;
+    let mut rows = Vec::new();
+    for (key, title) in [
+        ("5h", "5-hour"),
+        ("daily", "Daily"),
+        ("weekly", "Weekly"),
+        ("monthly", "Monthly"),
+    ] {
+        let mut matches = periods
+            .iter()
+            .filter(|entry| entry["label"] == key || (key == "5h" && entry["label"] == "session"));
+        let Some(period) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            return Err(Error::Invalid);
+        }
+        let reset = iso(&period["reset_at"])?;
+        let (percent, detail) = if period.get("total").is_none() && period.get("used").is_none() {
+            (
+                period["percent"]
+                    .as_f64()
+                    .filter(|&value| value >= 0.0)
+                    .ok_or(Error::Invalid)?
+                    .min(100.0),
+                None,
+            )
+        } else {
+            let total = period["total"]
+                .as_f64()
+                .filter(|&n| n >= 0.0)
+                .ok_or(Error::Invalid)?;
+            if total == 0.0 {
+                continue;
+            }
+            let used = match period.get("used") {
+                None if period["percent"].as_f64() == Some(0.0) => 0.0,
+                Some(value) => value.as_f64().filter(|&n| n >= 0.0).ok_or(Error::Invalid)?,
+                None => return Err(Error::Invalid),
+            };
+            (
+                (used / total * 100.0).min(100.0),
+                Some(format!("{used} of {total} quota units used")),
+            )
+        };
+        let mut reading = meter(format!("{name} · {title}"), Amount::Used(percent), reset);
+        reading.detail = detail;
+        rows.push(reading);
+    }
+    if rows.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    Ok(rows)
+}

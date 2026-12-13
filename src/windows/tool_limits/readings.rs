@@ -3,10 +3,14 @@ use serde_json::Value;
 
 use super::{Error, Source};
 
+mod cloud;
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Amount {
     Used(f64),
     Unlimited,
+    NoKeyCap,
+    QuotaUnits(String),
     Balance { currency: String, total: String },
 }
 
@@ -16,6 +20,7 @@ pub(super) struct Reading {
     pub amount: Amount,
     pub resets_at: Option<DateTime<Utc>>,
     pub minutes: Option<f64>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -23,6 +28,7 @@ pub(super) struct Snapshot {
     pub rows: Vec<Reading>,
     pub observed: DateTime<Utc>,
     pub spending_enabled: Option<bool>,
+    pub notices: Vec<&'static str>,
 }
 
 pub(super) fn parse(
@@ -32,6 +38,7 @@ pub(super) fn parse(
 ) -> Result<Snapshot, Error> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
     let (mut observed, mut spending_enabled) = (received, None);
+    let mut notices = Vec::new();
     let rows = match source {
         Source::OpenCode => opencode(&body)?,
         Source::Factory => factory(&body, received)?,
@@ -40,13 +47,17 @@ pub(super) fn parse(
             deepseek(&body)?
         }
         Source::MiniMax => minimax(&body)?,
+        Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
+        Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
+        Source::Ollama => cloud::ollama(&body, &mut notices)?,
+        Source::Ark => cloud::ark(&body, &mut notices)?,
         Source::Antigravity => antigravity(&body)?,
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
             observed = as_of.map_or(received, |at| at.min(received));
             rows
         }
-        Source::Pending => return Err(Error::Unavailable),
+        Source::Pending | Source::ThirdParty(_) => return Err(Error::Unavailable),
     };
     if rows.is_empty() && spending_enabled != Some(false) {
         return Err(Error::Unavailable);
@@ -55,6 +66,7 @@ pub(super) fn parse(
         rows,
         observed,
         spending_enabled,
+        notices,
     })
 }
 
@@ -88,12 +100,17 @@ fn positive_epoch(ms: Option<i64>) -> Result<DateTime<Utc>, Error> {
         .ok_or(Error::Invalid)
 }
 
-fn meter(label: impl Into<String>, amount: Amount, resets_at: Option<DateTime<Utc>>) -> Reading {
+pub(super) fn meter(
+    label: impl Into<String>,
+    amount: Amount,
+    resets_at: Option<DateTime<Utc>>,
+) -> Reading {
     Reading {
         label: label.into(),
         amount,
         resets_at,
         minutes: None,
+        detail: None,
     }
 }
 
@@ -181,6 +198,16 @@ fn is_decimal(value: &str) -> bool {
             || digits(value),
             |(whole, fraction)| digits(whole) && digits(fraction),
         )
+}
+
+pub(super) fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| {
+            let text = value.as_str()?;
+            is_decimal(text).then(|| text.parse().ok()).flatten()
+        })
+        .filter(|value| value.is_finite())
 }
 
 fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {

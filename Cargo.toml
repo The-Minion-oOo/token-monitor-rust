@@ -8,6 +8,7 @@ rust-version = "1.95"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+http = "1"
 iana-time-zone = "0.1"
 notify = { version = "9", default-features = false }
 raw-window-handle = "0.6"

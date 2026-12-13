@@ -16,6 +16,16 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+    if source == Source::Ark {
+        let exe = ark_executable().ok_or(Error::MissingCli)?;
+        return run(
+            &exe,
+            &["usage", "plan", "--format", "json"],
+            ("ARKCLI_NO_UPDATE_NOTIFIER", "1"),
+            Duration::from_secs(10),
+            cancel,
+        );
+    }
     let (name, minimum, update_flag, update_value) = match source {
         Source::Antigravity => ("agy", (1, 5, 22), "AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         Source::Muse => ("muse", (1, 4, 13), "MUSE_NO_AUTO_UPDATE", "1"),
@@ -36,6 +46,44 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         return Err(Error::OldCli);
     }
     run(&["usage", "--json"][..], 20)
+}
+
+fn ark_executable() -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let app_data = env::var_os("APPDATA").map(PathBuf::from);
+    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let home = env::var_os("USERPROFILE").map(PathBuf::from);
+    env::split_paths(&path)
+        .chain(app_data.map(|path| path.join("npm")))
+        .chain(
+            local
+                .iter()
+                .flat_map(|path| [path.join("npm"), path.join("pnpm")]),
+        )
+        .chain(
+            home.iter()
+                .flat_map(|path| [path.join(".npm-global"), path.join(".local/bin")]),
+        )
+        .filter(|dir| dir.is_absolute())
+        .flat_map(ark_candidates)
+        .find(|exe| exe.is_file())
+}
+
+fn ark_candidates(dir: PathBuf) -> [PathBuf; 4] {
+    let (cpu, binary) = if cfg!(target_arch = "aarch64") {
+        ("arm64", "arkcli-windows-arm64.exe")
+    } else {
+        ("x64", "arkcli-windows-amd64.exe")
+    };
+    let packages = dir.join("node_modules/@volcengine");
+    let wrapper = packages.join("ark-cli");
+    let native = format!("ark-cli-win32-{cpu}/bin/{binary}");
+    [
+        dir.join("arkcli.exe"),
+        wrapper.join("bin").join(binary),
+        wrapper.join("node_modules/@volcengine").join(&native),
+        packages.join(native),
+    ]
 }
 
 fn executable(name: &str) -> Option<PathBuf> {

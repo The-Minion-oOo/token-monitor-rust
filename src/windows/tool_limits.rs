@@ -2,6 +2,7 @@ mod cli;
 mod readings;
 #[cfg(test)]
 mod tests;
+mod third_party;
 
 use chrono::{Local, Utc};
 use eframe::egui::{self, Context, Ui};
@@ -18,11 +19,16 @@ use readings::{Amount, Snapshot};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     OpenCode,
+    OpenRouterKey,
+    OpenRouterCredits,
+    Ollama,
+    Ark,
     Factory,
     DeepSeek,
     MiniMax,
     Antigravity,
     Muse,
+    ThirdParty(third_party::Mode),
     Pending,
 }
 
@@ -38,7 +44,7 @@ impl Provider {
     }
 }
 
-const PROVIDERS: [Provider; 21] = [
+const PROVIDERS: &[Provider] = &[
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
     Provider::new("cline", "Cline", Source::Pending),
     Provider::new("commandcode", "Command Code", Source::Pending),
@@ -54,8 +60,36 @@ const PROVIDERS: [Provider; 21] = [
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
     Provider::new("mistral", "Mistral Vibe", Source::Pending),
     Provider::new("muse", "Muse Code", Source::Muse),
+    Provider::new(
+        "newapi-account",
+        "New API account",
+        Source::ThirdParty(third_party::Mode::NewApiAccount),
+    ),
+    Provider::new(
+        "newapi-key",
+        "New API model key",
+        Source::ThirdParty(third_party::Mode::NewApiKey),
+    ),
+    Provider::new("ollama", "Ollama Cloud", Source::Ollama),
     Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new("openrouter", "OpenRouter key usage", Source::OpenRouterKey),
+    Provider::new(
+        "openrouter-credits",
+        "OpenRouter account credits",
+        Source::OpenRouterCredits,
+    ),
     Provider::new("qoder", "Qoder", Source::Pending),
+    Provider::new(
+        "sub2api",
+        "Sub2API account",
+        Source::ThirdParty(third_party::Mode::Sub2Api),
+    ),
+    Provider::new(
+        "custom-balance",
+        "Custom balance API",
+        Source::ThirdParty(third_party::Mode::Custom),
+    ),
+    Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new("workbuddy", "WorkBuddy", Source::Pending),
     Provider::new("zai", "Z.ai / GLM", Source::Pending),
     Provider::new("zaiteam", "Z.ai / GLM Team", Source::Pending),
@@ -69,6 +103,7 @@ enum Error {
     MissingCli,
     OldCli,
     CliFailed,
+    CliSignedOut,
     Timeout,
     Unauthorized,
     Forbidden,
@@ -83,6 +118,7 @@ impl Error {
             Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
+            Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
             Self::Unauthorized => "The provider rejected the key.",
             Self::Forbidden => "This key cannot read the requested account or plan.",
@@ -121,6 +157,13 @@ impl Source {
                 "/v1/token_plan/remains",
                 "MiniMax Token Plan API key",
             ),
+            Self::OpenRouterKey => ("openrouter.ai", "/api/v1/key", "OpenRouter API key"),
+            Self::OpenRouterCredits => (
+                "openrouter.ai",
+                "/api/v1/credits",
+                "OpenRouter Management key",
+            ),
+            Self::Ollama => ("ollama.com", "/api/balance", "Ollama Cloud API key"),
             _ => return None,
         })
     }
@@ -129,6 +172,7 @@ impl Source {
         match self {
             Self::Antigravity => Some("agy usage --json"),
             Self::Muse => Some("muse usage --json"),
+            Self::Ark => Some("arkcli usage plan --format json"),
             _ => None,
         }
     }
@@ -149,6 +193,7 @@ fn valid_key(key: &str) -> bool {
 pub(super) struct Limits {
     selected: usize,
     key: String,
+    third_party: third_party::Draft,
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
 }
@@ -176,7 +221,7 @@ impl Limits {
         }
     }
 
-    fn begin(&mut self, ctx: Context) {
+    fn begin(&mut self, ctx: Context, custom: Option<third_party::Request>) {
         let source = PROVIDERS[self.selected].source;
         let key = std::mem::take(&mut self.key);
         let (sender, result) = mpsc::channel();
@@ -188,7 +233,11 @@ impl Limits {
         });
         self.result = None;
         std::thread::spawn(move || {
-            let result = check(source, &key, &cancelled);
+            let result = if let Some(request) = custom {
+                request.check(&key, &cancelled)
+            } else {
+                check(source, &key, &cancelled)
+            };
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -220,6 +269,12 @@ impl Limits {
 
     pub fn ui(&mut self, ui: &mut Ui, checks_enabled: bool) {
         self.collect();
+        egui::ScrollArea::vertical()
+            .id_salt("tool-quota-page")
+            .show(ui, |ui| self.form(ui, checks_enabled));
+    }
+
+    fn form(&mut self, ui: &mut Ui, checks_enabled: bool) {
         let before = self.selected;
         ui.heading("Tool quotas");
         egui::ComboBox::from_id_salt("tool-quota-provider")
@@ -233,11 +288,30 @@ impl Limits {
             });
         if before != self.selected {
             self.close();
+            self.third_party = third_party::Draft::default();
         }
         let provider = &PROVIDERS[self.selected];
-        let input_valid = if let Some((host, _, label)) = provider.source.endpoint() {
+        let mut custom = None;
+        let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
-            // A provider change gets a different widget identity.
+            Some(label)
+        } else if let Source::ThirdParty(mode) = provider.source {
+            let changed = self.third_party.ui(ui, mode);
+            if changed {
+                self.close();
+            }
+            custom = self.third_party.request(mode);
+            if let Some(request) = &custom {
+                ui.label(format!(
+                    "Read from {}. The key is used for one check.",
+                    request.origin()
+                ));
+            }
+            Some(mode.key_label())
+        } else {
+            None
+        };
+        let input_valid = if let Some(label) = key_label {
             let mut field = egui::TextEdit::singleline(&mut self.key)
                 .id_salt(("tool-quota-key", provider.id))
                 .password(true)
@@ -247,6 +321,7 @@ impl Limits {
             field.state.clear_undoer();
             field.state.store(ui.ctx(), field.response.id);
             valid_key(&self.key)
+                && (!matches!(provider.source, Source::ThirdParty(_)) || custom.is_some())
         } else if let Some(command) = provider.source.local_command() {
             ui.label(format!("Read from your signed-in CLI using {command}."));
             true
@@ -261,7 +336,7 @@ impl Limits {
             )
             .clicked()
         {
-            self.begin(ui.ctx().clone());
+            self.begin(ui.ctx().clone(), custom);
         }
         if let Some(task) = &self.task {
             ui.label(if task.cancelled.load(Ordering::Relaxed) {
@@ -330,40 +405,47 @@ fn display(ui: &mut Ui, snapshot: &Snapshot) {
     if snapshot.spending_enabled == Some(false) {
         ui.label("The provider reports that spending is unavailable.");
     }
+    for notice in &snapshot.notices {
+        ui.label(*notice);
+    }
     let mut redraw_at = expires;
-    egui::ScrollArea::vertical()
-        .id_salt("tool-quota-results")
-        .show(ui, |ui| {
-            for row in &snapshot.rows {
-                ui.separator();
-                ui.strong(&row.label);
-                if row.resets_at.is_some_and(|reset| reset <= now) {
-                    ui.label("Window ended. Check again for current values.");
-                    continue;
-                }
-                match &row.amount {
-                    Amount::Used(used) => {
-                        ui.add(
-                            egui::ProgressBar::new((*used / 100.0) as f32)
-                                .text(format!("{used:.1}% used")),
-                        );
-                    }
-                    Amount::Unlimited => {
-                        ui.label("Unlimited");
-                    }
-                    Amount::Balance { currency, total } => {
-                        ui.label(format!("{currency} {total}"));
-                    }
-                }
-                if let Some(reset) = row.resets_at {
-                    ui.small(format!("Resets {}", local(reset)));
-                    redraw_at = redraw_at.min(reset);
-                }
-                if let Some(minutes) = row.minutes {
-                    ui.small(format!("{minutes} minutes"));
-                }
+    for row in &snapshot.rows {
+        ui.separator();
+        ui.strong(&row.label);
+        if row.resets_at.is_some_and(|reset| reset <= now) {
+            ui.label("Window ended. Check again for current values.");
+            continue;
+        }
+        match &row.amount {
+            Amount::Used(used) => {
+                ui.add(
+                    egui::ProgressBar::new((*used / 100.0) as f32).text(format!("{used:.1}% used")),
+                );
             }
-        });
+            Amount::Unlimited => {
+                ui.label("Unlimited");
+            }
+            Amount::NoKeyCap => {
+                ui.label("No key-specific cap");
+            }
+            Amount::QuotaUnits(total) => {
+                ui.label(format!("{total} quota units"));
+            }
+            Amount::Balance { currency, total } => {
+                ui.label(format!("{currency} {total}"));
+            }
+        }
+        if let Some(reset) = row.resets_at {
+            ui.small(format!("Resets {}", local(reset)));
+            redraw_at = redraw_at.min(reset);
+        }
+        if let Some(minutes) = row.minutes {
+            ui.small(format!("{minutes} minutes"));
+        }
+        if let Some(detail) = &row.detail {
+            ui.small(detail);
+        }
+    }
     if let Ok(remaining) = (redraw_at - now).to_std() {
         ui.ctx().request_repaint_after(remaining);
     }

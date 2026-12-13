@@ -2731,6 +2731,7 @@ dependencies = [
  "axum",
  "chrono",
  "eframe",
+ "http",
  "iana-time-zone",
  "notify",
  "raw-window-handle",
