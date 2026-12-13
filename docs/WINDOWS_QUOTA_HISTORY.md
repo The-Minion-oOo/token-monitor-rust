@@ -1,0 +1,24 @@
+# Account and quota history on Windows
+
+Open **Quota history** under the current Codex or Claude Code limits. The page lists saved readings from the last 14 days, newest first. A reading keeps its original check time and the percentage left in each available window. Reopening the page or refreshing an identical reading keeps one sample.
+
+Codex history follows the signed-in ChatGPT user and workspace. Token Monitor checks both values before and after reading the quotas. With an older Codex App Server that omits either identifier, live meters still work and the app leaves the reading out of history. Signing in or switching accounts still happens through Codex. [Codex App Server account identity](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#account-identity)
+
+The Claude Code status line reports quota windows without an account identifier. To save profile history, use a separate Claude Code config folder for each account and add `--claude-history-profile personal` to that profile’s status line command. Replace `personal` with a label made of up to 32 letters, digits, hyphens, or underscores. The app groups the reading by config folder and the label supplied at capture. Using the same folder and label for different sign-ins puts their readings in the same history. [Claude Code status line setup](WINDOWS_CLAUDE_LIMITS.md#set-up-the-claude-code-status-line)
+
+Quota history stays in the Windows app profile. The archive uses opaque keys and saves window readings and their timestamps. On the next verified check, the app drops readings older than 180 days. The archive holds up to 96 entries per account and 32 accounts per tool.
+
+## Windows replay
+
+I used generated App Server replies and status line input to check 12 Windows transitions. Codex accounts with the same email stayed separate when the user or workspace ID differed. The replay checked a changed workspace during refresh and a response without an identity. Both showed live values and had no history row. Switching between two Claude Code capture profiles kept their samples separate. On restart, each tool reopened the previous history without adding a duplicate.
+
+| Check | History samples shown |
+| --- | ---: |
+| Codex first workspace | 1 |
+| Same Codex user in another workspace | 1 |
+| Returning to the first workspace after a new reading | 2 |
+| Reopening that workspace after restart | 2 |
+| Claude Code personal profile after two different readings | 2 |
+| Claude Code work profile | 1 |
+
+Javis’s reference also saves quota observations by account and shows a 14-day view. This Windows step implements local sample history. The replay records renderer timings and the executable checksum. [Javis quota history](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/limits-history.md) · [Replay script](../benchmarks/windows_quota_history.py) · [Raw results](../benchmarks/windows_quota_history_results.json)

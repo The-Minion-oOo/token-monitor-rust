@@ -1,4 +1,5 @@
 pub(super) mod claude;
+pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
@@ -6,15 +7,15 @@ use super::{BenchmarkEvent, emit_benchmark};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
 struct Request {
-    result: Receiver<Result<rpc::Snapshot, rpc::Error>>,
+    result: Receiver<Result<Reading, rpc::Error>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -29,16 +30,22 @@ enum State {
     #[default]
     Idle,
     Reading(Request),
-    Loaded(rpc::Snapshot),
+    Loaded(Reading),
     Failed(rpc::Error),
 }
 
 pub(super) struct Limits {
     source: Source,
     home: PathBuf,
+    history: Arc<Mutex<PathBuf>>,
     state: State,
     workers: Vec<thread::JoinHandle<()>>,
-    reported: Option<(String, Vec<String>)>,
+    reported: Option<(&'static str, Vec<String>, Option<usize>)>,
+}
+
+struct Reading {
+    snapshot: rpc::Snapshot,
+    history: Option<std::io::Result<Vec<history::Sample>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,10 +55,11 @@ pub(super) enum Source {
 }
 
 impl Limits {
-    pub fn new(source: Source, home: PathBuf) -> Self {
+    pub fn new(source: Source, home: PathBuf, history: PathBuf) -> Self {
         Self {
             source,
             home,
+            history: Arc::new(Mutex::new(history)),
             state: State::Idle,
             workers: Vec::new(),
             reported: None,
@@ -73,6 +81,7 @@ impl Limits {
         let worker_cancelled = Arc::clone(&cancelled);
         let ctx = ctx.clone();
         let home = self.home.clone();
+        let history = Arc::clone(&self.history);
         let source = self.source;
         let worker = thread::Builder::new()
             .name("quota-limits".into())
@@ -81,6 +90,14 @@ impl Limits {
                     Source::Codex => rpc::read(&home, &worker_cancelled),
                     Source::Claude => claude::read(&home),
                 };
+                let reading = reading.map(|snapshot| {
+                    let history = snapshot.account.as_ref().and_then(|account| {
+                        let path = history.lock().ok()?;
+                        (!worker_cancelled.load(Ordering::Relaxed))
+                            .then(|| history::record(&path, account, &snapshot, Utc::now()))
+                    });
+                    Reading { snapshot, history }
+                });
                 if send.send(reading).is_ok() {
                     ctx.request_repaint();
                 }
@@ -117,8 +134,8 @@ impl Limits {
             let status = match &self.state {
                 State::Idle | State::Reading(_) => "reading",
                 State::Failed(_) => "unavailable",
-                State::Loaded(reading) if !fresh(reading.checked, now) => "stale",
-                State::Loaded(reading) if reading.windows.is_empty() => "empty",
+                State::Loaded(reading) if !fresh(reading.snapshot.checked, now) => "stale",
+                State::Loaded(reading) if reading.snapshot.windows.is_empty() => "empty",
                 State::Loaded(_) => "current",
             };
             ui.horizontal(|ui| {
@@ -148,7 +165,8 @@ impl Limits {
                         (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
                     });
                 }
-                State::Loaded(reading) => {
+                State::Loaded(record) => {
+                    let reading = &record.snapshot;
                     let time_label = match self.source { Source::Codex => "Checked", Source::Claude => "Captured" };
                     ui.small(RichText::new(format!("{time_label} {}", local_time(reading.checked))).monospace().color(palette.secondary));
                     if status == "stale" {
@@ -168,6 +186,7 @@ impl Limits {
                         ui.add_space(6.0);
                         show_windows(ui, &reading.windows, now, palette, benchmark.then_some(&mut rows));
                     }
+                    show_history(ui, record);
                 }
             }
             ui.add_space(6.0);
@@ -175,17 +194,60 @@ impl Limits {
             status
         }).inner;
         if benchmark {
-            let report = (status.to_owned(), rows);
+            let history_samples = match &self.state {
+                State::Loaded(reading) => reading
+                    .history
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .map(Vec::len),
+                _ => None,
+            };
+            let report = (status, rows, history_samples);
             if self.reported.as_ref() != Some(&report) {
                 let rows = report.1.clone();
                 emit_benchmark(match self.source {
-                    Source::Codex => BenchmarkEvent::CodexLimits { status, rows },
-                    Source::Claude => BenchmarkEvent::ClaudeLimits { status, rows },
+                    Source::Codex => BenchmarkEvent::CodexLimits {
+                        status,
+                        rows,
+                        history_samples,
+                    },
+                    Source::Claude => BenchmarkEvent::ClaudeLimits {
+                        status,
+                        rows,
+                        history_samples,
+                    },
                 });
                 self.reported = Some(report);
             }
         }
     }
+}
+
+fn show_history(ui: &mut Ui, reading: &Reading) {
+    let Some(account) = &reading.snapshot.account else {
+        return;
+    };
+    ui.collapsing(
+        format!("Quota history · {}", account.label),
+        |ui| match &reading.history {
+            Some(Ok(samples)) if !samples.is_empty() => {
+                for sample in samples {
+                    ui.small(local_time(sample.checked));
+                    for window in &sample.windows {
+                        let [range, remaining, _] = window_text(window, sample.checked);
+                        ui.label(format!("{range} · {remaining}"));
+                    }
+                    ui.separator();
+                }
+            }
+            Some(Err(_)) => {
+                ui.small("Could not read or save the quota history.");
+            }
+            _ => {
+                ui.small("No saved quota readings in the last 14 days.");
+            }
+        },
+    );
 }
 
 impl Drop for Limits {

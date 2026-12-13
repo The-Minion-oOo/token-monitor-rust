@@ -1,0 +1,77 @@
+{
+  "exe_sha256": "3663f34b1ec68d67ce0681b9f8689c81f4593e27256513e79af5e97d16452417",
+  "observations": [
+    {
+      "scenario": "Codex first workspace",
+      "history_samples": 1,
+      "remaining": "88% left",
+      "refresh_ms": 238.6
+    },
+    {
+      "scenario": "Codex same user in another workspace",
+      "history_samples": 1,
+      "remaining": "66% left",
+      "refresh_ms": 252.1
+    },
+    {
+      "scenario": "Codex other user in first workspace",
+      "history_samples": 1,
+      "remaining": "60% left",
+      "refresh_ms": 38.5
+    },
+    {
+      "scenario": "Codex back in first workspace",
+      "history_samples": 2,
+      "remaining": "82% left",
+      "refresh_ms": 52.5
+    },
+    {
+      "scenario": "Codex workspace changes during refresh",
+      "history_samples": null,
+      "remaining": "76% left",
+      "refresh_ms": 53.6
+    },
+    {
+      "scenario": "Codex reading without identity",
+      "history_samples": null,
+      "remaining": "8% left",
+      "refresh_ms": 52.3
+    },
+    {
+      "scenario": "Claude Code without history profile",
+      "history_samples": null,
+      "remaining": "80% left",
+      "refresh_ms": 1.0
+    },
+    {
+      "scenario": "Claude Code personal profile",
+      "history_samples": 1,
+      "remaining": "80% left",
+      "refresh_ms": 7.2
+    },
+    {
+      "scenario": "Claude Code work profile",
+      "history_samples": 1,
+      "remaining": "58% left",
+      "refresh_ms": 3.5
+    },
+    {
+      "scenario": "Claude Code back to personal profile",
+      "history_samples": 2,
+      "remaining": "76% left",
+      "refresh_ms": 10.1
+    },
+    {
+      "scenario": "Codex reopens the same history without a duplicate",
+      "history_samples": 2,
+      "remaining": "82% left",
+      "refresh_ms": 216.7
+    },
+    {
+      "scenario": "Claude Code reopens the same history without a duplicate",
+      "history_samples": 2,
+      "remaining": "76% left",
+      "refresh_ms": 43.4
+    }
+  ]
+}

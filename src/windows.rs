@@ -77,6 +77,7 @@ struct Options {
     config: Config,
     benchmark: bool,
     claude_statusline: bool,
+    claude_history_profile: Option<String>,
     tray_start: bool,
     hub: Option<HubSettings>,
 }
@@ -92,6 +93,7 @@ fn options() -> io::Result<Options> {
     let mut scanner = None;
     let mut benchmark = false;
     let mut claude_statusline = false;
+    let mut claude_history_profile = None;
     let mut start_in_tray = false;
     let mut enable_hub = false;
     let mut hub_address = None;
@@ -107,6 +109,12 @@ fn options() -> io::Result<Options> {
             }
             Some("--benchmark") => benchmark = true,
             Some("--claude-statusline") => claude_statusline = true,
+            Some("--claude-history-profile") => {
+                claude_history_profile = Some(args.next()
+                    .and_then(|name| name.into_string().ok())
+                    .filter(|name| codex_limits::history::valid_slot(name))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Use an account profile label with 1–32 letters, digits, hyphens, or underscores."))?);
+            }
             Some("--start-in-tray") => start_in_tray = true,
             Some("--hub") => enable_hub = true,
             Some("--hub-bind") => {
@@ -128,6 +136,12 @@ fn options() -> io::Result<Options> {
                 ));
             }
         }
+    }
+    if claude_history_profile.is_some() && !claude_statusline {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--claude-history-profile requires --claude-statusline",
+        ));
     }
     let home = path_env("USERPROFILE")
         .or_else(|| path_env("HOME"))
@@ -199,6 +213,7 @@ fn options() -> io::Result<Options> {
         },
         benchmark,
         claude_statusline,
+        claude_history_profile,
         tray_start: !benchmark || start_in_tray,
         hub,
     })
@@ -209,6 +224,7 @@ pub fn run() -> eframe::Result {
     if options.claude_statusline {
         return codex_limits::claude::record(
             &options.config.claude_home,
+            options.claude_history_profile,
             io::stdin().lock(),
             io::stdout().lock(),
         )
@@ -348,10 +364,12 @@ enum BenchmarkEvent {
     CodexLimits {
         status: &'static str,
         rows: Vec<String>,
+        history_samples: Option<usize>,
     },
     ClaudeLimits {
         status: &'static str,
         rows: Vec<String>,
+        history_samples: Option<usize>,
     },
     ShortcutRegistration {
         status: &'static str,
@@ -1018,10 +1036,15 @@ impl TrayApp {
         let codex_limits = codex_limits::Limits::new(
             codex_limits::Source::Codex,
             options.config.codex_home.clone(),
+            options.config.state_root().join("codex-quota-history.json"),
         );
         let claude_limits = codex_limits::Limits::new(
             codex_limits::Source::Claude,
             options.config.claude_home.clone(),
+            options
+                .config
+                .state_root()
+                .join("claude-quota-history.json"),
         );
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();

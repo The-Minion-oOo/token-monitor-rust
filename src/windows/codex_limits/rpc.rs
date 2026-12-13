@@ -1,5 +1,6 @@
+use super::history::Account;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) struct Window {
     pub bucket: Option<String>,
     pub minutes: u32,
@@ -26,6 +27,7 @@ pub(super) struct Window {
 pub(super) struct Snapshot {
     pub checked: DateTime<Utc>,
     pub windows: Vec<Window>,
+    pub account: Option<Account>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -182,10 +184,7 @@ pub(super) fn read(home: &Path, cancelled: &AtomicBool) -> Result<Snapshot, Erro
     let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let snapshot = exchange(input, output).map(|windows| Snapshot {
-            checked: Utc::now(),
-            windows,
-        });
+        let snapshot = exchange(input, output);
         let _ = tx.send(snapshot);
     });
     let started = Instant::now();
@@ -207,25 +206,70 @@ pub(super) fn read(home: &Path, cancelled: &AtomicBool) -> Result<Snapshot, Erro
     result
 }
 
-fn exchange(mut input: impl Write, output: impl Read) -> Result<Vec<Window>, Error> {
+fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error> {
     let mut output = BufReader::new(output.take(OUTPUT_LIMIT));
+    let mut account_changed = false;
     send(
         &mut input,
         json!({
             "id": 1, "method": "initialize",
-            "params": {"clientInfo": {
+            "params": {"capabilities": {"experimentalApi": true}, "clientInfo": {
                 "name": "token_monitor_rust", "title": "Token Monitor Rust",
                 "version": env!("CARGO_PKG_VERSION")
             }}
         }),
     )?;
-    response(&mut output, 1)?;
+    response(&mut output, 1, &mut account_changed)?;
     send(&mut input, json!({"method": "initialized"}))?;
+    let before = read_account(&mut input, &mut output, 3, &mut account_changed)?;
+    account_changed = false;
     send(
         &mut input,
         json!({"id": 2, "method": "account/rateLimits/read"}),
     )?;
-    parse(response(&mut output, 2)?)
+    let windows = parse(response(&mut output, 2, &mut account_changed)?)?;
+    let checked = Utc::now();
+    let account = if before.is_some() && !account_changed {
+        let after = read_account(&mut input, &mut output, 4, &mut account_changed)
+            .ok()
+            .flatten();
+        before.filter(|before| !account_changed && Some(before) == after.as_ref())
+    } else {
+        None
+    };
+    Ok(Snapshot {
+        checked,
+        windows,
+        account,
+    })
+}
+
+fn read_account(
+    input: &mut impl Write,
+    output: &mut impl BufRead,
+    id: u64,
+    account_changed: &mut bool,
+) -> Result<Option<Account>, Error> {
+    send(
+        input,
+        json!({"id": id, "method": "account/read", "params": {"refreshToken": false}}),
+    )?;
+    let Some(value) = response(output, id, account_changed).ok() else {
+        return Ok(None);
+    };
+    Ok(account(&value))
+}
+
+fn account(value: &Value) -> Option<Account> {
+    if value.pointer("/account/type")?.as_str()? != "chatgpt" {
+        return None;
+    }
+    Account::codex(
+        value.get("userId")?.as_str()?,
+        value
+            .pointer("/workspaceRouting/chatgptAccountId")?
+            .as_str()?,
+    )
 }
 
 fn send(input: &mut impl Write, message: Value) -> Result<(), Error> {
@@ -236,7 +280,11 @@ fn send(input: &mut impl Write, message: Value) -> Result<(), Error> {
         .map_err(|_| Error::Unavailable)
 }
 
-fn response(output: &mut impl BufRead, id: u64) -> Result<Value, Error> {
+fn response(
+    output: &mut impl BufRead,
+    id: u64,
+    account_changed: &mut bool,
+) -> Result<Value, Error> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -250,6 +298,9 @@ fn response(output: &mut impl BufRead, id: u64) -> Result<Value, Error> {
         let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if message.get("method").and_then(Value::as_str) == Some("account/updated") {
+            *account_changed = true;
+        }
         if message.get("id").and_then(Value::as_u64) == Some(id) {
             if message.get("error").is_some() {
                 return Err(Error::Unavailable);
@@ -287,8 +338,13 @@ mod tests {
     #[test]
     fn successful_empty_differs_from_rpc_error_and_bad_envelope() {
         let mut sent = Vec::new();
-        let output = b"{\"id\":1,\"result\":{}}\n{\"method\":\"notice\"}\n{\"id\":2,\"result\":{\"rateLimits\":{}}}\n";
-        assert!(exchange(&mut sent, output.as_slice()).unwrap().is_empty());
+        let output = b"{\"id\":1,\"result\":{}}\n{\"method\":\"notice\"}\n{\"id\":3,\"error\":{}}\n{\"id\":2,\"result\":{\"rateLimits\":{}}}\n";
+        assert!(
+            exchange(&mut sent, output.as_slice())
+                .unwrap()
+                .windows
+                .is_empty()
+        );
         let methods: Vec<_> = sent
             .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
@@ -297,10 +353,75 @@ mod tests {
             .collect();
         assert_eq!(
             methods,
-            ["initialize", "initialized", "account/rateLimits/read"]
+            [
+                "initialize",
+                "initialized",
+                "account/read",
+                "account/rateLimits/read"
+            ]
         );
-        let error = b"{\"id\":1,\"result\":{}}\n{\"id\":2,\"error\":{}}\n";
+        let error = b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{\"account\":null}}\n{\"id\":2,\"error\":{}}\n";
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
         assert!(parse(json!({"unrelated": true})).is_err());
+    }
+
+    #[test]
+    fn records_an_account_only_when_the_principal_and_workspace_are_stable() {
+        fn result(id: u32, value: Value) -> String {
+            json!({"id": id, "result": value}).to_string()
+        }
+        fn identity(user: &str, workspace: &str) -> Value {
+            json!({"userId": user, "account": {"type": "chatgpt", "email": "same@example.invalid"},
+                   "workspaceRouting": {"chatgptAccountId": workspace}})
+        }
+        let replay = |before, after| {
+            let output = format!("{}\n", [
+                result(1, json!({})),
+                result(3, before),
+                result(2, json!({"rateLimits": {"primary": {"usedPercent": 35, "windowDurationMins": 300}}})),
+                result(4, after),
+            ].join("\n"));
+            let snapshot = exchange(Vec::new(), output.as_bytes()).unwrap();
+            assert_eq!(snapshot.windows[0].used, 35.0);
+            snapshot.account
+        };
+        let first = identity("user-one", "org-one");
+        let other_user = identity("user-two", "org-one");
+        let other_workspace = identity("user-one", "org-two");
+        let primary = replay(first.clone(), first.clone()).unwrap();
+        assert_ne!(
+            primary,
+            replay(other_user.clone(), other_user.clone()).unwrap()
+        );
+        assert_ne!(
+            primary,
+            replay(other_workspace.clone(), other_workspace.clone()).unwrap()
+        );
+        assert!(replay(first.clone(), other_workspace).is_none());
+        assert!(replay(first, other_user).is_none());
+        let no_workspace = json!({"userId":"user-one", "account":{"type":"chatgpt"}});
+        assert!(replay(no_workspace.clone(), no_workspace).is_none());
+    }
+
+    #[test]
+    fn an_account_notification_invalidates_history_even_if_the_account_switched_back() {
+        let account = json!({"userId":"user-one", "account":{"type":"chatgpt"},
+            "workspaceRouting":{"chatgptAccountId":"workspace-one"}});
+        let mut output = Vec::new();
+        for message in [
+            json!({"id":1,"result":{}}),
+            json!({"id":3,"result":account}),
+            json!({"method":"account/updated","params":{}}),
+            json!({"id":2,"result":{"rateLimits":{}}}),
+            json!({"id":4,"result":account}),
+        ] {
+            send(&mut output, message).unwrap();
+        }
+        assert!(
+            exchange(Vec::new(), output.as_slice())
+                .unwrap()
+                .account
+                .is_none()
+        );
     }
 }
