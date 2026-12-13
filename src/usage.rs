@@ -1,3 +1,4 @@
+mod amp_cache;
 mod source_paths;
 
 use crate::collection::Cadence;
@@ -16,9 +17,9 @@ use std::io::Read;
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,12 @@ pub enum Tool {
     Zed,
     Kiro,
     Antigravity,
+    Gemini,
+    Amp,
+    Droid,
+    Kimi,
+    Qwen,
+    Grok,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -62,7 +69,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 18] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -75,6 +82,12 @@ impl Tool {
         Self::Zed,
         Self::Kiro,
         Self::Antigravity,
+        Self::Gemini,
+        Self::Amp,
+        Self::Droid,
+        Self::Kimi,
+        Self::Qwen,
+        Self::Grok,
     ];
 
     pub const fn index(self) -> usize {
@@ -99,6 +112,12 @@ impl Tool {
             Self::Zed => "zed",
             Self::Kiro => "kiro",
             Self::Antigravity => "antigravity",
+            Self::Gemini => "gemini",
+            Self::Amp => "amp",
+            Self::Droid => "droid",
+            Self::Kimi => "kimi",
+            Self::Qwen => "qwen",
+            Self::Grok => "grok",
         }
     }
 
@@ -116,13 +135,26 @@ impl Tool {
             Self::Zed => "Zed",
             Self::Kiro => "Kiro",
             Self::Antigravity => "Antigravity",
+            Self::Gemini => "Gemini CLI",
+            Self::Amp => "Amp",
+            Self::Droid => "Factory Droid",
+            Self::Kimi => "Kimi",
+            Self::Qwen => "Qwen",
+            Self::Grok => "Grok Build",
         }
     }
 
     fn additive_reasoning(self) -> bool {
         matches!(
             self,
-            Self::Codex | Self::OpenCode | Self::Hermes | Self::Antigravity
+            Self::Codex
+                | Self::OpenCode
+                | Self::Hermes
+                | Self::Antigravity
+                | Self::Gemini
+                | Self::Droid
+                | Self::Qwen
+                | Self::Grok
         )
     }
 
@@ -830,6 +862,8 @@ pub struct Config {
     pub cursor_error: Option<&'static str>,
     pub antigravity_cache: PathBuf,
     pub antigravity_cache_ready: bool,
+    pub amp_exports: PathBuf,
+    pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
     pub preserve_deleted: bool,
@@ -1249,11 +1283,13 @@ fn scan_with_sources(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     let cursor = config.cursor_ready();
+    config.amp_mirror.prepare(config)?;
     command.args([
         "--client",
         scanner_clients(cursor, config.antigravity_cache_ready),
     ]);
     let result = run_scanner(config, command, cancelled)?;
+    config.amp_mirror.verify(config)?;
     if cursor && !config.cursor_ready() {
         return Err("Cursor export folders changed while the scanner was reading them.");
     }
@@ -1326,7 +1362,7 @@ pub enum DetailView {
 
 pub enum DetailReport {
     Sessions(SessionIndex),
-    Projects(ProjectReport),
+    Projects(Box<ProjectReport>),
     Activity {
         history: History,
         warning: Option<&'static str>,
@@ -1484,10 +1520,11 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                let roots: Vec<_> = config
+                let mut roots: Vec<_> = config
                     .roots()
                     .map(|(_, path)| path)
                     .chain(source_paths::watch_roots(&config.scanner_home))
+                    .chain([config.amp_exports.clone()])
                     .chain(
                         config
                             .antigravity_cache_ready
@@ -1511,6 +1548,9 @@ impl Collector {
                 let quota_root = codex_sessions.clone();
                 let title_dir = codex_db_dir.clone();
                 let event_roots = roots.clone();
+                let fixed_root_count = roots.len();
+                let kimi_work = Arc::new(Mutex::new(source_paths::kimi_work_root()));
+                let kimi_events = Arc::clone(&kimi_work);
                 let codex_home = config.codex_home.clone();
                 let title_pending = Arc::new(AtomicBool::new(false));
                 let title_event = Arc::clone(&title_pending);
@@ -1547,6 +1587,9 @@ impl Collector {
                                         }
                                         return;
                                     }
+                                    let kimi_root =
+                                        kimi_events.lock().expect("Kimi watch root lock");
+                                    let roots = event_roots.iter().chain(kimi_root.iter());
                                     let topology = matches!(
                                         event.kind,
                                         EventKind::Create(CreateKind::Folder | CreateKind::Any)
@@ -1555,7 +1598,7 @@ impl Collector {
                                             )
                                             | EventKind::Modify(ModifyKind::Name(_))
                                     ) && event.paths.iter().any(|path| {
-                                        event_roots.iter().any(|root| root.starts_with(path))
+                                        roots.clone().any(|root| root.starts_with(path))
                                     });
                                     if topology {
                                         reset_event.store(true, Ordering::Relaxed);
@@ -1563,7 +1606,7 @@ impl Collector {
                                     event.paths.is_empty()
                                         || event.paths.iter().any(|path| {
                                             path == &title_dir
-                                                || event_roots.iter().any(|root| {
+                                                || roots.clone().any(|root| {
                                                     source_paths::relevant_change(root, path)
                                                 })
                                         })
@@ -1586,6 +1629,7 @@ impl Collector {
                     .flatten();
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
+                let _amp_cleanup = amp_cache::Cleanup::new(&config);
                 let cursor_source = config
                     .cursor_error
                     .is_none()
@@ -1597,6 +1641,16 @@ impl Collector {
                         .then(|| config.antigravity_cache.to_string_lossy()),
                 ))
                 .expect("source paths encode as strings");
+                let amp_source = serde_json::to_string(&(
+                    source_paths::amp_legacy(&config.scanner_home).to_string_lossy(),
+                    config.amp_exports.to_string_lossy(),
+                ))
+                .expect("source paths encode as strings");
+                let sources = history::Sources {
+                    cursor: cursor_source,
+                    antigravity: Some(antigravity_source),
+                    amp: Some(amp_source),
+                };
                 let state_root = config.state_root();
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
@@ -1670,7 +1724,7 @@ impl Collector {
                             send(Update::Reset);
                         }
                         let mut store = Store::new(&state_root, &source_key, &calendar.zone)
-                            .with_sources(cursor_source.as_deref(), Some(&antigravity_source));
+                            .with_sources(sources.clone());
                         if !config.preserve_deleted {
                             store = store.without_archive();
                         }
@@ -1705,13 +1759,20 @@ impl Collector {
                     }
                     if now >= next_today {
                         let stable_watches = watcher.as_mut().is_some_and(|watcher| {
+                            let next_kimi_root = source_paths::kimi_work_root();
+                            let mut previous = kimi_work.lock().expect("Kimi watch root lock");
+                            let moved = *previous != next_kimi_root;
+                            roots.truncate(fixed_root_count);
+                            roots.extend(next_kimi_root.iter().cloned());
+                            *previous = next_kimi_root;
+                            drop(previous);
                             update_watches(
                                 watcher,
                                 &roots,
                                 &codex_db_dir,
                                 &mut watched,
                                 reset.swap(false, Ordering::Relaxed),
-                            )
+                            ) && !moved
                         });
                         if smart {
                             smart_dirty |=
@@ -1836,6 +1897,7 @@ impl Collector {
                             }
                             DetailView::Projects(range) => {
                                 scan_projects(&config, calendar, range, cancelled)
+                                    .map(Box::new)
                                     .map(DetailReport::Projects)
                             }
                             DetailView::Activity => {
@@ -2182,6 +2244,15 @@ fn scanner_key(config: &Config) -> Option<String> {
                 .encode_wide()
                 .collect::<Vec<_>>()
         }),
+        config
+            .amp_exports
+            .as_os_str()
+            .encode_wide()
+            .collect::<Vec<_>>(),
+        source_paths::amp_legacy(&config.scanner_home)
+            .as_os_str()
+            .encode_wide()
+            .collect::<Vec<_>>(),
     ))
     .ok()
 }

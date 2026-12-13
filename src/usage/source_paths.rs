@@ -1,5 +1,5 @@
 use std::env;
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -22,6 +22,10 @@ fn nonblank_path(key: &str) -> Option<PathBuf> {
 
 fn xdg_data(home: &Path) -> PathBuf {
     nonblank_path("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"))
+}
+
+pub(super) fn amp_legacy(home: &Path) -> PathBuf {
+    xdg_data(home).join("amp/threads")
 }
 
 fn opencode_override() -> Option<PathBuf> {
@@ -118,10 +122,51 @@ pub(super) fn watch_roots(home: &Path) -> Vec<PathBuf> {
         ]);
     }
     roots.extend(ide_roots(home, &xdg));
+    roots.extend(cli_roots(home, &xdg));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
         .collect()
+}
+
+fn cli_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
+    let gemini = nonblank_path("GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini"));
+    let grok = nonblank_path("GROK_HOME").unwrap_or_else(|| home.join(".grok"));
+    let kimi = nonblank_path("KIMI_CODE_HOME").unwrap_or_else(|| home.join(".kimi-code"));
+    const WORK: &str = "daimon/runtime/kimi-code/home/sessions";
+    let mut roots = vec![
+        gemini.join("tmp"),
+        xdg.join("amp/threads"),
+        home.join(".factory/sessions"),
+        home.join(".qwen/projects"),
+        grok.join("sessions"),
+        grok.join("logs/unified.jsonl"),
+        home.join(".kimi/sessions"),
+        kimi.join("sessions"),
+        home.join("AppData/Roaming/kimi-desktop/daimon-share")
+            .join(WORK),
+    ];
+    roots.extend(env_path("APPDATA").map(|path| path.join("kimi-desktop/daimon-storage.json")));
+    roots
+}
+
+pub(super) fn kimi_work_root() -> Option<PathBuf> {
+    let desktop = env_path("APPDATA")?.join("kimi-desktop");
+    let share = read_kimi_share(&desktop.join("daimon-storage.json"))
+        .unwrap_or_else(|| desktop.join("daimon-share"));
+    std::path::absolute(share.join("daimon/runtime/kimi-code/home/sessions")).ok()
+}
+
+fn read_kimi_share(config: &Path) -> Option<PathBuf> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(config)
+        .ok()?
+        .take(128 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let path = record.get("shareDir")?.as_str()?;
+    (!path.trim().is_empty()).then(|| PathBuf::from(path))
 }
 
 fn ide_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
