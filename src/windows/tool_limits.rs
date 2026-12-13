@@ -1,5 +1,6 @@
 mod cli;
 mod copilot;
+mod kiro;
 mod readings;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,7 @@ enum Source {
     Kimi,
     Cline,
     Copilot,
+    KiroReport,
     MimoBalance,
     MimoPlanCn,
     ZaiGlobal,
@@ -79,7 +81,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("copilot", "GitHub Copilot", Source::Copilot),
     Provider::new("grok", "Grok Build", Source::Pending),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
-    Provider::new("kiro", "Kiro", Source::Pending),
+    Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),
     Provider::new("mimo-plan-cn", "MiMo Token Plan (CN)", Source::MimoPlanCn),
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
@@ -174,6 +176,7 @@ enum Error {
     MissingCli,
     OldCli,
     CopilotCliVersion,
+    KiroReport,
     CliFailed,
     CliSignedOut,
     Timeout,
@@ -190,6 +193,9 @@ impl Error {
             Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
             Self::CopilotCliVersion => "This quota check uses GitHub Copilot CLI 1.0.125.",
+            Self::KiroReport => {
+                "Paste the Kiro plan header and its credits line from one usage report."
+            }
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
@@ -460,6 +466,7 @@ impl Limits {
             self.team = Team::default();
         }
         let provider = &PROVIDERS[self.selected];
+        let import_report = provider.source == Source::KiroReport;
         let mut custom = None;
         let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
             ui.label(format!("Read from {host}. The key is used for one check."));
@@ -470,6 +477,9 @@ impl Limits {
         } else if provider.source == Source::Copilot {
             ui.label("Use GitHub Copilot CLI 1.0.125 and a GitHub user token for one quota check.");
             Some("GitHub Copilot user token")
+        } else if import_report {
+            ui.label("Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.");
+            Some("Kiro usage report")
         } else if let Source::ThirdParty(mode) = provider.source {
             let changed = self.third_party.ui(ui, mode);
             if changed {
@@ -503,10 +513,18 @@ impl Limits {
             None
         };
         let input_valid = if let Some(label) = key_label {
-            let mut field = egui::TextEdit::singleline(&mut self.key)
+            let edit = if import_report {
+                egui::TextEdit::multiline(&mut self.key).desired_rows(4)
+            } else {
+                egui::TextEdit::singleline(&mut self.key).password(true)
+            };
+            let mut field = edit
                 .id_salt(("tool-quota-key", provider.id))
-                .password(true)
-                .char_limit(MAX_KEY_LENGTH)
+                .char_limit(if import_report {
+                    MAX_KEY_LENGTH + 1
+                } else {
+                    MAX_KEY_LENGTH
+                })
                 .hint_text(label)
                 .show(ui);
             field.state.clear_undoer();
@@ -514,7 +532,12 @@ impl Limits {
             if field.response.changed() {
                 self.discard_check();
             }
-            if let Source::Web(web) = provider.source {
+            if import_report {
+                if self.key.len() > MAX_KEY_LENGTH {
+                    ui.label("The usage report exceeds 8 KiB.");
+                }
+                !self.key.trim().is_empty() && self.key.len() <= MAX_KEY_LENGTH
+            } else if let Source::Web(web) = provider.source {
                 web.configured(&self.key, &self.workspace)
             } else {
                 provider.source.accepts_key(&self.key)
@@ -531,11 +554,20 @@ impl Limits {
         if ui
             .add_enabled(
                 input_valid && self.task.is_none() && checks_enabled,
-                egui::Button::new("Check quota"),
+                egui::Button::new(if import_report {
+                    "Import usage report"
+                } else {
+                    "Check quota"
+                }),
             )
             .clicked()
         {
-            self.begin(ui.ctx().clone(), custom);
+            if import_report {
+                let report = Zeroizing::new(std::mem::take(&mut self.key));
+                self.result = Some(kiro::import(&report, Utc::now()));
+            } else {
+                self.begin(ui.ctx().clone(), custom);
+            }
         }
         if let Some(task) = &self.task {
             ui.label(if task.cancelled.load(Ordering::Relaxed) {
@@ -546,7 +578,7 @@ impl Limits {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         match &self.result {
-            Some(Ok(snapshot)) => display(ui, snapshot),
+            Some(Ok(snapshot)) => display(ui, snapshot, import_report),
             Some(Err(error)) => {
                 ui.label(error.message());
             }
@@ -623,7 +655,7 @@ fn check_with(
     readings::parse(source, &bytes, Utc::now())
 }
 
-fn display(ui: &mut Ui, snapshot: &Snapshot) {
+fn display(ui: &mut Ui, snapshot: &Snapshot, reset_in_utc: bool) {
     let now = Utc::now();
     let expires = snapshot.observed + FRESH_FOR;
     if now >= expires {
@@ -670,7 +702,12 @@ fn display(ui: &mut Ui, snapshot: &Snapshot) {
             }
         }
         if let Some(reset) = row.resets_at {
-            ui.small(format!("Resets {}", local(reset)));
+            let reset_label = if reset_in_utc {
+                reset.format("%b %e, %H:%M UTC").to_string()
+            } else {
+                local(reset)
+            };
+            ui.small(format!("Resets {reset_label}"));
             redraw_at = redraw_at.min(reset);
         }
         if let Some(minutes) = row.minutes {
