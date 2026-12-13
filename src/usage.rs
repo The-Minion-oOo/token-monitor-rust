@@ -25,7 +25,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
-pub(crate) use source_paths::codebuddy_extension_roots;
+pub(crate) use source_paths::{codebuddy_extension_roots, dsh_sessions, reasonix_state};
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
@@ -76,6 +76,11 @@ pub enum Tool {
     Proma,
     CatPaw,
     Zcode,
+    CommandCode,
+    Reasonix,
+    Dsh,
+    Devin,
+    Fx,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -93,7 +98,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 39] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -128,6 +133,11 @@ impl Tool {
         Self::Proma,
         Self::CatPaw,
         Self::Zcode,
+        Self::CommandCode,
+        Self::Reasonix,
+        Self::Dsh,
+        Self::Devin,
+        Self::Fx,
     ];
 
     pub const fn index(self) -> usize {
@@ -174,12 +184,18 @@ impl Tool {
             Self::Proma => "proma",
             Self::CatPaw => "catpaw",
             Self::Zcode => "zcode",
+            Self::CommandCode => "commandcode",
+            Self::Reasonix => "reasonix",
+            Self::Dsh => "dsh",
+            Self::Devin => "devin",
+            Self::Fx => "fx",
         }
     }
 
     fn scanner_id(self) -> &'static str {
         match self {
             Self::Mimo => "micode",
+            Self::Devin => "devin-cli",
             _ => self.id(),
         }
     }
@@ -220,6 +236,11 @@ impl Tool {
             Self::Proma => "Proma",
             Self::CatPaw => "CatPaw",
             Self::Zcode => "ZCode",
+            Self::CommandCode => "Command Code",
+            Self::Reasonix => "Reasonix",
+            Self::Dsh => "DeepSeek Harness",
+            Self::Devin => "Devin",
+            Self::Fx => "fx",
         }
     }
 
@@ -244,6 +265,8 @@ impl Tool {
                 | Self::Qoder
                 | Self::QoderCn
                 | Self::Zcode
+                | Self::Reasonix
+                | Self::Dsh
         )
     }
 
@@ -276,12 +299,14 @@ impl Tool {
     }
 }
 
-const SCANNER_ALIASES: [(&str, Tool); 5] = [
+const SCANNER_ALIASES: [(&str, Tool); 7] = [
     ("kilocode", Tool::Kilo),
     ("antigravity-cli", Tool::Antigravity),
     ("antigravity-extension", Tool::Antigravity),
     ("micode", Tool::Mimo),
     ("micode-desktop", Tool::Mimo),
+    ("devin-cli", Tool::Devin),
+    ("devin-desktop", Tool::Devin),
 ];
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -392,9 +417,19 @@ pub struct Session {
     pub projects: BTreeSet<String>,
     #[serde(skip)]
     pub local_cost: SessionCost,
+    #[serde(skip)]
+    pub native_total: Option<u64>,
 }
 
 impl Session {
+    pub fn total(&self) -> u64 {
+        self.native_total.unwrap_or_else(|| self.tokens.total())
+    }
+
+    pub fn usage_available(&self) -> bool {
+        self.tool != Tool::Reasonix || self.native_total.is_some()
+    }
+
     pub fn provider_name(&self) -> &'static str {
         if self.tool == Tool::Cursor
             && (self
@@ -561,7 +596,10 @@ fn read_usage(
             .checked_add(tokens.total())
             .ok_or("The scanner returned a token total beyond the supported range.")?;
         tools.entry(row.client).or_default().add(tokens)?;
-        if let Some(id) = row.session_id.filter(|id| !id.is_empty()) {
+        if let Some(id) = row
+            .session_id
+            .filter(|id| !id.is_empty() && row.client != Tool::Reasonix)
+        {
             let key = (row.client, id);
             let session = by_session.entry(key.clone()).or_insert_with(|| Session {
                 tool: row.client,
@@ -571,6 +609,7 @@ fn read_usage(
                 models: BTreeMap::new(),
                 projects: BTreeSet::new(),
                 local_cost: SessionCost::default(),
+                native_total: None,
             });
             session.tokens.add(tokens)?;
             if expected_group == SESSION_WORKSPACE_GROUP {
@@ -1143,12 +1182,18 @@ fn scan_sessions(
             })
         })
         .collect();
-    let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
+    let mut snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
     let roots = config
         .roots()
         .chain(agents.transcripts.iter().cloned())
         .chain(source_paths::buddy_roots(&config.scanner_home));
-    let mut catalog = titles.scan(config, roots, &snapshot.sessions, cancelled);
+    let mut catalog = titles.scan(config, roots, &snapshot.sessions, &cancelled);
+    transcripts::append_reasonix_sessions(
+        config,
+        &mut snapshot.sessions,
+        &mut catalog.sources,
+        &cancelled,
+    );
     for (key, title) in reported_titles {
         if let Some(source) = catalog.sources.get_mut(&key) {
             source.title.get_or_insert(title);
@@ -1189,7 +1234,7 @@ fn read_projects(
         project.add(
             row.client,
             row.client.local_model(row.model),
-            row.session_id,
+            row.session_id.filter(|_| row.client != Tool::Reasonix),
             tokens,
         )?;
     }

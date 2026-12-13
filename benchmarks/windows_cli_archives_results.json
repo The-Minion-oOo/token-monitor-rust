@@ -1,0 +1,628 @@
+{
+  "rust": {
+    "usage": {
+      "commandcode": {
+        "tokens": 47,
+        "output": 10,
+        "cacheRead": 5,
+        "models": {
+          "gpt-5.4": 47
+        }
+      },
+      "fx": {
+        "tokens": 38,
+        "output": 10,
+        "cacheRead": 6,
+        "models": {
+          "glm-5.2": 31,
+          "local-model": 7
+        }
+      },
+      "devin": {
+        "tokens": 118,
+        "output": 19,
+        "cacheRead": 22,
+        "models": {
+          "claude-sonnet-4-6": 118
+        }
+      },
+      "dsh": {
+        "tokens": 394,
+        "output": 63,
+        "cacheRead": 7,
+        "models": {
+          "deepseek-v4-pro": 394
+        }
+      },
+      "reasonix": {
+        "tokens": 120,
+        "output": 20,
+        "cacheRead": 30,
+        "models": {
+          "deepseek-v4-pro": 120
+        }
+      }
+    },
+    "details": {
+      "rx-events": {
+        "rows": [
+          {
+            "input": 70,
+            "output": 20,
+            "cacheRead": 30,
+            "cacheWrite": 0,
+            "reasoning": 5,
+            "total": 120,
+            "operation": null,
+            "unavailable": false
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ]
+      },
+      "rx-snapshot": {
+        "rows": [
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 0,
+            "operation": null,
+            "unavailable": true
+          }
+        ],
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ]
+      },
+      "dsh-current": {
+        "rows": [
+          {
+            "input": 20,
+            "output": 10,
+            "cacheRead": 7,
+            "cacheWrite": 0,
+            "reasoning": 4,
+            "total": 37,
+            "operation": null,
+            "unavailable": false
+          },
+          {
+            "input": 4,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 7,
+            "operation": "assistant-attempt",
+            "unavailable": false
+          }
+        ],
+        "groups": [
+          2
+        ],
+        "replies": [
+          1
+        ]
+      }
+    },
+    "reported_costs": {
+      "commandcode": 0.025,
+      "fx": 0.01
+    },
+    "after_update": {
+      "commandcode": {
+        "tokens": 47,
+        "output": 10,
+        "cacheRead": 5,
+        "models": {
+          "gpt-5.4": 47
+        }
+      },
+      "fx": {
+        "tokens": 38,
+        "output": 10,
+        "cacheRead": 6,
+        "models": {
+          "glm-5.2": 31,
+          "local-model": 7
+        }
+      },
+      "devin": {
+        "tokens": 118,
+        "output": 19,
+        "cacheRead": 22,
+        "models": {
+          "claude-sonnet-4-6": 118
+        }
+      },
+      "dsh": {
+        "tokens": 405,
+        "output": 66,
+        "cacheRead": 9,
+        "models": {
+          "deepseek-v4-pro": 405
+        }
+      },
+      "reasonix": {
+        "tokens": 120,
+        "output": 20,
+        "cacheRead": 30,
+        "models": {
+          "deepseek-v4-pro": 120
+        }
+      }
+    },
+    "write_to_updated_hub_ms": 4670.3,
+    "after_details": {
+      "rows": [
+        {
+          "input": 20,
+          "output": 10,
+          "cacheRead": 7,
+          "cacheWrite": 0,
+          "reasoning": 4,
+          "total": 37,
+          "operation": null,
+          "unavailable": false
+        },
+        {
+          "input": 4,
+          "output": 3,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "total": 7,
+          "operation": "assistant-attempt",
+          "unavailable": false
+        },
+        {
+          "input": 6,
+          "output": 3,
+          "cacheRead": 2,
+          "cacheWrite": 0,
+          "reasoning": 2,
+          "total": 11,
+          "operation": null,
+          "unavailable": false
+        }
+      ],
+      "groups": [
+        2,
+        1
+      ],
+      "replies": [
+        1,
+        1
+      ]
+    }
+  },
+  "reference": {
+    "tools": {
+      "commandcode": {
+        "tokens": 47,
+        "output": 10,
+        "cacheRead": 5,
+        "models": {
+          "gpt-5.4": 47
+        }
+      },
+      "fx": {
+        "tokens": 38,
+        "output": 10,
+        "cacheRead": 6,
+        "models": {
+          "glm-5.2": 31,
+          "local-model": 7
+        }
+      },
+      "devin": {
+        "tokens": 118,
+        "output": 19,
+        "cacheRead": 22,
+        "models": {
+          "claude-sonnet-4-6": 118
+        }
+      },
+      "dsh": {
+        "tokens": 394,
+        "output": 63,
+        "cacheRead": 7,
+        "models": {
+          "deepseek-v4-pro": 394
+        }
+      },
+      "reasonix": {
+        "tokens": 120,
+        "output": 20,
+        "cacheRead": 30,
+        "models": {
+          "deepseek-v4-pro": 120
+        }
+      }
+    },
+    "raw_clients": [
+      "commandcode",
+      "devin-cli",
+      "devin-desktop",
+      "dsh",
+      "fx",
+      "reasonix"
+    ],
+    "details": {
+      "dsh-current": {
+        "groups": [
+          2
+        ],
+        "replies": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 20,
+            "output": 10,
+            "cacheRead": 7,
+            "cacheWrite": 0,
+            "reasoning": 4,
+            "total": 37,
+            "unavailable": false,
+            "operation": null
+          },
+          {
+            "input": 4,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 7,
+            "unavailable": false,
+            "operation": "assistant-attempt"
+          }
+        ]
+      },
+      "rx-events": {
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 70,
+            "output": 20,
+            "cacheRead": 30,
+            "cacheWrite": 0,
+            "reasoning": 5,
+            "total": 120,
+            "unavailable": false,
+            "operation": null
+          }
+        ]
+      },
+      "rx-snapshot": {
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 0,
+            "unavailable": true,
+            "operation": null
+          }
+        ]
+      }
+    },
+    "scanner_rows": [
+      {
+        "client": "commandcode",
+        "model": "gpt-5.4",
+        "cost": 0.025,
+        "input": 30,
+        "output": 10,
+        "cacheRead": 5,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "fx",
+        "model": "glm-5.2",
+        "cost": 0.01,
+        "input": 15,
+        "output": 8,
+        "cacheRead": 6,
+        "cacheWrite": 2,
+        "reasoning": 4
+      },
+      {
+        "client": "devin-cli",
+        "model": "claude-sonnet-4-6",
+        "cost": 0.00026460000000000003,
+        "input": 30,
+        "output": 11,
+        "cacheRead": 7,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "devin-desktop",
+        "model": "claude-sonnet-4-6",
+        "cost": 0.0002595,
+        "input": 45,
+        "output": 8,
+        "cacheRead": 15,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "dsh",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 324,
+        "output": 59,
+        "cacheRead": 7,
+        "cacheWrite": 0,
+        "reasoning": 4
+      },
+      {
+        "client": "fx",
+        "model": "local-model",
+        "cost": 0.0,
+        "input": 5,
+        "output": 2,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "reasonix",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 70,
+        "output": 15,
+        "cacheRead": 30,
+        "cacheWrite": 0,
+        "reasoning": 5
+      }
+    ]
+  },
+  "reference_after_update": {
+    "tools": {
+      "commandcode": {
+        "tokens": 47,
+        "output": 10,
+        "cacheRead": 5,
+        "models": {
+          "gpt-5.4": 47
+        }
+      },
+      "fx": {
+        "tokens": 38,
+        "output": 10,
+        "cacheRead": 6,
+        "models": {
+          "glm-5.2": 31,
+          "local-model": 7
+        }
+      },
+      "devin": {
+        "tokens": 118,
+        "output": 19,
+        "cacheRead": 22,
+        "models": {
+          "claude-sonnet-4-6": 118
+        }
+      },
+      "dsh": {
+        "tokens": 405,
+        "output": 66,
+        "cacheRead": 9,
+        "models": {
+          "deepseek-v4-pro": 405
+        }
+      },
+      "reasonix": {
+        "tokens": 120,
+        "output": 20,
+        "cacheRead": 30,
+        "models": {
+          "deepseek-v4-pro": 120
+        }
+      }
+    },
+    "raw_clients": [
+      "commandcode",
+      "devin-cli",
+      "devin-desktop",
+      "dsh",
+      "fx",
+      "reasonix"
+    ],
+    "details": {
+      "dsh-current": {
+        "groups": [
+          2,
+          1
+        ],
+        "replies": [
+          1,
+          1
+        ],
+        "rows": [
+          {
+            "input": 20,
+            "output": 10,
+            "cacheRead": 7,
+            "cacheWrite": 0,
+            "reasoning": 4,
+            "total": 37,
+            "unavailable": false,
+            "operation": null
+          },
+          {
+            "input": 4,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 7,
+            "unavailable": false,
+            "operation": "assistant-attempt"
+          },
+          {
+            "input": 6,
+            "output": 3,
+            "cacheRead": 2,
+            "cacheWrite": 0,
+            "reasoning": 2,
+            "total": 11,
+            "unavailable": false,
+            "operation": null
+          }
+        ]
+      },
+      "rx-events": {
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 70,
+            "output": 20,
+            "cacheRead": 30,
+            "cacheWrite": 0,
+            "reasoning": 5,
+            "total": 120,
+            "unavailable": false,
+            "operation": null
+          }
+        ]
+      },
+      "rx-snapshot": {
+        "groups": [
+          1
+        ],
+        "replies": [
+          1
+        ],
+        "rows": [
+          {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0,
+            "total": 0,
+            "unavailable": true,
+            "operation": null
+          }
+        ]
+      }
+    },
+    "scanner_rows": [
+      {
+        "client": "commandcode",
+        "model": "gpt-5.4",
+        "cost": 0.025,
+        "input": 30,
+        "output": 10,
+        "cacheRead": 5,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "fx",
+        "model": "glm-5.2",
+        "cost": 0.01,
+        "input": 15,
+        "output": 8,
+        "cacheRead": 6,
+        "cacheWrite": 2,
+        "reasoning": 4
+      },
+      {
+        "client": "devin-cli",
+        "model": "claude-sonnet-4-6",
+        "cost": 0.00026460000000000003,
+        "input": 30,
+        "output": 11,
+        "cacheRead": 7,
+        "cacheWrite": 2,
+        "reasoning": 0
+      },
+      {
+        "client": "devin-desktop",
+        "model": "claude-sonnet-4-6",
+        "cost": 0.0002595,
+        "input": 45,
+        "output": 8,
+        "cacheRead": 15,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      {
+        "client": "dsh",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 330,
+        "output": 60,
+        "cacheRead": 9,
+        "cacheWrite": 0,
+        "reasoning": 6
+      },
+      {
+        "client": "reasonix",
+        "model": "deepseek-v4-pro",
+        "cost": 0.0,
+        "input": 70,
+        "output": 15,
+        "cacheRead": 30,
+        "cacheWrite": 0,
+        "reasoning": 5
+      },
+      {
+        "client": "fx",
+        "model": "local-model",
+        "cost": 0.0,
+        "input": 5,
+        "output": 2,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      }
+    ]
+  },
+  "build": {
+    "rust_exe_sha256": "c8192154ca06a9cca56b9fa3e88563d4875f009d3c90c86617d7127c0375c539",
+    "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "reference_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "reference_blobs": {
+      "src/shared/history.js": "331e2847011436c5f4c0b4e1e86eae3b9319db27",
+      "src/shared/providers/dsh/sessionDetail.js": "007f6351255d34d75606d212ab21fc4bc1ca37c0",
+      "src/shared/providers/dsh/transcriptReader.js": "1030b5b3bd9ab0d6b7db64d48761128dbe8b6a28",
+      "src/shared/providers/reasonix/sessionDetail.js": "ec6b1183a3acd180f57a1352746366c29f1fe705"
+    },
+    "windows": "10.0.26300",
+    "live_update_samples": 1
+  }
+}

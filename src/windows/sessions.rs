@@ -217,12 +217,12 @@ impl SessionView {
             self.matches = index.search(&self.query, self.tool, self.range, today, &models.aliases);
             if self.by_tokens {
                 self.matches
-                    .sort_unstable_by_key(|&i| (Reverse(index.rows[i].session.tokens.total()), i));
+                    .sort_unstable_by_key(|&i| (Reverse(index.rows[i].session.total()), i));
             }
             self.max_tokens = self
                 .matches
                 .iter()
-                .map(|&i| index.rows[i].session.tokens.total())
+                .map(|&i| index.rows[i].session.total())
                 .max()
                 .unwrap_or(0);
             if self.selected.is_some_and(|i| !self.matches.contains(&i)) {
@@ -399,7 +399,7 @@ fn session_cost(currency: currency::Display, session: &Session) -> Option<String
     cost_text(
         currency,
         session.local_cost.usd,
-        session.tokens.total().into(),
+        session.total().into(),
         session.local_cost.unpriced.into(),
     )
 }
@@ -438,9 +438,13 @@ fn session_row(
     let top = area.top() + 3.0;
     let body = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let amount = format_tokens(row.session.tokens.total());
+    let amount = if row.session.usage_available() {
+        format!("{} tokens", format_tokens(row.session.total()))
+    } else {
+        "Tokens unavailable".to_owned()
+    };
     let name = format!(
-        "{} · {} · {} tokens · {}",
+        "{} · {} · {} · {}",
         row.title,
         row.session.provider_name(),
         amount,
@@ -532,7 +536,7 @@ fn session_row(
     paint_bar(
         ui,
         bar,
-        row.session.tokens.total() as f32 / max.max(1) as f32,
+        row.session.total() as f32 / max.max(1) as f32,
         color,
     );
     response.on_hover_text(name)
@@ -553,7 +557,10 @@ fn show_turns(
     }
     if !turns.complete {
         ui.label("Some turn records could not be read.");
-    } else if turns.total != u128::from(session.tokens.total()) {
+    } else if session.usage_available()
+        && !turns.rows.iter().any(|turn| turn.unavailable)
+        && turns.total != u128::from(session.total())
+    {
         ui.label("Recorded turns do not add up to the session total.");
     }
     let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
@@ -599,7 +606,7 @@ fn show_turns(
                                 .or_else(|| {
                                     (turns.complete
                                         && turns.rows.len() == 1
-                                        && turns.total == u128::from(session.tokens.total())
+                                        && turns.total == u128::from(session.total())
                                         && session.local_cost.unpriced == 0
                                         && session.local_cost.usd > 0.0)
                                         .then_some(session.local_cost.usd)
@@ -660,7 +667,11 @@ fn show_turns(
                             ui.ctx().request_repaint();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.strong(format_tokens(group.tokens));
+                            if group.unavailable {
+                                ui.label("Tokens unavailable");
+                            } else {
+                                ui.strong(format_tokens(group.tokens));
+                            }
                         });
                     });
                     ui.horizontal(|ui| {

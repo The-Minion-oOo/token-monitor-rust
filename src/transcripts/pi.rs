@@ -1,29 +1,6 @@
-use super::{Turn, clean_title, model_name};
-use serde::Serialize;
+use super::{Operation, Turn, clean_title, model_name};
 use serde_json::Value;
 use std::collections::BTreeSet;
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Operation {
-    ToolUsage,
-    CompactionSummary,
-    BranchSummary,
-    CacheWarm,
-    Usage,
-}
-
-impl Operation {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ToolUsage => "Tool usage",
-            Self::CompactionSummary => "Compaction summary",
-            Self::BranchSummary => "Branch summary",
-            Self::CacheWarm => "Cache warm",
-            Self::Usage => "Usage",
-        }
-    }
-}
 
 pub(super) fn prompt(entry: &Value) -> Option<String> {
     let message = &entry["message"];

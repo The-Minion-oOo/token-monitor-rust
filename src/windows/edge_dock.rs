@@ -258,7 +258,7 @@ impl Dock {
                 cards[1].push(format!(
                     "{time}{} · {} tokens",
                     session.tool.name(),
-                    format_tokens(session.tokens.total())
+                    format_tokens(session.total())
                 ));
             }
             if cards[1].is_empty() {

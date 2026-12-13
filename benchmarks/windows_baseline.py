@@ -234,7 +234,7 @@ def port_for_run():
 
 
 def roots_and_settings(root):
-    directories = {name: root / name for name in ('home', 'profile', 'roaming', 'local', 'tokscale', 'xdg-data')}
+    directories = {name: root / name for name in ('home', 'profile', 'roaming', 'local', 'tokscale', 'xdg-data', 'reasonix')}
     for directory in directories.values():
         directory.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if key.upper() in SYSTEM_ENV}
@@ -244,6 +244,7 @@ def roots_and_settings(root):
         'TOKEN_MONITOR_SHARED_DIR': root / 'shared',
         'TOKSCALE_PRICING_CACHE_ONLY': '1', 'XDG_CACHE_HOME': root / 'cache',
         'XDG_DATA_HOME': directories['xdg-data'],
+        'REASONIX_STATE_HOME': directories['reasonix'],
         'CODEX_HOME': directories['home'] / '.codex', 'CLAUDE_CONFIG_DIR': directories['home'] / '.claude',
         'TEMP': root / 'tmp', 'TMP': root / 'tmp',
     }.items()})

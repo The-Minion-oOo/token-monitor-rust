@@ -321,6 +321,7 @@ mod tests {
                 models: BTreeMap::from([("private-model".into(), tokens)]),
                 projects: ["private-project".into()].into(),
                 local_cost: Default::default(),
+                native_total: None,
             }],
         };
         let history = History {

@@ -3186,7 +3186,7 @@ fn show_session(
     let label = format!(
         "{}  ·  {} tokens  {}",
         session.provider_name(),
-        format_tokens(session.tokens.total()),
+        format_tokens(session.total()),
         active
     );
     let is_expanded = expanded
@@ -3271,6 +3271,7 @@ mod tests {
             models: Default::default(),
             projects: Default::default(),
             local_cost: Default::default(),
+            native_total: None,
         };
         let mut view = SessionView::default();
         view.update(Ok(SessionIndex::new(

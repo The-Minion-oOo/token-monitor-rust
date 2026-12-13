@@ -33,7 +33,7 @@ In the Usage and Limits columns, identifiers name the registrations in the refer
 | Goose | `~/.local/share/goose/sessions/sessions.db` | `goose` | — | — | 11.2 |
 | Zed | `~/.local/share/zed/threads/threads.db` | `zed` | `zed` | — | 11.4, 11.11 |
 | Kilo | `~/.local/share/kilo/kilo.db` and VS Code `kilocode.kilo-code/tasks/` | `kilo` | — | — | 11.4 |
-| Command Code | `~/.commandcode/projects/**/*.jsonl` with estimated usage | `commandcode` | `commandcode` | — | 11.9, 11.11 |
+| Command Code | `~/.commandcode/projects/**/*.jsonl` with recorded v3 usage and estimates for legacy logs | `commandcode` | `commandcode` | — | 11.9, 11.11 |
 | MiMo Code / MiMo Desktop | `~/.local/share/mimocode/mimocode.db` | `mimo` | `mimo` | — | 11.7, 11.11 |
 | Muse / Muse Code | `~/.local/share/muse/sessions/` | `muse` | `muse` | — | 11.7, 11.11 |
 | ZCode / GLM | `~/.zcode/projects/` and `~/.zcode/cli/db/db.sqlite` | `zcode` | `zai`, `zaiteam` | — | 11.8, 11.11 |
@@ -43,7 +43,7 @@ In the Usage and Limits columns, identifiers name the registrations in the refer
 | Proma | Agent and SDK sessions and projects under `~/.proma/` or `~/.proma-dev/` | `proma` | — | — | 11.8 |
 | CatPaw | `catpaw-moon`, `catpaw-overseas` and `catpaw-memory-*.db` in platform app data | `catpaw` | — | — | 11.8 |
 | Qoder | `~/.qoder/projects/**/*.jsonl` and `~/.qoder-cn/projects/**/*.jsonl` | `qoder`, `qodercn` | `qoder` | — | 11.8, 11.11 |
-| Reasonix | `~/.reasonix/stats/`, `sessions/` and `projects/*/sessions/` | `reasonix` | — | Yes | 11.9 |
+| Reasonix | Platform state folder with `stats/`, `sessions/` and `projects/*/sessions/`, under roaming app data by default on Windows | `reasonix` | — | Yes | 11.9 |
 | DeepSeek / DeepSeek Harness | `session.jsonl` and `session.jsonl.zstd` under `~/.dsh/sessions/` | `dsh` | `deepseek` | Yes | 11.9, 11.11 |
 | Cherry Studio | `CherryStudio/Data/cherrystudio.sqlite`, `CherryStudio/Data/Agents/.claude/projects/` and legacy `CherryStudio/.claude/projects/` in app data | `cherrystudio` | — | — | 11.7 |
 | LM Studio | `~/.lmstudio/server-logs/**/*.log` for metered local HTTP requests | `lmstudio` | — | — | 11.7 |
