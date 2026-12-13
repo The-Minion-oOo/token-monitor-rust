@@ -1,0 +1,39 @@
+# Codex limits on Windows
+
+Open **Codex limits** from Home to see the quota windows for the account currently signed in to Codex. Each row shows the amount left and the reported reset time in local time. Separate model quotas have their own labels. **Refresh** asks Codex for a new reading.
+
+A percentage stops showing at the window’s reset or five minutes after the check, whichever comes first. A failed refresh clears the previous numbers. If Codex omits a reset time, the row shows the remaining percentage for up to five minutes. A fresh reading with no windows has its own message.
+
+The page uses the installed Codex executable and its account limits request. Native `codex.exe` on PATH and the standard Windows npm install are supported. The existing Codex sign-in supplies the account. Quota readings stay in the desktop view. [Javis Codex provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/codex.md#collection-sources)
+
+![Windows Codex limits showing synthetic account and model windows with reset times.](assets/windows-codex-limits.jpg)
+
+## Compare with Javis
+
+I sent the same synthetic App Server replies to the Rust app and to Javis v0.108.0’s provider code. The five-hour, weekly, and named model windows agreed on the reported totals and reset timestamps. I also checked a weekly-only reply without a reset time, a failed refresh, and a successful reply with no quota windows.
+
+| Window | Javis used | Rust remaining |
+| --- | ---: | ---: |
+| 5 hours | 35% | 65% |
+| 7 days | 20% | 80% |
+| Named model, 5 hours | 16% | 84% |
+
+I let the five-hour window reset while the page was open. Its old percentage disappeared, and the weekly row stayed visible. I quit while a test App Server was stuck and verified its process exited with the app. I also checked that the installed Codex accepted the request and returned a quota error from an isolated, signed-out profile. Javis also supports OAuth and managed accounts. Account history and switching have separate checklist entries. [Quota replay data](../benchmarks/windows_codex_limits_results.json)
+
+## Large Windows replay
+
+I ran the 3,160-session replay on Windows build 26300 with the same Tokscale executable in both apps. Each app ran eight fresh-profile starts, eight existing-profile starts, and two groups of eight live updates. Today totals matched at all 16 updates. The Rust replay also checked Yesterday, This Month, and Last 30 Days. The replay stayed on Home, so it measures the normal usage path.
+
+| Measure per app | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today, median of 8 | 4.83 s | 3.70 s |
+| Existing profile to Today, median of 8 | 1.80 s | 0.23 s |
+| New turn to Today, median of 16 | 2.70 s | 2.01 s |
+| Fresh profile to history, median of 8 | — | 11.56 s |
+| Existing profile to history, median of 8 | — | 0.23 s |
+| Private memory, open, median of 2 runs | 738 MiB | 122 MiB |
+| Private memory, hidden, median of 2 runs | 593 MiB | 124 MiB |
+| Open CPU, both 20-second samples | 0.376 / 0.611 CPU-s/min | 0.000 / 0.000 CPU-s/min |
+| Hidden CPU, both 20-second samples | 1.225 / 1.317 CPU-s/min | 5.270 / 5.405 CPU-s/min |
+
+Today readiness uses visible text in Javis and the corresponding render event in Rust. Private memory includes the app and its child processes. The CPU rows show each of the two 20-second samples, expressed in CPU-seconds per minute. [Javis run data](../benchmarks/windows_codex_limits_electron_results.json) · [Rust run data](../benchmarks/windows_codex_limits_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

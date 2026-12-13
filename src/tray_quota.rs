@@ -82,16 +82,19 @@ pub struct Window {
 
 impl Window {
     pub fn remaining_label(self) -> String {
-        let minutes = self.window_minutes;
-        let duration = if minutes.is_multiple_of(1440) {
-            format!("{}d", minutes / 1440)
-        } else if minutes.is_multiple_of(60) {
-            format!("{}h", minutes / 60)
-        } else {
-            format!("{minutes}m")
-        };
+        let duration = duration_label(self.window_minutes);
         let remaining = 100.0 - self.used_percent;
         format!("{duration} {remaining:.0}% left")
+    }
+}
+
+pub fn duration_label(minutes: u32) -> String {
+    if minutes.is_multiple_of(1440) {
+        format!("{}d", minutes / 1440)
+    } else if minutes.is_multiple_of(60) {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
     }
 }
 

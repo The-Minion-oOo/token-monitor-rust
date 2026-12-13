@@ -8,6 +8,8 @@ Hover over the tray icon for a quick view. Right-click for all the rows and the 
 
 **Show Codex quota from local sessions** is optional. It shows remaining percentages from the latest supported record the app can find. Each window expires at its reset or after 15 minutes. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. This reads local logs without account sign-in. The full Codex and Claude Code account integrations are tracked in milestone 10. [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
 
+For current account limits and reset times, open **Codex limits** from Home. [Codex limits on Windows](WINDOWS_CODEX_LIMITS.md)
+
 ## Compare with Javis
 
 I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)
