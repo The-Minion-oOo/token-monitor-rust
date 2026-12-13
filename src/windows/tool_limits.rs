@@ -62,7 +62,11 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
     Provider::new("cline", "ClinePass", Source::Cline),
-    Provider::new("commandcode", "Command Code", Source::Pending),
+    Provider::new(
+        "commandcode",
+        "Command Code dashboard",
+        Source::Web(web::Provider::CommandCode),
+    ),
     Provider::new("cursor", "Cursor", Source::Pending),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new("devin", "Devin", Source::Pending),
@@ -73,7 +77,11 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("kiro", "Kiro", Source::Pending),
     Provider::new("mimo", "MiMo Code", Source::Pending),
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
-    Provider::new("mistral", "Mistral Vibe", Source::Pending),
+    Provider::new(
+        "mistral",
+        "Mistral Vibe console",
+        Source::Web(web::Provider::MistralVibe),
+    ),
     Provider::new("muse", "Muse Code", Source::Muse),
     Provider::new(
         "newapi-account",
@@ -109,7 +117,7 @@ const PROVIDERS: &[Provider] = &[
     Provider::new("zai", "Z.ai / GLM Global", Source::ZaiGlobal),
     Provider::new("zai-cn", "Z.ai / GLM China", Source::ZaiChina),
     Provider::new("zaiteam", "Z.ai / GLM Team", Source::ZaiTeam),
-    Provider::new("zed", "Zed", Source::Pending),
+    Provider::new("zed", "Zed dashboard", Source::Web(web::Provider::Zed)),
     Provider::new("hark", "Hark web session", Source::Web(web::Provider::Hark)),
     Provider::new(
         "manus",

@@ -8,6 +8,8 @@ Kimi Code and GLM Personal and Team now have direct key checks on the same page.
 
 ClinePass shows the plan windows available to a pasted API key. [ClinePass results](WINDOWS_CLINEPASS_QUOTAS.md)
 
+Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one check. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -23,21 +25,18 @@ ClinePass shows the plan windows available to a pasted API key. [ClinePass resul
 
 ## Account work still open
 
-Ten provider IDs have isolated fixtures. Live accounts and the additional sign-in methods in each report still need checks. The table lists the 11 IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Thirteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the eight IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `commandcode` | Command Code session or local CLI sign-in |
 | `copilot` | GitHub OAuth device flow or Copilot token, scoped to the GitHub host |
 | `cursor` | Cursor dashboard session or Cursor desktop sign-in |
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
 | `kiro` | Signed-in Kiro CLI |
 | `mimo` | MiMo Console or desktop sign-in |
-| `mistral` | Mistral Admin session, with a Vibe web fallback |
 | `qoder` | Qoder global or CN web session |
 | `workbuddy` | WorkBuddy desktop sign-in or explicit billing token |
-| `zed` | Signed-in Zed dashboard session |
 
 The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 

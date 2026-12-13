@@ -13,39 +13,50 @@ use uuid::Uuid;
 
 use super::{Error, http, readings::Snapshot};
 
+const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
+    CommandCode,
     Hark,
     Manus,
+    MistralVibe,
     Notion,
     Ollama,
     OpenDesign,
     StepFun,
     Trae,
+    Zed,
 }
 
 impl Provider {
     pub fn host(self) -> &'static str {
         match self {
+            Self::CommandCode => "api.commandcode.ai",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
+            Self::MistralVibe => "console.mistral.ai",
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
             Self::OpenDesign => "amr-api.open-design.ai",
             Self::StepFun => "platform.stepfun.com",
             Self::Trae => "api.trae.cn",
+            Self::Zed => "cloud.zed.dev",
         }
     }
 
     pub fn input_label(self) -> &'static str {
         match self {
+            Self::CommandCode => "Command Code dashboard Cookie",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
+            Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
             Self::Notion => "Notion token_v2",
             Self::Ollama => "Ollama session Cookie",
             Self::OpenDesign => "OpenDesign API Cookie",
             Self::StepFun => "StepFun Oasis-Token and Oasis-Webid Cookie",
             Self::Trae => "Trae CN access token",
+            Self::Zed => "Zed dashboard Cookie",
         }
     }
 
@@ -107,6 +118,16 @@ impl Provider {
             ("Accept", "application/json"),
         ];
         let rows = match self {
+            Self::CommandCode => {
+                let headers = [
+                    cookie[0],
+                    cookie[1],
+                    ("Origin", "https://commandcode.ai"),
+                    ("Referer", "https://commandcode.ai/"),
+                ];
+                let body = get("/internal/billing/credits", http::Method::Get, &headers)?;
+                parsers::command_code(&json(&body)?)?
+            }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
                 parsers::hark(&json(&body)?)?
@@ -119,6 +140,16 @@ impl Provider {
                 ];
                 let body = get("/user.v1.UserService/GetAvailableCredits", empty, &headers)?;
                 parsers::manus(&json(&body)?)?
+            }
+            Self::MistralVibe => {
+                let csrf = credential
+                    .header
+                    .split("; ")
+                    .find_map(|pair| pair.strip_prefix("csrftoken="))
+                    .ok_or(Error::Unauthorized)?;
+                let headers = [cookie[0], cookie[1], ("X-CSRFTOKEN", csrf)];
+                let body = get(VIBE_USAGE, http::Method::Get, &headers)?;
+                parsers::mistral_vibe(&json(&body)?)?
             }
             Self::Trae => {
                 let headers = [
@@ -192,6 +223,10 @@ impl Provider {
                     ],
                 )?;
                 parsers::ollama(std::str::from_utf8(&body).map_err(|_| Error::Invalid)?)?
+            }
+            Self::Zed => {
+                let body = get("/frontend/billing/usage", http::Method::Get, &cookie)?;
+                parsers::zed(&json(&body)?)?
             }
         };
         if rows.is_empty() {
@@ -313,6 +348,9 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
     }
     let mut device = None;
     let header = match source {
+        Provider::CommandCode | Provider::MistralVibe | Provider::Zed => {
+            dashboard_cookie(source, raw)?
+        }
         Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),
         Provider::Manus => {
             let raw = named_cookie(raw, "session_id")?;
@@ -350,6 +388,46 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
         Provider::Trae => jwt(raw).then(|| format!("Cloud-IDE-JWT {raw}"))?,
     };
     Some(Session { header, device })
+}
+
+fn dashboard_cookie(source: Provider, raw: &str) -> Option<String> {
+    let mut has_session = false;
+    let mut has_csrf = false;
+    let mut cookies = Vec::new();
+    for (name, value) in cookie_pairs(raw)? {
+        if value.is_empty() {
+            continue;
+        }
+        let (session, extra) = match source {
+            Provider::CommandCode => match name.to_ascii_lowercase().as_str() {
+                "__secure-commandcode_prod_.session_token"
+                | "__host-commandcode_prod_.session_token"
+                | "commandcode_prod_.session_token" => (true, false),
+                "__secure-commandcode_prod_.session_data"
+                | "__host-commandcode_prod_.session_data"
+                | "commandcode_prod_.session_data" => (false, true),
+                _ => (false, false),
+            },
+            Provider::Zed => (
+                name == "zed.session",
+                matches!(name, "c15t" | "__cf_bm" | "cf_clearance"),
+            ),
+            Provider::MistralVibe => {
+                has_csrf |= name == "csrftoken";
+                (
+                    name.strip_prefix("ory_session_")
+                        .is_some_and(|suffix| !suffix.is_empty()),
+                    name == "csrftoken",
+                )
+            }
+            _ => return None,
+        };
+        has_session |= session;
+        if session || extra {
+            cookies.push(format!("{name}={value}"));
+        }
+    }
+    (has_session && (source != Provider::MistralVibe || has_csrf)).then(|| cookies.join("; "))
 }
 
 fn ollama_cookie_name(name: &str) -> bool {

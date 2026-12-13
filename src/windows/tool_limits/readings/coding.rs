@@ -1,4 +1,4 @@
-use super::{Amount, Error, Reading, meter, number};
+use super::{Amount, Error, Reading, epoch_seconds_or_millis, field as get, meter, number};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -9,16 +9,6 @@ const MONTH: f64 = 30.0 * MINUTES_PER_DAY;
 
 fn numeric(row: &Value, fields: &[&str]) -> Option<f64> {
     fields.iter().find_map(|&field| number(&row[field]))
-}
-
-fn get<'a>(row: &'a Value, fields: &[&str]) -> &'a Value {
-    fields
-        .iter()
-        .find_map(|&field| {
-            row.get(field)
-                .filter(|value| !value.is_null() && *value != "")
-        })
-        .unwrap_or(&Value::Null)
 }
 
 fn object_or_self<'a>(row: &'a Value, fields: &[&str]) -> &'a Value {
@@ -35,15 +25,7 @@ fn reset(value: &Value) -> Option<DateTime<Utc>> {
             .ok()
             .map(|time| time.with_timezone(&Utc));
     }
-    let timestamp = value.as_f64()?;
-    let milliseconds = if timestamp < 20_000_000_000.0 {
-        timestamp * 1000.0
-    } else {
-        timestamp
-    };
-    (milliseconds > 0.0)
-        .then(|| DateTime::from_timestamp_millis(milliseconds as i64))
-        .flatten()
+    epoch_seconds_or_millis(value.as_f64()?)
 }
 
 fn check_code(body: &Value) -> Result<(), Error> {

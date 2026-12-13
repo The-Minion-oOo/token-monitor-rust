@@ -7,7 +7,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Error, workspace_id};
-use crate::windows::tool_limits::readings::{Amount, Reading, meter, number};
+use crate::windows::tool_limits::readings::{
+    Amount, Reading, epoch_seconds_or_millis, field, meter, number, usd,
+};
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
     value
@@ -57,6 +59,99 @@ fn quota(
     );
     row.detail = Some(format!("{used} of {limit} {units} used"));
     Ok(row)
+}
+
+pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
+    let current = &body["current_usage"];
+    if !current.is_object() {
+        return Err(Error::Invalid);
+    }
+    let mut rows = Vec::new();
+    let token_spend = &current["token_spend"];
+    if let (Some(spent), Some(cap)) = (
+        number(&current["token_spend_in_cents"])
+            .filter(|spent| *spent >= 0.0)
+            .or_else(|| number(&token_spend["spend_in_cents"])),
+        number(&token_spend["limit_in_cents"]),
+    ) && let Ok(mut row) = quota("Token Spend", spent, cap, None, "cents")
+    {
+        row.detail = Some(format!(
+            "USD {:.2} of {:.2} used",
+            spent / 100.0,
+            cap / 100.0
+        ));
+        rows.push(row);
+    }
+    let predictions = &current["edit_predictions"];
+    if let Some(limit) = predictions.get("limit") {
+        if limit.is_null() {
+            rows.push(meter("Edit Predictions", Amount::Unlimited, None));
+        } else if let (Some(used), Some(limit)) = (number(&predictions["used"]), number(limit))
+            && let Ok(row) = quota("Edit Predictions", used, limit, None, "predictions")
+        {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) fn command_code(body: &Value) -> Result<Vec<Reading>, Error> {
+    let credits = &body["credits"];
+    let monthly =
+        number(field(credits, &["monthlyCredits", "monthly_credits"])).ok_or(Error::Invalid)?;
+    let window_names = &["windowLimits", "window_limits"];
+    let windows = match field(credits, window_names) {
+        Value::Null => field(body, window_names),
+        windows => windows,
+    };
+    let mut rows = Vec::new();
+    for (keys, label, minutes) in [
+        (&["fiveHour", "five_hour"][..], "5-hour", 300.0),
+        (&["weekly"][..], "Weekly", 10_080.0),
+    ] {
+        let raw = field(windows, keys);
+        if let (Some(used), Some(cap)) =
+            (number(&raw["used"]), number(field(raw, &["cap", "limit"])))
+        {
+            let reset = field(raw, &["resetAt", "reset_at"]);
+            let reset = number(reset)
+                .and_then(epoch_seconds_or_millis)
+                .or_else(|| time(reset));
+            if let Ok(mut row) = quota(label, used, cap, reset, "USD") {
+                row.minutes = Some(minutes);
+                rows.push(row);
+            }
+        }
+    }
+    rows.push(usd("Monthly credits", monthly));
+    if let Some(purchased) = number(field(credits, &["purchasedCredits", "purchased_credits"]))
+        .filter(|purchased| *purchased > 0.0)
+    {
+        rows.push(usd("Purchased credits", purchased));
+    }
+    Ok(rows)
+}
+
+pub(super) fn mistral_vibe(body: &Value) -> Result<Vec<Reading>, Error> {
+    let entry = &body[0];
+    if let Some(status) = entry["error"]["json"]["data"]["httpStatus"].as_u64() {
+        return Err(match status {
+            401 => Error::Unauthorized,
+            403 => Error::Forbidden,
+            429 => Error::Throttled,
+            _ => Error::Unavailable,
+        });
+    }
+    let reading = &entry["result"]["data"]["json"];
+    let used = reading["usage_percentage"]
+        .as_f64()
+        .filter(|used| (0.0..=100.0).contains(used))
+        .ok_or(Error::Unavailable)?;
+    Ok(vec![meter(
+        "Included Vibe Code",
+        Amount::Used(used),
+        time(&reading["reset_at"]),
+    )])
 }
 
 pub(super) fn hark(body: &Value) -> Result<Vec<Reading>, Error> {
