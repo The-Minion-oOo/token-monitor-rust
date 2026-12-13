@@ -4,6 +4,8 @@ Open **Tool quotas** from the Windows page menu, choose a provider and select **
 
 The page shows the reported currency, allowance and reset time. A reading expires after five minutes or when the relevant quota window ends. These readings stay on the page. They are not sent to Android or included in account history.
 
+Kimi Code and GLM Personal and Team now have direct key checks on the same page. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -19,7 +21,7 @@ The page shows the reported currency, allowance and reset time. A reading expire
 
 ## Account work still open
 
-The six connections above have isolated fixtures. Live account checks are still open for each. Additional sign-in and quota routes from Javis’s v0.108.0 remain open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Nine provider IDs have isolated fixtures. Live accounts, Kimi’s complementary web session and automatic ZCode key discovery still need checks. The table lists the 12 IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
@@ -29,17 +31,14 @@ The six connections above have isolated fixtures. Live account checks are still 
 | `cursor` | Cursor dashboard session or Cursor desktop sign-in |
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
-| `kimi` | Kimi Code key or complementary web session |
 | `kiro` | Signed-in Kiro CLI |
 | `mimo` | MiMo Console or desktop sign-in |
 | `mistral` | Mistral Admin session, with a Vibe web fallback |
 | `qoder` | Qoder global or CN web session |
 | `workbuddy` | WorkBuddy desktop sign-in or explicit billing token |
-| `zai` | Console or ZCode coding key scoped to the service region |
-| `zaiteam` | Separate GLM Team key |
 | `zed` | Signed-in Zed dashboard session |
 
-The reference also has account sources beyond the six checks here, including OpenCode Zen, regional MiniMax and web Muse. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 

@@ -1,0 +1,67 @@
+{
+  "kimi_legacy": [
+    {
+      "label": "5-hour",
+      "used": 25,
+      "reset": "2027-01-01T04:00:00.000Z",
+      "minutes": 300
+    },
+    {
+      "label": "Weekly",
+      "used": 37.5,
+      "reset": "2027-01-04T00:00:00.000Z",
+      "minutes": 10080
+    }
+  ],
+  "kimi_current": [
+    {
+      "label": "5-hour",
+      "used": 62.5,
+      "reset": "2027-01-01T04:00:00.000Z",
+      "minutes": 300
+    },
+    {
+      "label": "Monthly",
+      "used": 100,
+      "reset": "2027-02-01T00:00:00.000Z",
+      "minutes": null,
+      "detail": "Kimi 87.5% · Code 37.5%"
+    }
+  ],
+  "glm_global": [
+    {
+      "label": "5-hour",
+      "used": 37.5,
+      "reset": "2027-01-01T04:00:00.000Z",
+      "minutes": 300
+    },
+    {
+      "label": "Weekly",
+      "used": 60,
+      "reset": "2027-01-04T00:00:00.000Z",
+      "minutes": 10080
+    },
+    {
+      "label": "MCP",
+      "used": 20,
+      "reset": "2027-02-01T00:00:00.000Z",
+      "minutes": null
+    }
+  ],
+  "glm_china": [
+    {
+      "label": "5-hour",
+      "used": 25,
+      "reset": "2027-01-01T04:00:00.000Z",
+      "minutes": 300
+    }
+  ],
+  "glm_team": [
+    {
+      "label": "5-hour",
+      "used": 20,
+      "reset": "2027-01-01T04:00:00.000Z",
+      "minutes": 300
+    }
+  ]
+}

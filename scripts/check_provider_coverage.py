@@ -21,6 +21,7 @@ QUOTA_ALIASES = {
     "newapi-key": "thirdparty",
     "sub2api": "thirdparty",
     "custom-balance": "thirdparty",
+    "zai-cn": "zai",
 }
 
 
