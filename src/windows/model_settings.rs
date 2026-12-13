@@ -1,5 +1,6 @@
 use super::appearance::muted;
 use super::profile_json::{read, write};
+use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
 use crate::transcripts::Turn;
 use crate::usage::{ModelReport, shared_model_label};
 use eframe::egui::{self, RichText, Ui};
@@ -120,6 +121,24 @@ fn values(fields: &[String; 5]) -> Result<[Option<f64>; 5], &'static str> {
     Ok(result)
 }
 
+fn saved_rate(row: &Value, per_m: &str, per_token: &str) -> Option<f64> {
+    row.get(per_m).and_then(Value::as_f64).or_else(|| {
+        row.get(per_token)
+            .and_then(Value::as_f64)
+            .map(|rate| rate * 1_000_000.0)
+    })
+}
+
+fn write_model_rates(row: &mut Map<String, Value>, amounts: [Option<f64>; 5]) {
+    for ((_, per_m, per_token), amount) in RATES.into_iter().zip(amounts) {
+        row.remove(per_m);
+        row.remove(per_token);
+        if let Some(amount) = amount {
+            row.insert(per_m.into(), Value::from(amount));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Editor {
     model: String,
@@ -140,6 +159,106 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn shared_draft(
+        &self,
+        kind: SharedKind,
+        previous: &Value,
+    ) -> Result<Value, &'static str> {
+        let value = match kind {
+            SharedKind::ModelAliases => {
+                let aliases: Aliases =
+                    read(&self.alias_path).map_err(|_| "Could not read the Windows aliases.")?;
+                serde_json::json!({"modelAliases":aliases,
+                    "modelAliasGrouping":previous["modelAliasGrouping"].as_str().unwrap_or("off")})
+            }
+            SharedKind::CustomPricing => {
+                let pricing: Pricing =
+                    read(&self.pricing_path).map_err(|_| "Could not read the Windows rates.")?;
+                let rows = pricing
+                    .models
+                    .iter()
+                    .filter_map(|(model, rules)| {
+                        let mut row = serde_json::json!({"modelId":model});
+                        for ((_, per_m, per_token), key) in RATES.into_iter().zip(SHARED_RATES) {
+                            if let Some(rate) = saved_rate(rules, per_m, per_token) {
+                                row[key] = serde_json::json!(rate);
+                            }
+                        }
+                        (!row["inputPerM"].is_null() || !row["outputPerM"].is_null()).then_some(row)
+                    })
+                    .collect::<Vec<_>>();
+                rows.into()
+            }
+            SharedKind::LimitAccountPresentation => {
+                return Err("Account labels are edited on the Hub.");
+            }
+        };
+        kind.normalize(&value)
+    }
+
+    pub(super) fn apply_shared(
+        &mut self,
+        kind: SharedKind,
+        value: &Value,
+    ) -> Result<Change, &'static str> {
+        let normalized = kind.normalize(value)?;
+        match kind {
+            SharedKind::ModelAliases => {
+                let mut aliases: Aliases =
+                    read(&self.alias_path).map_err(|_| "Could not read the Windows aliases.")?;
+                let rows = normalized["modelAliases"]
+                    .as_object()
+                    .expect("validated aliases");
+                for (model, alias) in rows {
+                    let alias = alias.as_str().expect("validated alias text");
+                    if !valid_alias(alias)
+                        || shared_model_label(model) != *model
+                        || model == super::OTHER_MODELS
+                    {
+                        return Err("A shared alias does not fit Windows model settings.");
+                    }
+                    aliases.insert(model.clone(), alias.to_owned());
+                }
+                write(&self.alias_path, &aliases)
+                    .map_err(|_| "Could not save the Windows aliases.")?;
+                self.aliases = aliases;
+                self.editor = None;
+                Ok(Change::Alias)
+            }
+            SharedKind::CustomPricing => {
+                let mut pricing: Pricing =
+                    read(&self.pricing_path).map_err(|_| "Could not read the Windows rates.")?;
+                let mut models = BTreeSet::new();
+                for item in normalized.as_array().expect("validated pricing") {
+                    let model = item["modelId"].as_str().expect("validated model ID");
+                    if shared_model_label(model) != model
+                        || model == super::OTHER_MODELS
+                        || !models.insert(model.to_lowercase())
+                    {
+                        return Err(
+                            "The shared rates have model IDs that Windows cannot apply together.",
+                        );
+                    }
+                    let key = pricing.key(model).unwrap_or(model).to_owned();
+                    let row = pricing
+                        .models
+                        .entry(key)
+                        .or_insert_with(|| Value::Object(Map::new()))
+                        .as_object_mut()
+                        .ok_or("A saved Windows model rate is unreadable.")?;
+                    write_model_rates(row, SHARED_RATES.map(|key| item[key].as_f64()));
+                }
+                write(&self.pricing_path, &pricing)
+                    .map_err(|_| "Could not save the Windows rates.")?;
+                self.reply_prices = None;
+                self.saved_models = Some(pricing.models.into_keys().collect());
+                self.editor = None;
+                Ok(Change::Price)
+            }
+            SharedKind::LimitAccountPresentation => Err("Account labels are edited on the Hub."),
+        }
+    }
+
     pub(super) fn open(state: &Path, cache: &Path) -> Self {
         let alias_path = state.join("model-aliases.json");
         let mut aliases: Aliases = read(&alias_path).unwrap_or_default();
@@ -227,13 +346,7 @@ impl Settings {
         let saved = pricing.key(model).and_then(|key| pricing.models.get(key));
         let rates = RATES.map(|(_, per_m, per_token)| {
             saved
-                .and_then(|row| {
-                    row.get(per_m).and_then(Value::as_f64).or_else(|| {
-                        row.get(per_token)
-                            .and_then(Value::as_f64)
-                            .map(|v| v * 1_000_000.0)
-                    })
-                })
+                .and_then(|row| saved_rate(row, per_m, per_token))
                 .map_or_else(String::new, |value| value.to_string())
         });
         self.editor = Some(Editor {
@@ -286,13 +399,7 @@ impl Settings {
                 .or_insert_with(|| Value::Object(Map::new()))
                 .as_object_mut()
                 .ok_or("The saved override for this model is unreadable.")?;
-            for ((_, per_m, per_token), amount) in RATES.into_iter().zip(amounts) {
-                row.remove(per_m);
-                row.remove(per_token);
-                if let Some(amount) = amount {
-                    row.insert(per_m.into(), Value::from(amount));
-                }
-            }
+            write_model_rates(row, amounts);
         }
         write(&self.pricing_path, &pricing).map_err(|_| "Could not save custom rates.")?;
         self.reply_prices = None;
@@ -520,6 +627,59 @@ mod tests {
         settings.save_rates(true).unwrap();
         let file: Pricing = read(&settings.pricing_path).unwrap();
         assert_eq!(file.models.into_keys().collect::<Vec<_>>(), ["untouched"]);
+        fs::remove_file(settings.pricing_path).unwrap();
+        fs::remove_file(settings.alias_path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn copying_shared_entries_keeps_other_windows_models_and_tier_rules() {
+        let root =
+            std::env::temp_dir().join(format!("token-monitor-copy-rates-{}", uuid::Uuid::new_v4()));
+        let mut settings = Settings::open(&root, &root);
+        write(&settings.pricing_path, &json!({"notes":"kept", "models":{
+            "gpt-5.4":{"input_cost_per_token":0.000003,"output_cost_per_million_tokens_above_200k_tokens":20},
+            "untouched":{"input_cost_per_million_tokens":2}
+        }})).unwrap();
+        write(&settings.alias_path, &json!({"untouched":"Local only"})).unwrap();
+        let prices = SharedKind::CustomPricing;
+        let aliases = SharedKind::ModelAliases;
+        assert!(matches!(
+            settings.apply_shared(prices, &json!([{"modelId":"gpt-5.4","inputPerM":0}])),
+            Ok(Change::Price)
+        ));
+        assert!(matches!(
+            settings.apply_shared(
+                aliases,
+                &json!({"modelAliases":{"gpt-5.4":"Daily Codex"},"modelAliasGrouping":"prefix"})
+            ),
+            Ok(Change::Alias)
+        ));
+        let rules: Value = read(&settings.pricing_path).unwrap();
+        assert_eq!(rules["notes"], "kept");
+        assert_eq!(
+            rules["models"]["untouched"]["input_cost_per_million_tokens"],
+            2
+        );
+        assert_eq!(
+            rules["models"]["gpt-5.4"]["input_cost_per_million_tokens"],
+            0.0
+        );
+        assert_eq!(
+            rules["models"]["gpt-5.4"]["output_cost_per_million_tokens_above_200k_tokens"],
+            20
+        );
+        assert!(
+            !rules["models"]["gpt-5.4"]
+                .as_object()
+                .unwrap()
+                .contains_key("input_cost_per_token")
+        );
+        let draft = settings
+            .shared_draft(aliases, &json!({"modelAliasGrouping":"prefix"}))
+            .unwrap();
+        assert_eq!(draft["modelAliases"]["untouched"], "Local only");
+        assert_eq!(draft["modelAliasGrouping"], "prefix");
         fs::remove_file(settings.pricing_path).unwrap();
         fs::remove_file(settings.alias_path).unwrap();
         fs::remove_dir(root).unwrap();

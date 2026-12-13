@@ -1,6 +1,8 @@
 mod history_view;
 mod profiles;
 mod projects_view;
+mod shared_form;
+mod shared_settings_view;
 
 use crate::hub::{DeviceSummary, Hub};
 use crate::hub_client::{Connection, Endpoint, ProjectRange, State, Status};
@@ -11,11 +13,13 @@ use history_view::HistoryView;
 use profiles::Profiles;
 use projects_view::ProjectsView;
 use serde::Deserialize;
+pub(super) use shared_settings_view::Command as SharedCommand;
+use shared_settings_view::SharedSettingsView;
 use std::path::Path;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use super::{BenchmarkEvent, emit_benchmark, format_tokens, model_settings};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -52,6 +56,7 @@ pub(super) struct Receiver {
     hosted_removal: Option<String>,
     history: HistoryView,
     projects: ProjectsView,
+    shared: SharedSettingsView,
 }
 
 impl Receiver {
@@ -74,6 +79,7 @@ impl Receiver {
             hosted_removal: None,
             history: HistoryView::default(),
             projects: ProjectsView::default(),
+            shared: SharedSettingsView::default(),
         };
         match receiver.profiles.resume() {
             Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
@@ -95,7 +101,12 @@ impl Receiver {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        models: &mut model_settings::Settings,
+    ) -> model_settings::Change {
+        let mut change = model_settings::Change::None;
         ui.heading("Connect to a Hub");
         self.saved_ui(ui);
         if self.editing.is_none()
@@ -161,8 +172,12 @@ impl Receiver {
             if self.state.status == Status::Connected {
                 self.history.ui(ui);
                 self.projects.ui(ui);
+                if let Some(connection) = &self.connection {
+                    change = self.shared.ui(ui, connection, models);
+                }
             }
         }
+        change
     }
 
     pub(super) fn hosted_devices(&mut self, ui: &mut Ui, hub: &Hub) {
@@ -299,6 +314,7 @@ impl Receiver {
             self.state = connection.state();
             self.history.poll(connection, &self.state, benchmark);
             self.projects.poll(connection, &self.state, benchmark);
+            self.shared.poll(connection, &self.state, benchmark);
             if let Some(result) = connection.removal_result() {
                 self.error = result.err();
             }
@@ -327,6 +343,11 @@ impl Receiver {
                     .as_ref()
                     .map(|snapshot| snapshot.devices.iter().map(|row| row.id.clone()).collect()),
                 profile: self.active,
+                settings_revisions: self
+                    .state
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.settings_revisions),
             });
         }
     }
@@ -344,6 +365,12 @@ impl Receiver {
 
     pub(super) fn benchmark_projects(&mut self, range: ProjectRange) {
         self.projects.select(range);
+    }
+
+    pub(super) fn benchmark_shared(&mut self, command: SharedCommand) {
+        if let Some(connection) = &self.connection {
+            self.shared.benchmark(connection, command);
+        }
     }
 
     pub(super) fn benchmark_profiles(&mut self, command: Command, ctx: &Context) {
@@ -401,6 +428,7 @@ impl Receiver {
         self.remote_removal = None;
         self.history = HistoryView::default();
         self.projects = ProjectsView::default();
+        self.shared = SharedSettingsView::default();
     }
 
     fn connect_once(&mut self, ctx: &Context) {

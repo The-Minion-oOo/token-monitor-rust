@@ -15,7 +15,7 @@ mod hub_receiver;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
-mod profile_json;
+pub(crate) mod profile_json;
 mod proxy;
 mod sessions;
 mod settings;
@@ -74,6 +74,7 @@ enum Action {
     RemoveHubDevice(String),
     HubHistory(NaiveDate, NaiveDate),
     HubProjects(crate::hub_client::ProjectRange),
+    HubSharedSettings(hub_receiver::SharedCommand),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -435,6 +436,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::HubHistory(first, through)
                 }
+                line if line.starts_with("hub-shared-settings ") => {
+                    let Ok(command) = serde_json::from_str(&line["hub-shared-settings ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::HubSharedSettings(command)
+                }
                 line if line.starts_with("save-codex-proxy ") => {
                     let Ok(saved) = serde_json::from_str(&line["save-codex-proxy ".len()..]) else {
                         continue;
@@ -539,6 +547,7 @@ enum BenchmarkEvent {
         devices: Option<usize>,
         device_ids: Option<Vec<String>>,
         profile: Option<u64>,
+        settings_revisions: Option<[Option<u64>; 3]>,
     },
     HubProfiles {
         selected: Option<u64>,
@@ -555,6 +564,11 @@ enum BenchmarkEvent {
     HubProjects {
         range: crate::hub_client::ProjectRange,
         result: Option<serde_json::Value>,
+    },
+    HubSharedSettings {
+        kind: crate::hub::shared_settings::Kind,
+        status: &'static str,
+        document: Option<crate::hub::shared_settings::Document>,
     },
     CodexLimits {
         status: &'static str,
@@ -1279,7 +1293,7 @@ impl TrayApp {
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
-            (None, Some(Hub::start(settings)?))
+            (None, Some(Hub::start(settings.in_profile(&state_root))?))
         } else {
             let (settings, hub) = AndroidSync::open(&state_root);
             (Some(settings), hub)
@@ -2555,6 +2569,7 @@ impl eframe::App for TrayApp {
                     self.hub_receiver.benchmark_history(first, through)
                 }
                 Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
+                Action::HubSharedSettings(command) => self.hub_receiver.benchmark_shared(command),
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
