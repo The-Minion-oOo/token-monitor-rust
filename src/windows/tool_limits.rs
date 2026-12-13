@@ -80,7 +80,11 @@ const PROVIDERS: &[Provider] = &[
         Source::Web(web::Provider::CursorLegacy),
     ),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
-    Provider::new("devin", "Devin", Source::Pending),
+    Provider::new(
+        "devin",
+        "Devin organization",
+        Source::Web(web::Provider::Devin),
+    ),
     Provider::new("factory", "Factory Droid", Source::Factory),
     Provider::new("copilot", "GitHub Copilot", Source::Copilot),
     Provider::new("grok", "Grok Build", Source::Pending),
@@ -502,10 +506,10 @@ impl Limits {
                 "Read from {}. The session is used for one check.",
                 web.host()
             ));
-            if web.needs_workspace() {
-                let label = ui.label("Workspace ID");
+            if let Some((scope_label, limit)) = web.scope_field() {
+                let label = ui.label(scope_label);
                 if ui
-                    .add(egui::TextEdit::singleline(&mut self.workspace).char_limit(36))
+                    .add(egui::TextEdit::singleline(&mut self.workspace).char_limit(limit))
                     .labelled_by(label.id)
                     .changed()
                 {

@@ -123,6 +123,94 @@ pub(super) fn cursor_legacy_spend(
     Ok(vec![row])
 }
 
+pub(super) fn devin(body: &Value, organization: &str) -> Result<Vec<Reading>, Error> {
+    let scope_matches = |row: &Value| {
+        ["org_id", "organization_id", "organizationId"]
+            .into_iter()
+            .all(|key| row[key].is_null() || row[key] == organization)
+    };
+    let quota_usage = &body["quota_usage"];
+    if !body.is_object() || !scope_matches(body) || !scope_matches(quota_usage) {
+        return Err(Error::Invalid);
+    }
+    let flag = |name: &str, default| {
+        body.get(name)
+            .map_or(Ok(default), |value| value.as_bool().ok_or(Error::Invalid))
+    };
+    let percent = |value: &Value, inclusive| {
+        let number = number(value).filter(|n| (0.0..=100.0).contains(n))?;
+        Some(if number < 1.0 || (inclusive && number == 1.0) {
+            number * 100.0
+        } else {
+            number
+        })
+    };
+    let mut rows = Vec::new();
+    if flag("has_quota_allocation", true)? {
+        for (kind, label, minutes) in [("daily", "Daily", 1_440.0), ("weekly", "Weekly", 10_080.0)]
+        {
+            if flag(&format!("hide_{kind}_quota"), false)? {
+                continue;
+            }
+            let current = &body[format!("{kind}_percentage")];
+            let (used, reset) = if !current.is_null() {
+                (
+                    Some(percent(current, false).ok_or(Error::Invalid)?),
+                    &body[format!("{kind}_reset_at")],
+                )
+            } else {
+                let quota = format!("{kind}_quota");
+                let fallback = [
+                    &quota_usage[&quota],
+                    &body[&quota],
+                    &body[format!("{kind}_limit")],
+                ]
+                .into_iter()
+                .find(|value| value.is_object())
+                .unwrap_or(&Value::Null);
+                if !scope_matches(fallback) {
+                    return Err(Error::Invalid);
+                }
+                let used = percent(&fallback["used_percent"], true)
+                    .or_else(|| {
+                        percent(&fallback["remaining_percent"], true).map(|left| 100.0 - left)
+                    })
+                    .or_else(|| {
+                        let limit = number(&fallback["limit"]).filter(|n| *n > 0.0)?;
+                        let used = number(&fallback["used"]).filter(|n| *n >= 0.0);
+                        if let Some(used) = used {
+                            return Some(used.min(limit) / limit * 100.0);
+                        }
+                        let remaining =
+                            number(&fallback["remaining"]).filter(|n| (0.0..=limit).contains(n))?;
+                        Some((1.0 - remaining / limit) * 100.0)
+                    });
+                (
+                    used,
+                    field(fallback, &["resets_at", "reset_at", "next_reset_at"]),
+                )
+            };
+            if let Some(used) = used {
+                let reset = time(reset).or_else(|| number(reset).and_then(epoch_seconds_or_millis));
+                let mut row = meter(label, Amount::Used(used), reset);
+                row.minutes = Some(minutes);
+                rows.push(row);
+            }
+        }
+    }
+    if let Some(balance) = number(&body["overage_balance"])
+        .filter(|value| *value >= 0.0)
+        .or_else(|| {
+            number(&body["overage_balance_cents"])
+                .filter(|value| *value >= 0.0 && value.fract() == 0.0)
+                .map(|cents| cents / 100.0)
+        })
+    {
+        rows.push(usd("Extra usage balance", balance));
+    }
+    Ok(rows)
+}
+
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
     let current = &body["current_usage"];
     if !current.is_object() {
