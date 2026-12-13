@@ -234,6 +234,146 @@ fn cli_archive_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
     roots
 }
 
+fn minimax_profile(name: &str) -> bool {
+    [".minimax", ".mavis"].into_iter().any(|base| {
+        name == base
+            || name
+                .strip_prefix(base)
+                .and_then(|part| part.strip_prefix('-'))
+                .is_some_and(|part| !part.is_empty())
+    })
+}
+
+pub(super) fn extra_cli_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![
+        nonblank_path("VIBE_HOME")
+            .unwrap_or_else(|| home.join(".vibe"))
+            .join("logs/session"),
+        nonblank_path("JCODE_HOME")
+            .unwrap_or_else(|| home.join(".jcode"))
+            .join("sessions"),
+        home.join(".junie/sessions"),
+        home.join(".opencodereview/sessions"),
+    ];
+    let headless = env_path("TOKSCALE_HEADLESS_DIR").map_or_else(
+        || {
+            vec![
+                home.join(".config/tokscale/headless"),
+                home.join("Library/Application Support/tokscale/headless"),
+            ]
+        },
+        |root| vec![root],
+    );
+    roots.extend(headless.into_iter().map(|root| root.join("mcode")));
+
+    if let Some(path) = ["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"]
+        .into_iter()
+        .find_map(|name| {
+            env::var(name)
+                .ok()
+                .map(|path| path.trim().to_owned())
+                .filter(|path| !path.is_empty())
+        })
+    {
+        roots.push(PathBuf::from(path).join("v2/sessions"));
+    } else {
+        // These two anchors also let the watcher notice a new named profile.
+        roots.extend([home.join(".minimax"), home.join(".mavis")]);
+        roots.extend(
+            std::fs::read_dir(home)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| {
+                    entry.file_name().to_str().is_some_and(minimax_profile) && entry.path().is_dir()
+                })
+                .map(|entry| entry.path()),
+        );
+    }
+    roots.extend(prime_roots(home));
+    let mut roots = roots
+        .into_iter()
+        .filter_map(|path| std::path::absolute(path).ok())
+        .collect::<Vec<_>>();
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
+fn prime_roots(home: &Path) -> Vec<PathBuf> {
+    let env_sessions = env::var("PRIME_AGENT_SESSION_DIR")
+        .ok()
+        .or_else(|| env::var("PRIME_AGENT_CODING_AGENT_SESSION_DIR").ok())
+        .filter(|path| !path.is_empty());
+    if let Some(path) = env_sessions {
+        return prime_session_and_artifacts(prime_path(&path, home)).into();
+    }
+    let agent = env::var("PRIME_AGENT_CODING_AGENT_DIR")
+        .ok()
+        .filter(|path| !path.is_empty())
+        .map(|path| prime_path(&path, home))
+        .unwrap_or_else(|| home.join(".prime/agent"));
+    let cwd = env::current_dir().ok();
+    let global = agent.join("settings.json");
+    let project = cwd
+        .as_ref()
+        .map(|cwd| cwd.join(".prime/agent/settings.json"));
+    let setting = project
+        .as_deref()
+        .and_then(prime_session_setting)
+        .or_else(|| prime_session_setting(&global));
+    let session_roots = match setting.flatten() {
+        Some(path) if path.is_empty() => cwd
+            .map(|cwd| [cwd.clone(), cwd.join("session-artifacts")])
+            .unwrap_or_else(|| [agent.join("sessions"), agent.join("session-artifacts")]),
+        Some(path) => prime_session_and_artifacts(prime_path(&path, home)),
+        None => [agent.join("sessions"), agent.join("session-artifacts")],
+    };
+    session_roots
+        .into_iter()
+        .chain([global])
+        .chain(project)
+        .collect()
+}
+
+fn prime_session_setting(path: &Path) -> Option<Option<String>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(128 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 128 * 1024 {
+        return None;
+    }
+    match serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()?
+        .get("sessionDir")?
+    {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(path) => Some(Some(path.clone())),
+        _ => None,
+    }
+}
+
+fn prime_path(path: &str, home: &Path) -> PathBuf {
+    if path == "~" {
+        home.to_owned()
+    } else if let Some(path) = path.strip_prefix("~/") {
+        home.join(path)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+fn prime_session_and_artifacts(sessions: PathBuf) -> [PathBuf; 2] {
+    let artifacts = sessions
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join("session-artifacts");
+    [sessions, artifacts]
+}
+
 fn scanner_app_data(home: &Path) -> PathBuf {
     // An isolated scanner home has its own AppData. The native profile can
     // have a roaming folder redirected to a different drive.
@@ -446,6 +586,25 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
 pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
     if root.starts_with(path) {
         return true;
+    }
+    if root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(minimax_profile)
+    {
+        if root.parent() == path.parent()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(minimax_profile)
+        {
+            return true;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            return false;
+        };
+        let sessions = Path::new("v2/sessions");
+        return relative.starts_with(sessions) || sessions.starts_with(relative);
     }
     let Ok(relative) = path.strip_prefix(root) else {
         return false;

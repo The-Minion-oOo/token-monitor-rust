@@ -71,6 +71,12 @@ impl Palette {
             Tool::Dsh => self.accent,
             Tool::Devin => self.model_colors[0],
             Tool::Fx => self.secondary,
+            Tool::Mcode => self.model_colors[3],
+            Tool::Mistral => self.claude,
+            Tool::PrimeAgent => self.ide_colors[4],
+            Tool::Jcode => self.ide_colors[1],
+            Tool::Junie => self.ide_colors[5],
+            Tool::OpenCodeReview => self.ide_colors[2],
         }
     }
 
