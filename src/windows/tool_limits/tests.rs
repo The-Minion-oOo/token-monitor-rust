@@ -2,6 +2,9 @@ use super::*;
 use serde_json::{Value, json};
 use std::time::Instant;
 
+#[path = "cloud_tests.rs"]
+mod cloud;
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../benchmarks/tool_quota_fixtures.json")).unwrap()
 }

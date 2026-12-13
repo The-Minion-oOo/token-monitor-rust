@@ -18,6 +18,10 @@ use readings::{Amount, Snapshot};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     OpenCode,
+    OpenRouterKey,
+    OpenRouterCredits,
+    Ollama,
+    Ark,
     Factory,
     DeepSeek,
     MiniMax,
@@ -38,7 +42,7 @@ impl Provider {
     }
 }
 
-const PROVIDERS: [Provider; 21] = [
+const PROVIDERS: &[Provider] = &[
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
     Provider::new("cline", "Cline", Source::Pending),
     Provider::new("commandcode", "Command Code", Source::Pending),
@@ -54,8 +58,16 @@ const PROVIDERS: [Provider; 21] = [
     Provider::new("minimax", "MiniMax Token Plan", Source::MiniMax),
     Provider::new("mistral", "Mistral Vibe", Source::Pending),
     Provider::new("muse", "Muse Code", Source::Muse),
+    Provider::new("ollama", "Ollama Cloud", Source::Ollama),
     Provider::new("opencode", "OpenCode Go", Source::OpenCode),
+    Provider::new("openrouter", "OpenRouter key usage", Source::OpenRouterKey),
+    Provider::new(
+        "openrouter-credits",
+        "OpenRouter account credits",
+        Source::OpenRouterCredits,
+    ),
     Provider::new("qoder", "Qoder", Source::Pending),
+    Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new("workbuddy", "WorkBuddy", Source::Pending),
     Provider::new("zai", "Z.ai / GLM", Source::Pending),
     Provider::new("zaiteam", "Z.ai / GLM Team", Source::Pending),
@@ -69,6 +81,7 @@ enum Error {
     MissingCli,
     OldCli,
     CliFailed,
+    CliSignedOut,
     Timeout,
     Unauthorized,
     Forbidden,
@@ -83,6 +96,7 @@ impl Error {
             Self::MissingCli => "The supported Windows CLI was not found on your PATH.",
             Self::OldCli => "Update the CLI to a version with a supported usage command.",
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
+            Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
             Self::Unauthorized => "The provider rejected the key.",
             Self::Forbidden => "This key cannot read the requested account or plan.",
@@ -121,6 +135,13 @@ impl Source {
                 "/v1/token_plan/remains",
                 "MiniMax Token Plan API key",
             ),
+            Self::OpenRouterKey => ("openrouter.ai", "/api/v1/key", "OpenRouter API key"),
+            Self::OpenRouterCredits => (
+                "openrouter.ai",
+                "/api/v1/credits",
+                "OpenRouter Management key",
+            ),
+            Self::Ollama => ("ollama.com", "/api/balance", "Ollama Cloud API key"),
             _ => return None,
         })
     }
@@ -129,6 +150,7 @@ impl Source {
         match self {
             Self::Antigravity => Some("agy usage --json"),
             Self::Muse => Some("muse usage --json"),
+            Self::Ark => Some("arkcli usage plan --format json"),
             _ => None,
         }
     }
@@ -330,6 +352,9 @@ fn display(ui: &mut Ui, snapshot: &Snapshot) {
     if snapshot.spending_enabled == Some(false) {
         ui.label("The provider reports that spending is unavailable.");
     }
+    for notice in &snapshot.notices {
+        ui.label(*notice);
+    }
     let mut redraw_at = expires;
     egui::ScrollArea::vertical()
         .id_salt("tool-quota-results")
@@ -351,6 +376,9 @@ fn display(ui: &mut Ui, snapshot: &Snapshot) {
                     Amount::Unlimited => {
                         ui.label("Unlimited");
                     }
+                    Amount::NoKeyCap => {
+                        ui.label("No key-specific cap");
+                    }
                     Amount::Balance { currency, total } => {
                         ui.label(format!("{currency} {total}"));
                     }
@@ -361,6 +389,9 @@ fn display(ui: &mut Ui, snapshot: &Snapshot) {
                 }
                 if let Some(minutes) = row.minutes {
                     ui.small(format!("{minutes} minutes"));
+                }
+                if let Some(detail) = &row.detail {
+                    ui.small(detail);
                 }
             }
         });

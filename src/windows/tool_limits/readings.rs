@@ -3,10 +3,13 @@ use serde_json::Value;
 
 use super::{Error, Source};
 
+mod cloud;
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Amount {
     Used(f64),
     Unlimited,
+    NoKeyCap,
     Balance { currency: String, total: String },
 }
 
@@ -16,6 +19,7 @@ pub(super) struct Reading {
     pub amount: Amount,
     pub resets_at: Option<DateTime<Utc>>,
     pub minutes: Option<f64>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -23,6 +27,7 @@ pub(super) struct Snapshot {
     pub rows: Vec<Reading>,
     pub observed: DateTime<Utc>,
     pub spending_enabled: Option<bool>,
+    pub notices: Vec<&'static str>,
 }
 
 pub(super) fn parse(
@@ -32,6 +37,7 @@ pub(super) fn parse(
 ) -> Result<Snapshot, Error> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
     let (mut observed, mut spending_enabled) = (received, None);
+    let mut notices = Vec::new();
     let rows = match source {
         Source::OpenCode => opencode(&body)?,
         Source::Factory => factory(&body, received)?,
@@ -40,6 +46,10 @@ pub(super) fn parse(
             deepseek(&body)?
         }
         Source::MiniMax => minimax(&body)?,
+        Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
+        Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
+        Source::Ollama => cloud::ollama(&body, &mut notices)?,
+        Source::Ark => cloud::ark(&body, &mut notices)?,
         Source::Antigravity => antigravity(&body)?,
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
@@ -55,6 +65,7 @@ pub(super) fn parse(
         rows,
         observed,
         spending_enabled,
+        notices,
     })
 }
 
@@ -94,6 +105,7 @@ fn meter(label: impl Into<String>, amount: Amount, resets_at: Option<DateTime<Ut
         amount,
         resets_at,
         minutes: None,
+        detail: None,
     }
 }
 

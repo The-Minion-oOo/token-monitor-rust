@@ -1,0 +1,93 @@
+{
+  "openrouter_key": {
+    "data": {
+      "limit": 100,
+      "limit_remaining": 67.5,
+      "limit_reset": "monthly",
+      "include_byok_in_limit": true,
+      "usage": 96.1,
+      "usage_daily": 5.37,
+      "usage_weekly": 13.1,
+      "usage_monthly": 28,
+      "byok_usage_monthly": 4,
+      "is_management_key": false
+    }
+  },
+  "openrouter_credits": {
+    "data": {
+      "total_credits": 100.5,
+      "total_usage": 25.75
+    }
+  },
+  "ollama_monthly": {
+    "included": {
+      "balance_usd": 72.5,
+      "allowance_usd": 100,
+      "period": {
+        "from": "2027-01-01T00:00:00Z",
+        "until": "2027-02-01T00:00:00Z"
+      }
+    },
+    "purchased": {
+      "balance_usd": 25
+    }
+  },
+  "ollama_legacy": {
+    "included": {
+      "session": {
+        "remaining_percent": 75,
+        "resets_at": "2027-01-01T04:00:00Z"
+      },
+      "weekly": {
+        "remaining_percent": 40,
+        "resets_at": "2027-01-04T04:00:00Z"
+      }
+    },
+    "purchased": {
+      "balance_usd": 0
+    }
+  },
+  "volcengine": {
+    "viewer": {
+      "auth_method": "sso",
+      "account_id": "fixture-account",
+      "user_id": "fixture-user",
+      "region": "cn-beijing"
+    },
+    "items": [
+      {
+        "product": "coding-plan",
+        "subscribed": true,
+        "periods": [
+          {
+            "label": "session",
+            "percent": 15,
+            "reset_at": "2027-01-01T12:00:00+08:00"
+          },
+          {
+            "label": "weekly",
+            "percent": 25
+          }
+        ]
+      },
+      {
+        "product": "agent-plan",
+        "subscribed": true,
+        "periods": [
+          {
+            "label": "5h",
+            "used": 25,
+            "total": 100,
+            "percent": 25
+          },
+          {
+            "label": "monthly",
+            "total": 200,
+            "percent": 0,
+            "reset_at": "2027-02-01T00:00:00Z"
+          }
+        ]
+      }
+    ]
+  }
+}
