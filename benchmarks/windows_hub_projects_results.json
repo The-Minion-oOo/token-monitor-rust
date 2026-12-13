@@ -1,0 +1,192 @@
+{
+  "rust_hub": {
+    "today": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          14,
+          0.14
+        ]
+      },
+      "incomplete": false
+    },
+    "month": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          42,
+          0.42
+        ]
+      },
+      "incomplete": false
+    },
+    "before_pages": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": true
+    },
+    "published": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          140,
+          1.0000001
+        ],
+        "beta": [
+          "Beta",
+          20,
+          0.2
+        ]
+      },
+      "incomplete": false
+    },
+    "replaced": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          155,
+          1.55
+        ],
+        "beta": [
+          "Beta",
+          22,
+          0.22
+        ]
+      },
+      "incomplete": false
+    },
+    "overlap": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          130,
+          1.3
+        ]
+      },
+      "incomplete": true
+    },
+    "disabled": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": true
+    },
+    "removed": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": false
+    }
+  },
+  "javis_node_hub": {
+    "today": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          14,
+          0.14
+        ]
+      },
+      "incomplete": false
+    },
+    "month": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          42,
+          0.42
+        ]
+      },
+      "incomplete": false
+    },
+    "before_pages": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": true
+    },
+    "published": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          140,
+          1.0000001
+        ],
+        "beta": [
+          "Beta",
+          20,
+          0.2
+        ]
+      },
+      "incomplete": false
+    },
+    "replaced": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          155,
+          1.55
+        ],
+        "beta": [
+          "Beta",
+          22,
+          0.22
+        ]
+      },
+      "incomplete": false
+    },
+    "overlap": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          130,
+          1.3
+        ]
+      },
+      "incomplete": true
+    },
+    "disabled": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": true
+    },
+    "removed": {
+      "rows": {
+        "atlas": [
+          "Atlas",
+          100,
+          1.0
+        ]
+      },
+      "incomplete": false
+    }
+  },
+  "private_local_project_fixture_tokens": 350,
+  "windows_build": "10.0.26300",
+  "app_exe_sha256": "a8cd2b430ac7354cac088d0732d2b9bebe645e90f34ddf9d9284f0d36385e2ea",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "reference_hub_sha256": "6b2508924573a087cec46e6f1eacfa96b6914e95ed87102b737c281610c74145",
+  "reference_project_client_sha256": "784c30d228f51cfdcfdb6daf1bb0ac10a26cc8afa6718af2d78d0c7dd0ad3ab2"
+}
