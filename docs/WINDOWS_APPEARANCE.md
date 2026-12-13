@@ -1,18 +1,20 @@
 # Windows appearance and tool rows
 
-Open **Settings → Appearance** to choose Dark, Light, or Follow Windows. Dark keeps the original Rust look and is the default. Text size can be Standard, Larger, or Largest. The larger sizes scale labels and usage details while keeping the headline total and app icon at their original size.
+Open **Settings → Appearance** to choose Dark, Light, or Follow Windows. Dark is the default. Text size can be Standard, Larger, or Largest. The larger sizes scale the interface text and usage details.
 
 On Windows 11, manual Light also sets a matching title bar. Earlier builds use the native window theme. [Windows title bar support](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
 
 Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Home and Dashboard usage summaries. Click **Save appearance** to apply and retain the choices. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
 
-![Windows Appearance settings in Light with Largest text and Claude Code above Codex.](assets/windows-appearance.jpg)
+![Current Appearance section with Light and Largest saved.](assets/windows-settings-appearance.jpg)
+
+[Original test capture](assets/windows-appearance.jpg)
 
 ## Compare with Javis
 
 I tested Light, Largest text, and saved tool order and visibility in Javis v0.108.0 and Rust. Javis also has custom theme and vendor colors. Rust uses its existing palette for Dark and an equivalent light palette with the same layout. Javis applies tool order and visibility to its Tools list. Rust applies the choices to the per-tool rows in its usage summaries. [Javis appearance and tool settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md#widget-gui)
 
-Both apps kept 400 tokens in the full Today total when I hid Codex from the tool rows. The Rust replay checked both rows hidden and confirmed that the export and Hub still included 140 Codex tokens and 260 Claude Code tokens. I saved Light, Largest, and Claude Code first through the Windows Settings shown above, then checked the order in Home and Dashboard. [Focused replay data](../benchmarks/windows_appearance_results.json)
+Both apps kept 400 tokens in the full Today total when I hid Codex from the tool rows. The Rust replay checked both rows hidden and confirmed that the export and Hub still included 140 Codex tokens and 260 Claude Code tokens. I saved Light, Largest, and Claude Code first through Windows Settings in the original capture, then checked the order in Home and Dashboard. [Focused replay data](../benchmarks/windows_appearance_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {

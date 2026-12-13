@@ -1,0 +1,219 @@
+{
+  "identity": {
+    "app_sha256": "c1d628bdace989ae8600c3ef2536580fd2e4a362d9ab65fba2f44375ffd204ea",
+    "javis_asar_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+    "javis_provider_commit": "ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4",
+    "fixture_exe_sha256": "9002cb1a446c24cb2aaefb803c6f738cb40ccf862a061c2650a2d49d8acbeae8"
+  },
+  "scenarios": [
+    {
+      "scenario": "primary, secondary and named model",
+      "input": {
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 35,
+            "windowDurationMins": 300,
+            "resetsAt": 1797142952
+          },
+          "secondary": {
+            "usedPercent": 20,
+            "windowDurationMins": 10080,
+            "resetsAt": 1797398552
+          }
+        },
+        "rateLimitsByLimitId": {
+          "codex": {
+            "primary": {
+              "usedPercent": 35,
+              "windowDurationMins": 300,
+              "resetsAt": 1797142952
+            },
+            "secondary": {
+              "usedPercent": 20,
+              "windowDurationMins": 10080,
+              "resetsAt": 1797398552
+            }
+          },
+          "codex-other": {
+            "limitName": "Model quota",
+            "primary": {
+              "usedPercent": 16,
+              "windowDurationMins": 300,
+              "resetsAt": 1797146552
+            }
+          }
+        }
+      },
+      "javis": {
+        "status": "ok",
+        "windows": [
+          {
+            "label": "",
+            "limitId": "codex",
+            "usedPercent": 35,
+            "resetsAt": "2026-12-13T06:22:32.000Z",
+            "windowMinutes": 300
+          },
+          {
+            "label": "",
+            "limitId": "codex",
+            "usedPercent": 20,
+            "resetsAt": "2026-12-16T05:22:32.000Z",
+            "windowMinutes": 10080
+          },
+          {
+            "label": "Model quota",
+            "limitId": "codex-other",
+            "usedPercent": 16,
+            "resetsAt": "2026-12-13T07:22:32.000Z",
+            "windowMinutes": 300,
+            "additional": true
+          }
+        ]
+      },
+      "rust": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "65% left",
+          "Resets Dec 13, 12:22 AM (-06:00)",
+          "Weekly",
+          "80% left",
+          "Resets Dec 15, 11:22 PM (-06:00)",
+          "Model quota · 5h window",
+          "84% left",
+          "Resets Dec 13, 1:22 AM (-06:00)"
+        ]
+      }
+    },
+    {
+      "scenario": "short window about to reset",
+      "input": {
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 100,
+            "windowDurationMins": 300,
+            "resetsAt": 1797139365
+          },
+          "secondary": {
+            "usedPercent": 0,
+            "windowDurationMins": 10080,
+            "resetsAt": 1797398552
+          }
+        }
+      },
+      "javis": {
+        "status": "ok",
+        "windows": [
+          {
+            "label": "",
+            "limitId": "codex",
+            "usedPercent": 100,
+            "resetsAt": "2026-12-13T05:22:45.000Z",
+            "windowMinutes": 300
+          },
+          {
+            "label": "",
+            "limitId": "codex",
+            "usedPercent": 0,
+            "resetsAt": "2026-12-16T05:22:32.000Z",
+            "windowMinutes": 10080
+          }
+        ]
+      },
+      "rust": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "0% left",
+          "Resets Dec 12, 11:22 PM (-06:00)",
+          "Weekly",
+          "100% left",
+          "Resets Dec 15, 11:22 PM (-06:00)"
+        ]
+      }
+    },
+    {
+      "scenario": "reported reset passed",
+      "rust": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Session",
+          "Awaiting a new reading",
+          "Reset time passed · Refresh to check again",
+          "Weekly",
+          "100% left",
+          "Resets Dec 15, 11:22 PM (-06:00)"
+        ]
+      }
+    },
+    {
+      "scenario": "refresh failed",
+      "input": "error",
+      "javis": {
+        "status": "error",
+        "windows": []
+      },
+      "rust": {
+        "event": "codexlimits",
+        "status": "unavailable",
+        "rows": []
+      }
+    },
+    {
+      "scenario": "weekly-only without a reset time",
+      "input": {
+        "rateLimits": {
+          "primary": {
+            "usedPercent": 26.5,
+            "windowDurationMins": 10080,
+            "resetsAt": null
+          }
+        }
+      },
+      "javis": {
+        "status": "ok",
+        "windows": [
+          {
+            "label": "",
+            "limitId": "codex",
+            "usedPercent": 26.5,
+            "resetsAt": null,
+            "windowMinutes": 10080
+          }
+        ]
+      },
+      "rust": {
+        "event": "codexlimits",
+        "status": "current",
+        "rows": [
+          "Weekly",
+          "73.5% left",
+          "Reset time unavailable"
+        ]
+      }
+    },
+    {
+      "scenario": "successful empty response",
+      "input": {
+        "rateLimits": {}
+      },
+      "javis": {
+        "status": "ok",
+        "windows": []
+      },
+      "rust": {
+        "event": "codexlimits",
+        "status": "empty",
+        "rows": []
+      }
+    },
+    {
+      "scenario": "quit during a hung quota request",
+      "child_gone": true
+    }
+  ]
+}

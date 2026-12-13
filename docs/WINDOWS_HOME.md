@@ -4,9 +4,11 @@
 
 Home puts the date filters at the top and token totals above estimated cost, model usage, and recent sessions. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**. **More dates** opens additional ranges. The chart shows labeled dates and token counts along its axes. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
 
-Open **Settings → Home** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
+Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
-![Windows Home settings after a restart, with Last 30 Days selected, Usage trends first, and Model breakdown hidden.](assets/windows-home-settings.jpg)
+![Current Home layout controls under Settings Main.](assets/windows-settings-main.jpg)
+
+[Original test capture](assets/windows-home-settings.jpg)
 
 The usage summary, model breakdown, and trends are enabled on a fresh profile. The activity calendar is optional. Model breakdowns are available for Today, This Month, and All Time. Trends shows the selected date range, with a seven-day chart on Today and All Time. The activity calendar covers the last 370 days.
 

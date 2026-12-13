@@ -176,7 +176,7 @@ enum ThemeChoice {
 }
 
 impl ThemeChoice {
-    const CHOICES: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+    const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
     fn name(self) -> &'static str {
         match self {
@@ -330,6 +330,10 @@ impl Settings {
         self.saved.text_size
     }
 
+    pub(super) fn theme_name(&self) -> &'static str {
+        self.saved.theme.name()
+    }
+
     pub(super) fn sync_caption(&mut self, frame: &eframe::Frame) {
         let light = self.saved.theme == ThemeChoice::Light;
         if self.light_caption == light {
@@ -357,16 +361,11 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         let previous = self.draft;
-        ui.heading("Appearance");
+        ui.strong("Interface theme");
         ui.horizontal_wrapped(|ui| {
-            ui.label("Interface theme");
-            egui::ComboBox::from_id_salt("appearance-theme")
-                .selected_text(self.draft.theme.name())
-                .show_ui(ui, |ui| {
-                    for theme in ThemeChoice::CHOICES {
-                        ui.selectable_value(&mut self.draft.theme, theme, theme.name());
-                    }
-                });
+            for theme in ThemeChoice::CHOICES {
+                ui.selectable_value(&mut self.draft.theme, theme, theme.name());
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Text size");

@@ -1,0 +1,324 @@
+use super::appearance::Palette;
+use super::{Page, TrayApp, UsageView, live_rate, model_settings};
+use chrono::Local;
+use eframe::egui::{self, RichText, Ui};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Section {
+    General,
+    Main,
+    Window,
+    Appearance,
+    Collection,
+    Limits,
+    Sync,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum WindowSection {
+    #[default]
+    Tray,
+    EdgeDock,
+    Bubble,
+}
+
+pub(super) struct Navigation {
+    pub(super) return_to: Page,
+    section: Option<Section>,
+    window: WindowSection,
+    models: bool,
+}
+
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            return_to: Page::Usage,
+            section: None,
+            window: WindowSection::default(),
+            models: false,
+        }
+    }
+}
+
+impl Navigation {
+    pub(super) fn is_general(&self) -> bool {
+        self.section == Some(Section::General)
+    }
+}
+
+impl TrayApp {
+    pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        self.workspace_navigation(ui, self.settings.return_to);
+        if self.page != Page::Settings {
+            return;
+        }
+        ui.small(RichText::new("Settings").strong());
+        ui.add_space(8.0);
+        let palette = Palette::workspace(ui);
+        let previous = self.settings.section;
+        let count = format!("{} visible", self.home_settings.sections().count());
+        let height = (ui.available_height() - 126.0).max(80.0);
+        let sections = [
+            (Section::General, "General", "Shortcuts and sign-in"),
+            (Section::Main, "Main", count.as_str()),
+            (Section::Window, "Window", "Tray and overlays"),
+            (
+                Section::Appearance,
+                "Appearance",
+                self.appearance.theme_name(),
+            ),
+            (
+                Section::Collection,
+                "Collection",
+                "Sources, models and export",
+            ),
+            (Section::Limits, "AI Tool Limits", "Codex"),
+            (
+                Section::Sync,
+                "Multi-device Sync",
+                if self.hub.is_some() {
+                    "Hub running"
+                } else {
+                    "Local only"
+                },
+            ),
+        ];
+        egui::ScrollArea::vertical()
+            .id_salt("settings-sections")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let line = egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.28));
+                egui::Frame::new()
+                    .corner_radius(9)
+                    .stroke(line)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (index, (section, title, summary)) in sections.into_iter().enumerate() {
+                            if index != 0 {
+                                ui.separator();
+                            }
+                            let expanded = self.settings.section == Some(section);
+                            if section_header(ui, title, summary, expanded, palette) {
+                                self.settings.section = (!expanded).then_some(section);
+                                if self.settings.is_general() {
+                                    self.startup.refresh();
+                                } else {
+                                    self.shortcuts.stop_recording();
+                                }
+                                if self.settings.section != Some(Section::Sync)
+                                    && let Some(settings) = &mut self.android_sync
+                                {
+                                    settings.conceal();
+                                }
+                            }
+                            if self.settings.section == Some(section) {
+                                egui::Frame::new().fill(palette.card).inner_margin(12).show(
+                                    ui,
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        ui.set_min_width(ui.available_width());
+                                        self.settings_content(ui, frame, section);
+                                    },
+                                );
+                            }
+                        }
+                    });
+            });
+        if self.page == Page::Settings {
+            ui.add_space(13.0);
+            self.workspace_total(ui);
+        }
+        if self.settings.section != previous {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
+        match section {
+            Section::General => {
+                self.startup.ui(ui);
+                ui.separator();
+                self.shortcuts.ui(ui);
+            }
+            Section::Main => {
+                let was_live = self.home_settings.show_live_rate();
+                if let Some(range) = self.home_settings.ui(ui) {
+                    self.period = range;
+                }
+                let live = self.home_settings.show_live_rate();
+                if live != was_live {
+                    self.live_rate = live_rate::Tracker::default();
+                    self.reported_rate = None;
+                    self.collector.set_live_rate(live);
+                }
+            }
+            Section::Window => {
+                ui.horizontal_wrapped(|ui| {
+                    for (section, label) in [
+                        (WindowSection::Tray, "Tray"),
+                        (WindowSection::EdgeDock, "Edge Dock"),
+                        (WindowSection::Bubble, "Floating bubble"),
+                    ] {
+                        ui.selectable_value(&mut self.settings.window, section, label);
+                    }
+                });
+                ui.separator();
+                let update_quota = match self.settings.window {
+                    WindowSection::Tray => self.tray.settings_ui(ui),
+                    WindowSection::EdgeDock => self.edge_dock.ui(ui, self.quota),
+                    WindowSection::Bubble => {
+                        self.bubble.ui(ui);
+                        false
+                    }
+                };
+                if update_quota {
+                    self.sync_quota_sources();
+                }
+            }
+            Section::Appearance => {
+                self.appearance.ui(ui);
+                ui.separator();
+                self.currency.ui(ui);
+            }
+            Section::Collection => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.settings.models, false, "Sources and export");
+                    ui.selectable_value(&mut self.settings.models, true, "Models");
+                });
+                ui.separator();
+                if self.settings.models {
+                    let reports = self
+                        .lifetime
+                        .iter()
+                        .chain(self.recent_models.iter().map(|r| &r.today));
+                    match self.model_settings.ui(ui, reports) {
+                        model_settings::Change::None => {}
+                        model_settings::Change::Alias => self.session_view.filtered_day = None,
+                        model_settings::Change::Price => self.refresh_model_costs(),
+                    }
+                } else {
+                    self.collection_ui(ui, frame);
+                }
+            }
+            Section::Limits => {
+                if ui.button("Open Codex limits").clicked() {
+                    self.set_page(Page::CodexLimits, ui.ctx());
+                }
+            }
+            Section::Sync => {
+                if let Some(settings) = &mut self.android_sync {
+                    if settings.ui(ui, &mut self.hub) {
+                        self.publish_hub();
+                    }
+                } else if let Some(hub) = &self.hub {
+                    ui.heading("Android Sync");
+                    ui.label("This Hub was started from the command line.");
+                    ui.monospace(format!("http://{}", hub.address));
+                }
+            }
+        }
+    }
+
+    fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        if self.collection_settings.ui(ui) {
+            let wake = ui.ctx().clone();
+            self.refreshing_prices = false;
+            self.price_message = None;
+            self.reset_collection();
+            self.collector.restart(
+                self.collection_settings.config(),
+                self.home_settings.show_live_rate(),
+                move || wake.request_repaint(),
+            );
+            self.quota = None;
+            self.sync_quota_sources();
+        }
+        ui.separator();
+        self.export.ui(
+            ui,
+            super::frame_window(frame).unwrap_or_default(),
+            self.period,
+            UsageView::current(
+                Local::now().date_naive(),
+                self.snapshot.as_ref(),
+                self.history.as_ref(),
+                self.recent_models.as_ref(),
+                self.lifetime.as_ref(),
+            ),
+        );
+    }
+}
+
+fn section_header(
+    ui: &mut Ui,
+    title: &str,
+    summary: &str,
+    expanded: bool,
+    palette: Palette,
+) -> bool {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let height = (font.size + 24.0).max(42.0);
+    let (rect, response) = ui
+        .push_id(title, |ui| {
+            ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), height),
+                egui::Sense::click(),
+            )
+        })
+        .inner;
+    response.widget_info(|| {
+        let state = if expanded { "expanded" } else { "collapsed" };
+        let label = format!("{title} · {summary} · {state}");
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    if response.has_focus() || response.hovered() || expanded {
+        ui.painter().rect_filled(rect.shrink(1.0), 4, palette.card);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            4,
+            egui::Stroke::new(1.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let painter = ui.painter();
+    let label = egui::WidgetText::from(RichText::new(title).strong().monospace());
+    let title = label.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (rect.width() - 40.0).max(0.0),
+        egui::TextStyle::Monospace,
+    );
+    let center = rect.center().y;
+    let title_size = title.size();
+    painter.galley(
+        egui::pos2(rect.left() + 12.0, center - title_size.y / 2.0),
+        title,
+        palette.text,
+    );
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let detail = painter.layout_no_wrap(summary.to_owned(), small, palette.secondary);
+    if detail.size().x + title_size.x + 49.0 < rect.width() {
+        painter.galley(
+            egui::pos2(
+                rect.right() - detail.size().x - 28.0,
+                center - detail.size().y / 2.0,
+            ),
+            detail,
+            palette.secondary,
+        );
+    }
+    let midpoint = egui::pos2(rect.right() - 14.0, center);
+    let direction = if expanded { -1.0 } else { 1.0 };
+    let edges = [
+        midpoint + egui::vec2(-3.5, -2.0 * direction),
+        midpoint + egui::vec2(0.0, 2.0 * direction),
+        midpoint + egui::vec2(3.5, -2.0 * direction),
+    ];
+    let stroke = egui::Stroke::new(1.2, palette.secondary);
+    painter.line_segment([edges[0], edges[1]], stroke);
+    painter.line_segment([edges[1], edges[2]], stroke);
+    response.clicked()
+}

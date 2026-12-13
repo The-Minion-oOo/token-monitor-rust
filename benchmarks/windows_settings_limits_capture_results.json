@@ -1,0 +1,67 @@
+{
+  "profiles": {
+    "dark": {
+      "window_content": [
+        760,
+        700
+      ],
+      "theme": "dark",
+      "rust_sha256": "c1d628bdace989ae8600c3ef2536580fd2e4a362d9ab65fba2f44375ffd204ea",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    "light": {
+      "window_content": [
+        760,
+        700
+      ],
+      "theme": "light",
+      "rust_sha256": "c1d628bdace989ae8600c3ef2536580fd2e4a362d9ab65fba2f44375ffd204ea",
+      "javis_sha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    }
+  },
+  "settings_after_restart": {
+    "appearance": {
+      "theme": "light",
+      "textSize": "largest",
+      "toolRows": {
+        "order": [
+          "codex",
+          "claude"
+        ],
+        "hidden": [
+          false,
+          false
+        ]
+      }
+    },
+    "currency": {
+      "currency": "EUR",
+      "overrides": {
+        "EUR": 0.9
+      },
+      "cache": null
+    },
+    "manual_home_tokens": 290,
+    "manual_home_cost": "EUR 0.0015"
+  },
+  "screenshot_sha256": {
+    "windows-settings-appearance.jpg": "cb81c3539a7eb69288292cfdffe856f0b024a99fc236adda03d62064c904cb37",
+    "windows-settings-bubble.jpg": "fc138f9fa8cc643aff73e107f2c92972897bf3c6b9d1f0125968509673ad889a",
+    "windows-settings-collection.jpg": "04044d4d8b6edaaa5b2a80819995e9f9f25da7851b115c211a889fce73de4dcc",
+    "windows-settings-currency.jpg": "91374c186fda3cae143e1533c9e04254b7b9950023dd048187019e5766ec883c",
+    "windows-settings-dark.jpg": "bd2023c75f828bf736c570e57e5f65fb32736d2d6c98373c84053f196f3579d0",
+    "windows-settings-edge-dock.jpg": "59a10d30f5340c097b2e5cb1d0c855d5ce4d41976f5ef0184a3dc52908044000",
+    "windows-settings-export.jpg": "64868ebc6bba9353bd8ffa1b2abc25931d5561a3869eec20cf5aed38b597b4fc",
+    "windows-settings-general.jpg": "1b000f22dfb96aac3c6942c7b40b65e6c18263c84be37d019245e424f2f86d43",
+    "windows-settings-light.jpg": "e3223e6589ef70ae79889785562dd1bc346300611c264ecfb19be4f044aa8066",
+    "windows-settings-main.jpg": "3b5a5d2b2c7925cae60b330dcd7f4c10fa71604df39514587f70290620be986f",
+    "windows-settings-models.jpg": "4542305fc282b7c7434a59a84f212e30e1c4b1b3b30ffb2ddfff22b809d70a11",
+    "windows-settings-scheduled-export.jpg": "12b3b0a9ce76b86c2dae33ccd264c4a91b0e54c2f45b817ee1d025e0136b7119",
+    "windows-settings-sync.jpg": "d68cf0cfd4b41376257567765f971a8c7f3a4c4ec05cbec464116988560b5536",
+    "windows-settings-tray.jpg": "0098fae423f9ba957d83cf2792beae6ad66b924c45083bd24b78df9a3e10e103",
+    "windows-codex-limits-dark.jpg": "ad4478d03c4255ddb40a5fa0385d280a3db10eda5e51bfeb671b8e41cc045e36",
+    "windows-codex-limits-light.jpg": "1ffbe3aa8ddaa6f8c71e376f6cfa3dbbc390171194222f8603ca7f509cf43978"
+  }
+}

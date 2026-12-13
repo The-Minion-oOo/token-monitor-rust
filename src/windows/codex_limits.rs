@@ -1,7 +1,7 @@
 mod rpc;
 
-use super::appearance::muted;
-use super::{BenchmarkEvent, emit_benchmark, page_header};
+use super::appearance::Palette;
+use super::{BenchmarkEvent, emit_benchmark};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use std::path::PathBuf;
@@ -95,83 +95,64 @@ impl Limits {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, benchmark: bool) -> bool {
+    pub fn ui(&mut self, ui: &mut Ui, benchmark: bool) {
         self.receive();
-        let [refresh, back] = page_header(ui, "Codex limits", ["Refresh", "Back to Home"]);
-        if refresh {
-            self.refresh(ui.ctx());
-        }
-        ui.label(RichText::new("Current account in Codex").color(muted(ui)));
-        ui.add_space(8.0);
-
+        let palette = Palette::workspace(ui);
         let now = Utc::now();
-        let (status, rows) = match &self.state {
-            State::Idle | State::Reading(_) => ("reading", Vec::new()),
-            State::Failed(error) => {
-                let message = match error {
-                    rpc::Error::Missing => {
-                        "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh."
+        let mut rows = Vec::new();
+        let status = egui::ScrollArea::vertical().id_salt("codex-quota-windows").show(ui, |ui| {
+            let status = match &self.state {
+                State::Idle | State::Reading(_) => "reading",
+                State::Failed(_) => "unavailable",
+                State::Loaded(reading) if !fresh(reading.checked, now) => "stale",
+                State::Loaded(reading) if reading.windows.is_empty() => "empty",
+                State::Loaded(_) => "current",
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Codex").strong().monospace());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = match status {
+                        "reading" => "Reading…",
+                        "unavailable" => "Unavailable",
+                        "stale" => "Out of date",
+                        "empty" => "No quota windows",
+                        _ => "Current account",
+                    };
+                    ui.small(RichText::new(label).monospace().color(palette.secondary));
+                });
+            });
+            match &self.state {
+                State::Idle | State::Reading(_) => {}
+                State::Failed(error) => {
+                    ui.small(match error {
+                        rpc::Error::Missing => "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh.",
+                        rpc::Error::Start => "Could not start Codex. Check the installation, then refresh.",
+                        rpc::Error::Unavailable => "Check that Codex is signed in, then refresh.",
+                        rpc::Error::TimedOut => "Codex did not respond in time. Try refreshing again.",
+                    });
+                }
+                State::Loaded(reading) => {
+                    ui.small(RichText::new(format!("Checked {}", local_time(reading.checked))).monospace().color(palette.secondary));
+                    if status == "stale" {
+                        ui.label("Refresh to check the current limits.");
+                    } else {
+                        let expiry = reading.windows.iter()
+                            .filter_map(|window| window.reset)
+                            .filter(|&reset| reset > now)
+                            .fold(reading.checked + MAX_AGE, |end, reset| end.min(reset));
+                        let next_update = expiry.min(now + TimeDelta::minutes(1));
+                        if let Ok(wait) = (next_update - now).to_std() {
+                            ui.ctx().request_repaint_after(wait);
+                        }
+                        ui.add_space(6.0);
+                        show_windows(ui, &reading.windows, now, palette, benchmark.then_some(&mut rows));
                     }
-                    rpc::Error::Start => {
-                        "Could not start Codex. Check the installation, then refresh."
-                    }
-                    rpc::Error::Unavailable => {
-                        "Codex limits are unavailable. Check that Codex is signed in, then refresh."
-                    }
-                    rpc::Error::TimedOut => "Codex did not respond in time. Try refreshing again.",
-                };
-                ui.label(message);
-                ("unavailable", Vec::new())
-            }
-            State::Loaded(rpc::Snapshot { checked, windows }) => {
-                ui.label(
-                    RichText::new(format!("Checked {}", local_time(*checked))).color(muted(ui)),
-                );
-                if !fresh(*checked, now) {
-                    ("stale", Vec::new())
-                } else {
-                    let expiry = windows
-                        .iter()
-                        .filter_map(|window| window.reset)
-                        .filter(|&reset| reset > now)
-                        .min()
-                        .map_or(*checked + MAX_AGE, |reset| reset.min(*checked + MAX_AGE));
-                    if let Ok(wait) = (expiry - now).to_std() {
-                        ui.ctx().request_repaint_after(wait);
-                    }
-                    if windows.is_empty() {
-                        ui.label("Codex reported no quota windows for this account.");
-                    }
-                    let rows: Vec<_> = windows
-                        .iter()
-                        .map(|window| window_text(window, now))
-                        .collect();
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for row in &rows {
-                                ui.separator();
-                                ui.label(RichText::new(&row[0]).strong());
-                                ui.label(&row[1]);
-                                ui.label(RichText::new(&row[2]).color(muted(ui)));
-                            }
-                        });
-                    (
-                        if rows.is_empty() { "empty" } else { "current" },
-                        rows.into_iter().flatten().collect(),
-                    )
                 }
             }
-        };
-        match status {
-            "reading" => {
-                ui.label("Reading Codex limits…");
-            }
-            "stale" => {
-                ui.label("This reading is out of date. Refresh to check the current limits.");
-            }
-            _ => (),
-        }
+            ui.add_space(6.0);
+            ui.separator();
+            status
+        }).inner;
         if benchmark {
             let report = (status.to_owned(), rows);
             if self.reported.as_ref() != Some(&report) {
@@ -182,7 +163,6 @@ impl Limits {
                 self.reported = Some(report);
             }
         }
-        back
     }
 }
 
@@ -192,6 +172,72 @@ impl Drop for Limits {
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
+    }
+}
+
+fn show_windows(
+    ui: &mut Ui,
+    windows: &[rpc::Window],
+    now: DateTime<Utc>,
+    palette: Palette,
+    mut recorded: Option<&mut Vec<String>>,
+) {
+    let mut show = |ui: &mut Ui, window: &rpc::Window| {
+        let [label, amount, reset] = window_text(window, now);
+        if let Some(rows) = &mut recorded {
+            rows.extend([label.clone(), amount.clone(), reset.clone()]);
+        }
+        let percent = window
+            .reset
+            .is_none_or(|reset| reset > now)
+            .then_some((100.0 - window.used) as f32 / 100.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.small(RichText::new(label).monospace().color(palette.secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.small(RichText::new(amount).monospace().strong());
+            });
+        });
+        if let Some(value) = percent {
+            let (bar, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+            ui.painter().rect_filled(bar, 3, palette.card);
+            if value > 0.0 {
+                let fill = egui::Rect::from_min_size(
+                    bar.min,
+                    egui::vec2(bar.width() * value, bar.height()),
+                );
+                ui.painter().rect_filled(fill, 3, palette.accent);
+            }
+        }
+        if let Some(date) = window.reset.filter(|&date| date > now) {
+            ui.small(
+                RichText::new(reset_countdown(date - now))
+                    .monospace()
+                    .color(palette.secondary),
+            )
+            .on_hover_text(reset);
+        } else {
+            ui.small(RichText::new(reset).monospace().color(palette.secondary));
+        }
+        ui.add_space(7.0);
+    };
+    let minimum_column_width = ui.text_style_height(&egui::TextStyle::Small) * 13.0;
+    let rest = match windows {
+        [first, second, rest @ ..]
+            if first.bucket.is_none()
+                && second.bucket.is_none()
+                && ui.available_width() >= 2.0 * minimum_column_width =>
+        {
+            ui.columns(2, |columns| {
+                show(&mut columns[0], first);
+                show(&mut columns[1], second);
+            });
+            rest
+        }
+        _ => windows,
+    };
+    for window in rest {
+        show(ui, window);
     }
 }
 
@@ -205,11 +251,30 @@ fn local_time(at: DateTime<Utc>) -> String {
         .to_string()
 }
 
+fn reset_countdown(until: TimeDelta) -> String {
+    let minutes = until.num_minutes();
+    let hours = minutes / 60;
+    if hours >= 24 {
+        format!("Reset {}d {}h", hours / 24, hours % 24)
+    } else if hours > 0 {
+        format!("Reset {hours}h {}m", minutes % 60)
+    } else if minutes > 0 {
+        format!("Reset {minutes}m")
+    } else {
+        "Reset in less than 1m".into()
+    }
+}
+
 fn window_text(window: &rpc::Window, now: DateTime<Utc>) -> [String; 3] {
     let duration = crate::tray_quota::duration_label(window.minutes);
     let label = match &window.bucket {
         Some(name) => format!("{name} · {duration} window"),
-        None => format!("{duration} window"),
+        None => match window.minutes {
+            300 => "Session".into(),
+            10080 => "Weekly".into(),
+            43200 => "Monthly".into(),
+            _ => format!("{duration} window"),
+        },
     };
     let (remaining, reset) = if window.reset.is_some_and(|reset| reset <= now) {
         (

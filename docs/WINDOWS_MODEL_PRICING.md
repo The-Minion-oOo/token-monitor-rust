@@ -1,8 +1,10 @@
 # Custom model pricing on Windows
 
-Open **Settings → Models** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
+Open **Settings → Collection → Models** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
 
-![Windows Models settings showing gpt-5.4 as Daily Codex with saved input, output, and cache-read rates.](assets/windows-model-pricing.jpg)
+![Current Models settings showing the saved synthetic alias and rates.](assets/windows-settings-models.jpg)
+
+[Original test capture](assets/windows-model-pricing.jpg)
 
 Enter rates in USD per million tokens and click **Save rates**. Input, output, cache reads, and both cache-write durations use the same override format as Tokscale. At least one input or output rate is required. Zero is an explicit free rate. **Remove custom rates** returns that model to Tokscale's usual pricing lookup.
 

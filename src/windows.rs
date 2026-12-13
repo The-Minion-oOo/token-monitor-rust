@@ -13,6 +13,7 @@ mod model_settings;
 mod ordered_rows;
 mod profile_json;
 mod sessions;
+mod settings;
 mod shortcuts;
 mod startup;
 mod surface;
@@ -660,20 +661,6 @@ enum TrendBreakdown {
     Model,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    Home,
-    Appearance,
-    Tray,
-    EdgeDock,
-    Bubble,
-    Shortcuts,
-    Models,
-    Currency,
-    Collection,
-    Android,
-}
-
 #[derive(Default)]
 struct ProjectView {
     range: ProjectRange,
@@ -931,7 +918,7 @@ struct TrayApp {
     export: export::Settings,
     live_rate: live_rate::Tracker,
     reported_rate: Option<(bool, f64, f64)>,
-    settings_tab: SettingsTab,
+    settings: settings::Navigation,
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
@@ -1035,7 +1022,7 @@ impl TrayApp {
             export,
             live_rate: live_rate::Tracker::default(),
             reported_rate: None,
-            settings_tab: SettingsTab::Home,
+            settings: settings::Navigation::default(),
             page: Page::Usage,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Trends,
@@ -1125,11 +1112,18 @@ impl TrayApp {
         if self.page == Page::CodexLimits {
             self.codex_limits.close();
         }
+        if page == Page::Settings && self.page != Page::Settings {
+            self.settings.return_to = if self.page == Page::CodexLimits {
+                Page::CodexLimits
+            } else {
+                Page::Usage
+            };
+        }
         self.page = page;
         if page == Page::CodexLimits {
             self.codex_limits.refresh(ctx);
         }
-        if page == Page::Settings && self.settings_tab == SettingsTab::Shortcuts {
+        if page == Page::Settings && self.settings.is_general() {
             self.startup.refresh();
         } else if page != Page::Settings {
             self.shortcuts.stop_recording();
@@ -1452,7 +1446,7 @@ impl TrayApp {
     }
 
     fn home_ui(&mut self, ui: &mut Ui) {
-        self.home_navigation(ui);
+        self.workspace_navigation(ui, Page::Usage);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let regular = [Period::Today, Period::Month, Period::AllTime];
@@ -1656,7 +1650,7 @@ impl TrayApp {
                     );
                 }
                 if self.home_settings.sections().next().is_none() {
-                    ui.label("Choose sections under Settings → Home.");
+                    ui.label("Choose sections under Settings → Main.");
                 }
             });
         if self.benchmark
@@ -1677,9 +1671,10 @@ impl TrayApp {
         }
     }
 
-    fn home_navigation(&mut self, ui: &mut Ui) {
+    fn workspace_navigation(&mut self, ui: &mut Ui, current: Page) {
         let palette = Palette::workspace(ui);
-        egui::Panel::bottom("home-navigation")
+        let is_settings = self.page == Page::Settings;
+        egui::Panel::bottom("workspace-navigation")
             .resizable(false)
             .frame(
                 egui::Frame::new()
@@ -1689,26 +1684,44 @@ impl TrayApp {
             .show(ui, |ui| {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.menu_button("Home", |ui| {
+                    let label = if current == Page::CodexLimits {
+                        "Limits"
+                    } else {
+                        "Home"
+                    };
+                    ui.menu_button(label, |ui| {
                         for (label, page) in [
+                            ("Home", Page::Usage),
                             ("Dashboard", Page::Dashboard),
                             ("Sessions", Page::Sessions),
                             ("Codex limits", Page::CodexLimits),
                         ] {
-                            if ui.button(label).clicked() {
+                            if page != current && ui.button(label).clicked() {
                                 self.set_page(page, ui.ctx());
                                 ui.close();
                             }
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Settings").clicked() {
-                            self.set_page(Page::Settings, ui.ctx());
+                        let settings_label = if is_settings {
+                            "Close Settings"
+                        } else {
+                            "Settings"
+                        };
+                        if ui.selectable_label(is_settings, settings_label).clicked() {
+                            self.set_page(
+                                if is_settings { current } else { Page::Settings },
+                                ui.ctx(),
+                            );
                         }
-                        if ui.button("Refresh").clicked() {
-                            self.refresh();
-                            if self.detail_view == Some(DetailView::Activity) {
-                                self.refresh_detail();
+                        if !is_settings && ui.button("Refresh").clicked() {
+                            if current == Page::CodexLimits {
+                                self.codex_limits.refresh(ui.ctx());
+                            } else {
+                                self.refresh();
+                                if self.detail_view == Some(DetailView::Activity) {
+                                    self.refresh_detail();
+                                }
                             }
                         }
                     });
@@ -1716,125 +1729,40 @@ impl TrayApp {
             });
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        if page_header(ui, "Settings", ["Back to Home"])[0] {
-            self.set_page(Page::Usage, ui.ctx());
-        }
-        let previous_tab = self.settings_tab;
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
-            ui.selectable_value(
-                &mut self.settings_tab,
-                SettingsTab::Appearance,
-                "Appearance",
+    fn workspace_total(&self, ui: &mut Ui) {
+        let current = UsageView::current(
+            Local::now().date_naive(),
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let usage = match self.period {
+            Period::Today | Period::AllTime => current.range(self.period, None),
+            period => current.selected_range(period).1,
+        };
+        let palette = Palette::workspace(ui);
+        ui.label(
+            RichText::new("TOTAL TOKENS")
+                .small()
+                .monospace()
+                .color(palette.secondary),
+        );
+        let amount = usage.totals.map_or_else(
+            || "—".to_owned(),
+            |totals| format_tokens(totals.into_iter().sum::<u128>()),
+        );
+        ui.label(
+            RichText::new(amount)
+                .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
+                .strong(),
+        );
+        if let Some(report) = usage.pricing {
+            ui.small(
+                RichText::new(estimated_cost(report, self.currency.display()).0)
+                    .monospace()
+                    .color(palette.secondary),
             );
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Tray, "Tray");
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::EdgeDock, "Edge Dock");
-            ui.selectable_value(
-                &mut self.settings_tab,
-                SettingsTab::Bubble,
-                "Floating bubble",
-            );
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Models, "Models");
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Currency, "Currency");
-            ui.selectable_value(
-                &mut self.settings_tab,
-                SettingsTab::Collection,
-                "Collection",
-            );
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Shortcuts, "Shortcuts");
-        });
-        if self.settings_tab == SettingsTab::Shortcuts && previous_tab != SettingsTab::Shortcuts {
-            self.startup.refresh();
-        } else if self.settings_tab != SettingsTab::Shortcuts {
-            self.shortcuts.stop_recording();
-        }
-        ui.separator();
-        let mut started = false;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.settings_tab != SettingsTab::Android
-                && let Some(settings) = &mut self.android_sync
-            {
-                settings.conceal();
-            }
-            if self.settings_tab == SettingsTab::Home {
-                let previous_live_rate = self.home_settings.show_live_rate();
-                if let Some(range) = self.home_settings.ui(ui) {
-                    self.period = range;
-                }
-                let show_live_rate = self.home_settings.show_live_rate();
-                if show_live_rate != previous_live_rate {
-                    self.live_rate = live_rate::Tracker::default();
-                    self.reported_rate = None;
-                    self.collector.set_live_rate(show_live_rate);
-                }
-            } else if self.settings_tab == SettingsTab::Appearance {
-                self.appearance.ui(ui);
-            } else if self.settings_tab == SettingsTab::Tray {
-                if self.tray.settings_ui(ui) {
-                    self.sync_quota_sources();
-                }
-            } else if self.settings_tab == SettingsTab::EdgeDock {
-                if self.edge_dock.ui(ui, self.quota) {
-                    self.sync_quota_sources();
-                }
-            } else if self.settings_tab == SettingsTab::Bubble {
-                self.bubble.ui(ui);
-            } else if self.settings_tab == SettingsTab::Shortcuts {
-                self.shortcuts.ui(ui);
-                ui.separator();
-                self.startup.ui(ui);
-            } else if self.settings_tab == SettingsTab::Models {
-                let reports = self
-                    .lifetime
-                    .iter()
-                    .chain(self.recent_models.iter().map(|r| &r.today));
-                match self.model_settings.ui(ui, reports) {
-                    model_settings::Change::None => {}
-                    model_settings::Change::Alias => self.session_view.filtered_day = None,
-                    model_settings::Change::Price => self.refresh_model_costs(),
-                }
-            } else if self.settings_tab == SettingsTab::Currency {
-                self.currency.ui(ui);
-            } else if self.settings_tab == SettingsTab::Collection {
-                if self.collection_settings.ui(ui) {
-                    let wake = ui.ctx().clone();
-                    self.refreshing_prices = false;
-                    self.price_message = None;
-                    self.reset_collection();
-                    self.collector.restart(
-                        self.collection_settings.config(),
-                        self.home_settings.show_live_rate(),
-                        move || wake.request_repaint(),
-                    );
-                    self.quota = None;
-                    self.sync_quota_sources();
-                }
-                ui.add_space(10.0);
-                ui.separator();
-                self.export.ui(
-                    ui,
-                    frame_window(frame).unwrap_or_default(),
-                    self.period,
-                    UsageView::current(
-                        Local::now().date_naive(),
-                        self.snapshot.as_ref(),
-                        self.history.as_ref(),
-                        self.recent_models.as_ref(),
-                        self.lifetime.as_ref(),
-                    ),
-                );
-            } else if let Some(settings) = &mut self.android_sync {
-                started = settings.ui(ui, &mut self.hub);
-            } else if let Some(hub) = &self.hub {
-                ui.heading("Android Sync");
-                ui.label("This Hub was started from the command line.");
-                ui.monospace(format!("http://{}", hub.address));
-            }
-        });
-        if started {
-            self.publish_hub();
         }
     }
 
@@ -2303,40 +2231,54 @@ impl eframe::App for TrayApp {
         if !self.visible {
             return;
         }
-        let workspace = matches!(self.page, Page::Usage | Page::Dashboard | Page::Sessions)
-            .then(|| Palette::workspace(ui));
-        let mut panel = egui::Frame::new().inner_margin(22);
-        if let Some(palette) = workspace {
-            panel = panel.fill(palette.panel).inner_margin(16);
-        }
-        panel.show(ui, |ui| {
-            if let Some(palette) = workspace {
+        let palette = Palette::workspace(ui);
+        egui::Frame::new()
+            .fill(palette.panel)
+            .inner_margin(16)
+            .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
-            }
-            match self.page {
-                Page::Settings => {
-                    self.settings_ui(ui, frame);
-                    return;
-                }
-                Page::Sessions => {
-                    self.session_history_ui(ui);
-                    return;
-                }
-                Page::CodexLimits => {
-                    if self.codex_limits.ui(ui, self.benchmark) {
-                        self.set_page(Page::Usage, ui.ctx());
+                match self.page {
+                    Page::Settings => {
+                        self.settings_ui(ui, frame);
+                        return;
                     }
-                    return;
+                    Page::Sessions => {
+                        self.session_history_ui(ui);
+                        return;
+                    }
+                    Page::CodexLimits => {
+                        self.workspace_navigation(ui, Page::CodexLimits);
+                        if self.page == Page::CodexLimits {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        for (period, label) in [
+                                            (Period::AllTime, "Total"),
+                                            (Period::Month, "Month"),
+                                            (Period::Today, "Day"),
+                                        ] {
+                                            ui.selectable_value(&mut self.period, period, label);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(12.0);
+                            self.workspace_total(ui);
+                            ui.add_space(10.0);
+                            self.codex_limits.ui(ui, self.benchmark);
+                        }
+                        return;
+                    }
+                    Page::Dashboard => {
+                        self.dashboard_ui(ui);
+                        return;
+                    }
+                    Page::Usage => (),
                 }
-                Page::Dashboard => {
-                    self.dashboard_ui(ui);
-                    return;
-                }
-                Page::Usage => (),
-            }
-            self.home_ui(ui);
-        });
+                self.home_ui(ui);
+            });
     }
 }
 

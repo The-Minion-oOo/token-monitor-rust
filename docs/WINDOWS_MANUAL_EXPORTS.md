@@ -1,8 +1,10 @@
 # Manual usage exports on Windows
 
-Open **Settings → Collection** and go to **Data export**. It defaults to the Home range. Choose a range and click **Export CSV** or **Export JSON**, then save the file where you want it.
+Open **Settings → Collection → Sources and export** and go to **Data export**. It defaults to the Home range. Choose a range and click **Export CSV** or **Export JSON**, then save the file where you want it.
 
-![Windows Data export with This Month selected and a saved JSON file for the 660-token fixture.](assets/windows-manual-exports.jpg)
+![Current Data export controls showing 290 generated tokens.](assets/windows-settings-export.jpg)
+
+[Original test capture](assets/windows-manual-exports.jpg)
 
 Both formats contain the same usage rows. The total and tool rows summarize the selected range. Model rows appear when the breakdown is available, and day rows show tokens by tool for bounded ranges. Estimated costs always use USD. A blank CSV cost or `null` in JSON means the estimate is unavailable. A zero can represent a free rate. The files use the original model IDs and contain aggregate usage with no session text or local paths.
 
