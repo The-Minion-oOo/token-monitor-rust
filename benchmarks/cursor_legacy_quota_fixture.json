@@ -1,0 +1,12 @@
+{
+  "plan": {"isMerged": false, "planInfo": {"planName": "pro", "includedUsagePeriod": "INCLUDED_USAGE_PERIOD_MONTHLY", "billingCycleEnd": "1798761600000"}},
+  "usage": {
+    "billingCycleEnd": "2027-01-01T00:00:00Z",
+    "membershipType": "pro",
+    "individualUsage": {
+      "plan": {"totalPercentUsed": 0, "autoPercentUsed": 50, "apiPercentUsed": 80},
+      "onDemand": {"used": 1250, "limit": 5000, "remaining": 3750}
+    },
+    "teamUsage": {"pooled": {"used": 8800, "limit": 10000}, "onDemand": {"used": 100, "limit": 20000}}
+  }
+}

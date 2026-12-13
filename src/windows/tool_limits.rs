@@ -74,7 +74,11 @@ const PROVIDERS: &[Provider] = &[
         "Command Code dashboard",
         Source::Web(web::Provider::CommandCode),
     ),
-    Provider::new("cursor", "Cursor", Source::Pending),
+    Provider::new(
+        "cursor",
+        "Cursor legacy personal spend",
+        Source::Web(web::Provider::CursorLegacy),
+    ),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new("devin", "Devin", Source::Pending),
     Provider::new("factory", "Factory Droid", Source::Factory),

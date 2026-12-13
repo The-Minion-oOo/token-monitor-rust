@@ -19,6 +19,7 @@ const WORKBUDDY_PAGE_SIZE: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
     CommandCode,
+    CursorLegacy,
     Hark,
     Manus,
     MistralVibe,
@@ -36,6 +37,7 @@ impl Provider {
     pub fn host(self) -> &'static str {
         match self {
             Self::CommandCode => "api.commandcode.ai",
+            Self::CursorLegacy => "cursor.com",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
             Self::MistralVibe => "console.mistral.ai",
@@ -53,6 +55,7 @@ impl Provider {
     pub fn input_label(self) -> &'static str {
         match self {
             Self::CommandCode => "Command Code dashboard Cookie",
+            Self::CursorLegacy => "WorkosCursorSessionToken cookie",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
@@ -134,6 +137,20 @@ impl Provider {
                 ];
                 let body = get("/internal/billing/credits", http::Method::Get, &headers)?;
                 parsers::command_code(&json(&body)?)?
+            }
+            Self::CursorLegacy => {
+                let headers = [
+                    cookie[0],
+                    cookie[1],
+                    ("Referer", "https://cursor.com/dashboard"),
+                ];
+                let plan = get("/api/dashboard/get-plan-info", empty, &headers)?;
+                let reset = parsers::cursor_legacy_plan(&json(&plan)?)?;
+                if Instant::now() >= deadline {
+                    return Err(Error::Timeout);
+                }
+                let usage = get("/api/usage-summary", http::Method::Get, &headers)?;
+                parsers::cursor_legacy_spend(&json(&usage)?, reset)?
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
@@ -390,6 +407,16 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
     let header = match source {
         Provider::CommandCode | Provider::MistralVibe | Provider::Zed => {
             dashboard_cookie(source, raw)?
+        }
+        Provider::CursorLegacy => {
+            let pairs = cookie_pairs(raw)?;
+            let [("WorkosCursorSessionToken", value)] = pairs.as_slice() else {
+                return None;
+            };
+            if value.is_empty() {
+                return None;
+            }
+            format!("WorkosCursorSessionToken={value}")
         }
         Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),
         Provider::Manus => {

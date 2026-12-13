@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{Error, workspace_id};
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, number, usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -61,6 +61,66 @@ fn quota(
     );
     row.detail = Some(format!("{used} of {limit} {units} used"));
     Ok(row)
+}
+
+pub(super) fn cursor_legacy_plan(body: &Value) -> Result<Option<DateTime<Utc>>, Error> {
+    let plan = &body["planInfo"];
+    let period = &plan["includedUsagePeriod"];
+    // Older proto3 responses may omit the false flag. Require positive monthly
+    // plan evidence in that case, and refuse contradictory weekly metadata.
+    if !plan.is_object()
+        || period == "INCLUDED_USAGE_PERIOD_WEEKLY"
+        || match body.get("isMerged") {
+            Some(flag) => flag != false,
+            None => period != "INCLUDED_USAGE_PERIOD_MONTHLY",
+        }
+    {
+        return Err(Error::Unavailable);
+    }
+    let end = &plan["billingCycleEnd"];
+    Ok(end
+        .as_i64()
+        .or_else(|| end.as_str()?.trim().parse().ok())
+        .filter(|value| *value > 0)
+        .and_then(DateTime::from_timestamp_millis))
+}
+
+pub(super) fn cursor_legacy_spend(
+    body: &Value,
+    plan_end: Option<DateTime<Utc>>,
+) -> Result<Vec<Reading>, Error> {
+    let spend = &body["individualUsage"]["onDemand"];
+    if spend
+        .get("currency")
+        .is_some_and(|currency| currency != "USD")
+    {
+        return Err(Error::Unavailable);
+    }
+    let used = spend["used"]
+        .as_f64()
+        .filter(|value| *value >= 0.0)
+        .ok_or(Error::Unavailable)?;
+    let limit = spend["limit"]
+        .as_f64()
+        .filter(|value| *value > 0.0)
+        .ok_or(Error::Unavailable)?;
+    let remaining = if spend["remaining"].is_null() {
+        (limit - used).max(0.0)
+    } else {
+        spend["remaining"]
+            .as_f64()
+            .filter(|value| (0.0..=limit).contains(value))
+            .ok_or(Error::Invalid)?
+    };
+    let percent = used.min(limit) / limit * 100.0;
+    let mut row = usd("On-demand spend", used / 100.0);
+    row.resets_at = time(&body["billingCycleEnd"]).or(plan_end);
+    row.detail = Some(format!(
+        "{percent:.1}% of USD {} · USD {} remaining",
+        money(limit / 100.0),
+        money(remaining / 100.0)
+    ));
+    Ok(vec![row])
 }
 
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {

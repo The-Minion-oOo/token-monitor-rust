@@ -344,6 +344,115 @@ fn workbuddy_rejects_incomplete_or_unreliable_totals() {
 }
 
 #[test]
+fn cursor_legacy_spend_uses_only_the_confirmed_individual_cap() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/cursor_legacy_quota_fixture.json"
+    ))
+    .unwrap();
+    let mut calls = 0;
+    let result = Provider::CursorLegacy
+        .check_with(
+            "Cookie: WorkosCursorSessionToken=fixture-session",
+            "",
+            &AtomicBool::new(false),
+            |host, route, method, headers| {
+                calls += 1;
+                assert_eq!(host, "cursor.com");
+                assert_eq!(
+                    headers,
+                    [
+                        ("Cookie", "WorkosCursorSessionToken=fixture-session"),
+                        ("Accept", "application/json"),
+                        ("Referer", "https://cursor.com/dashboard")
+                    ]
+                );
+                if calls == 1 {
+                    assert_eq!(route, "/api/dashboard/get-plan-info");
+                    assert!(matches!(method, http::Method::PostJson(b"{}")));
+                    Ok(serde_json::to_vec(&fixture["plan"]).unwrap())
+                } else {
+                    assert_eq!(route, "/api/usage-summary");
+                    assert!(matches!(method, http::Method::Get));
+                    Ok(serde_json::to_vec(&fixture["usage"]).unwrap())
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(
+        row.amount,
+        Amount::Balance {
+            currency: "USD".into(),
+            total: "12.50".into()
+        }
+    );
+    assert_eq!(
+        row.detail.as_deref(),
+        Some("25.0% of USD 50.00 · USD 37.50 remaining")
+    );
+    assert_eq!(row.resets_at, Some("2027-01-01T00:00:00Z".parse().unwrap()));
+}
+
+#[test]
+fn cursor_legacy_spend_rejects_other_sessions_and_unverified_plans() {
+    for input in [
+        "fixture-session",
+        "OtherCookie=fixture",
+        "WorkosCursorSessionToken=fixture; OtherCookie=fixture",
+    ] {
+        assert_eq!(
+            Provider::CursorLegacy.check_with(
+                input,
+                "",
+                &AtomicBool::new(false),
+                |_, _, _, _| panic!("must not forward other credentials")
+            ),
+            Err(Error::Unauthorized)
+        );
+    }
+    for plan in [
+        json!({}),
+        json!({"isMerged":true,"planInfo":{"includedUsagePeriod":"INCLUDED_USAGE_PERIOD_WEEKLY"}}),
+    ] {
+        let mut calls = 0;
+        let result = Provider::CursorLegacy.check_with(
+            "WorkosCursorSessionToken=fixture",
+            "",
+            &AtomicBool::new(false),
+            |_, route, _, _| {
+                calls += 1;
+                assert_eq!(route, "/api/dashboard/get-plan-info");
+                Ok(serde_json::to_vec(&plan).unwrap())
+            },
+        );
+        assert_eq!(result, Err(Error::Unavailable));
+        assert_eq!(calls, 1);
+    }
+    let missing_personal = json!({"individualUsage":{"onDemand":{"limit":100}},"teamUsage":{"onDemand":{"used":10,"limit":100}}});
+    assert_eq!(
+        parsers::cursor_legacy_spend(&missing_personal, None),
+        Err(Error::Unavailable)
+    );
+    let plan_end = parsers::cursor_legacy_plan(
+        &json!({"isMerged":false,"planInfo":{"billingCycleEnd":"1798761600000"}}),
+    )
+    .unwrap();
+    let without_date = json!({"individualUsage":{"onDemand":{"used":1250,"limit":5000}}});
+    assert_eq!(
+        parsers::cursor_legacy_spend(&without_date, plan_end).unwrap()[0].resets_at,
+        Some("2027-01-01T00:00:00Z".parse().unwrap())
+    );
+    let mut dated = without_date;
+    dated["billingCycleEnd"] = json!("2027-02-01T00:00:00Z");
+    assert_eq!(
+        parsers::cursor_legacy_spend(&dated, plan_end).unwrap()[0].resets_at,
+        Some("2027-02-01T00:00:00Z".parse().unwrap())
+    );
+}
+
+#[test]
 fn notion_does_not_request_allowances_for_an_unverified_workspace() {
     let fixture = fixtures();
     let id = fixture["notion_workspace"].as_str().unwrap();
