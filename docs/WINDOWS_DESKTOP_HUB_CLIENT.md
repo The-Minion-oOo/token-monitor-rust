@@ -1,0 +1,35 @@
+# Connect Windows to an existing Hub
+
+Open **Settings → Multi-device Sync → Connect to a Hub**. Enter the Hub address and secret, then choose **Connect**. The panel shows the remote Today total and number of devices. The same Windows app can keep collecting its own usage and sharing it with Android. Use **Disconnect** to end the remote connection and clear the displayed remote usage.
+
+The connection lasts for the current session. Saved Hubs and switching are tracked separately. HTTPS uses the Windows certificate store. For HTTP, use a loopback address, a trusted private LAN address, or a Tailscale IPv4 address. HTTP on a regular LAN sends the secret and data without HTTPS encryption.
+
+## Updates and recovery
+
+The receiver reads the authenticated stats stream. Each connection starts with a complete snapshot. The Rust Hub and Javis v0.108.0 both provide subsequent complete updates when the client uses the default stream. The panel shows the last reading while retrying a dropped connection. A rejected secret clears the remote reading and stops retries until the next connection. [Javis Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+
+## Windows replay
+
+I used separate loopback Hubs and an isolated Windows client. The Rust Hub collected generated local logs. The pinned Javis Node Hub received generated uploads. The client itself continued to publish its own 350 tokens while connected to each remote Hub.
+
+| Hub | First Today snapshot | Live update | After Hub restart | Next live update |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 350 | 560 | 770 | 980 |
+| Javis v0.108.0 | 100 | 210 | 390 | 450 |
+
+Both tested routes recovered after the server process stopped and delivered another update. A user disconnect cleared the displayed remote snapshot and both servers rejected the wrong secret. The loopback update times include a file append and scan with the Rust Hub and a direct upload with the Javis Hub. [Replay script](../benchmarks/windows_desktop_hub_client.py) · [Raw results](../benchmarks/windows_desktop_hub_client_results.json)
+
+## Windows usage regression
+
+I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with the desktop receiver disconnected. Both sets of results record the executable built from `7593f67edb8293f1d83b2d7e04f605e460c387b0` and the pinned scanner.
+
+| Measurement | Result | Samples |
+| --- | ---: | --- |
+| Cold usage ready | 3,398.5 ms median | 2 starts |
+| Warm usage ready | 227.5 ms median | 2 starts |
+| Live usage update | 1,936 ms median | 4 edits |
+| Dashboard private memory | 141.1 MiB | 5-second interval |
+| Hidden private memory | 142.6 MiB | 5-second interval |
+| Hidden CPU | 19.4 CPU seconds per minute | 5-second interval, extrapolated |
+
+[Raw Windows benchmark](../benchmarks/windows_desktop_hub_client_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
