@@ -4,6 +4,8 @@ use std::ptr::{self, NonNull};
 
 const READ_ONLY: c_int = 0x01;
 const ROW: c_int = 100;
+const DONE: c_int = 101;
+const COLUMN_LIMIT: c_int = 4 * 1024 * 1024;
 
 #[link(name = "winsqlite3")]
 unsafe extern "C" {
@@ -33,9 +35,73 @@ unsafe extern "C" {
     ) -> c_int;
     fn sqlite3_finalize(statement: *mut c_void) -> c_int;
     fn sqlite3_column_text(statement: *mut c_void, index: c_int) -> *const c_char;
+    fn sqlite3_column_bytes(statement: *mut c_void, index: c_int) -> c_int;
+    fn sqlite3_progress_handler(
+        db: *mut c_void,
+        instructions: c_int,
+        callback: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+        context: *mut c_void,
+    );
 }
 
-struct Database(NonNull<c_void>);
+pub(super) struct Database(NonNull<c_void>);
+
+impl Database {
+    pub(super) fn open(path: &Path) -> Option<Self> {
+        let filename = CString::new(path.to_str()?).ok()?;
+        let mut db = ptr::null_mut();
+        // A provider may be running while we read its local history.
+        let opened = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut db, READ_ONLY, ptr::null()) };
+        NonNull::new(db).map(Self).filter(|_| opened == 0)
+    }
+
+    pub(super) fn prepare(&self, sql: &CStr) -> Option<Statement<'_>> {
+        let mut result = ptr::null_mut();
+        let prepared = unsafe {
+            sqlite3_prepare_v2(
+                self.0.as_ptr(),
+                sql.as_ptr(),
+                -1,
+                &mut result,
+                ptr::null_mut(),
+            )
+        };
+        NonNull::new(result)
+            .map(|raw| Statement {
+                raw,
+                _database: self,
+            })
+            .filter(|_| prepared == 0)
+    }
+
+    pub(super) fn begin(&self) -> bool {
+        self.prepare(c"BEGIN")
+            .is_some_and(|stmt| unsafe { sqlite3_step(stmt.raw.as_ptr()) == DONE })
+    }
+
+    pub(super) fn with_progress<F: Fn() -> bool, T>(&self, stop: &F, run: impl FnOnce() -> T) -> T {
+        unsafe extern "C" fn check<F: Fn() -> bool>(context: *mut c_void) -> c_int {
+            // The callback is cleared before the borrowed test leaves scope.
+            i32::from(unsafe { &*context.cast::<F>() }())
+        }
+        struct Handler<'db>(&'db Database);
+        impl Drop for Handler<'_> {
+            fn drop(&mut self) {
+                unsafe { sqlite3_progress_handler(self.0.0.as_ptr(), 0, None, ptr::null_mut()) };
+            }
+        }
+        let _handler = Handler(self);
+        unsafe {
+            sqlite3_progress_handler(
+                self.0.as_ptr(),
+                1000,
+                Some(check::<F>),
+                ptr::from_ref(stop).cast_mut().cast(),
+            )
+        };
+        run()
+    }
+}
 
 impl Drop for Database {
     fn drop(&mut self) {
@@ -44,24 +110,56 @@ impl Drop for Database {
     }
 }
 
-struct Statement(NonNull<c_void>);
+pub(super) struct Statement<'db> {
+    raw: NonNull<c_void>,
+    _database: &'db Database,
+}
 
-impl Drop for Statement {
+impl Drop for Statement<'_> {
     fn drop(&mut self) {
-        unsafe { sqlite3_finalize(self.0.as_ptr()) };
+        unsafe { sqlite3_finalize(self.raw.as_ptr()) };
     }
 }
 
-impl Statement {
-    fn text(&self, index: c_int) -> Option<&str> {
+impl Statement<'_> {
+    pub(super) fn text(&self, index: c_int) -> Option<&str> {
         // The column is valid until the next step, which only happens after
         // the caller has used the borrowed text.
-        let text = unsafe { sqlite3_column_text(self.0.as_ptr(), index) };
+        let text = unsafe { sqlite3_column_text(self.raw.as_ptr(), index) };
         if text.is_null() {
-            None
-        } else {
-            unsafe { CStr::from_ptr(text) }.to_str().ok()
+            return None;
         }
+        let len = unsafe { sqlite3_column_bytes(self.raw.as_ptr(), index) };
+        if !(0..=COLUMN_LIMIT).contains(&len) {
+            return None;
+        }
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(text.cast(), len as usize) }).ok()
+    }
+
+    /// Returns true after reaching the end of the result. The row callback can stop early.
+    pub(super) fn scan(&mut self, key: &str, mut row: impl FnMut(&Self) -> bool) -> bool {
+        let Ok(len) = c_int::try_from(key.len()) else {
+            return false;
+        };
+        let stmt = self.raw.as_ptr();
+        // The text remains borrowed until both the scan and clear_bindings finish.
+        let complete = if unsafe { sqlite3_bind_text(stmt, 1, key.as_ptr().cast(), len, None) } == 0
+        {
+            loop {
+                match unsafe { sqlite3_step(stmt) } {
+                    DONE => break true,
+                    ROW if row(self) => continue,
+                    _ => break false,
+                }
+            }
+        } else {
+            false
+        };
+        unsafe {
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+        }
+        complete
     }
 }
 
@@ -71,58 +169,29 @@ pub(super) fn titles(
     cancelled: impl Fn() -> bool,
     mut observe: impl FnMut(&str, &str),
 ) {
-    let Some(filename) = path.to_str().and_then(|path| CString::new(path).ok()) else {
+    let Some(db) = Database::open(path) else {
         return;
     };
-    let mut db = ptr::null_mut();
-    // Open only a known local database, with no create or write flag.
-    let opened = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut db, READ_ONLY, ptr::null()) };
-    let Some(db) = NonNull::new(db).map(Database) else {
-        return;
-    };
-    if opened != 0 {
-        return;
-    }
     let statement = [
         c"SELECT name, title FROM threads WHERE id = ?1",
         c"SELECT name, NULL FROM threads WHERE id = ?1",
         c"SELECT NULL, title FROM threads WHERE id = ?1",
     ]
     .into_iter()
-    .find_map(|sql| {
-        let mut result = ptr::null_mut();
-        let prepared = unsafe {
-            sqlite3_prepare_v2(
-                db.0.as_ptr(),
-                sql.as_ptr(),
-                -1,
-                &mut result,
-                ptr::null_mut(),
-            )
-        };
-        NonNull::new(result)
-            .map(Statement)
-            .filter(|_| prepared == 0)
-    });
-    let Some(statement) = statement else { return };
-    let stmt = statement.0.as_ptr();
+    .find_map(|sql| db.prepare(sql));
+    let Some(mut statement) = statement else {
+        return;
+    };
     for id in ids.iter().take_while(|_| !cancelled()) {
-        let Ok(len) = c_int::try_from(id.len()) else {
-            continue;
-        };
-        // The input remains borrowed through step, reset, and clear_bindings.
-        if unsafe { sqlite3_bind_text(stmt, 1, id.as_ptr().cast(), len, None) } == 0
-            && unsafe { sqlite3_step(stmt) } == ROW
-            && let Some(title) = [statement.text(0), statement.text(1)]
+        statement.scan(id, |row| {
+            if let Some(title) = [row.text(0), row.text(1)]
                 .into_iter()
                 .flatten()
                 .find(|title| !title.trim().is_empty())
-        {
-            observe(id, title);
-        }
-        unsafe {
-            sqlite3_reset(stmt);
-            sqlite3_clear_bindings(stmt);
-        }
+            {
+                observe(id, title);
+            }
+            false
+        });
     }
 }

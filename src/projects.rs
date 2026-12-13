@@ -1,4 +1,4 @@
-use crate::usage::{Tokens, Tool, month_start};
+use crate::usage::{ByTool, Tokens, Tool, month_start};
 use chrono::{Days, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,5 +112,5 @@ pub struct ProjectReport {
     pub day: NaiveDate,
     pub range: ProjectRange,
     pub rows: Vec<Project>,
-    pub totals: [u128; 2],
+    pub totals: ByTool<u128>,
 }

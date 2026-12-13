@@ -1,3 +1,5 @@
+mod database_sources;
+
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::{Counters, ModelCounters};
@@ -37,15 +39,58 @@ const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 pub enum Tool {
     Codex,
     Claude,
+    OpenCode,
+    Hermes,
+    Goose,
 }
 
+pub type ByTool<T> = [T; Tool::ALL.len()];
+
 impl Tool {
+    pub const ALL: [Self; 5] = [
+        Self::Codex,
+        Self::Claude,
+        Self::OpenCode,
+        Self::Hermes,
+        Self::Goose,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn is_core(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::Hermes => "hermes",
+            Self::Goose => "goose",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+            Self::Hermes => "Hermes Agent",
+            Self::Goose => "Goose",
         }
     }
+
+    fn additive_reasoning(self) -> bool {
+        matches!(self, Self::Codex | Self::OpenCode | Self::Hermes)
+    }
+}
+
+fn scanner_clients() -> &'static str {
+    static CLIENTS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CLIENTS.get_or_init(|| Tool::ALL.map(Tool::id).join(","))
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -150,7 +195,7 @@ impl Performance {
     fn counters(&self, tool: Tool, tokens: Tokens) -> Option<Counters> {
         let duration = self.total_duration_ms.filter(|duration| *duration > 0)?;
         let timed = self.timed_tokens?;
-        let reasoning = if tool == Tool::Codex {
+        let reasoning = if tool.additive_reasoning() {
             self.timed_reasoning_tokens.unwrap_or(0)
         } else {
             0
@@ -173,6 +218,7 @@ struct SessionTime {
     client: Tool,
     session_id: String,
     last_active_ms: Option<i64>,
+    title: Option<String>,
 }
 
 impl ReportEntry {
@@ -300,7 +346,7 @@ pub struct RecentModelReports {
 impl ModelReport {
     pub fn matches_today(&self, snapshot: &Snapshot) -> bool {
         self.day == snapshot.day
-            && [Tool::Codex, Tool::Claude].into_iter().all(|tool| {
+            && Tool::ALL.into_iter().all(|tool| {
                 self.tools
                     .get(&tool)
                     .map_or(Tokens::default(), |row| row.tokens)
@@ -308,12 +354,12 @@ impl ModelReport {
             })
     }
 
-    pub fn matches_totals(&self, day: NaiveDate, totals: [u128; 2]) -> bool {
+    pub fn matches_totals(&self, day: NaiveDate, totals: ByTool<u128>) -> bool {
         self.day == day && self.tool_totals() == totals
     }
 
-    pub fn tool_totals(&self) -> [u128; 2] {
-        [Tool::Codex, Tool::Claude].map(|tool| {
+    pub fn tool_totals(&self) -> ByTool<u128> {
+        Tool::ALL.map(|tool| {
             self.tools
                 .get(&tool)
                 .map_or(0, |row| u128::from(row.tokens.total()))
@@ -447,7 +493,7 @@ impl ScannerTokens {
             output: self.output,
             cache_read: self.cache_read,
             cache_write: self.cache_write,
-            reasoning: if tool == Tool::Codex {
+            reasoning: if tool.additive_reasoning() {
                 self.reasoning
             } else {
                 0
@@ -668,14 +714,15 @@ impl Config {
         )
     }
 
+    pub(crate) fn opencode_databases(&self) -> Vec<PathBuf> {
+        database_sources::opencode_databases(&self.home)
+    }
+
     fn scan_path_env(&self) -> String {
         self.extra_roots
             .iter()
             .flat_map(|(tool, paths)| {
-                let client = match tool {
-                    Tool::Codex => "codex",
-                    Tool::Claude => "claude",
-                };
+                let client = tool.id();
                 paths
                     .iter()
                     .map(move |path| format!("{client}:{}", path.display()))
@@ -751,8 +798,26 @@ fn scan_sessions(
     )?;
     let report: Report = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable session history.")?;
+    let reported_titles: Vec<_> = report
+        .sessions
+        .iter()
+        .filter_map(|time| {
+            let title = time.title.as_deref()?.trim();
+            (matches!(time.client, Tool::OpenCode | Tool::Hermes) && !title.is_empty()).then(|| {
+                (
+                    (time.client, time.session_id.clone()),
+                    title.chars().take(160).collect(),
+                )
+            })
+        })
+        .collect();
     let snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
-    let catalog = titles.scan(config, config.roots(), &snapshot.sessions, cancelled);
+    let mut catalog = titles.scan(config, config.roots(), &snapshot.sessions, cancelled);
+    for (key, title) in reported_titles {
+        if let Some(source) = catalog.sources.get_mut(&key) {
+            source.title.get_or_insert(title);
+        }
+    }
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
     index.more_titles = catalog.more_titles;
     Ok(index)
@@ -767,14 +832,10 @@ fn read_projects(
         return Err("The scanner did not return project usage.");
     }
     let mut projects = BTreeMap::new();
-    let mut totals = [0_u128; 2];
+    let mut totals = ByTool::<u128>::default();
     for row in report.entries {
         let tokens = row.tokens()?;
-        let tool = match row.client {
-            Tool::Codex => 0,
-            Tool::Claude => 1,
-        };
-        totals[tool] += u128::from(tokens.total());
+        totals[row.client.index()] += u128::from(tokens.total());
         let key = row.workspace_key.filter(|key| !key.trim().is_empty());
         let project = projects.entry(key.clone()).or_insert_with(|| {
             let name = match key.as_deref() {
@@ -880,7 +941,7 @@ fn run_report(
         zone,
         "--json",
         "--client",
-        "codex,claude",
+        scanner_clients(),
         "--group-by",
         group,
         "--no-spinner",
@@ -959,7 +1020,7 @@ fn graph_command(config: &Config, calendar: &Calendar) -> Command {
         "--bucket-timezone",
         &calendar.zone,
         "--client",
-        "codex,claude",
+        scanner_clients(),
         "--no-spinner",
     ]);
     graph
@@ -981,7 +1042,7 @@ fn scan_model_inputs(
         "--bucket-timezone",
         &calendar.zone,
         "--client",
-        "codex,claude",
+        scanner_clients(),
         "--no-spinner",
     ];
     let mut model = Command::new(&config.scanner);
@@ -1235,7 +1296,11 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                let roots: Vec<_> = config.roots().map(|(_, path)| path).collect();
+                let roots: Vec<_> = config
+                    .roots()
+                    .map(|(_, path)| path)
+                    .chain(database_sources::watch_roots(&config.home))
+                    .collect();
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let codex_sessions = config.codex_home.join("sessions");
                 let quota_sources = Arc::new(tray_quota::Sources::default());
@@ -1253,7 +1318,14 @@ impl Collector {
                         notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                             let relevant = match event {
                                 Ok(event) => {
-                                    if matches!(event.kind, EventKind::Access(_)) {
+                                    if matches!(event.kind, EventKind::Access(_))
+                                        || (!event.paths.is_empty()
+                                            && event.paths.iter().all(|path| {
+                                                path.file_name()
+                                                    .and_then(|name| name.to_str())
+                                                    .is_some_and(|name| name.ends_with(".db-shm"))
+                                            }))
+                                    {
                                         return;
                                     }
                                     quota_events.note_changes(&quota_root, &event.paths);
@@ -1875,7 +1947,7 @@ fn scanner_key(config: &Config) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     let path: Vec<_> = config.scanner.as_os_str().encode_wide().collect();
-    serde_json::to_string(&(path, meta.len(), modified.as_nanos())).ok()
+    serde_json::to_string(&(path, meta.len(), modified.as_nanos(), scanner_clients())).ok()
 }
 
 fn update_watches(
@@ -1987,13 +2059,13 @@ mod tests {
             let windows = serde_json::to_vec(&windows).unwrap();
             let graph = serde_json::to_vec(&graph).unwrap();
             let reports = parse_recent_models(&windows, Some(&graph), day).unwrap();
-            assert!(reports.today.matches_totals(day, [11, 0]));
-            assert!(reports.month.matches_totals(day, [22, 0]));
-            assert!(!reports.month.matches_totals(day, [11, 11]));
+            assert!(reports.today.matches_totals(day, [11, 0, 0, 0, 0]));
+            assert!(reports.month.matches_totals(day, [22, 0, 0, 0, 0]));
+            assert!(!reports.month.matches_totals(day, [11, 11, 0, 0, 0]));
             assert!(
                 !reports
                     .today
-                    .matches_totals(day.pred_opt().unwrap(), [11, 0])
+                    .matches_totals(day.pred_opt().unwrap(), [11, 0, 0, 0, 0])
             );
             let today = reports.today.models[&Tool::Codex]["sample"];
             let month = reports.month.models[&Tool::Codex]["sample"];
@@ -2232,7 +2304,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.rows.len(), 3);
-        assert_eq!(report.totals, [72, 123]);
+        assert_eq!(report.totals, [72, 123, 0, 0, 0]);
         let first = &report.rows[0];
         assert_eq!(first.key.as_deref(), Some("C:/one/work"));
         assert_eq!(first.tokens.total(), 80);

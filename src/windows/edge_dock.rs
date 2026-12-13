@@ -230,13 +230,16 @@ impl Dock {
         let mut cards = [vec![], vec![], vec![]];
         let mut rail = ["—".into(), "—".into(), "—".into()];
         if let Some(snapshot) = snapshot {
-            let [codex, claude] = snapshot_totals(snapshot);
             rail[0] = compact_tokens(snapshot.total);
-            cards[0].extend([
-                format!("{} tokens", format_tokens(snapshot.total)),
-                format!("Codex · {} tokens", format_tokens(codex)),
-                format!("Claude Code · {} tokens", format_tokens(claude)),
-            ]);
+            cards[0].push(format!("{} tokens", format_tokens(snapshot.total)));
+            for (tool, count) in crate::usage::Tool::ALL
+                .into_iter()
+                .zip(snapshot_totals(snapshot))
+            {
+                if tool.is_core() || count > 0 {
+                    cards[0].push(format!("{} · {} tokens", tool.name(), format_tokens(count)));
+                }
+            }
             if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
                 let (label, unpriced) = super::estimated_cost(report, currency);
                 cards[0].push(if unpriced > 0 && unpriced < u128::from(snapshot.total) {

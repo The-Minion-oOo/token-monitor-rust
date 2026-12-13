@@ -197,7 +197,7 @@ impl Settings {
         };
         let counts = [
             turn.input,
-            turn.output,
+            turn.output_with_reasoning()?,
             turn.cache_read,
             turn.cache_write.checked_sub(long)?,
             long,

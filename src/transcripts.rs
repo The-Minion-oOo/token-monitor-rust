@@ -1,6 +1,7 @@
+mod opencode;
 mod sqlite;
 
-use crate::usage::{Config, Session, Tool, shared_model_label};
+use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -28,15 +29,28 @@ pub struct Transcript {
     root: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
+    database: Option<DatabaseRevision>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DatabaseRevision {
+    session: String,
+    tokens: Tokens,
+    last_active_ms: Option<i64>,
+    wal: Option<(Option<SystemTime>, u64)>,
 }
 
 impl Transcript {
-    fn open(&self) -> io::Result<File> {
+    fn checked_path(&self) -> io::Result<PathBuf> {
         let path = self.path.canonicalize()?;
         if !path.starts_with(&self.root) || path != self.path {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        open_local(&path)
+        Ok(path)
+    }
+
+    fn open(&self) -> io::Result<File> {
+        open_local(&self.checked_path()?)
     }
 }
 
@@ -101,6 +115,9 @@ impl TitleCache {
         };
         let sources = &mut catalog.sources;
         catalog.more_titles = self.codex.scan(&config.codex_home, sources, &cancelled);
+        if sessions.iter().any(|s| s.tool == Tool::OpenCode) {
+            opencode::add_sources(config, sessions, sources, &cancelled);
+        }
         let mut title_deadline = None;
         for (tool, dir) in roots {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
@@ -144,6 +161,7 @@ impl TitleCache {
                                 root: root.clone(),
                                 modified: meta.modified().ok(),
                                 len: meta.len(),
+                                database: None,
                             };
                             if tool == Tool::Claude {
                                 let (title, pending) =
@@ -415,7 +433,7 @@ fn for_lines(
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
     pub time: Option<DateTime<Utc>>,
@@ -425,8 +443,14 @@ pub struct Turn {
     pub cache_read: u64,
     pub cache_write: u64,
     pub reasoning: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_separate: bool,
     #[serde(skip)]
     pub long_cache_write: Option<u64>,
+    #[serde(skip)]
+    pub reported_cost: Option<f64>,
+    #[serde(skip)]
+    pub tools: Vec<String>,
     #[serde(skip)]
     prompt: usize,
 }
@@ -436,7 +460,20 @@ impl Turn {
         [self.input, self.output, self.cache_read, self.cache_write]
             .into_iter()
             .map(u128::from)
-            .sum()
+            .sum::<u128>()
+            + u128::from(if self.reasoning_separate {
+                self.reasoning
+            } else {
+                0
+            })
+    }
+
+    pub fn output_with_reasoning(&self) -> Option<u64> {
+        self.output.checked_add(if self.reasoning_separate {
+            self.reasoning
+        } else {
+            0
+        })
     }
 }
 
@@ -495,6 +532,7 @@ fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
                 content.as_str()?
             }
         }
+        _ => return None,
     }
     .trim_start();
     if [
@@ -641,6 +679,7 @@ impl TurnParser {
         let turn = match tool {
             Tool::Codex => self.codex(value),
             Tool::Claude => Self::claude(value),
+            _ => None,
         };
         let Some(mut turn) = turn else { return };
         turn.time = value["timestamp"]
@@ -683,6 +722,10 @@ impl TurnParser {
                 }
             }
         }
+        self.push_reply(turn, rows);
+    }
+
+    fn push_reply(&mut self, mut turn: Turn, rows: &mut Vec<Turn>) {
         if let Some(title) = self.next_prompt.take() {
             self.prompts.push(title);
         }
@@ -695,6 +738,9 @@ pub fn read_turns(
     source: &Transcript,
     cancelled: impl Fn() -> bool,
 ) -> Result<Turns, &'static str> {
+    if let Some(db) = &source.database {
+        return opencode::read_turns(source, db, cancelled);
+    }
     let file = source
         .open()
         .map_err(|_| "Session transcript is unavailable.")?;
@@ -714,6 +760,14 @@ pub fn read_turns(
         true
     })
     .map_err(|_| "Could not read the session transcript.")?;
+    Ok(finish_turns(
+        rows,
+        parser.prompts,
+        scan.complete && records_valid,
+    ))
+}
+
+fn finish_turns(mut rows: Vec<Turn>, mut prompts: Vec<String>, complete: bool) -> Turns {
     rows.retain(|row| row.total() != 0);
     let mut total = 0;
     let mut groups = Vec::new();
@@ -725,19 +779,20 @@ pub fn read_turns(
             title: group[0]
                 .prompt
                 .checked_sub(1)
-                .map(|index| std::mem::take(&mut parser.prompts[index])),
+                .map(|index| std::mem::take(&mut prompts[index]))
+                .filter(|title| !title.is_empty()),
             replies: start..end,
             tokens,
         });
         start = end;
         total += tokens;
     }
-    Ok(Turns {
+    Turns {
         rows,
         groups,
-        complete: scan.complete && records_valid,
+        complete,
         total,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -858,6 +913,7 @@ mod tests {
             root,
             modified: None,
             len: 0,
+            database: None,
         };
         assert_eq!(
             read_turns(&source, || false).err(),

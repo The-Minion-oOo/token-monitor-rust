@@ -29,6 +29,16 @@ const LIGHT_ACCENT: Color32 = rgb(26, 108, 73);
 const LIGHT_CLAUDE: Color32 = rgb(151, 78, 29);
 
 impl Palette {
+    pub(super) fn tool_color(self, tool: Tool) -> Color32 {
+        match tool {
+            Tool::Codex => self.accent,
+            Tool::Claude => self.claude,
+            Tool::OpenCode => self.model_colors[1],
+            Tool::Hermes => self.model_colors[2],
+            Tool::Goose => self.model_colors[3],
+        }
+    }
+
     pub(super) const DARK: Self = Self {
         accent: DARK_ACCENT,
         card: rgb(27, 35, 40),

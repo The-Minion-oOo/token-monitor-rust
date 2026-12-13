@@ -1,4 +1,4 @@
-use crate::usage::{Snapshot, Tokens, Tool};
+use crate::usage::{ByTool, Snapshot, Tokens, Tool};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,7 @@ pub fn window_start(through: NaiveDate) -> NaiveDate {
 #[derive(Clone, Copy, Debug)]
 pub struct DailyTotal {
     pub day: NaiveDate,
-    pub codex: u64,
-    pub claude: u64,
+    pub tokens: ByTool<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,22 +87,22 @@ fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
 
 impl Day {
     fn total(&self) -> io::Result<DailyTotal> {
-        let sum = |tool| match self.tools.get(&tool) {
-            None => Ok(0),
-            Some(counts) => counts
+        let mut tokens = ByTool::default();
+        for (&tool, counts) in &self.tools {
+            tokens[tool.index()] = counts
                 .sessions
                 .values()
                 .copied()
                 .try_fold(counts.unattributed, u64::checked_add)
-                .ok_or_else(invalid),
-        };
-        let codex = sum(Tool::Codex)?;
-        let claude = sum(Tool::Claude)?;
-        codex.checked_add(claude).ok_or_else(invalid)?;
+                .ok_or_else(invalid)?;
+        }
+        tokens
+            .into_iter()
+            .try_fold(0, u64::checked_add)
+            .ok_or_else(invalid)?;
         Ok(DailyTotal {
             day: self.day,
-            codex,
-            claude,
+            tokens,
         })
     }
 
@@ -120,7 +119,7 @@ impl Day {
                 changed = true;
             }
         }
-        for tool in [Tool::Codex, Tool::Claude] {
+        for tool in Tool::ALL {
             let total = snapshot
                 .tools
                 .get(&tool)
@@ -130,6 +129,9 @@ impl Day {
             let unattributed = total
                 .checked_sub(identified.get(&tool).copied().unwrap_or(0))
                 .ok_or_else(invalid)?;
+            if unattributed == 0 && !self.tools.contains_key(&tool) {
+                continue;
+            }
             let counts = self.tools.entry(tool).or_default();
             changed |= counts.unattributed != unattributed;
             counts.unattributed = unattributed;
@@ -281,13 +283,18 @@ impl Store {
 
     pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {
         if let Some(live) = &mut self.live {
-            let tokens = |tool| snapshot.tools.get(&tool).map_or(Ok(0), checked_tokens);
+            let mut tokens = ByTool::default();
+            for (&tool, counts) in &snapshot.tools {
+                tokens[tool.index()] = checked_tokens(counts)?;
+            }
+            tokens
+                .into_iter()
+                .try_fold(0, u64::checked_add)
+                .ok_or_else(invalid)?;
             let total = DailyTotal {
                 day: snapshot.day,
-                codex: tokens(Tool::Codex)?,
-                claude: tokens(Tool::Claude)?,
+                tokens,
             };
-            total.codex.checked_add(total.claude).ok_or_else(invalid)?;
             live.insert(total.day, total);
             return Ok(total);
         }
@@ -490,9 +497,9 @@ mod tests {
             ],
         );
         let retained = temp.store().record(&next).unwrap();
-        assert_eq!((retained.codex, retained.claude), (36, 0));
+        assert_eq!(retained.tokens, [36, 0, 0, 0, 0]);
         let last = temp.store().record(&snapshot(date, &[])).unwrap();
-        assert_eq!((last.codex, last.claude), (34, 0));
+        assert_eq!(last.tokens, [34, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -508,13 +515,22 @@ mod tests {
         assert!(live.load_today(first.day, "scanner").is_none());
         assert!(live.activity(through).days.is_empty());
         live.record(&first).unwrap();
-        assert_eq!(live.activity(through).days[0].codex, 27);
+        assert_eq!(
+            live.activity(through).days[0].tokens[Tool::Codex.index()],
+            27
+        );
         let empty = snapshot(date, &[]);
         live.record(&empty).unwrap();
         live.save_today(&empty, "scanner").unwrap();
-        assert_eq!(live.activity(through).days[0].codex, 0);
+        assert_eq!(
+            live.activity(through).days[0].tokens[Tool::Codex.index()],
+            0
+        );
         let mut reopened = temp.store();
-        assert_eq!(reopened.activity(through).days[0].codex, 27);
+        assert_eq!(
+            reopened.activity(through).days[0].tokens[Tool::Codex.index()],
+            27
+        );
         assert_eq!(reopened.load_today(first.day, "scanner").unwrap().total, 27);
     }
 
@@ -574,7 +590,7 @@ mod tests {
         );
         let month = store.history("2026-12-31".parse().unwrap());
         assert_eq!(month.through, "2026-12-31".parse::<NaiveDate>().unwrap());
-        assert_eq!((month.days[0].codex, month.days[0].claude), (0, 0));
+        assert_eq!(month.days[0].tokens, ByTool::<u64>::default());
         assert_eq!(days(month), ["2026-12-01", "2026-12-31"]);
     }
 
@@ -599,7 +615,7 @@ mod tests {
                 .activity(today)
                 .days
                 .iter()
-                .map(|d| (d.day, d.codex))
+                .map(|d| (d.day, d.tokens[Tool::Codex.index()]))
                 .collect::<Vec<_>>(),
             [(first, 42), (today, 42)]
         );

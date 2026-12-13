@@ -12,7 +12,7 @@ fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
     let Some(totals) = day.tokens else {
         return counts;
     };
-    for (tool, target) in [Tool::Codex, Tool::Claude].into_iter().zip(totals) {
+    for (tool, target) in Tool::ALL.into_iter().zip(totals) {
         let target = u128::from(target);
         let rows = models.and_then(|models| models.get(&tool));
         let attributed: u128 = rows
@@ -127,7 +127,7 @@ mod tests {
         let date = "2026-12-12".parse().unwrap();
         let day = ChartDay {
             date,
-            tokens: Some([150, 90]),
+            tokens: Some([150, 90, 0, 0, 0]),
         };
         let rows = [
             (Tool::Codex, [("gpt-5.4".into(), 100)].into()),
@@ -162,7 +162,7 @@ mod tests {
         let chart = ModelChart::new(
             &[ChartDay {
                 date,
-                tokens: Some([216, 0]),
+                tokens: Some([216, 0, 0, 0, 0]),
             }],
             &report,
             Palette::DARK,
