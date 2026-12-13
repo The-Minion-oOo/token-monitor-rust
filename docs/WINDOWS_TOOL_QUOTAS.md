@@ -12,6 +12,8 @@ Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one che
 
 MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
 
+WorkBuddy Personal takes an access token for either CN or International and shows the combined credits of active packages. Desktop sign-in and enterprise allowances remain open. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -27,7 +29,7 @@ MiMo API balance uses a regular key and shows the reported balance and frozen am
 
 ## Account work still open
 
-Fourteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the seven IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Fifteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the six IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
@@ -37,7 +39,6 @@ Fourteen provider IDs have isolated fixtures. Live accounts and additional sign-
 | `grok` | Grok CLI billing RPC or web billing |
 | `kiro` | Signed-in Kiro CLI |
 | `qoder` | Qoder global or CN web session |
-| `workbuddy` | WorkBuddy desktop sign-in or explicit billing token |
 
 The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
