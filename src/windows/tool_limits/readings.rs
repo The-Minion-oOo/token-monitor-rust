@@ -70,6 +70,7 @@ pub(super) fn parse(
             rows
         }
         Source::Copilot
+        | Source::AlibabaTeam
         | Source::KiroReport
         | Source::TypeSafeReport
         | Source::ThirdParty(_)

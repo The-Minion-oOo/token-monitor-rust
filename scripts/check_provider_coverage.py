@@ -15,6 +15,7 @@ QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
 QUOTA_ALIASES = {
     "alibaba-token": "alibaba",
     "alibaba-coding": "alibaba",
+    "alibaba-team": "alibaba",
     "openrouter-credits": "openrouter",
     "ollama-web": "ollama",
     "newapi-account": "thirdparty",
