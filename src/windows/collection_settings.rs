@@ -77,6 +77,7 @@ struct Profile {
     cadence: Cadence,
     preserve_deleted: bool,
     catpaw: bool,
+    scan_wsl: bool,
 }
 
 impl Default for Profile {
@@ -86,6 +87,7 @@ impl Default for Profile {
             cadence: Cadence::Live,
             preserve_deleted: true,
             catpaw: false,
+            scan_wsl: false,
         }
     }
 }
@@ -143,6 +145,8 @@ impl Settings {
             cadence: self.saved.cadence,
             preserve_deleted: self.saved.preserve_deleted,
             catpaw: self.saved.catpaw,
+            scan_wsl: self.saved.scan_wsl,
+            wsl_sources: Default::default(),
             ..self.base.clone()
         }
     }
@@ -197,6 +201,10 @@ impl Settings {
         );
         ui.label(RichText::new("The active archive keeps up to 400 days.").color(muted(ui)));
         ui.checkbox(&mut self.draft.catpaw, "Collect CatPaw usage");
+        ui.checkbox(
+            &mut self.draft.scan_wsl,
+            "Collect usage from running WSL distributions",
+        );
         ui.label("Cursor account exports")
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {

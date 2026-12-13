@@ -1,0 +1,53 @@
+# WSL usage on Windows
+
+Open **Settings → Collection** and turn on **Collect usage from running WSL distributions**. The setting starts off. Collection checks the running distribution list and looks for supported log paths in `/root` and under `/home`. It includes those paths in the same scan as the Windows files. Docker’s internal distributions are excluded. [WSL file access](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop) · [Supported file paths](../src/usage/wsl.rs)
+
+## Hermes SQLite export
+
+The Windows scanner reads a closed Hermes export from its local staging folder. Publish `state.db` under `~/.local/share/token-monitor-rust/sqlite-export/hermes` inside the distribution. Export to a temporary file in that folder and move it into place after SQLite closes it. Run these commands in the WSL home that owns the Hermes database, with the SQLite CLI installed.
+
+```sh
+(
+  set -eu
+  dir="$HOME/.local/share/token-monitor-rust/sqlite-export/hermes"
+  mkdir -p "$dir"
+  cd "$dir"
+  tmp=$(mktemp ./.publish.XXXXXX)
+  trap 'rm -f -- "$tmp"' EXIT
+  sqlite3 -readonly "$HOME/.hermes/state.db" ".backup '$tmp'"
+  test "$(sqlite3 "$tmp" 'PRAGMA journal_mode=DELETE;')" = delete
+  mv -f -- "$tmp" ./state.db
+)
+```
+
+Rust accepts closed exports up to 128 MiB and removes its staged files after a normal exit. Other live SQLite databases will need separate checks. Javis documents a Linux headless agent for SQLite collection in WSL. [Javis’s WSL SQLite guide](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/wsl-sqlite-setup.md)
+
+## WSL2 replay
+
+I used generated logs and a generated Hermes database in a disposable Alpine 3.22.8 distribution on Windows build 26300. The reference side ran Javis v0.108.0’s WSL collection adapter and the same pinned Tokscale executable with the fixture paths.
+
+| Check | Observed result |
+| --- | ---: |
+| Rust, WSL collection off | 350 Today tokens |
+| Rust, WSL collection on | 630 Today tokens |
+| Javis, Windows and WSL scans added | 980 Today tokens |
+| Rust, WSL-only prior day | 140 history tokens |
+| Rust, closed Hermes export | 1,650 Hermes tokens, 2,280 Today tokens overall |
+| Rust, additional WSL turn after refresh | 2,420 Today tokens overall |
+
+Both homes held the same 350-token pair of files. The WSL home added 280 new Today tokens. A fresh Windows start with collection enabled left the stopped distribution stopped and reported 350 Windows tokens. After the live replay, the fixture appeared as running again during a three-second polling interval before a second Windows process was started. The cause, opening a cached session after its distribution stops, and the rest of the reference WSL source list are open checks. [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Fixture runner](../benchmarks/windows_wsl_usage.py) · [Raw WSL results](../benchmarks/windows_wsl_usage_results.json) · [Javis WSL collector](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/wslUsage.js)
+
+## Windows usage regression
+
+I reran the 3,160-log Codex and Claude Code workload with WSL collection off on release build `047d9d062b98068a1e3180653885208c6d6a9c1a`. Both sets of raw results record the same Rust executable and Tokscale hashes.
+
+| Measurement | Result | Samples |
+| --- | ---: | --- |
+| Cold usage ready | 3,474.5 ms median | 2 starts |
+| Warm usage ready | 224.5 ms median | 2 starts |
+| Live usage update | 1,943.5 ms median | 4 edits |
+| Dashboard private memory | 139.2 MiB | 5-second interval |
+| Hidden private memory | 140.5 MiB | 5-second interval |
+| Hidden CPU | 20.8 CPU seconds per minute | 5-second interval, extrapolated |
+
+[Raw Windows benchmark](../benchmarks/windows_wsl_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py) · [Earlier matched Windows comparison](WINDOWS_DATABASE_SOURCES.md)

@@ -1,0 +1,43 @@
+{
+  "reference": {
+    "windows": 350,
+    "wsl": 630,
+    "merged": 980
+  },
+  "disabled": {
+    "today": 350,
+    "clients": {
+      "claude": 210,
+      "codex": 140
+    }
+  },
+  "enabled": {
+    "today": 630,
+    "clients": {
+      "claude": 210,
+      "codex": 420
+    },
+    "yesterday": 140,
+    "hermes_after_export": 1650,
+    "export_refresh_ms": 220.9,
+    "today_after_update": 2420,
+    "file_refresh_ms": 214.4
+  },
+  "after_live": {
+    "any_running_without_app": true,
+    "no_app_samples": 13,
+    "fresh_app": null
+  },
+  "stopped_before_live": {
+    "today": 350,
+    "clients": {
+      "claude": 210,
+      "codex": 140
+    },
+    "any_running_after_first_report": false,
+    "any_running_after_exit": false
+  },
+  "app_exe_sha256": "e39686f269dc1a4e25d5b1bb348e836d3a107398413b306dd1c53b826fe2eaf6",
+  "scanner_sha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+  "windows_build": "10.0.26300"
+}

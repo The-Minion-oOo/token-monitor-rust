@@ -1,6 +1,7 @@
 mod agent_sources;
 mod amp_cache;
 mod source_paths;
+pub(crate) mod wsl;
 
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
@@ -1060,6 +1061,8 @@ pub struct Config {
     pub amp_exports: PathBuf,
     pub(crate) amp_mirror: Arc<amp_cache::Mirror>,
     pub catpaw: bool,
+    pub scan_wsl: bool,
+    pub(crate) wsl_sources: Arc<wsl::Sources>,
     pub extra_roots: BTreeMap<Tool, Vec<PathBuf>>,
     pub cadence: Cadence,
     pub preserve_deleted: bool,
@@ -1118,17 +1121,32 @@ impl Config {
         source_paths::opencode_databases(&self.scanner_home)
     }
 
-    fn scan_path_env(&self) -> String {
-        self.extra_roots
+    fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
+        let mut value = self
+            .extra_roots
             .iter()
-            .flat_map(|(tool, paths)| {
-                let client = tool.scanner_id();
+            .flat_map(|(&tool, paths)| {
                 paths
                     .iter()
-                    .map(move |path| format!("{client}:{}", path.display()))
+                    .map(move |path| format!("{}:{}", tool.scanner_id(), path.display()))
             })
             .collect::<Vec<_>>()
-            .join(",")
+            .join(",");
+        // Win32 environment variable values have a 32,767-character limit.
+        let mut units = value.encode_utf16().count();
+        for (tool, path) in wsl_paths {
+            let entry = format!("{}:{}", tool.scanner_id(), path.display());
+            let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
+            if units + added >= 32_767 {
+                break;
+            }
+            if !value.is_empty() {
+                value.push(',');
+            }
+            value.push_str(&entry);
+            units += added;
+        }
+        value
     }
 
     fn source_key(&self) -> String {
@@ -1140,7 +1158,10 @@ impl Config {
             .chain((self.scanner_home != self.home).then(|| self.scanner_home.clone()))
             .map(|path| path.as_os_str().encode_wide().collect::<Vec<_>>())
             .collect();
-        if self.extra_roots.is_empty() {
+        if self.scan_wsl {
+            serde_json::to_string(&(paths, &self.extra_roots, "wsl"))
+                .expect("configured source paths are UTF-8")
+        } else if self.extra_roots.is_empty() {
             // Keep the existing archive and Today cache when no roots were added.
             serde_json::to_string(&paths).expect("source paths encode as integers")
         } else {
@@ -1214,8 +1235,14 @@ fn scan_sessions(
         })
         .collect();
     let mut snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
+    let wsl_files = if config.scan_wsl {
+        config.wsl_sources.read(&config.cache, &cancelled).roots
+    } else {
+        Vec::new()
+    };
     let roots = config
         .roots()
+        .chain(wsl_files)
         .chain(agents.transcripts.iter().cloned())
         .chain(source_paths::buddy_roots(&config.scanner_home));
     let mut catalog = titles.scan(config, roots, &snapshot.sessions, &cancelled);
@@ -1508,13 +1535,22 @@ fn run_scanner(
     mut command: Command,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    let wsl = if config.scan_wsl {
+        config.wsl_sources.read(&config.cache, &cancelled)
+    } else {
+        wsl::Roots::default()
+    };
+    if cancelled() {
+        return Err("The scanner stopped before returning a report.");
+    }
+    let extra = config.scan_path_env(wsl.roots.into_iter().chain(wsl.snapshots.roots()));
     let mut child = command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
         .env("CODEX_HOME", &config.codex_home)
         .env("CLAUDE_CONFIG_DIR", &config.claude_home)
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
-        .env("TOKSCALE_EXTRA_DIRS", config.scan_path_env())
+        .env("TOKSCALE_EXTRA_DIRS", extra)
         .env_remove(crate::hub::SECRET_ENV)
         .env("TOKSCALE_HEADLESS_DIR", config.cache.join("headless"))
         .stdin(Stdio::null())
@@ -1993,8 +2029,9 @@ impl Collector {
                             ) && !moved
                         });
                         if smart {
-                            smart_dirty |=
-                                activity.swap(false, Ordering::Relaxed) || !stable_watches;
+                            smart_dirty |= activity.swap(false, Ordering::Relaxed)
+                                || !stable_watches
+                                || config.scan_wsl;
                         }
                         if smart && !force_today && !smart_dirty {
                             send(Update::SourceIdle);
@@ -2281,6 +2318,9 @@ impl Collector {
                         }
                         Ok(Request::Refresh { today_only }) => {
                             refresh_worker.store(false, Ordering::Relaxed);
+                            if config.scan_wsl && !today_only {
+                                config.wsl_sources.invalidate();
+                            }
                             next_today = Instant::now();
                             force_today = true;
                             if !today_only {
