@@ -23,6 +23,113 @@ fn expected_meters(rows: &[Reading], expected: &[f64]) {
 }
 
 #[test]
+fn devin_checks_only_the_selected_organization_and_preserves_allowances() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/devin_quota_fixtures.json"
+    ))
+    .unwrap();
+    for (name, usage, balance) in [
+        ("current", &[12.0, 42.0][..], Some("12.34")),
+        ("nested", &[75.0], Some("70.87")),
+        ("unallocated", &[], Some("0.00")),
+        ("boundary", &[1.0, 100.0], None),
+        ("legacy_counts", &[25.0, 75.0], None),
+    ] {
+        let mut calls = 0;
+        let result = Provider::Devin
+            .check_with(
+                "Authorization: Bearer fixture-devin-bearer",
+                "org_fixtureA",
+                &AtomicBool::new(false),
+                |host, route, method, headers| {
+                    calls += 1;
+                    assert_eq!(host, "app.devin.ai");
+                    assert_eq!(route, "/api/org_fixtureA/billing/quota/usage");
+                    assert!(matches!(method, http::Method::Get));
+                    assert_eq!(
+                        headers,
+                        &[
+                            ("Authorization", "Bearer fixture-devin-bearer"),
+                            ("x-cog-org-id", "org_fixtureA"),
+                            ("Accept", "application/json"),
+                        ]
+                    );
+                    Ok(serde_json::to_vec(&fixture[name]).unwrap())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(
+            result.rows.len(),
+            usage.len() + usize::from(balance.is_some())
+        );
+        expected_meters(&result.rows, usage);
+        if let Some(total) = balance {
+            let row = result.rows.last().unwrap();
+            assert_eq!(row.label, "Extra usage balance");
+            assert_eq!(
+                row.amount,
+                Amount::Balance {
+                    currency: "USD".into(),
+                    total: total.into()
+                }
+            );
+        }
+        if matches!(name, "current" | "nested") {
+            let weekly = &result.rows[usage.len() - 1];
+            assert_eq!(weekly.label, "Weekly");
+            assert_eq!(
+                weekly.resets_at,
+                Some("2027-01-04T00:00:00Z".parse().unwrap())
+            );
+        }
+        if name == "current" {
+            assert_eq!(
+                result.rows[0].resets_at,
+                Some("2027-01-01T00:00:00Z".parse().unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn devin_rejects_wrong_credentials_scopes_and_quota_shapes() {
+    for (token, scope) in [
+        ("Cookie: session=fixture", "org_fixtureA"),
+        ("Bearer cog_fixture", "org_fixtureA"),
+        ("fixture", "org_fixtureA/other"),
+        ("fixture", "org_fixtureA%2fother"),
+        ("fixture", "organizations/org_fixtureA"),
+        ("fixture", "org_"),
+    ] {
+        assert!(!Provider::Devin.configured(token, scope));
+        assert!(
+            Provider::Devin
+                .check_with(token, scope, &AtomicBool::new(false), |_, _, _, _| {
+                    panic!("invalid Devin input reached the transport")
+                })
+                .is_err()
+        );
+    }
+    assert!(!Provider::Devin.configured("fixture", &format!("org_{}", "a".repeat(125))));
+    assert!(Provider::Devin.configured("Bearer fixture", "org-fixtureA"));
+    for body in [
+        json!({"organization_id":"org_fixtureOther","weekly_percentage":20}),
+        json!({"quota_usage":{"org_id":"org_fixtureOther","weekly_quota":{"used_percent":25}}}),
+        json!({"daily_limit":{"org_id":"org_fixtureOther","used":25,"limit":100}}),
+        json!({"hide_weekly_quota":"false","weekly_percentage":20}),
+        json!({"daily_percentage":-1}),
+    ] {
+        assert_eq!(parsers::devin(&body, "org_fixtureA"), Err(Error::Invalid));
+    }
+    assert!(
+        parsers::devin(&json!({"daily_limit":40}), "org_fixtureA")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn manual_sessions_route_only_the_requested_credentials_to_their_fixed_hosts() {
     let fixture = fixtures();
     for (provider, input, host, route, sample, expected_header, expected, post) in [

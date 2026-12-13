@@ -20,6 +20,7 @@ const WORKBUDDY_PAGE_SIZE: usize = 100;
 pub(super) enum Provider {
     CommandCode,
     CursorLegacy,
+    Devin,
     Hark,
     Manus,
     MistralVibe,
@@ -38,6 +39,7 @@ impl Provider {
         match self {
             Self::CommandCode => "api.commandcode.ai",
             Self::CursorLegacy => "cursor.com",
+            Self::Devin => "app.devin.ai",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
             Self::MistralVibe => "console.mistral.ai",
@@ -56,6 +58,7 @@ impl Provider {
         match self {
             Self::CommandCode => "Command Code dashboard Cookie",
             Self::CursorLegacy => "WorkosCursorSessionToken cookie",
+            Self::Devin => "Devin web Authorization value",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
@@ -70,13 +73,21 @@ impl Provider {
         }
     }
 
-    pub fn needs_workspace(self) -> bool {
-        self == Self::Notion
+    pub fn scope_field(self) -> Option<(&'static str, usize)> {
+        match self {
+            Self::Notion => Some(("Workspace ID", 36)),
+            Self::Devin => Some(("Organization ID", usize::MAX)),
+            _ => None,
+        }
     }
 
     pub fn configured(self, credential: &str, workspace: &str) -> bool {
-        (!self.needs_workspace() || workspace_id(workspace).is_some())
-            && session(self, credential).is_some()
+        let valid_scope = match self {
+            Self::Notion => workspace_id(workspace).is_some(),
+            Self::Devin => devin_organization(workspace).is_some(),
+            _ => true,
+        };
+        valid_scope && session(self, credential).is_some()
     }
 
     pub fn check(
@@ -151,6 +162,20 @@ impl Provider {
                 }
                 let usage = get("/api/usage-summary", http::Method::Get, &headers)?;
                 parsers::cursor_legacy_spend(&json(&usage)?, reset)?
+            }
+            Self::Devin => {
+                let organization = devin_organization(workspace).ok_or(Error::Invalid)?;
+                let headers = [
+                    ("Authorization", credential.header.as_str()),
+                    ("x-cog-org-id", organization),
+                    ("Accept", "application/json"),
+                ];
+                let body = get(
+                    &format!("/api/{organization}/billing/quota/usage"),
+                    http::Method::Get,
+                    &headers,
+                )?;
+                parsers::devin(&json(&body)?, organization)?
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
@@ -305,6 +330,15 @@ fn workspace_id(input: &str) -> Option<Uuid> {
         .flatten()
 }
 
+fn devin_organization(input: &str) -> Option<&str> {
+    let organization = input.trim();
+    let id = organization
+        .strip_prefix("org_")
+        .or_else(|| organization.strip_prefix("org-"))?;
+    (!id.is_empty() && organization.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then_some(organization)
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -417,6 +451,23 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                 return None;
             }
             format!("WorkosCursorSessionToken={value}")
+        }
+        Provider::Devin => {
+            let value = raw
+                .split_once(':')
+                .filter(|(label, _)| label.eq_ignore_ascii_case("authorization"))
+                .map_or(raw, |(_, value)| value.trim());
+            let token = value
+                .split_once(' ')
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map_or(value, |(_, value)| value.trim());
+            let unpadded = token.trim_end_matches('=');
+            (super::valid_key(token)
+                && !unpadded.is_empty()
+                && !unpadded.contains('=')
+                && !token.starts_with("cog_")
+                && !token.starts_with("apk_"))
+            .then(|| format!("Bearer {token}"))?
         }
         Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),
         Provider::Manus => {

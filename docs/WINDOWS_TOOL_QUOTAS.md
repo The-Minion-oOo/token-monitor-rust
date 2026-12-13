@@ -20,6 +20,8 @@ Kiro usage report imports the included plan credits from text you copy from an i
 
 Cursor legacy personal spend accepts the single `WorkosCursorSessionToken` cookie for one check. It verifies a legacy plan before showing individual on-demand spend, the cap and the billing reset. Team pools, unified plans and desktop sign-in remain open. [Legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans)
 
+Devin organization uses the web Authorization value and organization ID from the same Usage & Limits request. It checks the selected organization for Daily and Weekly quota and extra usage balance where available. Live validation and saved sign-in remain open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -35,11 +37,10 @@ Cursor legacy personal spend accepts the single `WorkosCursorSessionToken` cooki
 
 ## Account work still open
 
-Eighteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the three IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Nineteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the two IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
 | `qoder` | Qoder global or CN web session |
 

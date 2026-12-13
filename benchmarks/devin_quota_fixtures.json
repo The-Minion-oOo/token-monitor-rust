@@ -1,0 +1,44 @@
+{
+  "current": {
+    "daily_percentage": 0.12,
+    "weekly_percentage": 42,
+    "daily_reset_at": "2027-01-01T08:00:00+08:00",
+    "weekly_reset_at": 1799020800,
+    "overage_balance": 12.34,
+    "overage_balance_cents": 999
+  },
+  "nested": {
+    "hide_daily_quota": true,
+    "quota_usage": {
+      "daily_quota": {
+        "used": 3,
+        "limit": 10
+      },
+      "weekly_quota": {
+        "remaining_percent": 0.25,
+        "next_reset_at": 1799020800000
+      }
+    },
+    "overage_balance_cents": 7087
+  },
+  "unallocated": {
+    "has_quota_allocation": false,
+    "daily_percentage": 0,
+    "weekly_percentage": 0,
+    "overage_balance": 0
+  },
+  "boundary": {
+    "daily_percentage": 1,
+    "quota_usage": {
+      "weekly_quota": {
+        "used_percent": 1
+      }
+    }
+  },
+  "legacy_counts": {
+    "daily_limit": {"used": 25, "limit": 100},
+    "quota_usage": {
+      "weekly_quota": {"remaining": 25, "limit": 100}
+    }
+  }
+}

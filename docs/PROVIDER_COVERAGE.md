@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 30 of the 34 quota rows. The four open quota rows represent four limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 31 of the 34 quota rows. The three open quota rows represent three limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -48,7 +48,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Cherry Studio | `CherryStudio/Data/cherrystudio.sqlite`, `CherryStudio/Data/Agents/.claude/projects/` and legacy `CherryStudio/.claude/projects/` in app data | `cherrystudio` | — | — | 11.7 | [Usage](WINDOWS_DESKTOP_SOURCES.md) |
 | LM Studio | `~/.lmstudio/server-logs/**/*.log` for metered local HTTP requests | `lmstudio` | — | — | 11.7 | [Usage](WINDOWS_DESKTOP_SOURCES.md) |
 | Unsloth Studio | `~/.unsloth/studio/studio.db` for inference usage | `unsloth` | — | — | 11.7 | [Usage](WINDOWS_DESKTOP_SOURCES.md) |
-| Devin CLI / Devin Desktop | `~/.local/share/devin/cli/` session files and database, and `Devin/User/acp-messages/` or `acp-events/` in app data | `devin` | `devin` | — | 11.9, 11.11 | [Usage](WINDOWS_CLI_ARCHIVES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
+| Devin CLI / Devin Desktop | `~/.local/share/devin/cli/` session files and database, and `Devin/User/acp-messages/` or `acp-events/` in app data | `devin` | `devin` | — | 11.9, 11.11 | [Usage](WINDOWS_CLI_ARCHIVES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | fx | `~/.fx/sessions/` | `fx` | — | — | 11.9 | [Usage](WINDOWS_CLI_ARCHIVES.md) |
 | MiniMax / MiniMax Code | `~/.minimax/v2/sessions/` and configured MiniMax or Mavis roots | `mcode` | `minimax` | — | 11.10, 11.11 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Mistral Vibe | `$VIBE_HOME/logs/session/` or `~/.vibe/logs/session/` | `mistral` | `mistral` | — | 11.10, 11.11 | [Usage](WINDOWS_EXTRA_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
