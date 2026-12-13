@@ -1,4 +1,5 @@
 mod opencode;
+mod pi;
 mod sqlite;
 
 use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
@@ -119,6 +120,7 @@ impl TitleCache {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
         let mut title_deadline = None;
+        let mut scanned = BTreeSet::new();
         for (tool, dir) in roots {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
@@ -126,6 +128,9 @@ impl TitleCache {
             let Ok(root) = dir.canonicalize() else {
                 continue;
             };
+            if !scanned.insert((tool, root.clone())) {
+                continue;
+            }
             let mut directories = vec![(root.clone(), 0)];
             while let Some((dir, depth)) = directories.pop() {
                 let Ok(entries) = fs::read_dir(dir) else {
@@ -140,7 +145,7 @@ impl TitleCache {
                         continue;
                     }
                     let path = entry.path();
-                    if meta.is_dir() && depth < 6 {
+                    if meta.is_dir() && (tool.uses_pi_transcript() || depth < 6) {
                         directories.push((path, depth + 1));
                     } else if meta.is_file()
                         && path
@@ -151,6 +156,14 @@ impl TitleCache {
                         let mut key = (tool, stem.to_owned());
                         if tool == Tool::Codex && !sources.contains_key(&key) {
                             key.1 = transcript_id(tool, stem).to_owned();
+                        }
+                        if tool.uses_pi_transcript() {
+                            let Some(id) = crate::usage::pi_header(&path, 64 * 1024, 8)
+                                .and_then(|header| header["id"].as_str().map(str::to_owned))
+                            else {
+                                continue;
+                            };
+                            key.1 = id;
                         }
                         if let Some(source) = sources.get_mut(&key)
                             && source.transcript.is_none()
@@ -445,12 +458,16 @@ pub struct Turn {
     pub reasoning: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reasoning_separate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<pi::Operation>,
     #[serde(skip)]
     pub long_cache_write: Option<u64>,
     #[serde(skip)]
     pub reported_cost: Option<f64>,
     #[serde(skip)]
     pub tools: Vec<String>,
+    #[serde(skip)]
+    pub reply_number: usize,
     #[serde(skip)]
     prompt: usize,
 }
@@ -487,6 +504,7 @@ pub struct Turns {
 pub struct PromptGroup {
     pub title: Option<String>,
     pub replies: std::ops::Range<usize>,
+    pub reply_count: usize,
     pub tokens: u128,
 }
 
@@ -500,6 +518,9 @@ struct TurnParser {
 }
 
 fn prompt_title(tool: Tool, value: &Value) -> Option<String> {
+    if tool.uses_pi_transcript() {
+        return pi::prompt(value);
+    }
     let text = match tool {
         Tool::Codex => {
             let payload = &value["payload"];
@@ -679,6 +700,7 @@ impl TurnParser {
         let turn = match tool {
             Tool::Codex => self.codex(value),
             Tool::Claude => Self::claude(value),
+            tool if tool.uses_pi_transcript() => pi::turn(value),
             _ => None,
         };
         let Some(mut turn) = turn else { return };
@@ -752,6 +774,7 @@ pub fn read_turns(
         if rows.len() >= TURN_LIMIT || Instant::now() >= deadline {
             return false;
         }
+        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             records_valid &= line.iter().all(u8::is_ascii_whitespace);
             return true;
@@ -764,11 +787,26 @@ pub fn read_turns(
         rows,
         parser.prompts,
         scan.complete && records_valid,
+        source.tool.uses_pi_transcript(),
     ))
 }
 
-fn finish_turns(mut rows: Vec<Turn>, mut prompts: Vec<String>, complete: bool) -> Turns {
-    rows.retain(|row| row.total() != 0);
+fn finish_turns(
+    mut rows: Vec<Turn>,
+    mut prompts: Vec<String>,
+    complete: bool,
+    keep_empty: bool,
+) -> Turns {
+    if !keep_empty {
+        rows.retain(|row| row.total() != 0);
+    }
+    let mut reply_number = 0;
+    for row in &mut rows {
+        if row.operation.is_none() {
+            reply_number += 1;
+            row.reply_number = reply_number;
+        }
+    }
     let mut total = 0;
     let mut groups = Vec::new();
     let mut start = 0;
@@ -782,6 +820,7 @@ fn finish_turns(mut rows: Vec<Turn>, mut prompts: Vec<String>, complete: bool) -
                 .map(|index| std::mem::take(&mut prompts[index]))
                 .filter(|title| !title.is_empty()),
             replies: start..end,
+            reply_count: group.iter().filter(|row| row.operation.is_none()).count(),
             tokens,
         });
         start = end;

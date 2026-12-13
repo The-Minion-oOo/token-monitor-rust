@@ -609,6 +609,7 @@ enum BenchmarkEvent {
     Turns {
         rows: Vec<Turn>,
         groups: Vec<usize>,
+        reply_counts: Vec<usize>,
         complete: bool,
     },
     Dashboard {
@@ -2323,6 +2324,11 @@ impl eframe::App for TrayApp {
                                     .groups
                                     .iter()
                                     .map(|group| group.replies.len())
+                                    .collect(),
+                                reply_counts: turns
+                                    .groups
+                                    .iter()
+                                    .map(|group| group.reply_count)
                                     .collect(),
                                 complete: turns.complete,
                             });

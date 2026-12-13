@@ -400,7 +400,7 @@ pub(super) fn read_turns(
     let mut rows = Vec::new();
     for message in reconcile(current, legacy, &parts) {
         if stop() || rows.len() >= TURN_LIMIT {
-            return Ok(finish_turns(rows, parser.prompts, false));
+            return Ok(finish_turns(rows, parser.prompts, false, false));
         }
         message.push(&mut parser, &mut rows);
     }
@@ -408,7 +408,7 @@ pub(super) fn read_turns(
     if complete {
         reconcile_reasoning(&mut rows, revision.tokens);
     }
-    Ok(finish_turns(rows, parser.prompts, complete))
+    Ok(finish_turns(rows, parser.prompts, complete, false))
 }
 
 fn reconcile_reasoning(rows: &mut [Turn], summary: Tokens) {

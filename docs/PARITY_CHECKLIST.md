@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**10 of 18 milestones complete · 46 steps done · 65 planned PRs left**
+**10 of 18 milestones complete · 47 steps done · 64 planned PRs left**
 
-**Next is 11.6 Agent sessions.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
+**Next is 11.7 Desktop usage sources.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -126,7 +126,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.3 Account usage exports.** Import Cursor family usage exports and verify updates and duplicate handling. [Issue #88](https://github.com/The-Minion-oOo/token-monitor-rust/issues/88) · [Results](WINDOWS_CURSOR_EXPORTS.md)
 - [x] **11.4 IDE and extension usage.** Test GitHub Copilot, Cline, Kilo, Zed, Kiro, and Antigravity log discovery and reporting. [Issue #90](https://github.com/The-Minion-oOo/token-monitor-rust/issues/90) · [Results](WINDOWS_IDE_SOURCES.md)
 - [x] **11.5 CLI usage.** Test Gemini CLI, Amp, Factory Droid, Kimi, Qwen, and Grok Build using source fixtures. [Issue #92](https://github.com/The-Minion-oOo/token-monitor-rust/issues/92) · [Results](WINDOWS_CLI_SOURCES.md)
-- [ ] **11.6 Agent sessions.** Test local usage from Pi, Oh My Pi, OmO Native, and OpenClaw and verify supported session details.
+- [x] **11.6 Agent sessions.** Test local usage from Pi, Oh My Pi, OmO Native, and OpenClaw and verify supported session details. [Issue #94](https://github.com/The-Minion-oOo/token-monitor-rust/issues/94) · [Results](WINDOWS_AGENT_SESSIONS.md)
 - [ ] **11.7 Desktop usage sources.** Test Cherry Studio, LM Studio, MiMo, Muse, and Unsloth using their supported local data.
 - [ ] **11.8 Regional and workspace tools.** Test CodeBuddy, WorkBuddy, Qoder, Proma, CatPaw, and ZCode, including supported session details.
 - [ ] **11.9 Additional CLI sessions.** Test Command Code, Reasonix, DeepSeek Harness, Devin, and fx, including archived or compressed data where supported.

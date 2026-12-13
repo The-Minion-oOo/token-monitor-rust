@@ -605,7 +605,7 @@ fn show_turns(
                                         .then_some(session.local_cost.usd)
                                 })
                                 .map(|usd| currency.cost(usd, turn.total(), 0));
-                            reply_ui(ui, index, turn, price, palette, &models.aliases);
+                            reply_ui(ui, turn, price, palette, &models.aliases);
                             return;
                         }
                         group_index -= range.len();
@@ -664,10 +664,15 @@ fn show_turns(
                         });
                     });
                     ui.horizontal(|ui| {
-                        let count = if group.replies.len() == 1 {
+                        let count = if group.reply_count == 1 {
                             "1 reply".into()
                         } else {
-                            format!("{} replies", group.replies.len())
+                            format!("{} replies", group.reply_count)
+                        };
+                        let count = match group.replies.len() - group.reply_count {
+                            0 => count,
+                            1 => format!("{count} · 1 usage entry"),
+                            other => format!("{count} · {other} usage entries"),
                         };
                         ui.small(RichText::new(count).color(palette.secondary));
                         if turns.groups.len() == 1
@@ -698,7 +703,6 @@ fn show_turns(
 
 fn reply_ui(
     ui: &mut Ui,
-    index: usize,
     turn: &crate::transcripts::Turn,
     price: Option<String>,
     palette: Palette,
@@ -706,7 +710,11 @@ fn reply_ui(
 ) {
     ui.indent("reply", |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("AI Reply #{}", index + 1)).monospace());
+            let label = turn
+                .operation
+                .map(|operation| operation.label().to_owned())
+                .unwrap_or_else(|| format!("AI Reply #{}", turn.reply_number));
+            ui.label(RichText::new(label).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.strong(format_tokens(turn.total()));
             });
