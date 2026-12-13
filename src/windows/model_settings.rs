@@ -222,7 +222,6 @@ impl Settings {
                 write(&self.alias_path, &aliases)
                     .map_err(|_| "Could not save the Windows aliases.")?;
                 self.aliases = aliases;
-                self.editor = None;
                 Ok(Change::Alias)
             }
             SharedKind::CustomPricing => {
@@ -252,7 +251,6 @@ impl Settings {
                     .map_err(|_| "Could not save the Windows rates.")?;
                 self.reply_prices = None;
                 self.saved_models = Some(pricing.models.into_keys().collect());
-                self.editor = None;
                 Ok(Change::Price)
             }
             SharedKind::LimitAccountPresentation => Err("Account labels are edited on the Hub."),
@@ -642,6 +640,10 @@ mod tests {
             "untouched":{"input_cost_per_million_tokens":2}
         }})).unwrap();
         write(&settings.alias_path, &json!({"untouched":"Local only"})).unwrap();
+        settings.model = "gpt-5.4".into();
+        settings.load_model().unwrap();
+        settings.editor.as_mut().unwrap().alias = "Unsaved alias".into();
+        settings.editor.as_mut().unwrap().rates[1] = "14".into();
         let prices = SharedKind::CustomPricing;
         let aliases = SharedKind::ModelAliases;
         assert!(matches!(
@@ -680,6 +682,13 @@ mod tests {
             .unwrap();
         assert_eq!(draft["modelAliases"]["untouched"], "Local only");
         assert_eq!(draft["modelAliasGrouping"], "prefix");
+        let editor = settings.editor.as_ref().unwrap();
+        assert_eq!(editor.alias, "Unsaved alias");
+        assert_eq!(editor.rates[1], "14");
+        assert_eq!(
+            settings.save_rates(false),
+            Err("The saved rates changed. Load this model again.")
+        );
         fs::remove_file(settings.pricing_path).unwrap();
         fs::remove_file(settings.alias_path).unwrap();
         fs::remove_dir(root).unwrap();

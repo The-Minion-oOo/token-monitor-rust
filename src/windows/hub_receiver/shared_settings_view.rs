@@ -294,20 +294,17 @@ impl SharedSettingsView {
             }
         }
         let marker = live_revision(self.kind);
-        if self.active
-            && snapshot.is_some()
-            && self.pending.is_none()
-            && self.last_read_marker.get(&self.kind) != Some(&marker)
+        if self.active && snapshot.is_some() && self.pending.is_none() && self.needs_read(marker) {
+            self.request(connection, self.kind, None);
+        }
+    }
+
+    fn needs_read(&mut self, marker: Option<u64>) -> bool {
+        self.last_read_marker.insert(self.kind, marker) != Some(marker)
             && self
                 .editors
                 .get(&self.kind)
                 .is_none_or(|editor| marker.is_some_and(|revision| revision != editor.version()))
-        {
-            self.request(connection, self.kind, None);
-            if self.pending.is_some() {
-                self.last_read_marker.insert(self.kind, marker);
-            }
-        }
     }
 
     fn receive_read(&mut self, kind: Kind, doc: Document) {
@@ -320,5 +317,31 @@ impl SharedSettingsView {
             return;
         }
         self.editors.insert(kind, Editor::new(kind, doc));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_observed_marker_can_return_to_a_previously_read_revision() {
+        let mut view = SharedSettingsView::default();
+        let kind = view.kind;
+        assert!(view.needs_read(Some(5)));
+        assert!(!view.needs_read(Some(5)));
+        view.editors.insert(
+            kind,
+            Editor::new(
+                kind,
+                Document {
+                    revision: 6,
+                    ..Document::default()
+                },
+            ),
+        );
+        assert!(!view.needs_read(Some(6)));
+        assert!(view.needs_read(Some(5)));
+        assert!(!view.needs_read(Some(5)));
     }
 }
