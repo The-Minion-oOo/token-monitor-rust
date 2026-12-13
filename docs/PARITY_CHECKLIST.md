@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 29 steps done · 61 planned PRs left**
+**9 of 18 milestones complete · 30 steps done · 60 planned PRs left**
 
-**Next is 10.1, Codex limits.** [Milestone 10](#10-limits-and-subscriptions-for-the-first-two-tools)
+**Next is 10.2, Claude Code limits.** [Milestone 10](#10-limits-and-subscriptions-for-the-first-two-tools)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -76,7 +76,7 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 
 ### 10. Limits and subscriptions for the first two tools
 
-- [ ] **10.1 Codex limits.** Show quota windows, remaining usage, and reset times with stale-data handling.
+- [x] **10.1 Codex limits.** Show quota windows, remaining usage, and reset times with stale-data handling. [Issue #60](https://github.com/The-Minion-oOo/token-monitor-rust/issues/60) · [Results](WINDOWS_CODEX_LIMITS.md)
 - [ ] **10.2 Claude Code limits.** Show supported quota windows, remaining usage, and reset times against the same fixture.
 - [ ] **10.3 Account and quota history.** Store and display history per account and verify account isolation.
 - [ ] **10.4 Explicit Codex account switching.** Test switching, confirmation, and failed switches with test accounts.

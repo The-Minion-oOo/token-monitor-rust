@@ -2,6 +2,7 @@ mod activity;
 mod appearance;
 mod atomic_file;
 mod bubble;
+mod codex_limits;
 mod collection_settings;
 mod currency;
 mod edge_dock;
@@ -54,6 +55,7 @@ enum Action {
     MoveBubble(bubble::Position),
     Settings,
     Sessions,
+    CodexLimits,
     Dashboard(Option<Period>),
     ModelTrends(Period),
     Activity,
@@ -268,6 +270,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "sessions" => Action::Sessions,
+                "codex-limits" => Action::CodexLimits,
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30),
@@ -311,6 +314,10 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    CodexLimits {
+        status: &'static str,
+        rows: Vec<String>,
+    },
     ShortcutRegistration {
         status: &'static str,
         active: bool,
@@ -621,6 +628,7 @@ fn range_totals(days: &[ChartDay]) -> Option<[u128; 2]> {
 enum Page {
     Usage,
     Sessions,
+    CodexLimits,
     Dashboard,
     Settings,
 }
@@ -1126,6 +1134,7 @@ struct TrayApp {
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
+    codex_limits: codex_limits::Limits,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1205,6 +1214,7 @@ impl TrayApp {
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
         let export = export::Settings::new(options.config.home.clone(), &state_root);
+        let codex_limits = codex_limits::Limits::new(options.config.codex_home.clone());
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -1228,6 +1238,7 @@ impl TrayApp {
             shortcuts,
             startup,
             quota: None,
+            codex_limits,
             collector,
             hub,
             android_sync,
@@ -1289,6 +1300,9 @@ impl TrayApp {
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
         if !visible {
             self.shortcuts.stop_recording();
+            self.codex_limits.close();
+        } else if !self.visible && self.page == Page::CodexLimits {
+            self.codex_limits.refresh(ctx);
         }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -1323,7 +1337,13 @@ impl TrayApp {
         if self.page == page && page != Page::Settings {
             return;
         }
+        if self.page == Page::CodexLimits {
+            self.codex_limits.close();
+        }
         self.page = page;
+        if page == Page::CodexLimits {
+            self.codex_limits.refresh(ctx);
+        }
         if page == Page::Settings && self.settings_tab == SettingsTab::Shortcuts {
             self.startup.refresh();
         } else if page != Page::Settings {
@@ -1669,6 +1689,9 @@ impl TrayApp {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Dashboard").clicked() {
                 self.set_page(Page::Dashboard, ui.ctx());
+            }
+            if ui.button("Codex limits").clicked() {
+                self.set_page(Page::CodexLimits, ui.ctx());
             }
             for period in Period::HOME {
                 ui.selectable_value(&mut self.period, period, period.label());
@@ -2278,6 +2301,13 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::CodexLimits => {
+                    if self.page == Page::CodexLimits {
+                        self.codex_limits.refresh(ctx);
+                    }
+                    self.set_page(Page::CodexLimits, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::SearchSessions(query) => {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
@@ -2336,6 +2366,7 @@ impl eframe::App for TrayApp {
                 ),
                 Action::Refresh => self.refresh(),
                 Action::Quit => {
+                    self.codex_limits.close();
                     self.quitting = true;
                     if self.export.in_progress() {
                         self.message = Some("Finishing the export before quitting.");
@@ -2441,6 +2472,12 @@ impl eframe::App for TrayApp {
                 }
                 Page::Sessions => {
                     self.session_history_ui(ui);
+                    return;
+                }
+                Page::CodexLimits => {
+                    if self.codex_limits.ui(ui, self.benchmark) {
+                        self.set_page(Page::Usage, ui.ctx());
+                    }
                     return;
                 }
                 Page::Dashboard => {
