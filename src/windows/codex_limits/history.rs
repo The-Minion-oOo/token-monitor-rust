@@ -1,0 +1,246 @@
+use super::rpc::{Snapshot, Window};
+use crate::windows::{atomic_file, profile_json};
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io;
+use std::path::Path;
+use std::ptr;
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+const MAX_ACCOUNTS: usize = 32;
+const MAX_SAMPLES: usize = 96;
+const RETENTION: TimeDelta = TimeDelta::days(180);
+const VISIBLE: TimeDelta = TimeDelta::days(14);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Account {
+    key: String,
+    pub label: String,
+}
+
+impl Account {
+    pub fn codex(user: &str, workspace: &str) -> Option<Self> {
+        if !valid_id(user, 128) || !valid_id(workspace, 128) {
+            return None;
+        }
+        let key = hash(b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
+        let label = format!("Codex account {}", &key[..8]);
+        Some(Self { key, label })
+    }
+
+    pub fn claude(home: &Path, slot: &str) -> Option<Self> {
+        if !valid_slot(slot) {
+            return None;
+        }
+        let key = hash(
+            b"claude",
+            &[home.as_os_str().as_encoded_bytes(), slot.as_bytes()],
+        )?;
+        Some(Self {
+            key,
+            label: format!("Claude Code profile {slot}"),
+        })
+    }
+}
+
+fn valid_id(id: &str, limit: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= limit
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+pub(in crate::windows) fn valid_slot(slot: &str) -> bool {
+    valid_id(slot, 32)
+}
+
+fn hash(domain: &[u8], fields: &[&[u8]]) -> Option<String> {
+    let mut input = b"Token Monitor Rust quota history v1".to_vec();
+    input.extend(domain);
+    for field in fields {
+        input.extend(u32::try_from(field.len()).ok()?.to_le_bytes());
+        input.extend(*field);
+    }
+    let mut output = [0_u8; 32];
+    // The SHA-256 pseudo-handle owns no resources. Input and output are live byte buffers.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            ptr::null(),
+            0,
+            input.as_ptr(),
+            u32::try_from(input.len()).ok()?,
+            output.as_mut_ptr(),
+            output.len() as u32,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    let mut hex = String::with_capacity(output.len() * 2);
+    for byte in output {
+        write!(&mut hex, "{byte:02x}").ok()?;
+    }
+    Some(hex)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Sample {
+    pub checked: DateTime<Utc>,
+    pub windows: Vec<Window>,
+}
+
+pub(super) fn record(
+    path: &Path,
+    account: &Account,
+    reading: &Snapshot,
+    now: DateTime<Utc>,
+) -> io::Result<Vec<Sample>> {
+    let mut accounts: BTreeMap<String, Vec<Sample>> =
+        match profile_json::read_limited(path, FILE_LIMIT) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            result => result?,
+        };
+    let mut changed = false;
+    accounts.retain(|_, samples| {
+        let previous_count = samples.len();
+        samples.retain(|sample| sample.checked >= now - RETENTION);
+        changed |= samples.is_empty() || samples.len() != previous_count;
+        !samples.is_empty()
+    });
+    let mut account_samples = accounts.remove(&account.key).unwrap_or_default();
+    let present = account_samples.partition_point(|sample| sample.checked <= now);
+    let windows: Vec<_> = reading
+        .windows
+        .iter()
+        .filter(|window| window.reset.is_none_or(|reset| reset > now))
+        .cloned()
+        .collect();
+    let append = super::fresh(reading.checked, now)
+        && !windows.is_empty()
+        && account_samples[..present]
+            .last()
+            .is_none_or(|sample| sample.checked < reading.checked && sample.windows != windows);
+    if append {
+        if account_samples.is_empty() && accounts.len() >= MAX_ACCOUNTS {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        account_samples.insert(
+            present,
+            Sample {
+                checked: reading.checked,
+                windows,
+            },
+        );
+    }
+    let drop_count = account_samples.len().saturating_sub(MAX_SAMPLES);
+    account_samples.drain(..drop_count);
+    let visible = account_samples
+        .iter()
+        .rev()
+        .filter(|sample| sample.checked >= now - VISIBLE && sample.checked <= now)
+        .cloned()
+        .collect();
+    if !account_samples.is_empty() {
+        accounts.insert(account.key.clone(), account_samples);
+    }
+    if append || changed || drop_count > 0 {
+        let data = serde_json::to_vec_pretty(&accounts)?;
+        if data.len() as u64 > FILE_LIMIT {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        atomic_file::write(path, &data)?;
+    }
+    Ok(visible)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn reopening_returns_only_the_selected_accounts_changes() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "token-monitor-quota-{}-{}.json",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let result = (|| {
+            let now = Utc::now();
+            let first = Account::codex("user-private-first", "workspace-shared").unwrap();
+            let second = Account::codex("user-private-second", "workspace-shared").unwrap();
+            let sample = |checked, used: f64| Snapshot {
+                checked,
+                windows: vec![Window {
+                    bucket: None,
+                    minutes: 300,
+                    used,
+                    reset: None,
+                }],
+                account: None,
+            };
+            let old = now - TimeDelta::seconds(6);
+            assert_eq!(record(&path, &first, &sample(old, 12.0), now)?.len(), 1);
+            assert_eq!(record(&path, &first, &sample(now, 12.0), now)?.len(), 1);
+            assert_eq!(
+                record(&path, &second, &sample(now, 78.0), now)?[0].windows[0].used,
+                78.0
+            );
+            let later = now + TimeDelta::seconds(1);
+            let first_history = record(&path, &first, &sample(later, 18.0), later)?;
+            assert_eq!(
+                first_history
+                    .iter()
+                    .map(|row| row.windows[0].used)
+                    .collect::<Vec<_>>(),
+                [18.0, 12.0]
+            );
+            assert_eq!(record(&path, &first, &sample(old, 99.0), later)?.len(), 2);
+            let data = fs::read_to_string(&path)?;
+            assert!(!data.contains("user-private") && !data.contains("workspace-shared"));
+            fs::write(&path, b"malformed-history")?;
+            assert!(record(&path, &first, &sample(later, 18.0), later).is_err());
+            assert_eq!(fs::read(&path)?, b"malformed-history");
+            let expired = Sample {
+                checked: now - RETENTION - TimeDelta::days(1),
+                windows: sample(now, 99.0).windows,
+            };
+            let full: BTreeMap<_, _> = (0..MAX_ACCOUNTS)
+                .map(|index| (format!("old-{index}"), vec![expired.clone()]))
+                .collect();
+            profile_json::write(&path, &full)?;
+            assert_eq!(record(&path, &first, &sample(later, 18.0), later)?.len(), 1);
+            let remaining: BTreeMap<String, Vec<Sample>> =
+                profile_json::read_limited(&path, FILE_LIMIT)?;
+            assert_eq!(remaining.keys().collect::<Vec<_>>(), [&first.key]);
+            let future = later + TimeDelta::hours(1);
+            assert_eq!(
+                record(&path, &first, &sample(future, 75.0), future)?.len(),
+                2
+            );
+            let after_rollback = later + TimeDelta::seconds(1);
+            let visible = record(&path, &first, &sample(after_rollback, 30.0), after_rollback)?;
+            assert_eq!(
+                visible
+                    .iter()
+                    .map(|row| row.windows[0].used)
+                    .collect::<Vec<_>>(),
+                [30.0, 18.0]
+            );
+            let stored: BTreeMap<String, Vec<Sample>> =
+                profile_json::read_limited(&path, FILE_LIMIT)?;
+            assert_eq!(
+                stored.get(&first.key).unwrap().last().unwrap().checked,
+                future
+            );
+            Ok(())
+        })();
+        let _ = fs::remove_file(path);
+        result
+    }
+}

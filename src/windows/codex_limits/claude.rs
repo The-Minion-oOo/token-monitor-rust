@@ -1,3 +1,4 @@
+use super::history::Account;
 use super::rpc::{Error, Snapshot, Window};
 use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
@@ -12,6 +13,8 @@ const SNAPSHOT_LIMIT: u64 = 4096;
 #[derive(Deserialize, Serialize)]
 struct Saved {
     checked: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
     five_hour: Option<Reading>,
     seven_day: Option<Reading>,
 }
@@ -42,6 +45,7 @@ fn path(home: &Path) -> PathBuf {
 
 pub(in crate::windows) fn record(
     home: &Path,
+    profile: Option<String>,
     input: impl Read,
     mut output: impl Write,
 ) -> io::Result<()> {
@@ -61,6 +65,7 @@ pub(in crate::windows) fn record(
     };
     let saved = Saved {
         checked: Utc::now(),
+        profile,
         five_hour: reading("five_hour", 300),
         seven_day: reading("seven_day", 10080),
     };
@@ -95,5 +100,9 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
     Ok(Snapshot {
         checked: saved.checked,
         windows,
+        account: saved
+            .profile
+            .as_deref()
+            .and_then(|profile| Account::claude(home, profile)),
     })
 }
