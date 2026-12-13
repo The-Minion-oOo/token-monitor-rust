@@ -22,6 +22,7 @@ QUOTA_ALIASES = {
     "sub2api": "thirdparty",
     "custom-balance": "thirdparty",
     "zai-cn": "zai",
+    "mimo-plan-cn": "mimo",
 }
 
 

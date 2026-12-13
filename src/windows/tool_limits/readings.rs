@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::{Error, Source};
@@ -47,6 +47,11 @@ pub(super) fn parse(
             spending_enabled = Some(body["is_available"].as_bool().ok_or(Error::Invalid)?);
             deepseek(&body)?
         }
+        Source::MimoBalance => {
+            spending_enabled = Some(body["is_available"].as_bool().ok_or(Error::Invalid)?);
+            mimo_balance(&body)?
+        }
+        Source::MimoPlanCn => mimo_plan(&body)?,
         Source::MiniMax => minimax(&body)?,
         Source::Kimi => coding::kimi(&body)?,
         Source::Cline => coding::cline(&body)?,
@@ -265,25 +270,85 @@ fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {
     }
     balances
         .iter()
-        .map(|row| {
-            let currency = row["currency"]
-                .as_str()
-                .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
-                .ok_or(Error::Invalid)?;
-            let total = row["total_balance"]
-                .as_str()
-                .filter(|value| is_decimal(value))
-                .ok_or(Error::Invalid)?;
-            Ok(meter(
-                "Available balance",
-                Amount::Balance {
-                    currency: currency.into(),
-                    total: total.into(),
-                },
-                None,
-            ))
-        })
+        .map(|row| balance_row("Available balance", &row["currency"], &row["total_balance"]))
         .collect()
+}
+
+fn balance_row(label: &str, currency: &Value, total: &Value) -> Result<Reading, Error> {
+    let currency = currency
+        .as_str()
+        .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
+        .ok_or(Error::Invalid)?;
+    let total = total
+        .as_str()
+        .filter(|value| is_decimal(value))
+        .ok_or(Error::Invalid)?;
+    Ok(meter(
+        label,
+        Amount::Balance {
+            currency: currency.into(),
+            total: total.into(),
+        },
+        None,
+    ))
+}
+
+fn mimo_balance(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["object"] != "balance" {
+        return Err(Error::Invalid);
+    }
+    let [balance] = body["balance_infos"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or(Error::Invalid)?
+    else {
+        return Err(Error::Invalid);
+    };
+    let currency = &balance["currency"];
+    Ok(vec![
+        balance_row(
+            "Balance before frozen funds",
+            currency,
+            &balance["total_available"],
+        )?,
+        balance_row("Frozen balance", currency, &balance["frozen_balance"])?,
+    ])
+}
+
+fn mimo_plan(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["object"] != "token_plan" {
+        return Err(Error::Invalid);
+    }
+    let period = &body["period"];
+    let date = |key| {
+        period[key]
+            .as_str()
+            .and_then(|value| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok())
+            .map(|date| date.and_utc())
+            .ok_or(Error::Invalid)
+    };
+    let start = date("start_at")?;
+    let end = date("end_at")?;
+    let quota = &body["quota"];
+    let total = quota["total_credits"].as_u64().ok_or(Error::Invalid)?;
+    let used = quota["used_credits"].as_u64().ok_or(Error::Invalid)?;
+    let remaining = quota["remaining_credits"].as_u64().ok_or(Error::Invalid)?;
+    if start >= end || remaining != total.saturating_sub(used) {
+        return Err(Error::Invalid);
+    }
+    let amount = if total == 0 {
+        Amount::Balance {
+            currency: "Credits".into(),
+            total: remaining.to_string(),
+        }
+    } else {
+        Amount::Used((used.min(total) as f64 / total as f64) * 100.0)
+    };
+    let mut row = meter("Token Plan credits", amount, Some(end));
+    row.detail = Some(format!(
+        "{used} of {total} credits used · {remaining} remaining"
+    ));
+    Ok(vec![row])
 }
 
 fn minimax(body: &Value) -> Result<Vec<Reading>, Error> {

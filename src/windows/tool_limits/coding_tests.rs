@@ -1,5 +1,115 @@
 use super::*;
 
+fn mimo_fixtures() -> Value {
+    serde_json::from_str(include_str!("../../../benchmarks/mimo_quota_fixtures.json")).unwrap()
+}
+
+#[test]
+fn mimo_scopes_each_key_type_to_its_documented_host() {
+    let fixture = mimo_fixtures();
+    for (source, key, other_key, host, route, sample) in [
+        (
+            Source::MimoBalance,
+            "sk-fixture-mimo",
+            "tp-fixture-mimo",
+            "api.xiaomimimo.com",
+            "/v1/platform/balance",
+            "api_balance",
+        ),
+        (
+            Source::MimoPlanCn,
+            "tp-fixture-mimo",
+            "sk-fixture-mimo",
+            "token-plan-cn.xiaomimimo.com",
+            "/v1/platform/token_plan",
+            "api_plan",
+        ),
+    ] {
+        let auth = format!("Bearer {key}");
+        let snapshot = check_api_with(
+            source,
+            key,
+            &Team::default(),
+            &AtomicBool::new(false),
+            |actual_host, actual_route, headers| {
+                assert_eq!((actual_host, actual_route), (host, route));
+                assert_eq!(
+                    headers,
+                    [
+                        ("Authorization", auth.as_str()),
+                        ("Accept", "application/json")
+                    ]
+                );
+                Ok(serde_json::to_vec(&fixture[sample]).unwrap())
+            },
+        )
+        .unwrap();
+        if source == Source::MimoBalance {
+            assert_eq!(snapshot.spending_enabled, Some(true));
+            assert_eq!(
+                snapshot.rows[0].amount,
+                Amount::Balance {
+                    currency: "CNY".into(),
+                    total: "120.25".into()
+                }
+            );
+            assert_eq!(
+                snapshot.rows[1].amount,
+                Amount::Balance {
+                    currency: "CNY".into(),
+                    total: "5.10".into()
+                }
+            );
+        } else {
+            assert_eq!(used(&snapshot), [25.0]);
+            assert_eq!(
+                snapshot.rows[0].resets_at,
+                Some("2027-01-31T23:59:59Z".parse().unwrap())
+            );
+        }
+        assert_eq!(
+            check_api_with(
+                source,
+                other_key,
+                &Team::default(),
+                &AtomicBool::new(false),
+                |_, _, _| panic!("must not forward the other key type")
+            ),
+            Err(Error::Unauthorized)
+        );
+    }
+}
+
+#[test]
+fn mimo_credits_preserve_overage_and_validate_totals() {
+    let fixture = mimo_fixtures();
+    let mut plan = fixture["api_plan"].clone();
+    plan["quota"]["used_credits"] = json!(1250);
+    plan["quota"]["remaining_credits"] = json!(0);
+    let overage = parse(Source::MimoPlanCn, &plan).unwrap();
+    assert_eq!(used(&overage), [100.0]);
+    assert_eq!(
+        overage.rows[0].detail.as_deref(),
+        Some("1250 of 1000 credits used · 0 remaining")
+    );
+    plan["quota"]["total_credits"] = json!(0);
+    let zero = parse(Source::MimoPlanCn, &plan).unwrap();
+    assert!(used(&zero).is_empty());
+    plan["quota"]["remaining_credits"] = json!(2);
+    assert_eq!(parse(Source::MimoPlanCn, &plan), Err(Error::Invalid));
+
+    let mut balance = fixture["api_balance"].clone();
+    balance["is_available"] = json!(false);
+    assert_eq!(
+        parse(Source::MimoBalance, &balance)
+            .unwrap()
+            .spending_enabled,
+        Some(false)
+    );
+    balance["balance_infos"][0]["frozen_balance"] = json!("bad");
+    assert_eq!(parse(Source::MimoBalance, &balance), Err(Error::Invalid));
+}
+
 #[test]
 fn clinepass_reads_one_scoped_plan_request_in_window_order() {
     let snapshot = check_api_with(
