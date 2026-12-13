@@ -132,7 +132,7 @@ pub(super) fn meter(
     }
 }
 
-fn money(dollars: f64) -> String {
+pub(super) fn money(dollars: f64) -> String {
     let shown = format!("{dollars:.8}");
     let trimmed = shown.trim_end_matches('0');
     let fraction = trimmed.split_once('.').map_or("", |(_, fraction)| fraction);
