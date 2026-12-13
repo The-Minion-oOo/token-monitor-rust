@@ -23,6 +23,125 @@ fn expected_meters(rows: &[Reading], expected: &[f64]) {
 }
 
 #[test]
+fn grok_build_uses_a_scoped_bearer_and_keeps_prepaid_credits_separate() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/grok_quota_fixtures.json"
+    ))
+    .unwrap();
+    for (name, quota, prepaid) in [
+        (
+            "unified",
+            Some(("Weekly", 42.5, "2027-01-11T00:00:00Z")),
+            Some("12.50"),
+        ),
+        (
+            "legacy",
+            Some(("Monthly", 25.0, "2027-02-01T00:00:00Z")),
+            None,
+        ),
+        ("prepaid_only", None, Some("0.00")),
+    ] {
+        let mut calls = 0;
+        let report = Provider::Grok
+            .check_with(
+                "Authorization: Bearer fixture-grok-token",
+                "fixture-user",
+                &AtomicBool::new(false),
+                |host, route, method, headers| {
+                    calls += 1;
+                    assert_eq!(host, "cli-chat-proxy.grok.com");
+                    assert_eq!(route, "/v1/billing?format=credits");
+                    assert!(matches!(method, http::Method::Get));
+                    assert_eq!(
+                        headers,
+                        &[
+                            ("Authorization", "Bearer fixture-grok-token"),
+                            ("X-XAI-Token-Auth", "xai-grok-cli"),
+                            ("x-userid", "fixture-user"),
+                            ("Accept", "application/json"),
+                        ]
+                    );
+                    Ok(serde_json::to_vec(&fixture[name]).unwrap())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(
+            report.rows.len(),
+            usize::from(quota.is_some()) + usize::from(prepaid.is_some())
+        );
+        if let Some((label, used, reset)) = quota {
+            assert_eq!(report.rows[0].label, label);
+            assert_eq!(report.rows[0].amount, Amount::Used(used));
+            assert_eq!(report.rows[0].resets_at, Some(reset.parse().unwrap()));
+        }
+        if let Some(total) = prepaid {
+            let row = report.rows.last().unwrap();
+            assert_eq!(row.label, "Prepaid credits");
+            assert_eq!(
+                row.amount,
+                Amount::Balance {
+                    currency: "USD".into(),
+                    total: total.into()
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn grok_build_rejects_an_api_key_and_an_unusable_account_scope() {
+    for (token, account) in [
+        ("Bearer xai-fixture", "fixture-user"),
+        ("Cookie: session=fixture", "fixture-user"),
+        ("fixture-token", ""),
+        ("fixture-token", "unknown"),
+        ("fixture-token", "wrong\r\nheader"),
+    ] {
+        assert!(!Provider::Grok.configured(token, account));
+        assert!(
+            Provider::Grok
+                .check_with(
+                    token,
+                    account,
+                    &AtomicBool::new(false),
+                    |_, _, _, _| panic!("a rejected Grok input reached the transport"),
+                )
+                .is_err()
+        );
+    }
+    let wrong = json!({"config":{"userId":"fixture-other","creditUsagePercent":42.5}});
+    assert_eq!(
+        parsers::grok_credits(&wrong, "fixture-user"),
+        Err(Error::Invalid)
+    );
+    let invalid =
+        json!({"config":{"creditUsagePercent":101.0,"monthlyLimit":{"val":100},"used":{"val":25}}});
+    assert_eq!(
+        parsers::grok_credits(&invalid, "fixture-user"),
+        Err(Error::Invalid)
+    );
+    let spending = json!({"config":{"onDemandCap":{"val":5000},"onDemandUsed":{"val":300}}});
+    assert!(
+        parsers::grok_credits(&spending, "fixture-user")
+            .unwrap()
+            .is_empty()
+    );
+    let unknown_amounts = json!({
+        "config":{
+            "monthlyLimit":{"val":2000},
+            "used":{"amount":500},
+            "prepaidBalance":{"amount":1250}
+        }
+    });
+    assert!(
+        parsers::grok_credits(&unknown_amounts, "fixture-user")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn devin_checks_only_the_selected_organization_and_preserves_allowances() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/devin_quota_fixtures.json"

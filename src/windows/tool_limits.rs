@@ -87,7 +87,11 @@ const PROVIDERS: &[Provider] = &[
     ),
     Provider::new("factory", "Factory Droid", Source::Factory),
     Provider::new("copilot", "GitHub Copilot", Source::Copilot),
-    Provider::new("grok", "Grok Build", Source::Pending),
+    Provider::new(
+        "grok",
+        "Grok Build credits",
+        Source::Web(web::Provider::Grok),
+    ),
     Provider::new("kimi", "Kimi Code", Source::Kimi),
     Provider::new("kiro", "Kiro usage report", Source::KiroReport),
     Provider::new("mimo", "MiMo API balance", Source::MimoBalance),

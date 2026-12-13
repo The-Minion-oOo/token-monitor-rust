@@ -1,0 +1,39 @@
+{
+  "unified": {
+    "config": {
+      "creditUsagePercent": 42.5,
+      "isUnifiedBillingUser": true,
+      "currentPeriod": {
+        "type": "USAGE_PERIOD_TYPE_WEEKLY",
+        "start": "2027-01-04T00:00:00Z",
+        "end": "2027-01-11T00:00:00Z"
+      },
+      "prepaidBalance": {
+        "val": 1250
+      },
+      "onDemandUsed": {
+        "val": 300
+      },
+      "onDemandCap": {
+        "val": 5000
+      }
+    }
+  },
+  "legacy": {
+    "config": {
+      "monthlyLimit": {
+        "val": 2000
+      },
+      "used": {
+        "val": 500
+      },
+      "billingPeriodStart": "2027-01-01T00:00:00Z",
+      "billingPeriodEnd": "2027-02-01T00:00:00Z"
+    }
+  },
+  "prepaid_only": {
+    "config": {
+      "prepaidBalance": {}
+    }
+  }
+}

@@ -21,6 +21,7 @@ pub(super) enum Provider {
     CommandCode,
     CursorLegacy,
     Devin,
+    Grok,
     Hark,
     Manus,
     MistralVibe,
@@ -40,6 +41,7 @@ impl Provider {
             Self::CommandCode => "api.commandcode.ai",
             Self::CursorLegacy => "cursor.com",
             Self::Devin => "app.devin.ai",
+            Self::Grok => "cli-chat-proxy.grok.com",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
             Self::MistralVibe => "console.mistral.ai",
@@ -59,6 +61,7 @@ impl Provider {
             Self::CommandCode => "Command Code dashboard Cookie",
             Self::CursorLegacy => "WorkosCursorSessionToken cookie",
             Self::Devin => "Devin web Authorization value",
+            Self::Grok => "Grok Build OAuth access token",
             Self::Hark => "Hark session token",
             Self::Manus => "Manus session ID",
             Self::MistralVibe => "Mistral Console session and CSRFTOKEN Cookie",
@@ -77,6 +80,7 @@ impl Provider {
         match self {
             Self::Notion => Some(("Workspace ID", 36)),
             Self::Devin => Some(("Organization ID", usize::MAX)),
+            Self::Grok => Some(("Grok user ID", usize::MAX)),
             _ => None,
         }
     }
@@ -85,6 +89,7 @@ impl Provider {
         let valid_scope = match self {
             Self::Notion => workspace_id(workspace).is_some(),
             Self::Devin => devin_organization(workspace).is_some(),
+            Self::Grok => grok_user_id(workspace).is_some(),
             _ => true,
         };
         valid_scope && session(self, credential).is_some()
@@ -176,6 +181,17 @@ impl Provider {
                     &headers,
                 )?;
                 parsers::devin(&json(&body)?, organization)?
+            }
+            Self::Grok => {
+                let user_id = grok_user_id(workspace).ok_or(Error::Invalid)?;
+                let headers = [
+                    ("Authorization", credential.header.as_str()),
+                    ("X-XAI-Token-Auth", "xai-grok-cli"),
+                    ("x-userid", user_id),
+                    ("Accept", "application/json"),
+                ];
+                let body = get("/v1/billing?format=credits", http::Method::Get, &headers)?;
+                parsers::grok_credits(&json(&body)?, user_id)?
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
@@ -339,6 +355,17 @@ fn devin_organization(input: &str) -> Option<&str> {
         .then_some(organization)
 }
 
+fn grok_user_id(input: &str) -> Option<&str> {
+    let input = input.trim();
+    (!input.is_empty()
+        && input.len() <= 128
+        && !input.eq_ignore_ascii_case("unknown")
+        && input
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:|".contains(&byte)))
+    .then_some(input)
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -452,21 +479,24 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             }
             format!("WorkosCursorSessionToken={value}")
         }
-        Provider::Devin => {
-            let value = raw
+        Provider::Devin | Provider::Grok => {
+            let token = raw
                 .split_once(':')
                 .filter(|(label, _)| label.eq_ignore_ascii_case("authorization"))
                 .map_or(raw, |(_, value)| value.trim());
-            let token = value
+            let token = token
                 .split_once(' ')
                 .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-                .map_or(value, |(_, value)| value.trim());
+                .map_or(token, |(_, value)| value.trim());
             let unpadded = token.trim_end_matches('=');
             (super::valid_key(token)
                 && !unpadded.is_empty()
                 && !unpadded.contains('=')
-                && !token.starts_with("cog_")
-                && !token.starts_with("apk_"))
+                && match source {
+                    Provider::Devin => !token.starts_with("cog_") && !token.starts_with("apk_"),
+                    Provider::Grok => !token.starts_with("xai-"),
+                    _ => unreachable!(),
+                })
             .then(|| format!("Bearer {token}"))?
         }
         Provider::Hark => format!("__Secure-hark.session_token={}", hark_token(raw)?),

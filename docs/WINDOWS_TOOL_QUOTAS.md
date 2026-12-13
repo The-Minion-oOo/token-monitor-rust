@@ -22,6 +22,8 @@ Cursor legacy personal spend accepts the single `WorkosCursorSessionToken` cooki
 
 Devin organization uses the web Authorization value and organization ID from the same Usage & Limits request. It checks the selected organization for Daily and Weekly quota and extra usage balance where available. Live validation and saved sign-in remain open. [Devin reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/devin.md)
 
+Grok Build credits uses the OAuth access token and user ID from the same Grok Build account for one billing check. The experimental check shows the reported allowance, reset and prepaid credits where available. Signed-in compatibility and alternate sign-in routes remain open. [Grok Build billing source](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -37,11 +39,10 @@ Devin organization uses the web Authorization value and organization ID from the
 
 ## Account work still open
 
-Nineteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the two IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Twenty provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. Qoder remains open for a Windows quota connection. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `grok` | Grok CLI billing RPC or web billing |
 | `qoder` | Qoder global or CN web session |
 
 The reference also has OpenCode Zen, regional MiniMax and web Muse account routes. Antigravity’s Windows IDE path still needs a separate comparison. [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
