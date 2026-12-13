@@ -63,6 +63,11 @@ pub enum Tool {
     Omp,
     Senpi,
     OpenClaw,
+    CherryStudio,
+    LmStudio,
+    Mimo,
+    Muse,
+    Unsloth,
 }
 
 pub type ByTool<T> = [T; Tool::ALL.len()];
@@ -76,7 +81,7 @@ pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
 }
 
 impl Tool {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::Codex,
         Self::Claude,
         Self::OpenCode,
@@ -99,6 +104,11 @@ impl Tool {
         Self::Omp,
         Self::Senpi,
         Self::OpenClaw,
+        Self::CherryStudio,
+        Self::LmStudio,
+        Self::Mimo,
+        Self::Muse,
+        Self::Unsloth,
     ];
 
     pub const fn index(self) -> usize {
@@ -133,6 +143,18 @@ impl Tool {
             Self::Omp => "omp",
             Self::Senpi => "senpi",
             Self::OpenClaw => "openclaw",
+            Self::CherryStudio => "cherrystudio",
+            Self::LmStudio => "lmstudio",
+            Self::Mimo => "mimo",
+            Self::Muse => "muse",
+            Self::Unsloth => "unsloth",
+        }
+    }
+
+    fn scanner_id(self) -> &'static str {
+        match self {
+            Self::Mimo => "micode",
+            _ => self.id(),
         }
     }
 
@@ -160,6 +182,11 @@ impl Tool {
             Self::Omp => "Oh My Pi",
             Self::Senpi => "OmO Native",
             Self::OpenClaw => "OpenClaw",
+            Self::CherryStudio => "Cherry Studio",
+            Self::LmStudio => "LM Studio",
+            Self::Mimo => "MiMo",
+            Self::Muse => "Muse Code",
+            Self::Unsloth => "Unsloth",
         }
     }
 
@@ -175,6 +202,10 @@ impl Tool {
                 | Self::Qwen
                 | Self::Grok
                 | Self::OpenClaw
+                | Self::CherryStudio
+                | Self::LmStudio
+                | Self::Muse
+                | Self::Unsloth
         )
     }
 
@@ -203,10 +234,12 @@ impl Tool {
     }
 }
 
-const SCANNER_ALIASES: [(&str, Tool); 3] = [
+const SCANNER_ALIASES: [(&str, Tool); 5] = [
     ("kilocode", Tool::Kilo),
     ("antigravity-cli", Tool::Antigravity),
     ("antigravity-extension", Tool::Antigravity),
+    ("micode", Tool::Mimo),
+    ("micode-desktop", Tool::Mimo),
 ];
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -252,8 +285,12 @@ fn scanner_clients(cursor_ready: bool, antigravity_cache_ready: bool) -> &'stati
             .into_iter()
             .filter(|&tool| cursor_ready || tool != Tool::Cursor)
             .filter(|&tool| antigravity_cache_ready || tool != Tool::Antigravity)
-            .map(Tool::id)
-            .chain(SCANNER_ALIASES.map(|(id, _)| id))
+            .map(Tool::scanner_id)
+            .chain(
+                SCANNER_ALIASES
+                    .into_iter()
+                    .filter_map(|(id, tool)| (id != tool.scanner_id()).then_some(id)),
+            )
             .collect::<Vec<_>>()
             .join(",")
     })
@@ -489,7 +526,8 @@ fn read_usage(
             if expected_group == SESSION_WORKSPACE_GROUP {
                 // Session reports give the amount but omit pricing provenance for zeroes.
                 let priced = row.cost.is_some_and(|cost| {
-                    cost > 0.0 && add_cost(&mut session.local_cost.usd, cost).is_ok()
+                    (cost > 0.0 || (cost == 0.0 && row.client == Tool::LmStudio))
+                        && add_cost(&mut session.local_cost.usd, cost).is_ok()
                 });
                 if !priced {
                     session.local_cost.unpriced += tokens.total();
@@ -953,7 +991,7 @@ impl Config {
         self.extra_roots
             .iter()
             .flat_map(|(tool, paths)| {
-                let client = tool.id();
+                let client = tool.scanner_id();
                 paths
                     .iter()
                     .map(move |path| format!("{client}:{}", path.display()))
@@ -1467,7 +1505,7 @@ pub enum Update {
     SourceIdle,
     TrayQuota(Option<Observation>),
     Cached(Snapshot),
-    Data(Snapshot, Option<DailyTotal>, Option<RateReport>),
+    Data(Snapshot, Option<Box<DailyTotal>>, Option<RateReport>),
     History {
         history: History,
         reconciled: bool,
@@ -1841,7 +1879,7 @@ impl Collector {
                                     || key.is_some_and(|key| {
                                         store.save_today(&snapshot, &key).is_ok()
                                     });
-                                send(Update::Data(snapshot, archived, rate));
+                                send(Update::Data(snapshot, archived.map(Box::new), rate));
                                 if first_today {
                                     send(Update::History {
                                         history: store.history(calendar.day),

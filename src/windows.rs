@@ -2260,7 +2260,7 @@ impl eframe::App for TrayApp {
                     self.hub_stale = false;
                     publish_hub = true;
                     self.snapshot = Some(snapshot);
-                    self.activity_view.update_today(archived);
+                    self.activity_view.update_today(archived.map(|day| *day));
                     self.snapshot_saved = false;
                     self.message = None;
                 }
