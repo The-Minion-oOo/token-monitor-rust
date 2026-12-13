@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 
 [target.'cfg(windows)'.dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
 http = "1"
@@ -16,12 +16,15 @@ percent-encoding = "2"
 quick-xml = "0.41"
 raw-window-handle = "0.6"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.10"
 subtle = "2.6"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tray-icon = { version = "0.28", default-features = false }
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",

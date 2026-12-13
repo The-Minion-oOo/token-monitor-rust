@@ -73,6 +73,7 @@ enum Action {
     SavedHub(hub_receiver::Command),
     RemoveHubDevice(String),
     HubHistory(NaiveDate, NaiveDate),
+    HubProjects(crate::hub_client::ProjectRange),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -400,6 +401,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "projects-all" => Action::Projects(ProjectRange::AllTime),
                 "hide" => Action::Hide,
                 "disconnect-hub" => Action::DisconnectHub,
+                "hub-projects-today" => Action::HubProjects(crate::hub_client::ProjectRange::Today),
+                "hub-projects-month" => Action::HubProjects(crate::hub_client::ProjectRange::Month),
+                "hub-projects-all" => Action::HubProjects(crate::hub_client::ProjectRange::AllTime),
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
                 line if line.starts_with("connect-hub ") => {
@@ -547,6 +551,10 @@ enum BenchmarkEvent {
         from: NaiveDate,
         through: NaiveDate,
         total: Option<crate::hub::history::RangeTotal>,
+    },
+    HubProjects {
+        range: crate::hub_client::ProjectRange,
+        result: Option<serde_json::Value>,
     },
     CodexLimits {
         status: &'static str,
@@ -2546,6 +2554,7 @@ impl eframe::App for TrayApp {
                 Action::HubHistory(first, through) => {
                     self.hub_receiver.benchmark_history(first, through)
                 }
+                Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {

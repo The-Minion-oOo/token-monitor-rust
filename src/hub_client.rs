@@ -1,9 +1,10 @@
 use crate::hub::DeviceSummary;
 use crate::hub::history::RangeHistory;
+use crate::hub::projects::ProjectReport;
 use chrono::Utc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -20,6 +21,10 @@ const RETRY_START: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 24 * 1024 * 1024;
+const PROJECT_WAIT: Duration = Duration::from_secs(45);
+
+mod projects;
+pub(crate) use projects::ProjectRange;
 
 pub struct Endpoint {
     stream: Url,
@@ -141,9 +146,14 @@ pub struct Snapshot {
     pub today: Option<u64>,
     pub devices: Arc<[DeviceSummary]>,
     pub history_revision: Arc<str>,
+    pub project_revision: u64,
 }
 
 pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ProjectRequest(pub u64, pub ProjectRange);
+pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static str>);
+type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
 
 pub struct Connection {
     updates: watch::Receiver<State>,
@@ -151,6 +161,8 @@ pub struct Connection {
     results: results::Receiver<Result<(), &'static str>>,
     history_requests: mpsc::Sender<Arc<str>>,
     history_replies: results::Receiver<HistoryReply>,
+    project_requests: mpsc::Sender<ProjectRequest>,
+    project_replies: results::Receiver<ProjectReply>,
     _cancel: oneshot::Sender<()>,
 }
 
@@ -165,6 +177,8 @@ impl Connection {
         let (reply, results) = results::channel();
         let (history_requests, requested) = mpsc::channel(1);
         let (respond, history_replies) = results::channel();
+        let (project_requests, project_commands) = mpsc::channel(1);
+        let (project_respond, project_replies) = results::channel();
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
             .spawn(move || {
@@ -178,7 +192,7 @@ impl Connection {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, (commands, reply), (requested, respond)) => (),
+                        _ = run(settings, send, wake, (commands, reply), (requested, respond), (project_commands, project_respond)) => (),
                     }
                 });
             })?;
@@ -188,6 +202,8 @@ impl Connection {
             results,
             history_requests,
             history_replies,
+            project_requests,
+            project_replies,
             _cancel: cancel,
         })
     }
@@ -210,6 +226,14 @@ impl Connection {
 
     pub(crate) fn history_reply(&self) -> Option<HistoryReply> {
         self.history_replies.try_recv().ok()
+    }
+
+    pub(crate) fn fetch_projects(&self, request: ProjectRequest) -> bool {
+        self.project_requests.try_send(request).is_ok()
+    }
+
+    pub(crate) fn project_reply(&self) -> Option<ProjectReply> {
+        self.project_replies.try_recv().ok()
     }
 }
 
@@ -235,11 +259,9 @@ async fn run(
     settings: Endpoint,
     send: watch::Sender<State>,
     wake: impl Fn(),
-    removal: (
-        mpsc::Receiver<String>,
-        results::Sender<Result<(), &'static str>>,
-    ),
-    history: (mpsc::Receiver<Arc<str>>, results::Sender<HistoryReply>),
+    removal: Worker<String, Result<(), &'static str>>,
+    history: Worker<Arc<str>, HistoryReply>,
+    projects: Worker<ProjectRequest, ProjectReply>,
 ) {
     let Ok(client) = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -254,7 +276,15 @@ async fn run(
     tokio::select! {
         _ = connect(&client, &settings, &send, &wake) => (),
         _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
-        _ = receive_history(&client, &settings, history.0, history.1, &wake) => (),
+        _ = receive_reports(history, &wake, async |revision| {
+            let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
+            (revision, result)
+        }) => (),
+        _ = receive_reports(projects, &wake, async |request: ProjectRequest| {
+            let result = tokio::time::timeout(PROJECT_WAIT, projects::load(&client, &settings, request.1))
+                .await.unwrap_or(Err("The Hub project request timed out."));
+            (request, result)
+        }) => (),
     }
 }
 
@@ -282,26 +312,28 @@ async fn remove_devices(
     }
 }
 
-async fn receive_history(
-    client: &Client,
-    endpoint: &Endpoint,
-    mut requests: mpsc::Receiver<Arc<str>>,
-    replies: results::Sender<HistoryReply>,
+async fn receive_reports<Q, R>(
+    (mut requests, replies): Worker<Q, R>,
     wake: &impl Fn(),
+    fetch: impl AsyncFn(Q) -> R,
 ) {
-    while let Some(revision) = requests.recv().await {
-        let result = load_history(client, endpoint).await;
-        if replies.send((revision, result)).is_err() {
+    while let Some(request) = requests.recv().await {
+        if replies.send(fetch(request).await).is_err() {
             return;
         }
         wake();
     }
 }
 
-async fn load_history(client: &Client, endpoint: &Endpoint) -> Result<RangeHistory, &'static str> {
-    let unavailable = "The Hub did not provide history.";
+async fn get_json<T: DeserializeOwned>(
+    client: &Client,
+    endpoint: &Endpoint,
+    url: Url,
+    limit: usize,
+) -> Result<T, &'static str> {
+    let unavailable = "The Hub did not provide the report.";
     let mut response = client
-        .get(endpoint.resource(&["history"]))
+        .get(url)
         .header(AUTHORIZATION, endpoint.authorization.clone())
         .header(ACCEPT, "application/json")
         .timeout(INITIAL_WAIT)
@@ -311,12 +343,12 @@ async fn load_history(client: &Client, endpoint: &Endpoint) -> Result<RangeHisto
         .map_err(|_| unavailable)?;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable)? {
-        if body.len() + chunk.len() > MAX_HISTORY {
-            return Err("The Hub history response was too large.");
+        if body.len() + chunk.len() > limit {
+            return Err("The Hub report was too large.");
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| "The Hub history response was invalid.")
+    serde_json::from_slice(&body).map_err(|_| "The Hub report was invalid.")
 }
 
 async fn connect(
@@ -422,6 +454,41 @@ struct Stats {
     history_revision: String,
     #[serde(default)]
     history_preview: Value,
+    #[serde(default)]
+    all_time_project_revisions: Value,
+}
+
+impl Stats {
+    fn project_revision(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        let now = Utc::now();
+        self.all_time_project_revisions.hash(&mut hash);
+        for device in self.devices.as_array().into_iter().flatten() {
+            for key in [
+                "deviceId",
+                "projectsEnabled",
+                "allTimeProjectsOmitted",
+                "allTimeProjectsIncomplete",
+                "allTimeProjectsRevision",
+                "periodProjectsOmitted",
+                "periodWindows",
+            ] {
+                device[key].hash(&mut hash);
+            }
+            for key in ["today", "month", "allTime"] {
+                let period = crate::hub::projects::active_period(device, key, now);
+                period.is_some().hash(&mut hash);
+                if let Some(period) = period {
+                    period["totalTokens"].hash(&mut hash);
+                    period
+                        .get("projects")
+                        .unwrap_or(&period["sessions"])
+                        .hash(&mut hash);
+                }
+            }
+        }
+        hash.finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -491,6 +558,7 @@ impl Events {
                 if report.kind != "stats" || !report.stats.devices.is_array() {
                     return Err(());
                 }
+                let project_revision = report.stats.project_revision();
                 let history_revision = if report.stats.history_revision.is_empty() {
                     let mut hash = DefaultHasher::new();
                     report.stats.history_preview.hash(&mut hash);
@@ -507,6 +575,7 @@ impl Events {
                         .and_then(|today| today.total_tokens),
                     devices: DeviceSummary::read(&report.stats.devices, Utc::now()).into(),
                     history_revision: history_revision.into(),
+                    project_revision,
                 });
             }
             self.frame_size = 0;
