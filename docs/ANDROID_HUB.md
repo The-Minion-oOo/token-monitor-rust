@@ -38,7 +38,7 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - The Hub shares aggregate token counts without local project names, session details, or raw logs. Subscriptions are empty.
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
 
-Android can check the Hub identity before pairing. All usage reads and the live stream require the bearer secret. This milestone serves read-only data from the Windows collector. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
+Android can check the Hub identity before pairing. Usage reads and the live stream require the bearer secret. Producer uploads use their own authenticated endpoints. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Windows producer uploads](WINDOWS_HUB_UPLOADS.md)
 
 ## Live updates and recovery
 
