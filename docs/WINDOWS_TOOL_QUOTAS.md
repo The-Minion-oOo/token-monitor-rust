@@ -10,6 +10,8 @@ ClinePass shows the plan windows available to a pasted API key. [ClinePass resul
 
 Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one check. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
+MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -25,7 +27,7 @@ Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one che
 
 ## Account work still open
 
-Thirteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the eight IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Fourteen provider IDs have isolated fixtures. Live accounts and additional sign-in methods still need checks. The table lists the seven IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
@@ -34,7 +36,6 @@ Thirteen provider IDs have isolated fixtures. Live accounts and additional sign-
 | `devin` | Devin web session and organization ID |
 | `grok` | Grok CLI billing RPC or web billing |
 | `kiro` | Signed-in Kiro CLI |
-| `mimo` | MiMo Console or desktop sign-in |
 | `qoder` | Qoder global or CN web session |
 | `workbuddy` | WorkBuddy desktop sign-in or explicit billing token |
 

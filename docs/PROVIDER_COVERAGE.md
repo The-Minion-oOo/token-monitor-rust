@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 25 of the 34 quota rows. The nine open quota rows represent nine limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 26 of the 34 quota rows. The eight open quota rows represent eight limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -34,7 +34,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Zed | `~/.local/share/zed/threads/threads.db` | `zed` | `zed` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Kilo | `~/.local/share/kilo/kilo.db` and VS Code `kilocode.kilo-code/tasks/` | `kilo` | — | — | 11.4 | [Usage](WINDOWS_IDE_SOURCES.md) |
 | Command Code | `~/.commandcode/projects/**/*.jsonl` with recorded v3 usage and estimates for legacy logs | `commandcode` | `commandcode` | — | 11.9, 11.11 | [Usage](WINDOWS_CLI_ARCHIVES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
-| MiMo Code / MiMo Desktop | `~/.local/share/mimocode/mimocode.db` | `mimo` | `mimo` | — | 11.7, 11.11 | [Usage](WINDOWS_DESKTOP_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
+| MiMo Code / MiMo Desktop | `~/.local/share/mimocode/mimocode.db` | `mimo` | `mimo` | — | 11.7, 11.11 | [Usage](WINDOWS_DESKTOP_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Muse / Muse Code | `~/.local/share/muse/sessions/` | `muse` | `muse` | — | 11.7, 11.11 | [Usage](WINDOWS_DESKTOP_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | ZCode / GLM | `~/.zcode/projects/` and `~/.zcode/cli/db/db.sqlite` | `zcode` | `zai`, `zaiteam` | — | 11.8, 11.11 | [Usage](WINDOWS_REGIONAL_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Kiro | `~/.kiro/sessions/cli/`, Kiro IDE global storage and the `kiro-cli` database | `kiro` | `kiro` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
