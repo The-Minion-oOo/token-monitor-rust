@@ -6,6 +6,8 @@ The page shows the reported currency, allowance and reset time. A reading expire
 
 Kimi Code and GLM Personal and Team now have direct key checks on the same page. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
 
+ClinePass shows the plan windows available to a pasted API key. [ClinePass results](WINDOWS_CLINEPASS_QUOTAS.md)
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
@@ -21,11 +23,10 @@ Kimi Code and GLM Personal and Team now have direct key checks on the same page.
 
 ## Account work still open
 
-Nine provider IDs have isolated fixtures. Live accounts, Kimi’s complementary web session and automatic ZCode key discovery still need checks. The table lists the 12 IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
+Ten provider IDs have isolated fixtures. Live accounts and the additional sign-in methods in each report still need checks. The table lists the 11 IDs without a Windows quota route. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Reference catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
 | Limits ID | Account connection in the reference |
 | --- | --- |
-| `cline` | Cline key or Desktop/CLI sign-in |
 | `commandcode` | Command Code session or local CLI sign-in |
 | `copilot` | GitHub OAuth device flow or Copilot token, scoped to the GitHub host |
 | `cursor` | Cursor dashboard session or Cursor desktop sign-in |

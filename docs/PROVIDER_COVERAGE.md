@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 21 of the 34 quota rows. The 13 open quota rows represent 13 limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs. The Windows fixtures cover 44 usage rows, 10 session-detail rows and 22 of the 34 quota rows. The 12 open quota rows represent 12 limits IDs. These counts cover generated inputs. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -20,7 +20,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Cursor IDE / Cursor CLI / Grok Bot | Tokscale account exports under `~/.config/tokscale/cursor-cache/` | `cursor` | `cursor` | — | 11.3, 11.11 | [Usage](WINDOWS_CURSOR_EXPORTS.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
 | Antigravity | Antigravity, IDE, backup and CLI conversation directories under `~/.gemini/` | `antigravity` | `antigravity` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Gemini CLI | `~/.gemini/tmp/` | `gemini` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
-| Cline | VS Code `saoudrizwan.claude-dev/tasks/` and `~/.cline/data/sessions/` | `cline` | `cline` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits open](WINDOWS_TOOL_QUOTAS.md#account-work-still-open) |
+| Cline | VS Code `saoudrizwan.claude-dev/tasks/` and `~/.cline/data/sessions/` | `cline` | `cline` | — | 11.4, 11.11 | [Usage](WINDOWS_IDE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Amp | `~/.local/share/amp/threads/` | `amp` | — | — | 11.5 | [Usage](WINDOWS_CLI_SOURCES.md) |
 | Factory Droid | `~/.factory/sessions/` | `droid` | `factory` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Kimi CLI / Kimi Code / Kimi Work | `~/.kimi/sessions/`, `~/.kimi-code/sessions/` and platform app data `kimi-desktop/` | `kimi` | `kimi` | — | 11.5, 11.11 | [Usage](WINDOWS_CLI_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |

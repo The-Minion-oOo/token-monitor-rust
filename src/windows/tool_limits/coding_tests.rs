@@ -1,5 +1,84 @@
 use super::*;
 
+#[test]
+fn clinepass_reads_one_scoped_plan_request_in_window_order() {
+    let snapshot = check_api_with(
+        Source::Cline,
+        "fixture-clinepass",
+        &Team::default(),
+        &AtomicBool::new(false),
+        |host, route, headers| {
+            assert_eq!(
+                (host, route),
+                ("api.cline.bot", "/api/v1/users/me/plan/usage-limits")
+            );
+            assert_eq!(
+                headers,
+                [
+                    ("Authorization", "Bearer fixture-clinepass"),
+                    ("Accept", "application/json")
+                ]
+            );
+            Ok(include_bytes!("../../../benchmarks/clinepass_quota_fixture.json").to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(used(&snapshot), [12.5, 100.0, 0.0]);
+    let windows: Vec<_> = snapshot
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.minutes, row.resets_at))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (
+                "5-hour",
+                Some(300.0),
+                Some("2027-01-01T04:00:00Z".parse().unwrap())
+            ),
+            (
+                "Weekly",
+                Some(10_080.0),
+                Some("2027-01-04T00:00:00Z".parse().unwrap())
+            ),
+            ("Monthly", None, None),
+        ]
+    );
+}
+
+#[test]
+fn clinepass_handles_missing_quota_and_invalid_values() {
+    assert!(matches!(
+        parse(Source::Cline, &json!({"success":true,"data":{"limits":[]}})),
+        Err(Error::Unavailable)
+    ));
+    for limit in [
+        json!({"type":"five_hour", "percentUsed":"invalid"}),
+        json!({"type":"five_hour", "percentUsed":-1}),
+        json!({"type":"monthly", "percent_used":12, "resets_at":"soon"}),
+        json!({"type":12, "percentUsed":30}),
+    ] {
+        let body = json!({"success":true,"data":{"limits":[limit]}});
+        assert!(matches!(parse(Source::Cline, &body), Err(Error::Invalid)));
+    }
+    for (status, expected) in [
+        (401, Error::Unauthorized),
+        (403, Error::Forbidden),
+        (404, Error::Unavailable),
+        (429, Error::Throttled),
+    ] {
+        let result = check_api_with(
+            Source::Cline,
+            "fixture-clinepass",
+            &Team::default(),
+            &AtomicBool::new(false),
+            |_, _, _| Err(http::Error::Status(status)),
+        );
+        assert_eq!(result.unwrap_err(), expected);
+    }
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../benchmarks/coding_plan_quota_fixtures.json"

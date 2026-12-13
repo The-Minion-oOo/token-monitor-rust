@@ -30,6 +30,7 @@ enum Source {
     DeepSeek,
     MiniMax,
     Kimi,
+    Cline,
     ZaiGlobal,
     ZaiChina,
     ZaiTeam,
@@ -60,7 +61,7 @@ const PROVIDERS: &[Provider] = &[
         Source::AlibabaCoding,
     ),
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
-    Provider::new("cline", "Cline", Source::Pending),
+    Provider::new("cline", "ClinePass", Source::Cline),
     Provider::new("commandcode", "Command Code", Source::Pending),
     Provider::new("cursor", "Cursor", Source::Pending),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
@@ -205,6 +206,11 @@ impl Source {
                 "MiniMax Token Plan API key",
             ),
             Self::Kimi => ("api.kimi.com", "/coding/v1/usages", "Kimi Code API key"),
+            Self::Cline => (
+                "api.cline.bot",
+                "/api/v1/users/me/plan/usage-limits",
+                "ClinePass API key",
+            ),
             Self::ZaiGlobal => (
                 "api.z.ai",
                 "/api/monitor/usage/quota/limit",
