@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**9 of 18 milestones complete · 34 steps done · 77 planned PRs left**
+**9 of 18 milestones complete · 35 steps done · 76 planned PRs left**
 
-**Next is Home’s header and navigation.** [Windows visual parity](#windows-visual-parity-open)
+**Next is the Home limits panel.** [Windows visual parity](#windows-visual-parity-open)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -78,7 +78,7 @@ Each PR records what I simplified and how I checked it. I include the measuremen
 
 I reopened visual parity after checking the two builds again with the same generated logs, date range, theme, window size, and scaling. The earlier comparisons are linked below. The new checklist tracks the gaps screen by screen before I move on to Claude Code limits. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
 
-- [ ] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and bottom controls and check all date choices at the minimum window size. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70)
+- [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
 - [ ] **V2 Home limits panel.** Compare the empty panel and populated quota bars against the same local response, including resets and stale data.
 - [ ] **V3 Home model and session rows.** Compare model shares and current and recent sessions, then check navigation into each detail view.
 - [ ] **V4 Home activity and trend.** Match heatmap order, spacing, month labels, and the compact daily line while checking the same retained days.

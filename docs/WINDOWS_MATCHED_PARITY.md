@@ -36,3 +36,21 @@ Day, Month, and Total are now next to the title mark. The chevron opens the four
 ![Updated Rust Home in Dark mode at 900 × 700](assets/windows-matched/home-rust-after.jpg)
 
 I checked Day, Month, Total and the additional date menu in Windows. Day showed 290, Month and Total showed 530, and Yesterday showed zero. At 340 × 390, Last 30 Days showed 530 and keyboard activation of Month worked. I opened Settings from Home, closed it, and returned to the same Day total. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70)
+
+## Large Windows replay
+
+I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
+
+| Measure per app | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today, median of 8 | 6.39 s | 3.86 s |
+| Saved profile to Today, median of 8 | 2.07 s | 0.28 s |
+| New turn to updated Today, median of 16 | 2.64 s | 2.01 s |
+| Fresh profile to history, median of 8 | — | 11.91 s |
+| Saved profile to history, median of 8 | — | 0.27 s |
+| Open private memory, median of 2 | 752 MiB | 140 MiB |
+| Hidden private memory, median of 2 | 629 MiB | 142 MiB |
+| Open CPU, both 20-second samples | 0.470 / 0.283 CPU-s/min | 0.000 / 0.047 CPU-s/min |
+| Hidden CPU, both 20-second samples | 1.363 / 1.130 CPU-s/min | 4.993 / 6.476 CPU-s/min |
+
+Each app showed the expected totals on all 16 live updates. Javis readiness uses visible Today text. Rust readiness uses the matching render event. History readiness covers Yesterday, This Month, and Last 30 Days in Rust. The open resource samples compare Javis Dashboard and Rust Home and include child processes. Rust used more CPU in both hidden-window samples. [Javis raw data](../benchmarks/windows_matched_home_electron_results.json) · [Rust raw data](../benchmarks/windows_matched_home_rust_results.json) · [Replay commands](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
