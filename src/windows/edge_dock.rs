@@ -1,11 +1,11 @@
-mod display_id;
 mod geometry;
 mod native;
 
 use super::{
     Action,
     appearance::{TextSize, muted},
-    currency, dispatch, format_tokens, profile_json, snapshot_totals,
+    compact_tokens, currency, dispatch, format_tokens, profile_json, snapshot_totals,
+    surface::{Display, displays},
 };
 use crate::tray_quota::Observation;
 use crate::usage::{ModelReport, Snapshot};
@@ -45,15 +45,6 @@ struct Readouts {
     text_size: TextSize,
 }
 
-fn compact(tokens: u64) -> String {
-    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
-        if tokens as f64 >= size {
-            return format!("{:.1}{unit}", tokens as f64 / size);
-        }
-    }
-    tokens.to_string()
-}
-
 type Usage<'a> = (
     Option<&'a Snapshot>,
     Option<&'a ModelReport>,
@@ -67,7 +58,7 @@ pub(super) struct Dock {
     unreadable: bool,
     message: Option<&'static str>,
     unavailable: bool,
-    displays: Option<Vec<native::Display>>,
+    displays: Option<Vec<Display>>,
     window: Option<native::Window>,
     sender: Sender<Action>,
     last_style: Option<(bool, TextSize, currency::Display)>,
@@ -120,23 +111,20 @@ impl Dock {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Display");
-            let monitors = self.displays.get_or_insert_with(native::displays);
+            let monitors = self.displays.get_or_insert_with(displays);
             let name = self.draft.display.as_deref().map_or_else(
                 || "Primary display".into(),
                 |name| {
                     monitors
                         .iter()
                         .find(|display| display.matches(name))
-                        .map_or_else(
-                            || "Saved display unavailable".into(),
-                            native::Display::label,
-                        )
+                        .map_or_else(|| "Saved display unavailable".into(), Display::label)
                 },
             );
             egui::ComboBox::from_id_salt("edge-dock-display")
                 .selected_text(name)
                 .show_ui(ui, |ui| {
-                    *monitors = native::displays();
+                    *monitors = displays();
                     ui.selectable_value(&mut self.draft.display, None, "Primary display");
                     for monitor in monitors {
                         ui.selectable_value(
@@ -223,7 +211,7 @@ impl Dock {
         let mut rail = ["—".into(), "—".into(), "—".into()];
         if let Some(snapshot) = snapshot {
             let [codex, claude] = snapshot_totals(snapshot);
-            rail[0] = compact(snapshot.total);
+            rail[0] = compact_tokens(snapshot.total);
             cards[0].extend([
                 format!("{} tokens", format_tokens(snapshot.total)),
                 format!("Codex · {} tokens", format_tokens(codex)),

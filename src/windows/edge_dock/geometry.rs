@@ -1,3 +1,4 @@
+use crate::windows::surface::{Rect, px};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -14,20 +15,6 @@ impl Edge {
             Self::Left => "Left",
             Self::Right => "Right",
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-impl Rect {
-    pub fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 }
 
@@ -55,10 +42,6 @@ pub(super) struct Geometry {
     pub window: Rect,
     pub rail: Rect,
     pub card: Option<Rect>,
-}
-
-pub(super) fn px(points: i32, dpi: u32) -> i32 {
-    (points * dpi as i32 + 48) / 96
 }
 
 impl Geometry {

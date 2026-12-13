@@ -1,0 +1,55 @@
+# Windows floating bubble
+
+Open **Settings → Floating bubble**, turn it on, and save. Click the bubble to open Home or drag it where you want it. Turn on **Show today's token count** for a live total. The bubble and Edge Dock can run together.
+
+The bubble remembers its position on the selected display. If that display is unavailable it moves to the primary display, then returns when the saved display is available again. Use **Reset position** and save to put it back at the right edge. Fullscreen hides the bubble on the affected display. An ordinary maximized window leaves it visible.
+
+![Windows floating bubble showing 400 Today tokens from generated usage data.](assets/windows-floating-bubble.jpg)
+
+## Compare with Javis
+
+Javis v0.108.0 can collapse its dashboard into a draggable capsule after it loses focus. It opens on click by default and has an optional hover preview and more readout choices. The Rust bubble uses its own small window, so it stays available when Home is hidden. Click opens Home, and the optional readout shows Today’s tokens. [Javis floating bubble source](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/floatingBubble.js)
+
+In the focused replay both apps showed 400 Today tokens from the same logs. The Javis Tokens Today bubble settled at 45 × 39 pixels and opened a 340 × 650 dashboard when clicked. Rust measured 18 × 34 pixels in icon mode and 78 × 34 with the token count at 100% scaling.
+
+## Windows display checks
+
+| Check | One active display | Two extended displays |
+| --- | ---: | ---: |
+| Startup and relaunch placement, icon and count modes | 4/4 | 4/4 |
+| Pointer drags saved | 1/1 | 1/1 |
+| Clicks opened hidden Home | 1/1 | 1/1 |
+| Fullscreen entry and exit preserved focus | 2/2 | 2/2 |
+| Live update while Home was hidden | 400 → 660 tokens | 400 → 660 tokens |
+
+I used the same Windows desktop with two 2560 × 1440 panels at 100% scaling. I dragged the bubble within the primary display in both setups. The scripted replay also placed it on the second display and checked that the saved choice survived when that display was unavailable. The actual dragged position was restored on restart.
+
+With two displays, the bubble stayed hidden when I moved focus to the other display while the first remained fullscreen. Fullscreen on the other display and a normal maximized window left it visible. I restored the original extended layout and reran all four Edge Dock placement checks after sharing the native window code. [Focused replay and Windows event data](../benchmarks/windows_floating_bubble_results.json)
+
+```powershell
+uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_floating_bubble.py --display-count 2 --output "$env:TEMP\floating-bubble.json"
+```
+
+Use `--display-count 1` with one active display. If Windows assigns another device name to the second display, pass it with `--secondary-display`.
+
+## Code cleanup
+
+I scanned the 33 Rust source files already in the build. The bubble and Edge Dock share the native popup setup, drawing functions, and display lookup. The bubble uses the existing collector and settings writer. It receives window notifications for fullscreen changes, with a timer fallback if Windows cannot register them.
+
+## Large Windows replay
+
+I repeated the 3,160-session replay on Windows build 26300 using the same pinned Tokscale scanner. Today totals matched at all 16 live updates in both apps. Rust also checked Yesterday, This Month, and Last 30 Days. The bubble was off for the large replay and enabled for the focused checks above.
+
+| Measure per app | Javis v0.108.0 | Rust |
+| --- | ---: | ---: |
+| Fresh profile to Today, median of 8 | 4.56 s | 3.34 s |
+| Existing profile to Today, median of 8 | 1.73 s | 0.23 s |
+| New turn to Today, median of 16 | 2.63 s | 1.93 s |
+| Fresh profile to history, median of 8 | — | 10.00 s |
+| Existing profile to history, median of 8 | — | 0.23 s |
+| Private memory, open, median of 2 runs | 784 MiB | 124 MiB |
+| Private memory, hidden, median of 2 runs | 644 MiB | 125 MiB |
+| Open CPU, both 20-second samples | 0.470 / 0.235 CPU-s/min | 0.141 / 0.094 CPU-s/min |
+| Hidden CPU, both 20-second samples | 1.128 / 1.130 CPU-s/min | 4.472 / 5.833 CPU-s/min |
+
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. Rust used more CPU in both hidden-window samples. [Javis run data](../benchmarks/windows_floating_bubble_electron_results.json) · [Rust run data](../benchmarks/windows_floating_bubble_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)

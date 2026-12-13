@@ -1,0 +1,854 @@
+{
+  "javisWindowsCapture": [
+    {
+      "event": "identity",
+      "appSha256": "99a41e9c254d4fcdd54dee37b1b1858998276b172e63ac7a05a047f0bcb36415",
+      "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+    },
+    {
+      "event": "javiswindow",
+      "bubble": true,
+      "bounds": [
+        80,
+        428,
+        32,
+        39
+      ],
+      "focused": false,
+      "text": "400"
+    },
+    {
+      "event": "javiswindow",
+      "bubble": true,
+      "bounds": [
+        80,
+        428,
+        45,
+        39
+      ],
+      "focused": false,
+      "text": "400"
+    },
+    {
+      "event": "javiswindow",
+      "bubble": false,
+      "bounds": [
+        80,
+        123,
+        340,
+        650
+      ],
+      "focused": true,
+      "text": "400"
+    }
+  ],
+  "rustSingleDisplayReplay": {
+    "appSha256": "33e48e2c7c4afb3b03b552ad397469d7752a458892425c95160ec261e17c85ea",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "displayCount": 1,
+    "cases": [
+      {
+        "savedSpecificDisplay": false,
+        "launch": {
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": false,
+            "tokens": null
+          },
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2542,
+              679,
+              18,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 1,
+            "primary": true,
+            "dpi": 96
+          }
+        },
+        "relaunch": {
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": false,
+            "tokens": null
+          },
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2542,
+              679,
+              18,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 1,
+            "primary": true,
+            "dpi": 96
+          }
+        }
+      },
+      {
+        "savedSpecificDisplay": true,
+        "launch": {
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2482,
+              679,
+              78,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 1,
+            "primary": true,
+            "dpi": 96
+          },
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 400
+          },
+          "updatedWhileHomeHidden": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 660
+          }
+        },
+        "relaunch": {
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2482,
+              679,
+              78,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 1,
+            "primary": true,
+            "dpi": 96
+          },
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 660
+          }
+        }
+      }
+    ]
+  },
+  "rustExtendedDisplayReplay": {
+    "appSha256": "33e48e2c7c4afb3b03b552ad397469d7752a458892425c95160ec261e17c85ea",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "displayCount": 2,
+    "cases": [
+      {
+        "savedSpecificDisplay": false,
+        "launch": {
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": false,
+            "tokens": null
+          },
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2542,
+              679,
+              18,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 2,
+            "primary": true,
+            "dpi": 96
+          }
+        },
+        "relaunch": {
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": false,
+            "tokens": null
+          },
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              2542,
+              679,
+              18,
+              34
+            ],
+            "work_area": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 2,
+            "primary": true,
+            "dpi": 96
+          }
+        }
+      },
+      {
+        "savedSpecificDisplay": true,
+        "launch": {
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              3181,
+              1019,
+              78,
+              34
+            ],
+            "work_area": [
+              2560,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 2,
+            "primary": false,
+            "dpi": 96
+          },
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 400
+          },
+          "updatedWhileHomeHidden": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 660
+          }
+        },
+        "relaunch": {
+          "visible": {
+            "event": "bubblevisibility",
+            "visible": true,
+            "fullscreen": false,
+            "focus_preserved": true
+          },
+          "placement": {
+            "event": "bubbleplacement",
+            "bounds": [
+              3181,
+              1019,
+              78,
+              34
+            ],
+            "work_area": [
+              2560,
+              0,
+              2560,
+              1392
+            ],
+            "displays": 2,
+            "primary": false,
+            "dpi": 96
+          },
+          "initial": {
+            "event": "bubblereadout",
+            "show_tokens": true,
+            "tokens": 660
+          }
+        }
+      }
+    ]
+  },
+  "rustPointerAndFullscreen": {
+    "singleDisplay": [
+      {
+        "event": "identity",
+        "appSha256": "33e48e2c7c4afb3b03b552ad397469d7752a458892425c95160ec261e17c85ea",
+        "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": null
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2445,
+          689,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "render",
+        "tokens": 660
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": 660
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2410,
+          696,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 1,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "bubblemoved",
+        "saved": true
+      },
+      {
+        "event": "hidden"
+      },
+      {
+        "event": "bubbleopened"
+      },
+      {
+        "event": "render",
+        "tokens": 660
+      }
+    ],
+    "extendedDisplays": [
+      {
+        "event": "identity",
+        "appSha256": "33e48e2c7c4afb3b03b552ad397469d7752a458892425c95160ec261e17c85ea",
+        "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37"
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": null
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2482,
+          679,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": 400
+      },
+      {
+        "event": "render",
+        "tokens": 400
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2445,
+          688,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "bubblemoved",
+        "saved": true
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": false,
+        "fullscreen": true,
+        "focus_preserved": true
+      },
+      {
+        "event": "bubblevisibility",
+        "visible": true,
+        "fullscreen": false,
+        "focus_preserved": true
+      },
+      {
+        "event": "hidden"
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": 660
+      },
+      {
+        "event": "bubbleopened"
+      },
+      {
+        "event": "render",
+        "tokens": 660
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": false,
+        "tokens": null
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2504,
+          689,
+          18,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": true,
+        "dpi": 96
+      },
+      {
+        "event": "bubblereadout",
+        "show_tokens": true,
+        "tokens": 660
+      },
+      {
+        "event": "bubbleplacement",
+        "bounds": [
+          2445,
+          689,
+          78,
+          34
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "primary": true,
+        "dpi": 96
+      }
+    ],
+    "checkedWhileUsingExtendedDisplays": {
+      "stayedHiddenWhenFocusMovedAwayFromSameMonitorFullscreen": true,
+      "stayedVisibleDuringFullscreenOnOtherMonitor": true,
+      "stayedVisibleWithOrdinaryMaximizedWindow": true
+    },
+    "extendedLayoutRestored": true
+  },
+  "edgeDockRegression": {
+    "engine": "rust",
+    "scannerSha256": "050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37",
+    "appSha256": "33e48e2c7c4afb3b03b552ad397469d7752a458892425c95160ec261e17c85ea",
+    "testCases": [
+      {
+        "event": "dockplacement",
+        "bounds": [
+          0,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2486,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": true,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": false
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          2560,
+          609,
+          6,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Left",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": true
+      },
+      {
+        "event": "dockplacement",
+        "bounds": [
+          5046,
+          609,
+          74,
+          174
+        ],
+        "work_area": [
+          2560,
+          0,
+          2560,
+          1392
+        ],
+        "displays": 2,
+        "dpi": 96,
+        "primary": false,
+        "edge": "Right",
+        "card": null,
+        "focus_preserved": true,
+        "readouts": {
+          "event": "dockreadouts",
+          "rail": [
+            "400",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "400 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 260 tokens",
+              "$0.003 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 260 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "updatedWhileMainHidden": {
+          "event": "dockreadouts",
+          "rail": [
+            "660",
+            "2",
+            "65%"
+          ],
+          "cards": [
+            [
+              "660 tokens",
+              "Codex \u00b7 140 tokens",
+              "Claude Code \u00b7 520 tokens",
+              "$0.00476 USD"
+            ],
+            [
+              "18:01 \u00b7 Claude Code \u00b7 520 tokens",
+              "17:51 \u00b7 Codex \u00b7 140 tokens"
+            ],
+            [
+              "5h 65% left",
+              "7d 80% left"
+            ]
+          ]
+        },
+        "savedSpecificDisplay": true
+      }
+    ],
+    "savedDisplayKeptWhenUnavailable": false
+  }
+}

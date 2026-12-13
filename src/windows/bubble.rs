@@ -1,0 +1,257 @@
+mod native;
+
+use super::{
+    Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
+    surface::{Rect, px},
+};
+use crate::usage::Snapshot;
+use chrono::Local;
+use eframe::egui::{Context, Theme, Ui};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Layout {
+    enabled: bool,
+    show_tokens: bool,
+    position: Option<Position>,
+}
+
+/// Distance across the space where the whole bubble fits, in thousandths.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Position {
+    display: String,
+    x: u16,
+    y: u16,
+}
+
+impl Position {
+    fn from_bounds(display: String, work: Rect, bounds: Rect) -> Self {
+        fn ratio(offset: i32, span: i32) -> u16 {
+            if span <= 0 {
+                return 0;
+            }
+            ((i64::from(offset.clamp(0, span)) * 1000 + i64::from(span) / 2) / i64::from(span))
+                as u16
+        }
+        Self {
+            display,
+            x: ratio(bounds.x - work.x, work.width - bounds.width),
+            y: ratio(bounds.y - work.y, work.height - bounds.height),
+        }
+    }
+}
+
+fn dimensions(work: Rect, dpi: u32, show_tokens: bool) -> (i32, i32) {
+    (
+        px(if show_tokens { 78 } else { 18 }, dpi).min(work.width),
+        px(34, dpi).min(work.height),
+    )
+}
+
+fn placement(work: Rect, dpi: u32, show_tokens: bool, position: Option<&Position>) -> Rect {
+    let (width, height) = dimensions(work, dpi, show_tokens);
+    let (x, y) = position.map_or((1000, 500), |saved| (saved.x.min(1000), saved.y.min(1000)));
+    let offset = |span, fraction| ((i64::from(span) * i64::from(fraction) + 500) / 1000) as i32;
+    Rect {
+        x: work.x + offset(work.width - width, x),
+        y: work.y + offset(work.height - height, y),
+        width,
+        height,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Readout {
+    dark: bool,
+    tokens: Option<u64>,
+}
+
+pub(super) struct Bubble {
+    path: PathBuf,
+    saved: Layout,
+    draft: Layout,
+    message: Option<&'static str>,
+    unreadable: bool,
+    unavailable: bool,
+    window: Option<native::Window>,
+    sender: Sender<Action>,
+    benchmark: bool,
+}
+
+impl Bubble {
+    pub(super) fn open(root: &Path, sender: Sender<Action>, benchmark: bool) -> Self {
+        let path = root.join("floating-bubble.json");
+        let loaded = profile_json::read::<Layout>(&path);
+        let unreadable = loaded.is_err();
+        let saved = loaded.unwrap_or_default();
+        Self {
+            path,
+            draft: saved.clone(),
+            saved,
+            message: None,
+            unreadable,
+            unavailable: false,
+            window: None,
+            sender,
+            benchmark,
+        }
+    }
+
+    fn save(&mut self, layout: Layout) -> bool {
+        match profile_json::write(&self.path, &layout) {
+            Ok(()) => {
+                self.saved = layout;
+                self.unreadable = false;
+                self.unavailable = false;
+                self.message = Some("Floating bubble saved.");
+                true
+            }
+            Err(_) => {
+                self.message = Some("Could not save floating bubble settings.");
+                false
+            }
+        }
+    }
+
+    pub(super) fn move_to(&mut self, position: Position) {
+        if !self.saved.enabled {
+            return;
+        }
+        let saved = self.save(Layout {
+            position: Some(position),
+            ..self.saved.clone()
+        });
+        if saved {
+            self.draft.position.clone_from(&self.saved.position);
+        } else if let Some(window) = &mut self.window {
+            window.restore(&self.saved);
+        }
+        if self.benchmark {
+            emit_benchmark(BenchmarkEvent::BubbleMoved { saved });
+        }
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui) {
+        ui.heading("Floating bubble");
+        ui.checkbox(&mut self.draft.enabled, "Enable floating bubble");
+        ui.checkbox(&mut self.draft.show_tokens, "Show today's token count");
+        ui.label("Drag the bubble to move it. Click it to open Home. It hides on the display where an app is fullscreen.");
+        if ui
+            .add_enabled(
+                self.draft.position.is_some(),
+                eframe::egui::Button::new("Reset position"),
+            )
+            .clicked()
+        {
+            self.draft.position = None;
+        }
+        if ui
+            .add_enabled(
+                self.draft != self.saved || self.unreadable,
+                eframe::egui::Button::new("Save floating bubble"),
+            )
+            .clicked()
+        {
+            self.save(self.draft.clone());
+            ui.ctx().request_repaint();
+        }
+        if let Some(message) = if self.unavailable {
+            Some("Could not open the floating bubble window.")
+        } else {
+            self.message.or(self
+                .unreadable
+                .then_some("Could not read saved floating bubble settings."))
+        } {
+            ui.label(message);
+        }
+    }
+
+    pub(super) fn update(&mut self, ctx: &Context, snapshot: Option<&Snapshot>) {
+        if !self.saved.enabled {
+            self.window = None;
+            return;
+        }
+        if self.window.is_none() && !self.unavailable {
+            let wake = ctx.clone();
+            let sender = self.sender.clone();
+            self.window = native::Window::new(self.benchmark, move |position| {
+                dispatch(
+                    &sender,
+                    &wake,
+                    position.map_or(Action::Show, Action::MoveBubble),
+                );
+            });
+            self.unavailable = self.window.is_none();
+        }
+        if let Some(window) = &mut self.window {
+            let tokens = snapshot
+                .filter(|value| self.saved.show_tokens && value.day == Local::now().date_naive())
+                .map(|value| value.total);
+            window.update(
+                &self.saved,
+                Readout {
+                    dark: ctx.theme() == Theme::Dark,
+                    tokens,
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_position_round_trips_and_scales_with_display() {
+        let work = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let moved = Rect {
+            x: -1230,
+            y: 370,
+            width: 18,
+            height: 34,
+        };
+        let saved = Position::from_bounds("display".into(), work, moved);
+        let restored = placement(work, 96, false, Some(&saved));
+        assert!((restored.x - moved.x).abs() <= 1 && (restored.y - moved.y).abs() <= 1);
+        let enlarged = Rect {
+            x: 0,
+            y: -1080,
+            width: 2560,
+            height: 1440,
+        };
+        let dpi_placement = placement(enlarged, 144, true, Some(&saved));
+        assert_eq!((dpi_placement.width, dpi_placement.height), (117, 51));
+        assert!(enlarged.contains(dpi_placement.x, dpi_placement.y));
+        assert!(enlarged.contains(
+            dpi_placement.x + dpi_placement.width - 1,
+            dpi_placement.y + dpi_placement.height - 1
+        ));
+    }
+
+    #[test]
+    fn default_and_saved_extremes_keep_the_bubble_inside_work_area() {
+        let work = Rect {
+            x: 1920,
+            y: -200,
+            width: 100,
+            height: 40,
+        };
+        let start = placement(work, 96, false, None);
+        assert_eq!(start.values(), [2002, -197, 18, 34]);
+        let saved = Position {
+            display: "display".into(),
+            x: 65535,
+            y: 65535,
+        };
+        assert_eq!(placement(work, 192, true, Some(&saved)), work);
+    }
+}
