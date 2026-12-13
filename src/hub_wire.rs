@@ -3,13 +3,13 @@ use crate::usage::{
     ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, empty_tool_counts,
     month_start,
 };
-use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Local, Months, NaiveDate, SecondsFormat, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Published {
     pub stats: Value,
     pub devices: Value,
@@ -283,6 +283,10 @@ pub fn snapshot(
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
         "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
         "historyAvailable": !daily.is_empty(), "periods": periods,
+        "periodWindows": {
+            "today": {"endsAt": window_end(date.succ_opt())},
+            "month": {"endsAt": window_end(month_start(date).checked_add_months(Months::new(1)))},
+        },
     });
     let stats = json!({
         "updatedAt": updated, "periods": periods, "devices": [&device],
@@ -295,6 +299,14 @@ pub fn snapshot(
         history,
         subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
     }
+}
+
+fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {
+    let midnight = day?.and_hms_opt(0, 0, 0)?;
+    Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|end| end.with_timezone(&Utc))
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
-use super::{ServerState, authorized, reply, unauthorized};
+use super::{ServerState, authorized, devices::Device, reply, unauthorized};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request, State};
 use axum::response::Response;
+use chrono::{Local, Utc};
 use http::{HeaderValue, StatusCode};
 use json_patch::{Patch, PatchOperation, patch_unsafe};
 use serde::Deserialize;
@@ -15,6 +16,8 @@ use uuid::Uuid;
 const DEVICE_ID_LIMIT: usize = 128;
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const STORE_LIMIT: usize = 16 * BODY_LIMIT;
+// The stream includes each producer's projection and one aggregate.
+const PROJECTION_LIMIT: usize = 6 * BODY_LIMIT;
 const MAX_DEVICES: usize = 32;
 const MAX_OPS: usize = 20_000;
 const MAX_DEPTH: usize = 64;
@@ -35,15 +38,17 @@ const SESSION_TEXT: &[&str] = &[
 ];
 
 struct Producer {
-    device: String,
+    device: Device,
     revision: Option<Uuid>,
     snapshot: Arc<[u8]>,
+    projected_bytes: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Uploads {
     entries: VecDeque<Producer>,
     bytes: usize,
+    projected_bytes: usize,
 }
 
 pub(super) fn slots() -> Arc<Semaphore> {
@@ -52,50 +57,74 @@ pub(super) fn slots() -> Arc<Semaphore> {
 
 impl Uploads {
     pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
+        *self = Self::default();
+    }
+
+    pub(super) fn devices(&self) -> Vec<&Device> {
+        self.entries.iter().map(|item| &item.device).collect()
+    }
+
+    pub(super) fn remove(&mut self, id: &str) -> bool {
+        self.take(id).is_some()
+    }
+
+    fn take(&mut self, id: &str) -> Option<Producer> {
+        let index = self
+            .entries
+            .iter()
+            .position(|item| item.device.id() == id)?;
+        let entry = self.entries.remove(index)?;
+        self.subtract(&entry);
+        Some(entry)
+    }
+
+    fn subtract(&mut self, entry: &Producer) {
+        self.bytes -= entry.snapshot.len();
+        self.projected_bytes -= entry.projected_bytes;
     }
 
     fn baseline(&self, device: &str, revision: Uuid) -> Result<Arc<[u8]>, Fault> {
         self.entries
             .iter()
-            .find(|item| item.device == device && item.revision == Some(revision))
+            .find(|item| item.device.id() == device && item.revision == Some(revision))
             .map(|item| Arc::clone(&item.snapshot))
             .ok_or(Fault::Baseline)
     }
 
-    fn commit(&mut self, prepared: Prepared) -> Result<Value, Fault> {
+    fn commit(&mut self, mut prepared: Prepared) -> Result<Value, Fault> {
         if let Some(revision) = prepared.against {
-            self.baseline(&prepared.device, revision)?;
+            self.baseline(prepared.device.id(), revision)?;
         }
-        if let Some(index) = self
+        let prior = self
             .entries
             .iter()
-            .position(|item| item.device == prepared.device)
-            && let Some(old) = self.entries.remove(index)
-        {
-            self.bytes -= old.snapshot.len();
+            .find(|item| item.device.id() == prepared.device.id());
+        prepared.device.carry_usage(prior.map(|item| &item.device));
+        prepared.device.received(Utc::now());
+        let projected_bytes = prepared.device.projection_size();
+        if projected_bytes > PROJECTION_LIMIT {
+            return Err(Fault::BodyTooLarge);
         }
+        self.take(prepared.device.id());
         while self.entries.len() >= MAX_DEVICES
             || self.bytes + prepared.snapshot.len() > STORE_LIMIT
+            || self.projected_bytes + projected_bytes > PROJECTION_LIMIT
         {
-            self.bytes -= self
-                .entries
-                .pop_front()
-                .expect("nonempty upload store")
-                .snapshot
-                .len();
+            let evicted = self.entries.pop_front().expect("nonempty upload store");
+            self.subtract(&evicted);
         }
         let revision = prepared.negotiate.then(Uuid::new_v4);
-        let mut ack = json!({"ok": true, "deviceId": &prepared.device});
+        let mut ack = json!({"ok": true, "deviceId": prepared.device.id()});
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
         }
         self.bytes += prepared.snapshot.len();
+        self.projected_bytes += projected_bytes;
         self.entries.push_back(Producer {
             device: prepared.device,
             revision,
             snapshot: prepared.snapshot.into(),
+            projected_bytes,
         });
         Ok(ack)
     }
@@ -136,7 +165,7 @@ impl Fault {
 }
 
 struct Prepared {
-    device: String,
+    device: Device,
     snapshot: Vec<u8>,
     against: Option<Uuid>,
     negotiate: bool,
@@ -168,6 +197,11 @@ async fn handle(state: ServerState, request: Request, kind: Kind) -> Response {
 }
 
 async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Value, Fault> {
+    let minimal = request
+        .headers()
+        .get("x-token-monitor-response")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("minimal"));
     let credential = {
         let latest = state.latest.borrow();
         if !authorized(request.headers(), &latest.secret) {
@@ -196,15 +230,26 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
         let prepared = prepare(kind, &body, &state.uploads)?;
         // Rotate and commit both take the credential lock before the upload lock.
         // The identity check also rejects A → B → A during a buffered request.
-        let latest = state.latest.borrow();
-        if !Arc::ptr_eq(&latest.secret, &credential) {
-            return Err(Fault::Unauthorized);
-        }
-        state
-            .uploads
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .commit(prepared)
+        let mut result = Err(Fault::Unauthorized);
+        state.latest.send_if_modified(|latest| {
+            if !Arc::ptr_eq(&latest.secret, &credential) {
+                return false;
+            }
+            let mut uploads = state
+                .uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            result = uploads.commit(prepared);
+            let Ok(ack) = &mut result else {
+                return false;
+            };
+            let changed = latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+            if !minimal && let Some(frame) = latest.current() {
+                ack["stats"] = frame.published.stats.clone();
+            }
+            changed
+        });
+        result
     })
     .await
     .map_err(|_| Fault::Busy)?
@@ -259,17 +304,13 @@ fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared
     if rebuilt.len() > BODY_LIMIT {
         return Err(Fault::BodyTooLarge);
     }
-    if !redact(&mut data) {
-        return Ok(Prepared {
-            device,
-            snapshot: rebuilt,
-            against,
-            negotiate,
-        });
-    }
-    let snapshot = serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?;
+    let snapshot = if redact(&mut data) {
+        serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?
+    } else {
+        rebuilt
+    };
     Ok(Prepared {
-        device,
+        device: Device::new(&device, &data, Utc::now()),
         snapshot,
         against,
         negotiate,
@@ -385,19 +426,23 @@ mod tests {
 
     fn snapshot(store: &Mutex<Uploads>, name: &str) -> Value {
         let guard = store.lock().unwrap();
-        let row = guard.entries.iter().find(|row| row.device == name).unwrap();
+        let row = guard
+            .entries
+            .iter()
+            .find(|row| row.device.id() == name)
+            .unwrap();
         serde_json::from_slice(&row.snapshot).unwrap()
     }
 
     fn server() -> (watch::Sender<LatestSnapshot>, ServerState) {
-        let (sender, latest) = watch::channel(LatestSnapshot {
+        let (sender, _) = watch::channel(LatestSnapshot {
             secret: Arc::from(&b"fixture-A"[..]),
             ..LatestSnapshot::default()
         });
         (
-            sender,
+            sender.clone(),
             ServerState {
-                latest,
+                latest: sender,
                 subscribers: Arc::new(Semaphore::new(1)),
                 uploads: Arc::new(Mutex::new(Uploads::default())),
                 upload_slots: slots(),
@@ -565,7 +610,7 @@ mod tests {
         }
         let state = store.lock().unwrap();
         assert_eq!(state.entries.len(), MAX_DEVICES);
-        assert!(state.entries.iter().all(|row| row.device != "one"));
+        assert!(state.entries.iter().all(|row| row.device.id() != "one"));
     }
 
     #[test]
