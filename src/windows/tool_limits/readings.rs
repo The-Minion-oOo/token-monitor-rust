@@ -49,6 +49,7 @@ pub(super) fn parse(
         }
         Source::MiniMax => minimax(&body)?,
         Source::Kimi => coding::kimi(&body)?,
+        Source::Cline => coding::cline(&body)?,
         Source::ZaiGlobal | Source::ZaiChina | Source::ZaiTeam => coding::glm(&body)?,
         Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,

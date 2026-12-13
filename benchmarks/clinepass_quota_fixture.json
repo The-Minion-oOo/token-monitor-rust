@@ -1,0 +1,13 @@
+{
+  "success": true,
+  "data": {
+    "limits": [
+      { "type": "weekly", "percentUsed": 90 },
+      { "type": "new_plan_window", "percentUsed": "unrecognized" },
+      { "type": "monthly", "percentUsed": 0 },
+      { "type": "five_hour", "percentUsed": "12.5", "resetsAt": "2027-01-01T04:00:00Z" },
+      { "type": "weekly", "percent_used": 101, "resets_at": 1799020800000 },
+      { "type": "five_hour" }
+    ]
+  }
+}

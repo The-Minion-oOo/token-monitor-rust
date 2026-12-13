@@ -86,6 +86,58 @@ impl Window {
     }
 }
 
+pub(super) fn cline(body: &Value) -> Result<Vec<Reading>, Error> {
+    if body["success"] != true {
+        return Err(Error::Unavailable);
+    }
+    let limits = body["data"]["limits"].as_array().ok_or(Error::Invalid)?;
+    let windows = [
+        ("five_hour", "5-hour", Some(FIVE_HOURS)),
+        ("weekly", "Weekly", Some(WEEK)),
+        ("monthly", "Monthly", None),
+    ];
+    let absent = |value: &Value| {
+        value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty())
+    };
+    let mut latest = [None; 3];
+    for limit in limits {
+        if !limit.is_object() {
+            return Err(Error::Invalid);
+        }
+        let kind = match &limit["type"] {
+            Value::String(kind) => kind.trim(),
+            Value::Null => continue,
+            _ => return Err(Error::Invalid),
+        };
+        let Some(index) = windows
+            .iter()
+            .position(|(name, _, _)| kind.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let percentage = get(limit, &["percentUsed", "percent_used"]);
+        if absent(percentage) {
+            continue;
+        }
+        let percentage = percentage
+            .as_f64()
+            .or_else(|| percentage.as_str()?.trim().parse().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or(Error::Invalid)?;
+        let resets = get(limit, &["resetsAt", "resets_at"]);
+        let window = Window::new(percentage, windows[index].2, resets);
+        if !absent(resets) && window.reset.is_none() {
+            return Err(Error::Invalid);
+        }
+        latest[index] = Some(window);
+    }
+    Ok(latest
+        .into_iter()
+        .zip(windows)
+        .filter_map(|(window, (_, label, _))| window.map(|window| window.meter(label)))
+        .collect())
+}
+
 fn kimi_percent(row: &Value) -> Option<f64> {
     let limit = numeric(
         row,
