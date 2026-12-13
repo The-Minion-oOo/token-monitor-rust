@@ -11,6 +11,8 @@ mod model_chart;
 mod model_settings;
 mod ordered_rows;
 mod profile_json;
+mod shortcuts;
+mod startup;
 mod surface;
 mod tray;
 
@@ -41,12 +43,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use std::{env, thread};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
 const TITLE: &str = "Token Monitor Rust";
 
 enum Action {
     Toggle,
+    Shortcut,
     Show,
     MoveBubble(bubble::Position),
     Settings,
@@ -66,6 +69,7 @@ enum Action {
 struct Options {
     config: Config,
     benchmark: bool,
+    tray_start: bool,
     hub: Option<HubSettings>,
 }
 
@@ -79,6 +83,7 @@ fn options() -> io::Result<Options> {
     let mut args = env::args_os().skip(1);
     let mut scanner = None;
     let mut benchmark = false;
+    let mut start_in_tray = false;
     let mut enable_hub = false;
     let mut hub_address = None;
     while let Some(argument) = args.next() {
@@ -92,6 +97,7 @@ fn options() -> io::Result<Options> {
                 })?));
             }
             Some("--benchmark") => benchmark = true,
+            Some("--start-in-tray") => start_in_tray = true,
             Some("--hub") => enable_hub = true,
             Some("--hub-bind") => {
                 hub_address = Some(
@@ -182,6 +188,7 @@ fn options() -> io::Result<Options> {
             preserve_deleted: true,
         },
         benchmark,
+        tray_start: !benchmark || start_in_tray,
         hub,
     })
 }
@@ -209,8 +216,8 @@ pub fn run() -> eframe::Result {
             .with_title(TITLE)
             .with_inner_size([430.0, 580.0])
             .with_min_inner_size([340.0, 390.0])
-            .with_visible(options.benchmark)
-            .with_active(options.benchmark)
+            .with_visible(!options.tray_start)
+            .with_active(!options.tray_start)
             .with_icon(egui::IconData {
                 rgba: icon_pixels(),
                 width: 32,
@@ -304,6 +311,14 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    ShortcutRegistration {
+        status: &'static str,
+        active: bool,
+    },
+    Shortcut {
+        show: bool,
+        was_focused: bool,
+    },
     LiveRate {
         active: bool,
         speed: f64,
@@ -627,6 +642,7 @@ enum SettingsTab {
     Tray,
     EdgeDock,
     Bubble,
+    Shortcuts,
     Models,
     Currency,
     Collection,
@@ -1064,6 +1080,8 @@ struct TrayApp {
     tray: tray::Surface,
     edge_dock: edge_dock::Dock,
     bubble: bubble::Bubble,
+    shortcuts: shortcuts::Settings,
+    startup: startup::Settings,
     quota: Option<Observation>,
     collector: Collector,
     hub: Option<Hub>,
@@ -1133,6 +1151,9 @@ impl TrayApp {
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
+        let shortcuts =
+            shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
+        let startup = startup::Settings::new(options.benchmark);
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
@@ -1161,6 +1182,8 @@ impl TrayApp {
             tray,
             edge_dock,
             bubble,
+            shortcuts,
+            startup,
             quota: None,
             collector,
             hub,
@@ -1206,10 +1229,10 @@ impl TrayApp {
             period: default_range,
             message: None,
             expanded: None,
-            visible: true,
+            visible: !options.tray_start,
             quitting: false,
             benchmark: options.benchmark,
-            tray_start: !options.benchmark,
+            tray_start: options.tray_start,
             hide_after_frame: false,
             report_hidden: false,
             drawn_total: None,
@@ -1221,6 +1244,9 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        if !visible {
+            self.shortcuts.stop_recording();
+        }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
         }
@@ -1255,6 +1281,11 @@ impl TrayApp {
             return;
         }
         self.page = page;
+        if page == Page::Settings && self.settings_tab == SettingsTab::Shortcuts {
+            self.startup.refresh();
+        } else if page != Page::Settings {
+            self.shortcuts.stop_recording();
+        }
         if let Some(settings) = &mut self.android_sync {
             settings.conceal();
             if page == Page::Settings {
@@ -1786,6 +1817,7 @@ impl TrayApp {
         if page_header(ui, "Settings", ["Back to Home"])[0] {
             self.set_page(Page::Usage, ui.ctx());
         }
+        let previous_tab = self.settings_tab;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Home, "Home");
             ui.selectable_value(
@@ -1808,7 +1840,13 @@ impl TrayApp {
                 "Collection",
             );
             ui.selectable_value(&mut self.settings_tab, SettingsTab::Android, "Android Sync");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Shortcuts, "Shortcuts");
         });
+        if self.settings_tab == SettingsTab::Shortcuts && previous_tab != SettingsTab::Shortcuts {
+            self.startup.refresh();
+        } else if self.settings_tab != SettingsTab::Shortcuts {
+            self.shortcuts.stop_recording();
+        }
         ui.separator();
         let mut started = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1840,6 +1878,10 @@ impl TrayApp {
                 }
             } else if self.settings_tab == SettingsTab::Bubble {
                 self.bubble.ui(ui);
+            } else if self.settings_tab == SettingsTab::Shortcuts {
+                self.shortcuts.ui(ui);
+                ui.separator();
+                self.startup.ui(ui);
             } else if self.settings_tab == SettingsTab::Models {
                 let reports = self
                     .lifetime
@@ -2161,6 +2203,20 @@ impl eframe::App for TrayApp {
         }
         while let Ok(action) = self.actions.try_recv() {
             match action {
+                Action::Shortcut => {
+                    let was_focused = frame_window(frame).is_some_and(|window| unsafe {
+                        GetForegroundWindow() == window
+                            && IsWindowVisible(window) != 0
+                            && IsIconic(window) == 0
+                    });
+                    if self.benchmark {
+                        emit_benchmark(BenchmarkEvent::Shortcut {
+                            show: !was_focused,
+                            was_focused,
+                        });
+                    }
+                    self.set_visible(ctx, !was_focused);
+                }
                 Action::Toggle => {
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
                     if self.visible && !minimized {
