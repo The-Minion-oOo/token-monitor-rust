@@ -23,6 +23,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
+pub(crate) mod history;
 mod uploads;
 pub(crate) use devices::DeviceSummary;
 
@@ -101,6 +102,7 @@ struct Frame {
 #[derive(Clone, Default)]
 struct LatestSnapshot {
     generation: u64,
+    checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
     frame: Option<Arc<Frame>>,
     secret: Arc<[u8]>,
@@ -119,7 +121,26 @@ impl LatestSnapshot {
         self.frame = None;
     }
 
+    fn tick(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
+        if let Some(frame) = &self.frame
+            && let Some(checked_at) = self.checked_at
+            && frame.day == day
+            && !self
+                .local
+                .as_ref()
+                .is_some_and(|(_, local)| !local.stale && local.expired(now))
+            && !uploads
+                .devices()
+                .iter()
+                .any(|device| device.clock_changed(checked_at, now))
+        {
+            return false;
+        }
+        self.refresh(day, now, uploads)
+    }
+
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
+        self.checked_at = Some(now);
         let rolled_over = self.frame.as_ref().is_some_and(|frame| frame.day != day);
         let mut rolled_with_peer = false;
         if rolled_over {
@@ -165,9 +186,9 @@ impl LatestSnapshot {
                         return false;
                     }
                 }
-                Arc::new(devices::combined(None, peers, now))
+                Arc::new(devices::combined(None, peers, now, day))
             }
-            (false, local) => Arc::new(devices::combined(local.map(Arc::as_ref), peers, now)),
+            (false, local) => Arc::new(devices::combined(local.map(Arc::as_ref), peers, now, day)),
         };
         if self.frame.as_ref().is_some_and(|frame| {
             Arc::ptr_eq(&frame.published, &published) || frame.published == published
@@ -202,7 +223,7 @@ async fn update_staleness(
         timer.tick().await;
         latest.send_if_modified(|state| {
             let uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
-            state.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+            state.tick(Local::now().date_naive(), Utc::now(), &uploads)
         });
     }
 }

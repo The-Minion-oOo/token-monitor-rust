@@ -266,8 +266,7 @@ pub fn snapshot(
         .iter()
         .filter_map(|(&day, d)| d.history_point(day))
         .collect();
-    let preview = &daily[daily.len().saturating_sub(30)..];
-    let history = json!({ "daily": daily, "monthly": [] });
+    let history = crate::hub::history::local(daily, date);
     let updated = observed.to_rfc3339_opts(SecondsFormat::Millis, true);
     let tracked: Vec<_> = Tool::ALL
         .into_iter()
@@ -282,16 +281,18 @@ pub fn snapshot(
         "deviceId": LOCAL_DEVICE_ID, "hostname": "Token Monitor Rust",
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
         "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
-        "historyAvailable": !daily.is_empty(), "periods": periods,
+        "historyAvailable": !history["daily"].as_array().is_none_or(Vec::is_empty), "periods": periods,
         "periodWindows": {
-            "today": {"endsAt": window_end(date.succ_opt())},
+            "today": {"key": date, "endsAt": window_end(date.succ_opt())},
             "month": {"endsAt": window_end(month_start(date).checked_add_months(Months::new(1)))},
         },
     });
-    let stats = json!({
+    let mut stats = json!({
         "updatedAt": updated, "periods": periods, "devices": [&device],
-        "projectsIncomplete": true, "historyPreview": { "daily": preview, "monthly": [] },
+        "projectsIncomplete": true,
     });
+    crate::hub::history::decorate_stats(&mut stats, &history);
+    crate::hub::history::keep_local_preview_attribution(&mut stats, &history);
     device["history"] = history.clone();
     Published {
         stats,

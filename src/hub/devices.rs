@@ -1,5 +1,6 @@
+use super::history::{self, HistoryUpdate, Source};
 use crate::hub_wire::Published;
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 
 const PERIODS: [&str; 3] = ["today", "month", "allTime"];
@@ -42,9 +43,12 @@ pub(super) struct Device {
     received: DateTime<Utc>,
     interval_ms: i64,
     limits_only: bool,
+    usage_unknown: bool,
     ends_at: [Option<DateTime<Utc>>; 2],
     periods: [Option<Map<String, Value>>; 3],
     period_bytes: usize,
+    history: HistoryUpdate,
+    history_day: Option<NaiveDate>,
 }
 
 impl Device {
@@ -75,15 +79,21 @@ impl Device {
             received: now,
             interval_ms,
             limits_only,
+            usage_unknown: raw["allTimeTokensUnavailable"] == true,
             ends_at: std::array::from_fn(|idx| time(&raw["periodWindows"][PERIODS[idx]]["endsAt"])),
             periods,
             period_bytes,
+            history: HistoryUpdate::read(raw),
+            history_day: raw["periodWindows"]["today"]["key"]
+                .as_str()
+                .and_then(history::parse_date),
         }
     }
 
-    pub(super) fn carry_usage(&mut self, previous: Option<&Self>) {
+    pub(super) fn carry_usage(&mut self, previous: Option<&Self>) -> bool {
+        let retained_calendar = self.history.retain(previous.map(|device| &device.history));
         if !self.limits_only {
-            return;
+            return retained_calendar;
         }
         if let Some(previous) = previous {
             if self.name.is_none() {
@@ -99,10 +109,13 @@ impl Device {
             self.ends_at = previous.ends_at;
             self.periods.clone_from(&previous.periods);
             self.period_bytes = previous.period_bytes;
+            self.usage_unknown = previous.usage_unknown;
+            self.history_day = previous.history_day;
         } else {
             self.ends_at = [None; 2];
             self.periods = [None, None, None];
         }
+        retained_calendar
     }
 
     pub(super) fn id(&self) -> &str {
@@ -117,10 +130,18 @@ impl Device {
         (now - self.received).num_milliseconds() > DEFAULT_STALE_MS.max(self.interval_ms * 2)
     }
 
+    pub(super) fn clock_changed(&self, earlier: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        self.stale(earlier) != self.stale(now)
+            || (0..2).any(|idx| {
+                self.active_period(idx, earlier).is_some() != self.active_period(idx, now).is_some()
+            })
+            || self.history_day(earlier) != self.history_day(now)
+    }
+
     pub(super) fn projection_size(&self) -> usize {
         // Include inactive periods, since an explicit producer window can use a
         // different time zone and a corrected clock may make a period visible.
-        self.period_bytes + 2048
+        self.period_bytes + self.history.encoded_size() + 2048
     }
 
     fn active_period(&self, idx: usize, now: DateTime<Utc>) -> Option<&Map<String, Value>> {
@@ -142,7 +163,7 @@ impl Device {
         let mut object = json!({
             "deviceId": self.id, "hostname": self.name.as_deref().unwrap_or(&self.id),
             "updatedAt": self.updated.unwrap_or(self.received), "receivedAt": self.received,
-            "stale": self.stale(now), "historyAvailable": false, "periods": periods,
+            "stale": self.stale(now), "historyAvailable": self.history.available(), "periods": periods,
         });
         if let Some(platform) = &self.platform {
             object["platform"] = platform.as_str().into();
@@ -155,7 +176,59 @@ impl Device {
                 object["periodWindows"][PERIODS[index]]["endsAt"] = json!(end);
             }
         }
+        if let Some(day) = self.history_day {
+            object["periodWindows"]["today"]["key"] = json!(day);
+        }
         object
+    }
+
+    fn history_source(&self, now: DateTime<Utc>) -> Source<'_> {
+        let total = |idx: usize| {
+            self.periods[idx]
+                .as_ref()
+                .and_then(|fields| count(&fields["totalTokens"]))
+        };
+        let report = self.history.wire();
+        let cutoff = report.and_then(|history| {
+            let day = self
+                .history_day
+                .or_else(|| self.updated.map(|at| at.date_naive()))?;
+            let today_tokens = count(&self.active_period(0, now)?["totalTokens"])?;
+            let day_key = day.to_string();
+            let retained = ["daily", "dailyTotals"]
+                .iter()
+                .filter_map(|field| history[*field].as_array())
+                .flatten()
+                .find(|row| row["date"] == day_key)
+                .and_then(|row| count(&row["tokens"]));
+            (retained != Some(today_tokens))
+                .then(|| day.pred_opt())
+                .flatten()
+        });
+        Source {
+            history: report,
+            reports_current: self.history.available(),
+            cutoff,
+            zero_usage: !self.usage_unknown
+                && total(2) == Some(0)
+                && (0..2).all(|idx| total(idx).unwrap_or(0) == 0),
+        }
+    }
+
+    fn history_day(&self, now: DateTime<Utc>) -> Option<NaiveDate> {
+        if self.history.wire()?["daily"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        {
+            return None;
+        }
+        let mut day = self.history_day?;
+        if self.ends_at[0].is_some_and(|end| now >= end) {
+            day = day.succ_opt()?;
+        }
+        let first = now.checked_sub_signed(TimeDelta::hours(12))?.date_naive();
+        let last = now.checked_add_signed(TimeDelta::hours(14))?.date_naive();
+        (first..=last).contains(&day).then_some(day)
     }
 }
 
@@ -239,11 +312,11 @@ fn display_text(value: &Value, limit: usize) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn count(value: &Value) -> Option<u64> {
+pub(super) fn count(value: &Value) -> Option<u64> {
     value.as_u64().filter(|&n| n <= MAX_TOTAL)
 }
 
-fn cost(value: &Value) -> Option<f64> {
+pub(super) fn cost(value: &Value) -> Option<f64> {
     value.as_f64().filter(|&n| n.is_finite() && n >= 0.0)
 }
 
@@ -319,7 +392,7 @@ fn period(source: &Value) -> Option<Map<String, Value>> {
     Some(fields)
 }
 
-fn add_value(total: &mut Value, added: &Value, decimal: bool) -> Option<()> {
+pub(super) fn add_value(total: &mut Value, added: &Value, decimal: bool) -> Option<()> {
     if let Some(added) = added.as_object() {
         let total = total.as_object_mut()?;
         for (key, value) in added {
@@ -396,6 +469,7 @@ pub(super) fn combined(
     local: Option<&Published>,
     peers: Vec<&Device>,
     now: DateTime<Utc>,
+    day: NaiveDate,
 ) -> Published {
     let mut merged = local.cloned().unwrap_or_else(|| Published {
         stats: json!({"devices": [], "projectsIncomplete": true}),
@@ -412,11 +486,31 @@ pub(super) fn combined(
         .max()
         .unwrap_or(now);
     merged.stats["updatedAt"] = json!(at);
+    let history_day = peers
+        .iter()
+        .filter_map(|peer| peer.history_day(now))
+        .chain(local.map(|_| day))
+        .max()
+        .unwrap_or(day);
+    let mut sources = Vec::with_capacity(peers.len() + usize::from(local.is_some()));
+    if let Some(local) = local {
+        sources.push(Source {
+            history: Some(&local.history),
+            zero_usage: false,
+            reports_current: true,
+            cutoff: None,
+        });
+    }
     for peer in peers {
-        let device = peer.wire(now);
+        let mut device = peer.wire(now);
         if let Some(devices) = merged.stats["devices"].as_array_mut() {
             devices.push(device.clone());
         }
+        let source = peer.history_source(now);
+        if let Some(history) = source.history {
+            device["history"] = history.clone();
+        }
+        sources.push(source);
         if let Some(devices) = merged.devices["devices"].as_array_mut() {
             devices.push(device);
         }
@@ -426,6 +520,9 @@ pub(super) fn combined(
             devices.sort_by(|a, b| a["deviceId"].as_str().cmp(&b["deviceId"].as_str()));
         }
     }
+    merged.history = history::aggregate(&sources, history_day);
+    history::decorate_stats(&mut merged.stats, &merged.history);
+    history::decorate_device_revision(&mut merged.stats, &merged.devices["devices"]);
     merged
 }
 
@@ -458,10 +555,11 @@ mod tests {
         assert!(!device.stale(now + TimeDelta::minutes(40)));
         let late = now + TimeDelta::minutes(41);
         assert!(device.stale(late));
-        let stale = combined(None, vec![&device], late);
+        let stale = combined(None, vec![&device], late, late.date_naive());
         assert_eq!(stale.stats["periods"]["today"]["totalTokens"], 100);
         assert_eq!(stale.stats["devices"][0]["stale"], true);
-        let ended = combined(None, vec![&device], instant("2027-01-01T06:00:00Z"));
+        let end = instant("2027-01-01T06:00:00Z");
+        let ended = combined(None, vec![&device], end, end.date_naive());
         assert!(ended.stats["periods"].get("today").is_none());
         assert!(ended.stats["periods"].get("month").is_none());
         assert_eq!(ended.stats["periods"]["allTime"]["totalTokens"], 300);
@@ -494,7 +592,7 @@ mod tests {
             now + TimeDelta::seconds(5),
         );
         next.carry_usage(Some(&one));
-        let merged = combined(None, vec![&two, &next], now);
+        let merged = combined(None, vec![&two, &next], now, now.date_naive());
         assert_eq!(merged.stats["periods"]["today"]["totalTokens"], 140);
         assert_eq!(merged.stats["periods"]["today"]["clients"]["codex"], 140);
         assert_eq!(merged.stats["devices"][0]["deviceId"], "a");
@@ -535,5 +633,32 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(clamped["unclassifiedTokens"], 50);
+    }
+
+    #[test]
+    fn a_live_update_without_new_history_does_not_certify_the_old_today_row() {
+        let now = instant("2027-01-01T12:00:00Z");
+        let first = Device::new(
+            "peer",
+            &json!({
+                "updatedAt":now,"today":{"totalTokens":10},
+                "periodWindows":{"today":{"key":"2027-01-01"}},
+                "history":{"daily":[{"date":"2027-01-01","tokens":10}]},
+            }),
+            now,
+        );
+        let mut advanced = Device::new(
+            "peer",
+            &json!({
+                "updatedAt":now,"today":{"totalTokens":25},
+                "periodWindows":{"today":{"key":"2027-01-01"}},
+            }),
+            now,
+        );
+        assert_eq!(first.history_source(now).cutoff, None);
+        advanced.carry_usage(Some(&first));
+        let source = advanced.history_source(now);
+        assert_eq!(source.history.unwrap()["daily"][0]["tokens"], 10);
+        assert_eq!(source.cutoff, now.date_naive().pred_opt());
     }
 }
