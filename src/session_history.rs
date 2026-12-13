@@ -102,6 +102,13 @@ pub struct SessionIndex {
     pub more_titles: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct SessionTotals {
+    pub tokens: u128,
+    pub cost_usd: f64,
+    pub unpriced: u128,
+}
+
 impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
         Self {
@@ -150,6 +157,18 @@ impl SessionIndex {
             })
             .collect()
     }
+
+    pub fn period_totals(&self, range: SessionRange, today: NaiveDate) -> SessionTotals {
+        self.rows
+            .iter()
+            .filter(|row| range.includes(today, row.day))
+            .fold(SessionTotals::default(), |mut totals, row| {
+                totals.tokens += u128::from(row.session.tokens.total());
+                totals.cost_usd += row.session.local_cost.usd;
+                totals.unpriced += u128::from(row.session.local_cost.unpriced);
+                totals
+            })
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +192,7 @@ mod tests {
             tokens: Default::default(),
             models: [(model.into(), Default::default())].into(),
             projects: [project.into()].into(),
+            local_cost: Default::default(),
         };
         let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
         unknown_time.last_active_ms = Some(0);

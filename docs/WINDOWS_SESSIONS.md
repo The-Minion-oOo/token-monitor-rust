@@ -1,14 +1,16 @@
 # Searchable session history on Windows
 
-For saved title search and the **Turns** tab, see [Windows session details](WINDOWS_SESSION_DETAILS.md). The results below are from the first session history release.
+The verification and benchmarks below come from the first session history release. [Current visual pass](WINDOWS_SESSIONS_VISUAL.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
 
-Open **Sessions** from the usage window or **Session history** from the tray menu. Search by project, model, session ID, or local date. A search matches every word regardless of case. Use **All tools** and **All dates** to narrow the results when you know which tool ran or when the session was last active.
+Choose **Home → Sessions** or **Session history** from the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Select **Newest** to switch to **Most tokens**.
 
 Open a result to see its ID, projects, models, and token breakdown. The date filter uses the session’s last activity. The token breakdown covers the whole session.
 
 Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. A scan uses the collector’s existing 30-second and 24 MiB report limits. When a refresh fails, the last successful results stay visible with an error.
 
-![A synthetic Claude Code result and the medians from the Javis and Rust search replay.](assets/windows-session-history.svg)
+![Current Windows Sessions list with two synthetic results, token bars, and local cost estimates.](assets/windows-sessions.jpg)
+
+[Original search benchmark graphic](assets/windows-session-history.svg)
 
 ## Compare with Javis
 
