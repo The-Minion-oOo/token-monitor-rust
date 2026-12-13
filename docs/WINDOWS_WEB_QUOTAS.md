@@ -12,6 +12,7 @@ Open **Tool quotas** from the Windows page menu. Web checks take a session for o
 | OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
 | Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
 | Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan or Coding Plan usage windows returned by the selected CLI command |
+| Alibaba Team | Active profile in native Bailian CLI 2.22.0 or later | Combined credits across current Token Plan seats |
 | TypeSafe billing report | Pasted billing response from the selected TypeSafe organization | USD credit balance and reported spend |
 
 The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
@@ -33,11 +34,13 @@ I ran Rust and the pinned Javis v0.108.0 readers against generated account respo
 
 The Alibaba Coding Plan test uses the documented Bailian CLI output shape. It returns 25%, 50% and 25% in the generated five-hour, weekly and monthly windows. The Token Plan fixture also runs through Javis’s Personal reader. [Bailian Coding Plan output](https://github.com/modelstudioai/cli/blob/v2.8.0/packages/commands/src/commands/usage/coding-plan.ts) · [Fixture inputs](../benchmarks/web_quota_fixtures.json) · [Reference replay](../benchmarks/web_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/web/tests.rs)
 
+For Alibaba Team, select the Team profile in Bailian CLI before checking Windows quotas. Windows reads that profile once and checks every page with `bl token-plan list-seats`. The two-page fixture reports 700 of 1,000 credits used and 300 remaining in Rust and Javis. Seats with different current credit cycles share a combined total without a single reset date. [Alibaba seat details](https://help.aliyun.com/en/model-studio/get-subscription-seat-details) · [Fixture inputs](../benchmarks/bailian_team_quota_fixtures.json) · [Reference replay](../benchmarks/bailian_team_quota_reference.cjs)
+
 For TypeSafe, select the organization in the console and copy the billing response from `/api/billing/overview` in the browser Network panel. Paste the response into **TypeSafe billing report**. Windows imports the balance and reported spend locally. The generated USD 4.98 balance matches Javis. The import reads spend from the console. Javis estimates spend from token usage. [TypeSafe billing guidance](https://help.typesafe.ai/articles/5505198974-what-s-a-402-error-and-how-can-i-add-more-credits) · [Fixture inputs](../benchmarks/typesafe_billing_fixtures.json) · [Reference replay](../benchmarks/typesafe_billing_reference.cjs)
 
 ## Account work still open
 
-Live account verification remains open for every connection. TypeSafe automatic billing checks, Trae CN browser authentication, Alibaba Team and console sessions, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
+Live account verification remains open for every connection. TypeSafe automatic billing checks, Trae CN browser authentication, Alibaba console sessions, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
 
 
 ## Windows usage regression

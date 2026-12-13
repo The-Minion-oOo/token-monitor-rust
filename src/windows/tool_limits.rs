@@ -1,3 +1,4 @@
+mod alibaba_team;
 mod cli;
 mod copilot;
 mod kiro;
@@ -29,6 +30,7 @@ enum Source {
     Ark,
     AlibabaToken,
     AlibabaCoding,
+    AlibabaTeam,
     Factory,
     DeepSeek,
     MiniMax,
@@ -66,6 +68,11 @@ const PROVIDERS: &[Provider] = &[
         "alibaba-coding",
         "Alibaba Coding Plan",
         Source::AlibabaCoding,
+    ),
+    Provider::new(
+        "alibaba-team",
+        "Alibaba Team Token Plan",
+        Source::AlibabaTeam,
     ),
     Provider::new("antigravity", "Antigravity", Source::Antigravity),
     Provider::new("cline", "ClinePass", Source::Cline),
@@ -319,6 +326,7 @@ impl Source {
             Self::Ark => Some("arkcli usage plan --format json"),
             Self::AlibabaToken => Some("bl usage token-plan --output json"),
             Self::AlibabaCoding => Some("bl usage coding-plan --output json"),
+            Self::AlibabaTeam => Some("bl token-plan list-seats --output json"),
             _ => None,
         }
     }
@@ -622,6 +630,9 @@ impl Limits {
 }
 
 fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    if source == Source::AlibabaTeam {
+        return alibaba_team::check(cancel);
+    }
     check_api_with(source, key, team, cancel, |host, route, headers| {
         http::request(
             host,

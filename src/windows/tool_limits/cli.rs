@@ -111,7 +111,7 @@ pub(super) fn executable(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
+pub(super) fn version(bytes: &[u8], name: &str) -> Option<(u32, u32, u32)> {
     let text = std::str::from_utf8(bytes).ok()?.trim();
     let text = text
         .strip_prefix(name)
@@ -134,13 +134,21 @@ fn run(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
+    let mut command = Command::new(exe);
+    command.args(args).env(flag, value);
+    run_command(command, timeout, cancel)
+}
+
+pub(super) fn run_command(
+    mut command: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Unavailable);
     }
-    let mut child = Command::new(exe)
-        .args(args)
+    let mut child = command
         .current_dir(env::temp_dir())
-        .env(flag, value)
         .env_remove(crate::hub::SECRET_ENV)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())

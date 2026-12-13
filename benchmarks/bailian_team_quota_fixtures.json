@@ -1,0 +1,252 @@
+{
+  "observed": "2027-01-02T00:00:00Z",
+  "multi_page": [
+    {
+      "Success": true,
+      "Data": {
+        "Items": [
+          {
+            "SeatId": "fixture-seat-0",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-1",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-2",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-3",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-4",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-5",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-6",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-7",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-8",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-9",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          }
+        ],
+        "Total": 11,
+        "PageNo": 1,
+        "PageSize": 10
+      }
+    },
+    {
+      "Success": true,
+      "Data": {
+        "Items": [
+          {
+            "SeatId": "fixture-stopped",
+            "Status": "STOP"
+          }
+        ],
+        "Total": 11,
+        "PageNo": 2,
+        "PageSize": 10
+      }
+    }
+  ],
+  "mixed_cycles": [
+    {
+      "Success": true,
+      "Data": {
+        "Items": [
+          {
+            "SeatId": "fixture-seat-a",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 40
+              },
+              {
+                "EquityType": "RESOURCE_PACK",
+                "CycleTotalValue": 9000
+              }
+            ]
+          },
+          {
+            "SeatId": "fixture-seat-b",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1801440000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799539200000,
+                "CycleTotalValue": 50,
+                "CycleSurplusValue": 10
+              }
+            ]
+          }
+        ],
+        "Total": 2,
+        "PageNo": 1,
+        "PageSize": 10
+      }
+    }
+  ],
+  "expired": [
+    {
+      "Success": true,
+      "Data": {
+        "Items": [
+          {
+            "SeatId": "fixture-seat-expired",
+            "Status": "NORMAL",
+            "StartTime": 1798761600000,
+            "EndTime": 1798848000000,
+            "EquityList": [
+              {
+                "EquityType": "CREDITS",
+                "CycleStartTime": 1798761600000,
+                "CycleEndTime": 1799452800000,
+                "CycleTotalValue": 100,
+                "CycleSurplusValue": 30
+              }
+            ]
+          }
+        ],
+        "Total": 1,
+        "PageNo": 1,
+        "PageSize": 10
+      }
+    }
+  ]
+}
