@@ -65,6 +65,8 @@ These registrations check an account allowance, balance, or provider estimate. D
 
 Windows has fixture results for OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and New API, Sub2API and custom balance requests. [Cloud quota evidence](WINDOWS_CLOUD_QUOTAS.md)
 
+Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae CN, StepFun, Notion AI, OpenDesign and Ollama and the Alibaba Personal plan commands. [Web quota evidence](WINDOWS_WEB_QUOTAS.md)
+
 | Tool | Reference account source | Usage IDs | Limits IDs | Details | Checklist step |
 | --- | --- | --- | --- | --- | --- |
 | TypeSafe | Console session for billing and estimated token spend | — | `typesafe` | — | 11.13 |

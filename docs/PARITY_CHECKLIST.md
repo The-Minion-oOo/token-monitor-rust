@@ -2,7 +2,7 @@
 
 **10 of 18 milestones complete · 52 steps done · 59 planned PRs left**
 
-**Next is 11.13 Web and desktop account quotas.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
+**Next is 11.14 Windows Subsystem for Linux.** [Remaining tools and providers](#11-remaining-tool-and-provider-matrix)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -133,7 +133,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **11.10 Additional CLI usage sources.** Test MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, and OpenCodeReview. [Issue #102](https://github.com/The-Minion-oOo/token-monitor-rust/issues/102) · [Results](WINDOWS_EXTRA_CLI_SOURCES.md)
 - [ ] **11.11 Tool quotas.** Six connections have fixture results. The other account connections and live checks are open. [Issue #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Results](WINDOWS_TOOL_QUOTAS.md)
 - [x] **11.12 API and cloud-provider quotas.** Add OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and configured third-party balances. Live account acceptance belongs to 11.15. [Issue #106](https://github.com/The-Minion-oOo/token-monitor-rust/issues/106) · [Results](WINDOWS_CLOUD_QUOTAS.md)
-- [ ] **11.13 Web and desktop account quotas.** Verify the remaining reference adapters with their supported sign-in methods and account isolation.
+- [ ] **11.13 Web and desktop account quotas.** Eight providers have fixture results for explicit sessions or Bailian CLI. Live testing and remaining sign-in methods are open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [Results](WINDOWS_WEB_QUOTAS.md)
 - [ ] **11.14 Windows Subsystem for Linux.** Test supported file and database-backed collection, including duplicate handling across Windows and WSL.
 - [ ] **11.15 Provider acceptance.** Check every remaining row of the reference matrix and link its evidence before marking this milestone complete. [Pinned provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail)
 

@@ -1,0 +1,53 @@
+# Web and desktop quotas on Windows
+
+Open **Tool quotas** from the Windows page menu. Web checks take a session for one request sequence. The app sends it to the host listed on the page, declines redirects and keeps it off disk. A different provider or workspace clears the credential and the previous reading.
+
+| Connection | Account input | Reports |
+| --- | --- | --- |
+| Hark | `__Secure-hark.session_token` for hark.com | Daily and monthly tokens, available per-feature limits and top-up spend |
+| Manus | `session_id` from the Manus session | Refresh and monthly credits, plus the spendable balance |
+| Trae CN | Explicit IDE access token | Credits used across the returned entitlement packs |
+| StepFun | `Oasis-Token` and `Oasis-Webid` from the same session | Five-hour and weekly limits, or the credit allowance |
+| Notion AI | `token_v2` and the intended workspace ID | Personal allowance for the workspace verified by the session |
+| OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
+| Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
+| Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan or Coding Plan usage windows returned by the selected CLI command |
+
+The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+
+## Fixture replay
+
+I ran Rust and the pinned Javis v0.108.0 readers against generated account responses. The checks verify the destination, credential type, selected workspace, resets and quota units. No real accounts were used.
+
+| Fixture | Reported result in Rust and Javis |
+| --- | --- |
+| Hark | 25% daily, 20% monthly, 20% messages and USD 1.75 top-up spend |
+| Manus | 70% daily, 40% monthly and 800 available credits |
+| Trae CN | 15% used across two credit packs |
+| StepFun | 25% five-hour and 50% weekly, plus a separate credit-plan fixture at 25% |
+| Notion AI | 25% Standard and 50% Select for the confirmed workspace |
+| OpenDesign | 30% five-hour and 60% weekly for the returned workspace |
+| Ollama web | 25% session and 60% weekly in the legacy example. The monthly example shows 12.5%, USD 12.34 in the wallet and USD 2.50 spent. |
+| Alibaba Token Plan | 25% five-hour and 50% weekly |
+
+The Alibaba Coding Plan test uses the documented Bailian CLI output shape. It returns 25%, 50% and 25% in the generated five-hour, weekly and monthly windows. The Token Plan fixture also runs through Javis’s Personal reader. [Bailian Coding Plan output](https://github.com/modelstudioai/cli/blob/v2.8.0/packages/commands/src/commands/usage/coding-plan.ts) · [Fixture inputs](../benchmarks/web_quota_fixtures.json) · [Reference replay](../benchmarks/web_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/web/tests.rs)
+
+## Account work still open
+
+Live account verification remains open for every connection. TypeSafe uses a console billing action that changes with its web build. Trae CN browser authentication, Alibaba Team and console sessions, automatic desktop session discovery, and session renewal remain separate checks. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
+
+
+## Windows usage regression
+
+I reran the 3,160-log Codex and Claude Code workload using build a44aa5a9571e3ce86935bbb0a31058484fe59417 and the pinned Tokscale scanner. The machine used Windows build 26300 and a Ryzen 7 9800X3D. Quota checks were idle during the run.
+
+| Measurement | Result | Samples |
+| --- | ---: | ---: |
+| Cold usage ready | 3,435.5 ms median | 2 |
+| Warm usage ready | 233.5 ms median | 2 |
+| Live usage update | 1,944 ms median | 4 edits |
+| Dashboard private memory | 141.3 MiB | 5-second interval |
+| Hidden private memory | 141.8 MiB | 5-second interval |
+| Hidden CPU | 20.2 CPU seconds per minute | 5-second interval, extrapolated |
+
+[Raw Windows benchmark](../benchmarks/windows_web_quotas_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
