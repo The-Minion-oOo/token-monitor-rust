@@ -1135,7 +1135,13 @@ impl Config {
         // Win32 environment variable values have a 32,767-character limit.
         let mut units = value.encode_utf16().count();
         for (tool, path) in wsl_paths {
-            let entry = format!("{}:{}", tool.scanner_id(), path.display());
+            // The scanner id for Kilo's extension tasks is kilocode.
+            let scanner = if tool == Tool::Kilo {
+                "kilocode"
+            } else {
+                tool.scanner_id()
+            };
+            let entry = format!("{scanner}:{}", path.display());
             let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
             if units + added >= 32_767 {
                 break;

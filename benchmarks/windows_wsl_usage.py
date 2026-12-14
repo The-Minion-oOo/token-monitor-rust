@@ -19,13 +19,15 @@ import time
 import uuid
 
 from windows_activity import run_app
+from windows_agent_sessions import simple, usage
 from windows_baseline import (
     RenderEvents, codex_turn, iso, json_lines, port_for_run, repeat_until, roots_and_settings,
     send_command, write_fixture,
 )
-from windows_cli_sources import droid, gemini, grok, qwen
+from windows_cli_sources import amp_thread, droid, gemini, grok, qwen
 from windows_database_sources import SCANNER_SHA256, write_hermes
 from windows_extra_cli_sources import jcode, junie
+from windows_ide_sources import copilot_otel, extension_task, write
 from windows_model_pricing import fetch, periods
 from windows_session_details import usage_rows
 
@@ -347,6 +349,42 @@ def extended_replay(args, root, distro):
     return comparisons
 
 
+def workspace_replay(args, root, distro):
+    home = Path(rf'\\wsl$\{distro}\home\fixture')
+    if home.exists():
+        raise RuntimeError('Use a fresh fixture distribution')
+    mark = datetime.now().astimezone()
+    write(home / '.local/share/amp/threads/T-wsl-fixture.json', amp_thread('T-wsl-fixture', mark, 12))
+    copilot_otel(home, mark)
+
+    for index, (project, amount) in enumerate((
+        ('.config/Code/User', 110),
+        ('.vscode-server/data/User', 61),
+    )):
+        tasks = home / project / 'globalStorage/kilocode.kilo-code/tasks'
+        extension_task(tasks, f'kilo-wsl-{index}', mark, (amount, 7, 3, 1, 0.1))
+
+    nested = home / '.omo/agent/projects/fixture-project'
+    for name, parent, counts in (
+        ('direct', home / '.omo/senpi-task/children', usage(22, 5)),
+        ('project', nested / 'senpi-task/children', usage(14, 8)),
+        ('excluded', nested / 'unrelated', usage(999, 4)),
+    ):
+        source = parent / name / 'sessions' / f'{name}.jsonl'
+        write(source, simple(mark, name, '/home/fixture/project', counts), lines=True)
+
+    _, env = roots_and_settings(root)
+    config = root / 'usage/collection.json'
+    config.parent.mkdir()
+    config.write_text(json.dumps({'scan_wsl': True}), encoding='utf-8')
+    expected = {'amp': 17, 'copilot': 49, 'kilo': 185, 'senpi': 49}
+    reference = reference_report(args, env, distro, 'amp,copilot,kilocode,senpi')
+    assert reference['windows'] == 0 and reference['clients'] == expected, reference
+    rust = host_compare(args.exe, args.scanner, env, root, sum(expected.values()), lambda *_: {})
+    assert {tool: tokens for tool, tokens in rust['clients'].items() if tokens} == expected, rust
+    return {'reference': reference, 'rust': rust}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     if not __debug__:
@@ -356,7 +394,9 @@ def main():
     parser.add_argument('--reference', type=Path, required=True)
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--extended', action='store_true', help='Replay six sources in a non-root home')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--extended', action='store_true', help='Replay six sources in a non-root home')
+    modes.add_argument('--workspace-tools', action='store_true', help='Replay WSL workspace and CLI files')
     args = parser.parse_args()
     args.exe = args.exe.resolve()
     args.scanner = args.scanner.resolve()
@@ -370,6 +410,9 @@ def main():
         if args.extended:
             with start_fixture(distro):
                 data = {'extended': extended_replay(args, root, distro)}
+        elif args.workspace_tools:
+            with start_fixture(distro):
+                data = {'workspace': workspace_replay(args, root, distro)}
         else:
             stopped = stopped_profile(args, root / 'stopped-before-live')
             assert not stopped['any_running_after_first_report'] and not stopped['any_running_after_exit']
