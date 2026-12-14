@@ -48,7 +48,8 @@ libloading = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSApplication",
-    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSScreen",
+    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSOpenPanel", "NSPanel",
+    "NSResponder", "NSSavePanel", "NSScreen",
     "NSText", "NSTextField", "NSTrackingArea", "NSView", "NSWindow",
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
@@ -56,6 +57,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSString", "NSURL", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
+rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 copilot-sdk = { version = "=2.0.12", default-features = false }

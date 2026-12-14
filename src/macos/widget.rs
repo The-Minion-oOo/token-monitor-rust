@@ -1,3 +1,4 @@
+use super::usage_totals::Totals;
 use crate::desktop_usage::Reports;
 use crate::profile_json;
 use crate::scanner_report::{ModelReport, Tool};
@@ -21,25 +22,6 @@ const HEARTBEAT: i64 = 15 * 60;
 const MIN_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Totals {
-    tokens: String,
-    estimated_usd: Option<f64>,
-    unpriced_tokens: String,
-}
-
-impl Totals {
-    fn new(tokens: u128, estimated_usd: f64, unpriced_tokens: u128) -> Self {
-        Self {
-            tokens: tokens.to_string(),
-            estimated_usd: (estimated_usd.is_finite() && estimated_usd >= 0.0)
-                .then_some(estimated_usd),
-            unpriced_tokens: unpriced_tokens.to_string(),
-        }
-    }
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Usage {
     combined: Totals,
     codex: Totals,
@@ -56,9 +38,8 @@ impl From<&ModelReport> for Usage {
                 row.unpriced_tokens.into(),
             )
         };
-        let (cost, unpriced) = report.pricing_totals();
         Self {
-            combined: Totals::new(report.tool_totals().into_iter().sum(), cost, unpriced),
+            combined: report.into(),
             codex: tool(Tool::Codex),
             claude: tool(Tool::Claude),
         }

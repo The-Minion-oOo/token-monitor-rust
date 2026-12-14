@@ -344,13 +344,15 @@ fn local_report(
 }
 
 pub(crate) fn period_windows(date: NaiveDate) -> Value {
+    let [today, month] = usage_window_ends(date);
+    json!({"today": {"key": date, "endsAt": today}, "month": {"endsAt": month}})
+}
+
+pub(crate) fn usage_window_ends(date: NaiveDate) -> [Option<DateTime<Utc>>; 2] {
     let next_month = date
         .with_day(1)
         .and_then(|day| day.checked_add_months(Months::new(1)));
-    json!({
-        "today": {"key": date, "endsAt": window_end(date.succ_opt())},
-        "month": {"endsAt": window_end(next_month)},
-    })
+    [window_end(date.succ_opt()), window_end(next_month)]
 }
 
 fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {

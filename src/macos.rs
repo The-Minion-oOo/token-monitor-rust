@@ -1,10 +1,12 @@
 mod bubble;
 mod edge_dock;
+mod icloud;
 mod notch;
 mod panel;
 mod platform;
 mod preferences;
 mod readout;
+mod usage_totals;
 mod widget;
 
 use crate::desktop_ui::{ThemeChoice, icon_pixels};
@@ -37,7 +39,7 @@ struct Options {
     profile: PathBuf,
     benchmark: bool,
     login_changes: bool,
-    widget_fixture: bool,
+    benchmark_profile: bool,
 }
 
 impl Options {
@@ -55,7 +57,7 @@ impl Options {
             })
             .unwrap_or_else(|| PathBuf::from("tokscale"));
         let login_changes = !benchmark && profile.is_none();
-        let widget_fixture = benchmark && profile.is_some();
+        let benchmark_profile = benchmark && profile.is_some();
         let profile = profile
             .or_else(|| {
                 let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -69,7 +71,7 @@ impl Options {
             profile,
             benchmark,
             login_changes,
-            widget_fixture,
+            benchmark_profile,
         })
     }
 }
@@ -129,6 +131,9 @@ enum Action {
     BubblePress,
     MenuLayout(Layout),
     WidgetSharing(bool),
+    ChooseIcloudFixture,
+    IcloudToggle(bool),
+    IcloudRefresh,
 }
 
 #[derive(Clone, Copy)]
@@ -255,6 +260,10 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "bubble-off" => Some(Action::BubbleEnabled(false)),
         "widgets-on" => Some(Action::WidgetSharing(true)),
         "widgets-off" => Some(Action::WidgetSharing(false)),
+        "icloud-fixture" => Some(Action::ChooseIcloudFixture),
+        "icloud-on" => Some(Action::IcloudToggle(true)),
+        "icloud-off" => Some(Action::IcloudToggle(false)),
+        "icloud-refresh" => Some(Action::IcloudRefresh),
         "bubble-today" => Some(Action::BubbleLayout(Layout {
             content: Content::Tokens,
             ..Layout::default()
@@ -296,6 +305,7 @@ struct Desktop {
     bubble: Bubble,
     widgets: Option<widget::Publisher>,
     widget_failed: bool,
+    icloud: Option<icloud::Sync>,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -317,7 +327,13 @@ impl Desktop {
         let preferences = Preferences::open(&options.profile, ctx, initial);
         let widgets = widget::Publisher::open(
             &options.profile,
-            options.widget_fixture,
+            options.benchmark_profile,
+            options.login_changes,
+            ctx,
+        );
+        let icloud = icloud::Sync::open(
+            &options.profile,
+            options.benchmark_profile,
             options.login_changes,
             ctx,
         );
@@ -357,6 +373,7 @@ impl Desktop {
             bubble: Bubble::default(),
             widgets,
             widget_failed: false,
+            icloud,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -461,6 +478,22 @@ impl Desktop {
                 self.preferences.save(ctx, next);
             }
             Action::WidgetSharing(enable) => self.share_widgets(enable),
+            Action::ChooseIcloudFixture => {
+                if let Some(icloud) = &mut self.icloud {
+                    icloud.choose_fixture();
+                }
+            }
+            Action::IcloudToggle(enable) => {
+                if let Some(icloud) = &mut self.icloud {
+                    let reports = self.reports.as_ref().filter(|_| self.error.is_none());
+                    icloud.set_enabled(enable, reports);
+                }
+            }
+            Action::IcloudRefresh => {
+                if let Some(icloud) = &self.icloud {
+                    icloud.refresh();
+                }
+            }
         }
         self.pending_report = true;
     }
@@ -540,6 +573,10 @@ impl Desktop {
         } else if self.widget_failed {
             ui.label("Could not update the widget's shared usage.");
         }
+        if let Some(icloud) = &mut self.icloud {
+            ui.separator();
+            icloud.settings(ui, self.reports.as_ref().filter(|_| self.error.is_none()));
+        }
     }
 
     fn share_widgets(&mut self, enable: bool) {
@@ -592,6 +629,7 @@ impl Desktop {
                     "widgets_available": self.widgets.is_some(),
                     "widget_sharing": self.widgets.as_ref().is_some_and(widget::Publisher::sharing),
                     "widget_error": self.widget_failed,
+                    "icloud": self.icloud.as_ref().map(icloud::Sync::evidence),
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -648,6 +686,9 @@ impl eframe::App for Desktop {
                     if let Some(widgets) = &self.widgets {
                         widgets.record(&reports);
                     }
+                    if let Some(icloud) = &self.icloud {
+                        icloud.record(Some(&reports));
+                    }
                     self.reports = Some(reports);
                     self.error = None;
                     self.generation += 1;
@@ -655,6 +696,9 @@ impl eframe::App for Desktop {
                 Err(error) => {
                     if let Some(widgets) = &self.widgets {
                         widgets.stale();
+                    }
+                    if let Some(icloud) = &self.icloud {
+                        icloud.record(None);
                     }
                     self.error = Some(error);
                 }
@@ -664,6 +708,7 @@ impl eframe::App for Desktop {
         let widget_failed = self.widgets.as_ref().is_some_and(widget::Publisher::failed);
         self.pending_report |= self.widget_failed != widget_failed;
         self.widget_failed = widget_failed;
+        self.pending_report |= self.icloud.as_mut().is_some_and(icloud::Sync::poll);
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
         let reports = self.reports.as_ref().filter(|reports| {
@@ -733,6 +778,9 @@ impl eframe::App for Desktop {
                 self.error.as_ref(),
                 self.page == Page::Dashboard,
             );
+            if let Some(icloud) = &self.icloud {
+                icloud.show(ui, self.period);
+            }
         });
         self.emit(ui.ctx(), frame);
     }
