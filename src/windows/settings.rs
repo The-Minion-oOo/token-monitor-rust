@@ -12,6 +12,7 @@ enum Section {
     Collection,
     Limits,
     Status,
+    Discord,
     Subscriptions,
     Sync,
 }
@@ -76,6 +77,7 @@ impl TrayApp {
             ),
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
             (Section::Status, "Status", "Providers and refresh"),
+            (Section::Discord, "Discord", "Rich Presence"),
             (
                 Section::Subscriptions,
                 "Subscriptions",
@@ -141,6 +143,10 @@ impl TrayApp {
     fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
         match section {
             Section::Status => self.provider_status.settings(ui),
+            Section::Discord => {
+                let today = self.discord_today();
+                self.discord.settings(ui, today);
+            }
             Section::General => {
                 self.startup.ui(ui);
                 ui.separator();

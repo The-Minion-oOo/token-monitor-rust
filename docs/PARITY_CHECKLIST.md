@@ -179,7 +179,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [ ] **16.1 WidgetKit.** Verify the small, medium, and large macOS usage widgets, including sharing and refresh from the gallery on a signed install. [Issue #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188)
 - [ ] **16.2 iCloud sync.** Verify combined totals, delayed transfers, and conflict handling, including live delivery between Macs signed into the same iCloud account. [Issue #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190)
 - [x] **16.3 Provider status view.** Check the 12 supported sources on Windows, macOS, and Linux. Verify manual and scheduled refresh, source selection, and failure recovery. [Issue #192](https://github.com/The-Minion-oOo/token-monitor-rust/issues/192)
-- [ ] **16.4 Discord Rich Presence.** Verify opt-in, published fields, and behavior after disabling it.
+- [ ] **16.4 Discord Rich Presence.** Verify opt-in, shared fields, reconnects, and clearing. Check how the activity appears in a signed-in Discord desktop client. [Issue #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194)
 
 ### 17. Existing plugins
 

@@ -1,15 +1,12 @@
 """Replay public status response formats without contacting a provider."""
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 
-from headless_agent import write_claude, write_codex
-from native_desktop import running
+from native_desktop import isolated_usage_profile, running
 
 
 EXPECTED = {
@@ -36,40 +33,8 @@ def status_fixture(path, payloads):
     pending.replace(path)
 
 
-def profile_at(root):
-    home = root / 'home'
-    if os.name == 'nt':
-        system_keys = {'PATH', 'PATHEXT', 'WINDIR', 'SYSTEMROOT', 'COMSPEC', 'SYSTEMDRIVE',
-                       'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'}
-        env = {key: value for key, value in os.environ.items() if key.upper() in system_keys}
-    else:
-        env = dict(os.environ)
-    env.update({key: str(value) for key, value in {
-        'HOME': home, 'USERPROFILE': home, 'CFFIXED_USER_HOME': home,
-        'APPDATA': root / 'roaming', 'LOCALAPPDATA': root / 'local',
-        'CODEX_HOME': home / '.codex', 'CLAUDE_CONFIG_DIR': home / '.claude',
-        'XDG_CONFIG_HOME': root / 'config', 'XDG_STATE_HOME': root / 'state',
-        'XDG_CACHE_HOME': root / 'cache', 'XDG_DATA_HOME': root / 'data',
-        'TOKSCALE_CONFIG_DIR': root / 'tokscale', 'REASONIX_STATE_HOME': root / 'reasonix',
-        'TEMP': root / 'temp', 'TMP': root / 'temp', 'TMPDIR': root / 'temp',
-        'TOKSCALE_PRICING_CACHE_ONLY': '1', 'TZ': 'UTC',
-    }.items()})
-    (root / 'temp').mkdir()
-    if os.name == 'nt':
-        # Avoid native Zed discovery and keep generated reads inside this profile.
-        zed = root / 'data' / 'zed' / 'threads' / 'threads.db'
-        zed.parent.mkdir(parents=True)
-        zed.touch()
-    directory = root / ('usage' if os.name == 'nt' else 'profile')
-    directory.mkdir()
-    now = datetime.now(timezone.utc)
-    write_codex(home, now, 1)
-    write_claude(home, now)
-    return directory, env
-
-
 def replay(exe, scanner, root):
-    directory, env = profile_at(root)
+    directory, env, _, _ = isolated_usage_profile(root)
     profile = None if os.name == 'nt' else directory
     fixture = directory / 'provider-status-fixture.json'
     settings = directory / 'provider-status.json'

@@ -88,6 +88,12 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             python3 -B benchmarks/provider_status_desktop.py \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay Discord presence on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/discord_presence_desktop.py \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Verify Settings and the desktop keyring on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET

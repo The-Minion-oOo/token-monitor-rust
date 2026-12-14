@@ -25,6 +25,12 @@ mod desktop_ui;
     all(target_os = "linux", feature = "linux-desktop")
 ))]
 mod desktop_usage;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
+mod discord_presence;
 #[cfg(any(windows, target_os = "macos", test))]
 mod edge_geometry;
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]

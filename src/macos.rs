@@ -116,6 +116,7 @@ enum Action {
     Shortcut(u32),
     Refresh,
     CheckProviderStatus,
+    DiscordSharing(bool),
     Quit,
     Zoom(Zoom),
     Theme(ThemeChoice),
@@ -223,6 +224,8 @@ fn benchmark_action(line: &str) -> Option<Action> {
     match line {
         "provider-status" => Some(Action::Open(Page::Status)),
         "provider-status-check" => Some(Action::CheckProviderStatus),
+        "discord-on" => Some(Action::DiscordSharing(true)),
+        "discord-off" => Some(Action::DiscordSharing(false)),
         "today" => Some(Action::Period(0)),
         "month" => Some(Action::Period(1)),
         "all-time" => Some(Action::Period(2)),
@@ -312,6 +315,7 @@ struct Desktop {
     widget_failed: bool,
     icloud: Option<icloud::Sync>,
     provider_status: crate::desktop_status::Status,
+    discord: crate::discord_presence::Presence,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -345,6 +349,7 @@ impl Desktop {
         );
         let provider_status =
             crate::desktop_status::Status::open(&options.profile, options.benchmark);
+        let discord = crate::discord_presence::Presence::open(&options.profile, options.benchmark);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -383,6 +388,7 @@ impl Desktop {
             widget_failed: false,
             icloud,
             provider_status,
+            discord,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -437,6 +443,7 @@ impl Desktop {
                     self.provider_status.check(ctx);
                 }
             }
+            Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
             Action::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -594,6 +601,17 @@ impl Desktop {
         ui.separator();
         ui.heading("Status");
         self.provider_status.settings(ui);
+        ui.separator();
+        ui.heading("Discord");
+        let today = self.discord_today();
+        self.discord.settings(ui, today);
+    }
+
+    fn discord_today(&self) -> Option<crate::discord_presence::Today> {
+        self.reports
+            .as_ref()
+            .filter(|_| self.error.is_none())
+            .and_then(|reports| crate::discord_presence::Today::from_report(&reports[0]))
     }
 
     fn share_widgets(&mut self, enable: bool) {
@@ -648,6 +666,7 @@ impl Desktop {
                     "widget_error": self.widget_failed,
                     "icloud": self.icloud.as_ref().map(icloud::Sync::evidence),
                     "provider_status": self.provider_status.evidence(),
+                    "discord": self.discord.evidence(),
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -732,6 +751,10 @@ impl eframe::App for Desktop {
             && self.page == Page::Status
             && ctx.input(|input| input.viewport().minimized != Some(true));
         self.pending_report |= self.provider_status.update(ctx, visible_status);
+        let discord_today = (self.discord.enabled() && !self.quitting)
+            .then(|| self.discord_today())
+            .flatten();
+        self.pending_report |= self.discord.update(ctx, discord_today);
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
         let reports = self.reports.as_ref().filter(|reports| {

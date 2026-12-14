@@ -52,6 +52,7 @@ pub(crate) fn run() -> eframe::Result {
             let collector = Collector::new(ctx.clone(), scanner, profile.clone())?;
             let settings = settings::Settings::open(ctx, &profile);
             let provider_status = crate::desktop_status::Status::open(&profile, benchmark);
+            let discord = crate::discord_presence::Presence::open(&profile, benchmark);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
@@ -61,6 +62,7 @@ pub(crate) fn run() -> eframe::Result {
                 collector,
                 settings,
                 provider_status,
+                discord,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -121,6 +123,7 @@ enum Action {
     Period(usize),
     Refresh,
     CheckProviderStatus,
+    DiscordSharing(bool),
     Quit,
     Toggle,
     Hide,
@@ -170,6 +173,8 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "dashboard" => Some(Action::Open(Page::Dashboard)),
         "provider-status" => Some(Action::Open(Page::Status)),
         "provider-status-check" => Some(Action::CheckProviderStatus),
+        "discord-on" => Some(Action::DiscordSharing(true)),
+        "discord-off" => Some(Action::DiscordSharing(false)),
         "settings" => Some(Action::Open(Page::Settings)),
         "today" => Some(Action::Period(0)),
         "month" => Some(Action::Period(1)),
@@ -215,6 +220,7 @@ struct Desktop {
     collector: Collector,
     settings: settings::Settings,
     provider_status: crate::desktop_status::Status,
+    discord: crate::discord_presence::Presence,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -268,6 +274,7 @@ impl Desktop {
                     self.provider_status.check(ctx);
                 }
             }
+            Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
             Action::Open(page) => {
                 self.open_page(page);
                 self.show(ctx);
@@ -320,6 +327,13 @@ impl Desktop {
             .map_or(launch::State::Unavailable, |entry| entry.state)
     }
 
+    fn discord_today(&self) -> Option<crate::discord_presence::Today> {
+        self.reports
+            .as_ref()
+            .filter(|_| self.error.is_none())
+            .and_then(|reports| crate::discord_presence::Today::from_report(&reports[0]))
+    }
+
     fn emit(&mut self) {
         if !self.benchmark || !self.pending_report {
             return;
@@ -341,6 +355,7 @@ impl Desktop {
                 "start_at_login": self.launch_state(),
                 "settings": self.settings.status(),
                 "provider_status": self.provider_status.evidence(),
+                "discord": self.discord.evidence(),
                 "page": self.page.label(),
                 "period": PERIODS[self.period],
                 "generation": self.generation,
@@ -377,6 +392,12 @@ impl eframe::App for Desktop {
             }
             self.pending_report = true;
         }
+        let discord_today = self
+            .discord
+            .enabled()
+            .then(|| self.discord_today())
+            .flatten();
+        self.pending_report |= self.discord.update(ctx, discord_today);
         if !self.visible {
             self.emit();
         }
@@ -424,7 +445,15 @@ impl eframe::App for Desktop {
                     ui.label("Could not update Start at Login.");
                 }
                 ui.separator();
-                self.settings.ui(ui, &mut self.provider_status);
+                let today = self.discord_today();
+                self.settings.ui(ui, |ui| {
+                    ui.separator();
+                    ui.heading("Status");
+                    self.provider_status.settings(ui);
+                    ui.separator();
+                    ui.heading("Discord");
+                    self.discord.settings(ui, today);
+                });
                 return;
             }
             if self.page == Page::Status {
