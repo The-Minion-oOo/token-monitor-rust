@@ -3,6 +3,7 @@ use crate::hub_client::{SettingsOutcome, Status};
 use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,10 +16,62 @@ const MAX_CONFLICTS: u8 = 3;
 const RETRY: Duration = Duration::from_secs(5);
 const JOURNAL_ERROR: &str = "Could not keep the pending account labels on this computer.";
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(in crate::windows) enum Provider {
+    Codex,
+    Notion,
+    OpenDesign,
+    Volcengine,
+}
+
+impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Notion => "notion",
+            Self::OpenDesign => "opendesign",
+            Self::Volcengine => "volcengine",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::windows) struct Identity {
+    pub(in crate::windows) provider: Provider,
+    pub(in crate::windows) key: String,
+}
+
+impl Identity {
+    pub(in crate::windows) fn from_verified_parts(provider: Provider, parts: &[&str]) -> Self {
+        let mut hash = Sha256::new();
+        for part in std::iter::once(provider.name()).chain(parts.iter().copied()) {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        Self {
+            provider,
+            key: format!("sha256:{:x}", hash.finalize()),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Edit {
     key: String,
     label: String,
+}
+
+impl Edit {
+    fn account(&self) -> Option<(Provider, &str)> {
+        let (provider, key) = match self.key.split_once('/') {
+            Some(("notion", key)) => (Provider::Notion, key),
+            Some(("opendesign", key)) => (Provider::OpenDesign, key),
+            Some(("volcengine", key)) => (Provider::Volcengine, key),
+            Some(_) => return None,
+            None => (Provider::Codex, self.key.as_str()),
+        };
+        digest_key(key).then_some((provider, key))
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -31,7 +84,6 @@ pub(super) enum Request {
 }
 
 struct Draft {
-    key: String,
     original: String,
     text: String,
 }
@@ -51,9 +103,9 @@ pub(super) struct AccountSync {
     path: PathBuf,
     journal: Option<Journal>,
     destination: Option<String>,
+    selection: u64,
     sync: Sync,
-    // A visible editor belongs to one account and one selected destination.
-    draft: Option<Draft>,
+    drafts: BTreeMap<(Provider, String), Draft>,
     note: Option<&'static str>,
 }
 
@@ -66,8 +118,10 @@ impl AccountSync {
                     digest_key(destination)
                         && !edits.is_empty()
                         && edits.iter().all(|edit| {
-                            normalized_edit(&edit.key, &edit.label)
-                                .is_ok_and(|normalized| normalized.label == edit.label)
+                            edit.account().is_some_and(|(provider, key)| {
+                                normalized_edit(provider, key, &edit.label)
+                                    .is_ok_and(|normalized| normalized.label == edit.label)
+                            })
                         })
                 })
         });
@@ -75,16 +129,18 @@ impl AccountSync {
             path,
             journal,
             destination: None,
+            selection: 0,
             sync: Sync::default(),
-            draft: None,
+            drafts: BTreeMap::new(),
             note: None,
         }
     }
 
     pub(super) fn select(&mut self, destination: Option<String>) {
         self.destination = destination;
+        self.selection = self.selection.wrapping_add(1);
         self.sync = Sync::default();
-        self.draft = None;
+        self.drafts.clear();
         self.note = None;
     }
 
@@ -97,21 +153,36 @@ impl AccountSync {
         self.sync.document = Some(document);
     }
 
-    pub(super) fn display(&self, key: &str) -> Option<&str> {
+    pub(super) fn display(&self, provider: Provider, key: &str) -> Option<&str> {
         if self.sync.denied || self.sync.unsupported {
             return None;
         }
         self.pending()
             .iter()
             .rev()
-            .find(|edit| edit.key == key)
+            .find(|edit| edit.account() == Some((provider, key)))
             .map(|edit| edit.label.as_str())
-            .or_else(|| self.sync.document.as_ref()?.value["codex"]["labels"][key].as_str())
+            .or_else(|| self.sync.document.as_ref()?.value[provider.name()]["labels"][key].as_str())
             .filter(|value| !value.is_empty())
     }
 
-    pub(super) fn queue(&mut self, key: &str, label: &str) -> Result<(), &'static str> {
-        let edit = normalized_edit(key, label)?;
+    pub(super) fn rank(&self, provider: Provider, key: &str) -> Option<usize> {
+        if self.sync.denied || self.sync.unsupported {
+            return None;
+        }
+        self.sync.document.as_ref()?.value[provider.name()]["order"]
+            .as_array()?
+            .iter()
+            .position(|item| item.as_str() == Some(key))
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        provider: Provider,
+        key: &str,
+        label: &str,
+    ) -> Result<(), &'static str> {
+        let edit = normalized_edit(provider, key, label)?;
         let destination = self
             .destination
             .as_ref()
@@ -136,7 +207,13 @@ impl AccountSync {
         Ok(())
     }
 
-    pub(super) fn editor(&mut self, ui: &mut eframe::egui::Ui, key: &str, status: Status) {
+    pub(super) fn editor(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        provider: Provider,
+        key: &str,
+        status: Status,
+    ) {
         if self.destination.is_none()
             || self.sync.denied
             || self.sync.unsupported
@@ -144,44 +221,63 @@ impl AccountSync {
         {
             return;
         }
-        ui.collapsing("Shared account label", |ui| {
-            let draft = self.edit_draft(key);
-            ui.add(
-                eframe::egui::TextEdit::singleline(&mut draft.text)
-                    .char_limit(256)
-                    .hint_text("Account label"),
-            );
-            if ui
-                .add_enabled(
-                    draft.text != draft.original,
-                    eframe::egui::Button::new("Save label"),
-                )
-                .clicked()
-            {
-                let label = draft.text.clone();
-                match self.queue(key, &label) {
-                    Ok(()) => self.draft = None,
-                    Err(error) => self.note = Some(error),
+        let editor_id = self.editor_id(provider, key);
+        eframe::egui::CollapsingHeader::new("Shared account label")
+            .id_salt(editor_id)
+            .show(ui, |ui| {
+                let draft = self.edit_draft(provider, key);
+                ui.add(
+                    eframe::egui::TextEdit::singleline(&mut draft.text)
+                        .id(editor_id.with("label"))
+                        .char_limit(256)
+                        .hint_text("Account label"),
+                );
+                if ui
+                    .add_enabled(
+                        draft.text != draft.original,
+                        eframe::egui::Button::new("Save label"),
+                    )
+                    .clicked()
+                {
+                    let label = draft.text.clone();
+                    match self.queue(provider, key, &label) {
+                        Ok(()) => {
+                            self.drafts.remove(&(provider, key.to_owned()));
+                        }
+                        Err(error) => self.note = Some(error),
+                    }
                 }
-            }
-            if let Some(note) = self.note {
-                ui.small(note);
-            }
-        });
+                if let Some(note) = self.note {
+                    ui.small(note);
+                }
+            });
     }
 
-    fn edit_draft(&mut self, key: &str) -> &mut Draft {
-        let current = self.display(key).unwrap_or_default();
-        if self.draft.as_ref().is_none_or(|draft| {
-            draft.key != key || (draft.text == draft.original && draft.original != current)
-        }) {
-            self.draft = Some(Draft {
-                key: key.to_owned(),
-                original: current.to_owned(),
-                text: current.to_owned(),
-            });
+    fn editor_id(&self, provider: Provider, key: &str) -> eframe::egui::Id {
+        eframe::egui::Id::unique((
+            "shared-account-label",
+            self.selection,
+            self.destination.as_deref(),
+            provider.name(),
+            key,
+        ))
+    }
+
+    fn edit_draft(&mut self, provider: Provider, key: &str) -> &mut Draft {
+        let current = self.display(provider, key).unwrap_or_default().to_owned();
+        let id = (provider, key.to_owned());
+        if self.drafts.len() == MAX_EDITS && !self.drafts.contains_key(&id) {
+            self.drafts.pop_first();
         }
-        self.draft.as_mut().expect("account label draft")
+        let draft = self.drafts.entry(id).or_insert_with(|| Draft {
+            original: current.clone(),
+            text: current.clone(),
+        });
+        if draft.text == draft.original && draft.original != current {
+            draft.original = current.clone();
+            draft.text = current;
+        }
+        draft
     }
 
     pub(super) fn next(
@@ -336,14 +432,20 @@ fn digest_key(value: &str) -> bool {
     })
 }
 
-fn normalized_edit(key: &str, label: &str) -> Result<Edit, &'static str> {
+fn normalized_edit(provider: Provider, key: &str, label: &str) -> Result<Edit, &'static str> {
     if !digest_key(key) {
-        return Err("This Codex account could not be matched to the Hub.");
+        return Err("This account could not be matched to the Hub.");
     }
-    let normalized = KIND.normalize(&json!({"codex":{"labels":{(key):label},"order":[]}}))?;
+    let namespace = provider.name();
+    let normalized = KIND.normalize(&json!({(namespace):{"labels":{(key):label},"order":[]}}))?;
     Ok(Edit {
-        key: key.to_owned(),
-        label: normalized["codex"]["labels"][key]
+        // An older build rejects a provider-scoped entry before it can replay it as Codex.
+        key: if provider == Provider::Codex {
+            key.to_owned()
+        } else {
+            format!("{namespace}/{key}")
+        },
+        label: normalized[namespace]["labels"][key]
             .as_str()
             .unwrap_or_default()
             .to_owned(),
@@ -361,16 +463,20 @@ fn replay(base: &Value, edits: &[Edit]) -> Result<Batch, &'static str> {
     } else {
         base.clone()
     };
-    if value.get("codex").is_none() {
-        value["codex"] = json!({"labels":{},"order":[]});
-    }
-    let labels = value["codex"]["labels"]
+    let groups = value
         .as_object_mut()
-        .ok_or("Invalid Codex labels on this Hub.")?;
+        .ok_or("Invalid account settings on this Hub.")?;
     let mut accepted = Vec::new();
     for (i, edit) in edits.iter().enumerate() {
-        if labels.contains_key(&edit.key) || labels.len() < MAX_LABELS {
-            labels.insert(edit.key.clone(), edit.label.clone().into());
+        let (provider, key) = edit.account().ok_or("Invalid pending account label.")?;
+        let group = groups
+            .entry(provider.name())
+            .or_insert_with(|| json!({"labels":{},"order":[]}));
+        let labels = group["labels"]
+            .as_object_mut()
+            .ok_or("Invalid account labels on this Hub.")?;
+        if labels.contains_key(key) || labels.len() < MAX_LABELS {
+            labels.insert(key.to_owned(), edit.label.clone().into());
             accepted.push(i);
         }
     }
@@ -393,16 +499,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut accounts = AccountSync::open(root.path());
         accounts.select(Some(PERSONAL.to_owned()));
-        accounts.queue(WORK, "Research").unwrap();
-        accounts.queue(WORK, "").unwrap();
-        assert_eq!(accounts.display(WORK), None);
+        accounts.queue(Provider::Codex, WORK, "Research").unwrap();
+        accounts.queue(Provider::Codex, WORK, "").unwrap();
+        assert_eq!(accounts.display(Provider::Codex, WORK), None);
         let mut reopened = AccountSync::open(root.path());
         reopened.select(Some(WORK.to_owned()));
         assert!(reopened.pending().is_empty());
         reopened.select(Some(PERSONAL.to_owned()));
         assert_eq!(reopened.pending().len(), 2);
-        assert_eq!(reopened.display(WORK), None);
-        assert!(reopened.queue("unverified-key", "Do not share").is_err());
+        assert_eq!(reopened.display(Provider::Codex, WORK), None);
+        assert!(
+            reopened
+                .queue(Provider::Codex, "unverified-key", "Do not share")
+                .is_err()
+        );
     }
 
     #[test]
@@ -411,7 +521,7 @@ mod tests {
             "codex": {"labels": {(PERSONAL): "Personal", (WORK): "Before"}, "order": [PERSONAL, WORK]},
             "claude": {"labels": {"fixture": "Other provider"}, "order": []}
         });
-        let edit = normalized_edit(WORK, "").unwrap();
+        let edit = normalized_edit(Provider::Codex, WORK, "").unwrap();
         let changed = replay(&current, &[edit]).unwrap().value;
         assert_eq!(changed["codex"]["labels"][PERSONAL], "Personal");
         assert_eq!(changed["codex"]["labels"][WORK], "");
@@ -420,25 +530,94 @@ mod tests {
     }
 
     #[test]
+    fn new_provider_edits_keep_existing_journals_and_provider_order_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hub-account-label-edits.json");
+        profile_json::write(
+            &path,
+            &json!({(PERSONAL): [{"key": WORK, "label": "Legacy"}]}),
+        )
+        .unwrap();
+        let mut accounts = AccountSync::open(root.path());
+        accounts.select(Some(PERSONAL.to_owned()));
+        accounts
+            .queue(Provider::Volcengine, WORK, "New plan name")
+            .unwrap();
+        accounts.edit_draft(Provider::Codex, WORK).text = "Codex draft".into();
+        accounts.edit_draft(Provider::Volcengine, WORK).text = "Ark draft".into();
+        assert_eq!(
+            accounts.edit_draft(Provider::Codex, WORK).text,
+            "Codex draft"
+        );
+        assert_eq!(
+            accounts.edit_draft(Provider::Volcengine, WORK).text,
+            "Ark draft"
+        );
+        assert!(!digest_key(&accounts.pending()[1].key));
+
+        let mut reopened = AccountSync::open(root.path());
+        reopened.select(Some(PERSONAL.to_owned()));
+        assert_eq!(reopened.display(Provider::Codex, WORK), Some("Legacy"));
+        assert_eq!(
+            reopened.display(Provider::Volcengine, WORK),
+            Some("New plan name")
+        );
+        let current = json!({"volcengine":{"labels":{},"order":[WORK, PERSONAL]}});
+        let batch = replay(&current, reopened.pending()).unwrap();
+        assert_eq!(batch.accepted, [0, 1]);
+        assert_eq!(
+            batch.value["volcengine"]["order"],
+            current["volcengine"]["order"]
+        );
+        assert_eq!(batch.value["volcengine"]["labels"][WORK], "New plan name");
+        assert_eq!(batch.value["codex"]["labels"][WORK], "Legacy");
+        reopened.install(Document {
+            value: batch.value,
+            ..Document::default()
+        });
+        assert_eq!(reopened.rank(Provider::Volcengine, WORK), Some(0));
+        assert_eq!(reopened.rank(Provider::Volcengine, PERSONAL), Some(1));
+        assert_eq!(reopened.rank(Provider::Codex, WORK), None);
+    }
+
+    #[test]
     fn editor_refreshes_an_untouched_draft_but_preserves_dirty_text() {
         let root = tempfile::tempdir().unwrap();
         let mut accounts = AccountSync::open(root.path());
-        assert_eq!(accounts.edit_draft(PERSONAL).text, "");
+        assert_eq!(accounts.edit_draft(Provider::Codex, PERSONAL).text, "");
         accounts.install(Document {
             revision: 1,
             value: json!({"codex":{"labels":{(PERSONAL):"Remote"},"order":[]}}),
             ..Document::default()
         });
-        assert_eq!(accounts.edit_draft(PERSONAL).text, "Remote");
-        accounts.edit_draft(PERSONAL).text = "Local draft".into();
+        assert_eq!(
+            accounts.edit_draft(Provider::Codex, PERSONAL).text,
+            "Remote"
+        );
+        accounts.edit_draft(Provider::Codex, PERSONAL).text = "Local draft".into();
         accounts.install(Document {
             revision: 2,
             value: json!({"codex":{"labels":{(PERSONAL):"New remote"},"order":[]}}),
             ..Document::default()
         });
-        let draft = accounts.edit_draft(PERSONAL);
+        let draft = accounts.edit_draft(Provider::Codex, PERSONAL);
         assert_eq!(draft.original, "Remote");
         assert_eq!(draft.text, "Local draft");
+    }
+
+    #[test]
+    fn widget_text_state_never_crosses_provider_or_hub_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let mut accounts = AccountSync::open(root.path());
+        accounts.select(Some(PERSONAL.to_owned()));
+        let first = accounts.editor_id(Provider::Codex, WORK);
+        assert_ne!(first, accounts.editor_id(Provider::Volcengine, WORK));
+        accounts.install(Document::default());
+        assert_eq!(first, accounts.editor_id(Provider::Codex, WORK));
+        accounts.select(Some(WORK.to_owned()));
+        assert_ne!(first, accounts.editor_id(Provider::Codex, WORK));
+        accounts.select(Some(PERSONAL.to_owned()));
+        assert_ne!(first, accounts.editor_id(Provider::Codex, WORK));
     }
 
     #[test]
@@ -446,7 +625,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut accounts = AccountSync::open(root.path());
         accounts.select(Some(PERSONAL.to_owned()));
-        accounts.queue(WORK, "Queued offline").unwrap();
+        accounts
+            .queue(Provider::Codex, WORK, "Queued offline")
+            .unwrap();
         let mut labels = serde_json::Map::new();
         labels.insert(PERSONAL.to_owned(), "Existing".into());
         for index in 1..MAX_LABELS {
@@ -458,8 +639,13 @@ mod tests {
             value: base.clone(),
             ..Document::default()
         });
-        assert_eq!(accounts.queue(WORK, "Another new label"), Err(NO_ROOM));
-        accounts.queue(PERSONAL, "Existing rename").unwrap();
+        assert_eq!(
+            accounts.queue(Provider::Codex, WORK, "Another new label"),
+            Err(NO_ROOM)
+        );
+        accounts
+            .queue(Provider::Codex, PERSONAL, "Existing rename")
+            .unwrap();
 
         let batch = replay(&base, accounts.pending()).unwrap();
         assert_eq!(batch.accepted, [1]);
@@ -478,13 +664,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut accounts = AccountSync::open(root.path());
         accounts.select(Some(PERSONAL.to_owned()));
-        accounts.queue(PERSONAL, "First").unwrap();
-        accounts.queue(WORK, "Second").unwrap();
+        accounts.queue(Provider::Codex, PERSONAL, "First").unwrap();
+        accounts.queue(Provider::Codex, WORK, "Second").unwrap();
         accounts.acknowledge(&[0], &eframe::egui::Context::default());
         let mut reopened = AccountSync::open(root.path());
         reopened.select(Some(PERSONAL.to_owned()));
         assert_eq!(reopened.pending().len(), 1);
-        assert_eq!(reopened.display(WORK), Some("Second"));
-        assert_eq!(reopened.display(PERSONAL), None);
+        assert_eq!(reopened.display(Provider::Codex, WORK), Some("Second"));
+        assert_eq!(reopened.display(Provider::Codex, PERSONAL), None);
     }
 }

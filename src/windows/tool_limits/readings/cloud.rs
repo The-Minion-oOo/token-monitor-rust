@@ -1,7 +1,8 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
-use super::{Amount, Reading, epoch_ms, iso, meter, money, number, percentage, usd};
+use super::{Amount, Reading, epoch_ms, identify, iso, meter, money, number, percentage, usd};
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::tool_limits::Error;
 
 fn nonnegative(value: &Value) -> Option<f64> {
@@ -258,12 +259,37 @@ pub(super) fn ark(body: &Value, notices: &mut Vec<&'static str>) -> Result<Vec<R
                 continue;
             }
             match ark_plan(item, name) {
-                Ok(plan) => rows.extend(plan),
+                Ok(plan) => rows.extend(identify(plan, ark_identity(viewer, product))),
                 Err(_) => notices.push(failure),
             }
         }
     }
     Ok(rows)
+}
+
+fn ark_identity(viewer: &Value, product: &str) -> Option<AccountIdentity> {
+    let field = |name| match viewer.get(name) {
+        None | Some(Value::Null) => Some(""),
+        Some(Value::String(text))
+            if text.len() <= 128
+                && text.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                }) =>
+        {
+            Some(text.as_str())
+        }
+        _ => None,
+    };
+    let account = field("account_id")?;
+    if account.is_empty() || account.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    let user = field("user_id")?;
+    let region = field("region")?;
+    Some(AccountIdentity::from_verified_parts(
+        AccountProvider::Volcengine,
+        &["arkcli", account, user, region, product],
+    ))
 }
 
 fn ark_plan(item: &Value, name: &'static str) -> Result<Vec<Reading>, Error> {

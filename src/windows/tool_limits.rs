@@ -19,7 +19,9 @@ use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
-use readings::{Amount, Snapshot};
+use super::hub_receiver::{AccountIdentity, Receiver as HubReceiver};
+use super::{BenchmarkEvent, emit_benchmark};
+use readings::{Amount, Reading, Snapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -378,6 +380,7 @@ pub(super) struct Limits {
     third_party: third_party::Draft,
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
+    reported_accounts: Option<Vec<String>>,
 }
 
 struct Task {
@@ -433,6 +436,7 @@ impl Limits {
 
     fn discard_check(&mut self) {
         self.result = None;
+        self.reported_accounts = None;
         // WinHTTP can finish an in-flight read after cancellation. Keep its
         // receiver until it finishes so repeated navigation cannot stack jobs.
         if let Some(task) = &self.task {
@@ -492,14 +496,39 @@ impl Limits {
         finishing
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, checks_enabled: bool) {
+    pub(super) fn benchmark_accounts(&mut self, fixture: &str) {
+        self.close();
+        if let Some(index) = PROVIDERS
+            .iter()
+            .position(|provider| provider.source == Source::Ark)
+        {
+            self.selected = index;
+            self.result = Some(readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()));
+        }
+    }
+
+    pub(super) fn benchmark_identity(&self, row: usize) -> Option<&AccountIdentity> {
+        let result = self.result.as_ref()?.as_ref().ok()?;
+        if Utc::now() >= result.observed + FRESH_FOR {
+            return None;
+        }
+        result.rows.get(row)?.account.as_ref()
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        checks_enabled: bool,
+        hub: &mut HubReceiver,
+        benchmark: bool,
+    ) {
         self.collect();
         egui::ScrollArea::vertical()
             .id_salt("tool-quota-page")
-            .show(ui, |ui| self.form(ui, checks_enabled));
+            .show(ui, |ui| self.form(ui, checks_enabled, hub, benchmark));
     }
 
-    fn form(&mut self, ui: &mut Ui, checks_enabled: bool) {
+    fn form(&mut self, ui: &mut Ui, checks_enabled: bool, hub: &mut HubReceiver, benchmark: bool) {
         let before = self.selected;
         ui.heading("Tool quotas");
         egui::ComboBox::from_id_salt("tool-quota-provider")
@@ -646,7 +675,20 @@ impl Limits {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         match &self.result {
-            Some(Ok(snapshot)) => display(ui, snapshot, import_report),
+            Some(Ok(snapshot)) => {
+                let mut cards = Vec::new();
+                display(
+                    ui,
+                    snapshot,
+                    import_report,
+                    hub,
+                    benchmark.then_some(&mut cards),
+                );
+                if benchmark && self.reported_accounts.as_ref() != Some(&cards) {
+                    self.reported_accounts = Some(cards.clone());
+                    emit_benchmark(BenchmarkEvent::ToolAccountCards { cards });
+                }
+            }
             Some(Err(error)) => {
                 ui.label(error.message());
             }
@@ -726,7 +768,22 @@ fn check_with(
     readings::parse(source, &bytes, Utc::now())
 }
 
-fn display(ui: &mut Ui, snapshot: &Snapshot, reset_in_utc: bool) {
+fn ordered_rows(
+    rows: &[Reading],
+    rank: impl Fn(&AccountIdentity) -> Option<usize>,
+) -> Vec<&Reading> {
+    let mut ordered: Vec<_> = rows.iter().collect();
+    ordered.sort_by_key(|row| row.account.as_ref().and_then(&rank).unwrap_or(usize::MAX));
+    ordered
+}
+
+fn display(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    reset_in_utc: bool,
+    hub: &mut HubReceiver,
+    mut cards: Option<&mut Vec<String>>,
+) {
     let now = Utc::now();
     let expires = snapshot.observed + FRESH_FOR;
     if now >= expires {
@@ -746,8 +803,22 @@ fn display(ui: &mut Ui, snapshot: &Snapshot, reset_in_utc: bool) {
         ui.label(*notice);
     }
     let mut redraw_at = expires;
-    for row in &snapshot.rows {
+    let mut previous = None;
+    for row in ordered_rows(&snapshot.rows, |account| hub.provider_rank(account)) {
         ui.separator();
+        if row.account.as_ref() != previous
+            && let Some(account) = &row.account
+        {
+            let label = hub.provider_label(account.provider, &account.key);
+            if let Some(cards) = cards.as_mut() {
+                cards.push(label.unwrap_or(&row.label).to_owned());
+            }
+            if let Some(label) = label {
+                ui.heading(label);
+            }
+            hub.provider_label_ui(ui, account);
+        }
+        previous = row.account.as_ref();
         ui.strong(&row.label);
         if row.resets_at.is_some_and(|reset| reset <= now) {
             ui.label("Window ended. Check again for current values.");

@@ -173,6 +173,22 @@ fn ollama_purchased_credits_survive_invalid_and_absent_included_usage() {
 fn ark_keeps_healthy_plans_and_never_treats_explicit_null_as_zero() {
     let mut body = fixture()["volcengine"].clone();
     let all = parse(Source::Ark, &body).unwrap();
+    let coding = "sha256:4ed2098e930efa13c3b64edcea44e514e0675b530e1cc72ff437cc6773f76eed";
+    let agent = "sha256:fa8e358aee3c844b2fedcc9bc73b3a7b80201ff0f2dd9218167506b915f7ac42";
+    let account_keys = all
+        .rows
+        .iter()
+        .map(|row| row.account.as_ref().unwrap().key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(account_keys, [coding, coding, agent, agent]);
+    let ordered = super::ordered_rows(&all.rows, |account| (account.key == agent).then_some(0));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|row| row.account.as_ref().unwrap().key.as_str())
+            .collect::<Vec<_>>(),
+        [agent, agent, coding, coding]
+    );
     assert_eq!(
         all.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-01-01T04:00:00+00:00"
@@ -208,5 +224,11 @@ fn ark_accepts_alternate_viewers_and_does_not_treat_missing_sso_identity_as_sign
     body["viewer"]["account_id"] = json!(" ");
     assert_eq!(parse(Source::Ark, &body), Err(Error::Invalid));
     body["viewer"]["auth_method"] = json!("aksk");
-    assert!(parse(Source::Ark, &body).is_ok());
+    assert!(
+        parse(Source::Ark, &body)
+            .unwrap()
+            .rows
+            .iter()
+            .all(|row| row.account.is_none())
+    );
 }

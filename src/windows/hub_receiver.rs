@@ -12,6 +12,7 @@ use crate::hub_client::{
     Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
 };
 use account_sync::AccountSync;
+pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{ComboBox, Context, TextEdit, Ui};
 use history_view::HistoryView;
@@ -585,19 +586,46 @@ impl Receiver {
     }
 
     pub(super) fn account_label(&self, key: &str) -> Option<&str> {
+        self.provider_label(AccountProvider::Codex, key)
+    }
+
+    pub(super) fn provider_label(&self, provider: AccountProvider, key: &str) -> Option<&str> {
         if matches!(self.state.status, Status::Connected | Status::Reconnecting) {
-            self.accounts.display(key)
+            self.accounts.display(provider, key)
         } else {
             None
         }
     }
 
     pub(super) fn account_label_ui(&mut self, ui: &mut Ui, key: &str) {
-        self.accounts.editor(ui, key, self.state.status);
+        self.accounts
+            .editor(ui, AccountProvider::Codex, key, self.state.status);
+    }
+
+    pub(super) fn provider_label_ui(&mut self, ui: &mut Ui, identity: &AccountIdentity) {
+        self.accounts
+            .editor(ui, identity.provider, &identity.key, self.state.status);
+    }
+
+    pub(super) fn provider_rank(&self, identity: &AccountIdentity) -> Option<usize> {
+        if matches!(self.state.status, Status::Connected | Status::Reconnecting) {
+            self.accounts.rank(identity.provider, &identity.key)
+        } else {
+            None
+        }
     }
 
     pub(super) fn benchmark_account_label(&mut self, key: &str, label: &str) {
-        let status = if self.accounts.queue(key, label).is_ok() {
+        self.benchmark_provider_label(AccountProvider::Codex, key, label);
+    }
+
+    pub(super) fn benchmark_provider_label(
+        &mut self,
+        provider: AccountProvider,
+        key: &str,
+        label: &str,
+    ) {
+        let status = if self.accounts.queue(provider, key, label).is_ok() {
             "queued"
         } else {
             "failed"

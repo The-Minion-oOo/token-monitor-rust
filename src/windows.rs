@@ -81,6 +81,8 @@ enum Action {
     HubSessions(hub_receiver::SessionSelection),
     HubSharedSettings(hub_receiver::SharedCommand),
     HubCodexLabel(String),
+    ToolAccounts(String),
+    HubToolLabel(usize, String),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     ProviderStatus,
@@ -448,6 +450,20 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::HubCodexLabel(label)
                 }
+                line if line.starts_with("tool-accounts ") => {
+                    let fixture = &line["tool-accounts ".len()..];
+                    if fixture.len() > 8 * 1024 {
+                        continue;
+                    }
+                    Action::ToolAccounts(fixture.to_owned())
+                }
+                line if line.starts_with("hub-tool-label ") => {
+                    let Ok((row, label)) = serde_json::from_str(&line["hub-tool-label ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::HubToolLabel(row, label)
+                }
                 line if line.starts_with("hub-sessions ") => {
                     let Ok(selection) = serde_json::from_str(&line["hub-sessions ".len()..]) else {
                         continue;
@@ -593,6 +609,9 @@ enum BenchmarkEvent {
     },
     HubAccountLabel {
         status: &'static str,
+    },
+    ToolAccountCards {
+        cards: Vec<String>,
     },
     HubSharedSettings {
         kind: crate::hub::shared_settings::Kind,
@@ -2920,6 +2939,23 @@ impl eframe::App for TrayApp {
                         self.hub_receiver.benchmark_account_label(key, &label);
                     }
                 }
+                Action::ToolAccounts(fixture) if self.benchmark => {
+                    self.set_page(Page::ToolLimits, ctx);
+                    self.set_visible(ctx, true);
+                    self.tool_limits.benchmark_accounts(&fixture);
+                }
+                Action::HubToolLabel(row, label)
+                    if self.benchmark && self.page == Page::ToolLimits =>
+                {
+                    if let Some(identity) = self.tool_limits.benchmark_identity(row) {
+                        self.hub_receiver.benchmark_provider_label(
+                            identity.provider,
+                            &identity.key,
+                            &label,
+                        );
+                    }
+                }
+                Action::ToolAccounts(_) | Action::HubToolLabel(_, _) => {}
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
@@ -3162,7 +3198,12 @@ impl eframe::App for TrayApp {
                     Page::ToolLimits => {
                         self.workspace_navigation(ui, Page::ToolLimits);
                         if self.page == Page::ToolLimits {
-                            self.tool_limits.ui(ui, !self.benchmark && !self.quitting);
+                            self.tool_limits.ui(
+                                ui,
+                                !self.benchmark && !self.quitting,
+                                &mut self.hub_receiver,
+                                self.benchmark,
+                            );
                         }
                         return;
                     }
