@@ -2,13 +2,13 @@
 
 Track Codex and Claude Code token usage and estimated costs from the Windows tray. Pair the optional Hub with the Android companion to check the same totals on your phone.
 
-**[Download Windows x64 Preview 4](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
+**[Download a Windows x64 build](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Desktop packages](docs/DESKTOP_PACKAGES.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
 
 ## Try the Windows preview
 
 Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and open the app. Use the **Token Monitor Rust** tray icon to check usage. The ZIP is portable and unsigned. [Setup, upgrades, and checksum](docs/WINDOWS_PORTABLE.md)
 
-Preview 4 shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from **Settings → Android Sync**. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](docs/WINDOWS_HISTORY.md) · [Preview 4 release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.4)
+The Windows build shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from Windows Settings. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](docs/WINDOWS_HISTORY.md) · [Preview 4 benchmark](docs/WINDOWS_PREVIEW_4.md)
 
 ## In development on `main`
 

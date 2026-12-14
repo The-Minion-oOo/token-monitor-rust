@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import tempfile
 import time
@@ -212,14 +211,19 @@ def widget_snapshot(path, today, all_time, stale=False):
 
 
 def replay(bundle, root, widget_fixture=None):
-    bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
+    home = root / 'home'
+    applications = home / 'Applications'
+    applications.mkdir(parents=True)
+    installed = applications / 'Token Monitor Rust.app'
+    subprocess.run(['ditto', str(bundle), str(installed)], check=True)
+    bundle = installed
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
     exe = bundle / 'Contents/MacOS/token-monitor-rust'
     scanner = bundle / 'Contents/Resources/tokscale'
     profile = root / 'profile'
     widget_file = profile / 'widget-fixture' / 'widget-usage.json'
     widget_sizes = ['small', 'medium', 'large'] if widget_fixture else []
     widget_rendered = widget_sizes if platform.machine() == 'arm64' else []
-    home = root / 'home'
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_claude(home, now)
