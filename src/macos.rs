@@ -93,6 +93,7 @@ pub(crate) fn run() -> eframe::Result {
 enum Page {
     Home,
     Dashboard,
+    Status,
     Settings,
 }
 
@@ -101,6 +102,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
+            Self::Status => "Status",
             Self::Settings => "Settings",
         }
     }
@@ -113,6 +115,7 @@ enum Action {
     Toggle,
     Shortcut(u32),
     Refresh,
+    CheckProviderStatus,
     Quit,
     Zoom(Zoom),
     Theme(ThemeChoice),
@@ -218,6 +221,8 @@ fn benchmark_action(line: &str) -> Option<Action> {
         return shortcut.parse().ok().map(Action::Shortcut);
     }
     match line {
+        "provider-status" => Some(Action::Open(Page::Status)),
+        "provider-status-check" => Some(Action::CheckProviderStatus),
         "today" => Some(Action::Period(0)),
         "month" => Some(Action::Period(1)),
         "all-time" => Some(Action::Period(2)),
@@ -306,6 +311,7 @@ struct Desktop {
     widgets: Option<widget::Publisher>,
     widget_failed: bool,
     icloud: Option<icloud::Sync>,
+    provider_status: crate::desktop_status::Status,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -337,6 +343,8 @@ impl Desktop {
             options.login_changes,
             ctx,
         );
+        let provider_status =
+            crate::desktop_status::Status::open(&options.profile, options.benchmark);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -374,6 +382,7 @@ impl Desktop {
             widgets,
             widget_failed: false,
             icloud,
+            provider_status,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -423,6 +432,11 @@ impl Desktop {
             Action::Refresh => {
                 let _ = self.collector.refresh.try_send(());
             }
+            Action::CheckProviderStatus => {
+                if self.visible && self.page == Page::Status {
+                    self.provider_status.check(ctx);
+                }
+            }
             Action::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -438,7 +452,7 @@ impl Desktop {
                 match page {
                     Page::Home => next.home_mode = mode,
                     Page::Dashboard => next.dashboard_mode = mode,
-                    Page::Settings => return,
+                    Page::Settings | Page::Status => return,
                 }
                 self.preferences.save(ctx, next);
             }
@@ -528,7 +542,7 @@ impl Desktop {
         match self.page {
             Page::Home => self.preferences.saved.home_mode,
             Page::Dashboard => self.preferences.saved.dashboard_mode,
-            Page::Settings => WindowMode::Normal,
+            Page::Settings | Page::Status => WindowMode::Normal,
         }
     }
 
@@ -577,6 +591,9 @@ impl Desktop {
             ui.separator();
             icloud.settings(ui, self.reports.as_ref().filter(|_| self.error.is_none()));
         }
+        ui.separator();
+        ui.heading("Status");
+        self.provider_status.settings(ui);
     }
 
     fn share_widgets(&mut self, enable: bool) {
@@ -630,6 +647,7 @@ impl Desktop {
                     "widget_sharing": self.widgets.as_ref().is_some_and(widget::Publisher::sharing),
                     "widget_error": self.widget_failed,
                     "icloud": self.icloud.as_ref().map(icloud::Sync::evidence),
+                    "provider_status": self.provider_status.evidence(),
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -709,6 +727,11 @@ impl eframe::App for Desktop {
         self.pending_report |= self.widget_failed != widget_failed;
         self.widget_failed = widget_failed;
         self.pending_report |= self.icloud.as_mut().is_some_and(icloud::Sync::poll);
+        let visible_status = self.visible
+            && !self.quitting
+            && self.page == Page::Status
+            && ctx.input(|input| input.viewport().minimized != Some(true));
+        self.pending_report |= self.provider_status.update(ctx, visible_status);
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
         let reports = self.reports.as_ref().filter(|reports| {
@@ -759,16 +782,22 @@ impl eframe::App for Desktop {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.page, Page::Home, Page::Home.label());
                 ui.selectable_value(&mut self.page, Page::Dashboard, Page::Dashboard.label());
+                ui.selectable_value(&mut self.page, Page::Status, Page::Status.label());
                 ui.selectable_value(&mut self.page, Page::Settings, Page::Settings.label());
-                if ui.button("Refresh").clicked() {
+                if self.page != Page::Status && ui.button("Refresh").clicked() {
                     self.action(ui.ctx(), frame, Action::Refresh);
                 }
             });
             if previous != self.page {
                 self.preferences.cancel_capture();
+                ui.ctx().request_repaint();
             }
             if self.page == Page::Settings {
                 egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                return;
+            }
+            if self.page == Page::Status {
+                self.provider_status.page(ui);
                 return;
             }
             usage_view(

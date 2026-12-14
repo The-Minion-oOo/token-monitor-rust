@@ -259,7 +259,7 @@ impl Settings {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, provider_status: &mut crate::desktop_status::Status) {
         ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Appearance");
             let previous = (self.saved.theme, self.saved.zoom);
@@ -340,6 +340,9 @@ impl Settings {
             if let Some(notice) = self.notice {
                 ui.label(notice);
             }
+            ui.separator();
+            ui.heading("Status");
+            provider_status.settings(ui);
         });
     }
 }

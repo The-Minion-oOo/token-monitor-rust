@@ -51,6 +51,7 @@ pub(crate) fn run() -> eframe::Result {
             let ctx = &context.egui_ctx;
             let collector = Collector::new(ctx.clone(), scanner, profile.clone())?;
             let settings = settings::Settings::open(ctx, &profile);
+            let provider_status = crate::desktop_status::Status::open(&profile, benchmark);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
@@ -59,6 +60,7 @@ pub(crate) fn run() -> eframe::Result {
             Ok(Box::new(Desktop {
                 collector,
                 settings,
+                provider_status,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -99,6 +101,7 @@ fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
 enum Page {
     Home,
     Dashboard,
+    Status,
     Settings,
 }
 
@@ -107,6 +110,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
+            Self::Status => "Status",
             Self::Settings => "Settings",
         }
     }
@@ -116,6 +120,7 @@ enum Action {
     Open(Page),
     Period(usize),
     Refresh,
+    CheckProviderStatus,
     Quit,
     Toggle,
     Hide,
@@ -163,6 +168,8 @@ fn benchmark_action(line: &str) -> Option<Action> {
     match line {
         "home" => Some(Action::Open(Page::Home)),
         "dashboard" => Some(Action::Open(Page::Dashboard)),
+        "provider-status" => Some(Action::Open(Page::Status)),
+        "provider-status-check" => Some(Action::CheckProviderStatus),
         "settings" => Some(Action::Open(Page::Settings)),
         "today" => Some(Action::Period(0)),
         "month" => Some(Action::Period(1)),
@@ -207,6 +214,7 @@ impl Backend {
 struct Desktop {
     collector: Collector,
     settings: settings::Settings,
+    provider_status: crate::desktop_status::Status,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -255,6 +263,11 @@ impl Desktop {
 
     fn action(&mut self, ctx: &Context, action: Action) {
         match action {
+            Action::CheckProviderStatus => {
+                if self.visible && self.page == Page::Status {
+                    self.provider_status.check(ctx);
+                }
+            }
             Action::Open(page) => {
                 self.open_page(page);
                 self.show(ctx);
@@ -327,6 +340,7 @@ impl Desktop {
                 "tray": self.tray_ready,
                 "start_at_login": self.launch_state(),
                 "settings": self.settings.status(),
+                "provider_status": self.provider_status.evidence(),
                 "page": self.page.label(),
                 "period": PERIODS[self.period],
                 "generation": self.generation,
@@ -348,6 +362,10 @@ impl eframe::App for Desktop {
             self.action(ctx, action);
         }
         self.pending_report |= self.settings.poll();
+        let visible_status = self.visible
+            && self.page == Page::Status
+            && ctx.input(|input| input.viewport().minimized != Some(true));
+        self.pending_report |= self.provider_status.update(ctx, visible_status);
         for result in self.collector.updates.try_iter() {
             match result {
                 Ok(reports) => {
@@ -371,17 +389,20 @@ impl eframe::App for Desktop {
         egui::CentralPanel::default().show(ui, |ui| {
             let mut page = self.page;
             ui.horizontal_wrapped(|ui| {
-                for choice in [Page::Home, Page::Dashboard, Page::Settings] {
+                for choice in [Page::Home, Page::Dashboard, Page::Status, Page::Settings] {
                     ui.selectable_value(&mut page, choice, choice.label());
                 }
-                if ui.button("Refresh").clicked() {
+                if page != Page::Status && ui.button("Refresh").clicked() {
                     self.refresh();
                 }
                 if self.can_hide() && ui.button("Hide to tray").clicked() {
                     self.action(ui.ctx(), Action::Hide);
                 }
             });
-            self.open_page(page);
+            if self.page != page {
+                self.open_page(page);
+                ui.ctx().request_repaint();
+            }
             if self.page == Page::Settings {
                 ui.separator();
                 let state = self.launch_state();
@@ -403,7 +424,11 @@ impl eframe::App for Desktop {
                     ui.label("Could not update Start at Login.");
                 }
                 ui.separator();
-                self.settings.ui(ui);
+                self.settings.ui(ui, &mut self.provider_status);
+                return;
+            }
+            if self.page == Page::Status {
+                self.provider_status.page(ui);
                 return;
             }
             usage_view(

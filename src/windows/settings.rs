@@ -11,6 +11,7 @@ enum Section {
     Appearance,
     Collection,
     Limits,
+    Status,
     Subscriptions,
     Sync,
 }
@@ -74,6 +75,7 @@ impl TrayApp {
                 "Sources, models and export",
             ),
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
+            (Section::Status, "Status", "Providers and refresh"),
             (
                 Section::Subscriptions,
                 "Subscriptions",
@@ -138,6 +140,7 @@ impl TrayApp {
 
     fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
         match section {
+            Section::Status => self.provider_status.settings(ui),
             Section::General => {
                 self.startup.ui(ui);
                 ui.separator();

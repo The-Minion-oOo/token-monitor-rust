@@ -35,8 +35,8 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
         args.extend(('--scanner', str(scanner)))
     with log.open('w+', encoding='utf-8') as errors, subprocess.Popen(
             args,
-            env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-            start_new_session=True) as process:
+            env=env, text=True, encoding='utf-8', stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+            start_new_session=os.name != 'nt') as process:
         frames = Queue()
         leak = Event()
         reader = Thread(target=read_frames, args=(process, frames, forbidden, leak), daemon=True)
@@ -82,5 +82,8 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
                     process.wait(timeout=2)
                 except (BrokenPipeError, subprocess.TimeoutExpired):
                     with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
+                        if os.name == 'nt':
+                            process.kill()
+                        else:
+                            os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
