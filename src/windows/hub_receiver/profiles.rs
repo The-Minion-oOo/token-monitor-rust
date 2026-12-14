@@ -1,5 +1,6 @@
 use crate::dpapi;
 use crate::hub_client::Endpoint;
+use crate::hub_client::titles::{Intent, Job};
 use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,21 +24,54 @@ pub(super) struct HubProfile {
     share_usage: bool,
     #[serde(default)]
     share_sessions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_grant: Option<TitleGrant>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct TitleGrant {
+    pub owner: String,
+    pub ready: bool,
+    pub armed: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct TitleCleanup {
+    id: u64,
+    address: String,
+    protected_secret: Vec<u8>,
+    device: String,
+    owner: String,
+}
+
+fn scope(id: u64, address: &str) -> String {
+    format!("token-monitor-rust/hub/{id}/{address}")
+}
+
+fn endpoint(id: u64, address: &str, protected_secret: &[u8]) -> Result<Endpoint, &'static str> {
+    let scope = scope(id, address);
+    let secret = Zeroizing::new(
+        dpapi::unprotect(protected_secret, Some(scope.as_bytes())).map_err(|_| SECRET_ERROR)?,
+    );
+    let secret = std::str::from_utf8(&secret).map_err(|_| SECRET_ERROR)?;
+    Endpoint::new(address, secret).map_err(|_| SECRET_ERROR)
+}
+
+fn valid_uuid(text: &str) -> bool {
+    uuid::Uuid::parse_str(text).is_ok_and(|id| {
+        id.get_version() == Some(uuid::Version::Random)
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.to_string() == text
+    })
 }
 
 impl HubProfile {
     fn scope(&self) -> String {
-        format!("token-monitor-rust/hub/{}/{}", self.id, self.address)
+        scope(self.id, &self.address)
     }
 
     fn endpoint(&self) -> Result<Endpoint, &'static str> {
-        let scope = self.scope();
-        let secret = Zeroizing::new(
-            dpapi::unprotect(&self.protected_secret, Some(scope.as_bytes()))
-                .map_err(|_| SECRET_ERROR)?,
-        );
-        let secret = std::str::from_utf8(&secret).map_err(|_| SECRET_ERROR)?;
-        Endpoint::new(&self.address, secret).map_err(|_| SECRET_ERROR)
+        endpoint(self.id, &self.address, &self.protected_secret)
     }
 }
 
@@ -50,6 +84,8 @@ struct ProfileFile {
     hubs: Vec<HubProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     producer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    title_cleanup: Vec<TitleCleanup>,
 }
 
 impl Default for ProfileFile {
@@ -61,6 +97,7 @@ impl Default for ProfileFile {
             resume: false,
             hubs: Vec::new(),
             producer_id: None,
+            title_cleanup: Vec::new(),
         }
     }
 }
@@ -72,9 +109,23 @@ impl ProfileFile {
             return false;
         }
         let mut ids = BTreeSet::new();
-        if self.producer_id.as_deref().is_some_and(|id| {
-            !uuid::Uuid::parse_str(id)
-                .is_ok_and(|id| id.get_version() == Some(uuid::Version::Random))
+        if self
+            .producer_id
+            .as_deref()
+            .is_some_and(|id| !valid_uuid(id))
+        {
+            return false;
+        }
+        let mut owners = BTreeSet::new();
+        if !self.title_cleanup.iter().all(|job| {
+            job.id != 0
+                && job.id < self.next_id
+                && !job.protected_secret.is_empty()
+                && valid_uuid(&job.owner)
+                && valid_uuid(&job.device)
+                && owners.insert(job.owner.as_str())
+                && Endpoint::address(&job.address)
+                    .is_ok_and(|address| address.as_str() == job.address)
         }) {
             return false;
         }
@@ -87,9 +138,37 @@ impl ProfileFile {
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
                 && (!hub.share_sessions || hub.share_usage)
+                && hub.title_grant.as_ref().is_none_or(|grant| {
+                    hub.share_sessions
+                        && (!grant.ready || grant.armed)
+                        && valid_uuid(&grant.owner)
+                        && owners.insert(grant.owner.as_str())
+                })
                 && Endpoint::address(&hub.address)
                     .is_ok_and(|address| address.as_str() == hub.address)
         }) && self.selected.is_none_or(|id| ids.contains(&id))
+    }
+
+    fn archive_titles(&mut self, index: usize) {
+        let hub = &mut self.hubs[index];
+        if let (Some(grant), Some(device)) = (hub.title_grant.take(), self.producer_id.as_ref())
+            && grant.armed
+        {
+            self.title_cleanup.push(TitleCleanup {
+                id: hub.id,
+                address: hub.address.clone(),
+                protected_secret: hub.protected_secret.clone(),
+                device: device.clone(),
+                owner: grant.owner,
+            });
+        }
+    }
+
+    fn index(&self, id: u64) -> Result<usize, &'static str> {
+        self.hubs
+            .iter()
+            .position(|profile| profile.id == id)
+            .ok_or(FIND_ERROR)
     }
 }
 
@@ -140,11 +219,8 @@ impl Profiles {
 
     pub(super) fn share_usage(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
         let mut next = self.file.clone().ok_or(READ_ERROR)?;
-        let profile = next
-            .hubs
-            .iter_mut()
-            .find(|profile| profile.id == id)
-            .ok_or(FIND_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
         if profile.share_usage == enabled {
             return Ok(());
         }
@@ -154,6 +230,7 @@ impl Profiles {
                 .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
         } else {
             profile.share_sessions = false;
+            next.archive_titles(index);
         }
         self.install(next)
     }
@@ -166,19 +243,130 @@ impl Profiles {
 
     pub(super) fn share_sessions(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
         let mut next = self.file.clone().ok_or(READ_ERROR)?;
-        let profile = next
-            .hubs
-            .iter_mut()
-            .find(|profile| profile.id == id)
-            .ok_or(FIND_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
         if enabled && !profile.share_usage {
             return Err("Turn on local usage sharing for this Hub first.");
         }
         if profile.share_sessions != enabled {
             profile.share_sessions = enabled;
+            if !enabled {
+                next.archive_titles(index);
+            }
             self.install(next)?;
         }
         Ok(())
+    }
+
+    pub(super) fn title_grant(&self, id: u64) -> Option<&TitleGrant> {
+        self.title_grants()
+            .find_map(|(profile, grant)| (profile == id).then_some(grant))
+    }
+
+    pub(super) fn title_grants(&self) -> impl Iterator<Item = (u64, &TitleGrant)> {
+        self.hubs().iter().filter_map(|profile| {
+            profile
+                .title_grant
+                .as_ref()
+                .map(|grant| (profile.id, grant))
+        })
+    }
+
+    pub(super) fn enable_titles(&mut self, id: u64) -> Result<String, &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        if !next.hubs[index].share_sessions {
+            return Err("Turn on session usage sharing for this Hub first.");
+        }
+        if next.hubs[index].title_grant.is_some() {
+            return Err("Title sharing is already selected for this Hub.");
+        }
+        let owner = uuid::Uuid::new_v4().to_string();
+        next.hubs[index].title_grant = Some(TitleGrant {
+            owner: owner.clone(),
+            ready: false,
+            armed: false,
+        });
+        self.install(next)?;
+        Ok(owner)
+    }
+
+    pub(super) fn disable_titles(&mut self, id: u64) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        if next.hubs[index].title_grant.is_some() {
+            next.archive_titles(index);
+            self.install(next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn mark_title_grant(
+        &mut self,
+        id: u64,
+        owner: &str,
+        ready: bool,
+    ) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let grant = next.hubs[index]
+            .title_grant
+            .as_mut()
+            .filter(|grant| grant.owner == owner)
+            .ok_or(FIND_ERROR)?;
+        if !grant.armed || (ready && !grant.ready) {
+            grant.armed = true;
+            grant.ready |= ready;
+            self.install(next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn active_title_job(&self, id: u64, intent: Intent) -> Result<Job, &'static str> {
+        let profile = self
+            .hubs()
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or(FIND_ERROR)?;
+        let grant = profile.title_grant.as_ref().ok_or(FIND_ERROR)?;
+        Ok(Job {
+            endpoint: profile.endpoint()?,
+            profile: id,
+            device: self.usage_device(id).ok_or(FIND_ERROR)?.to_owned(),
+            owner: grant.owner.clone(),
+            intent,
+        })
+    }
+
+    pub(super) fn cleanup_owners(&self) -> impl Iterator<Item = &str> {
+        self.file
+            .iter()
+            .flat_map(|file| file.title_cleanup.iter().map(|job| job.owner.as_str()))
+    }
+
+    pub(super) fn cleanup_job(&self, owner: &str) -> Result<Job, &'static str> {
+        let file = self.file.as_ref().ok_or(READ_ERROR)?;
+        let job = file
+            .title_cleanup
+            .iter()
+            .find(|job| job.owner == owner)
+            .ok_or(FIND_ERROR)?;
+        Ok(Job {
+            endpoint: endpoint(job.id, &job.address, &job.protected_secret)?,
+            profile: job.id,
+            device: job.device.clone(),
+            owner: job.owner.clone(),
+            intent: Intent::Revoke,
+        })
+    }
+
+    pub(super) fn finish_cleanup(&mut self, owner: &str) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let Some(index) = next.title_cleanup.iter().position(|job| job.owner == owner) else {
+            return Ok(());
+        };
+        next.title_cleanup.remove(index);
+        self.install(next)
     }
 
     pub fn resumes_on_startup(&self) -> bool {
@@ -220,6 +408,7 @@ impl Profiles {
             protected_secret: Vec::new(),
             share_usage: false,
             share_sessions: false,
+            title_grant: None,
         };
         let previous = match editing {
             Some(id) => Some(
@@ -238,12 +427,16 @@ impl Profiles {
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
             record.share_sessions = saved.share_sessions;
+            record.title_grant.clone_from(&saved.title_grant);
             record.endpoint()?
         } else {
             let endpoint = Endpoint::new(&record.address, secret)?;
             let scope = record.scope();
             record.protected_secret = dpapi::protect(secret.as_bytes(), Some(scope.as_bytes()))
                 .map_err(|_| SAVE_ERROR)?;
+            if let Some(index) = previous {
+                next.archive_titles(index);
+            }
             endpoint
         };
         let id = record.id;
@@ -294,6 +487,7 @@ impl Profiles {
             .iter()
             .position(|hub| hub.id == id)
             .ok_or(FIND_ERROR)?;
+        next.archive_titles(index);
         next.hubs.remove(index);
         if next.selected == Some(id) {
             next.selected = next.hubs.first().map(|hub| hub.id);
@@ -403,6 +597,59 @@ mod tests {
         profiles.share_usage(id, false).unwrap();
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
         assert!(!Profiles::open(&root.0).shares_sessions(id));
+    }
+
+    #[test]
+    fn only_a_verified_title_destination_is_kept_for_cleanup() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        profiles.share_usage(id, true).unwrap();
+        profiles.share_sessions(id, true).unwrap();
+        profiles.enable_titles(id).unwrap();
+        profiles.disable_titles(id).unwrap();
+        assert!(profiles.cleanup_owners().next().is_none());
+
+        let owner = profiles.enable_titles(id).unwrap();
+        profiles.mark_title_grant(id, &owner, false).unwrap();
+        let device = profiles.usage_device(id).unwrap().to_owned();
+        profiles
+            .save(Some(id), "Moved", SECOND, "fixture-second-secret")
+            .unwrap();
+        profiles.remove(id).unwrap();
+        let mut reopened = Profiles::open(&root.0);
+        let job = reopened
+            .file
+            .as_ref()
+            .unwrap()
+            .title_cleanup
+            .first()
+            .unwrap();
+        let original = Endpoint::address(FIRST).unwrap();
+        let changed = Endpoint::address(SECOND).unwrap();
+        assert_eq!(job.address, original.as_str());
+        assert_eq!(job.owner, owner);
+        assert_eq!(job.device, device);
+        assert_eq!(
+            dpapi::unprotect(
+                &job.protected_secret,
+                Some(scope(id, original.as_str()).as_bytes())
+            )
+            .unwrap(),
+            b"fixture-first-secret",
+        );
+        assert!(
+            dpapi::unprotect(
+                &job.protected_secret,
+                Some(scope(id, changed.as_str()).as_bytes())
+            )
+            .is_err()
+        );
+        assert!(reopened.cleanup_job(&owner).is_ok());
+        reopened.finish_cleanup(&owner).unwrap();
+        assert!(Profiles::open(&root.0).cleanup_owners().next().is_none());
     }
 
     #[test]

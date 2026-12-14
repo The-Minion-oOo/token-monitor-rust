@@ -10,6 +10,7 @@ use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, Metadata};
@@ -402,6 +403,65 @@ fn transcript_id(tool: Tool, stem: &str) -> &str {
         return id;
     }
     stem
+}
+
+pub(crate) type SharedCodexTitles = BTreeMap<[u8; 32], String>;
+
+pub(crate) fn codex_title_key(id: &str) -> Option<[u8; 32]> {
+    let id = transcript_id(Tool::Codex, id);
+    let id = (id.len() == 36)
+        .then(|| uuid::Uuid::parse_str(id).ok())
+        .flatten()?;
+    Some(Sha256::digest(id.as_bytes()).into())
+}
+
+pub(crate) fn shared_codex_titles(
+    config: &Config,
+    cancelled: impl Fn() -> bool,
+) -> Option<SharedCodexTitles> {
+    // With more than one Codex source, the scanner's accounting IDs do not
+    // reliably identify the native index that supplied the title.
+    if config.scan_wsl
+        || config
+            .extra_roots
+            .get(&Tool::Codex)
+            .is_some_and(|roots| !roots.is_empty())
+    {
+        return Some(BTreeMap::new());
+    }
+    let path = config.codex_home.join("session_index.jsonl");
+    let file = match open_local(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(_) => return None,
+    };
+    let before = file.metadata().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut titles = BTreeMap::new();
+    let complete = for_lines(file, 0, &cancelled, |line| {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return false;
+        };
+        if let Some(key) = value["id"].as_str().and_then(codex_title_key) {
+            if let Some(title) = crate::hub::titles::canonical_title(&value["thread_name"]) {
+                titles.insert(key, title);
+            } else {
+                titles.remove(&key);
+            }
+        }
+        titles.len() <= crate::history::MAX_SHARED_SESSIONS
+    })
+    .ok()?;
+    let after = fs::symlink_metadata(path).ok()?;
+    (complete.done
+        && complete.complete
+        && ordinary(&after)
+        && before.len() == after.len()
+        && before.modified().ok() == after.modified().ok())
+    .then_some(titles)
 }
 
 fn clean_title(title: &str) -> Option<String> {

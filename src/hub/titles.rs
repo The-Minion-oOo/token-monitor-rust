@@ -244,7 +244,7 @@ pub(super) fn claimed_generation(value: &Value) -> Option<u64> {
         .then_some(value as u64)
 }
 
-pub(super) fn canonical_title(value: &Value) -> Option<String> {
+pub(crate) fn canonical_title(value: &Value) -> Option<String> {
     let mut title = String::new();
     let mut count = 0;
     let mut space = false;

@@ -55,6 +55,7 @@ pub(crate) struct SessionCount {
     pub tool: Tool,
     pub identity: [u8; 32],
     pub tokens: u64,
+    pub codex_title_key: Option<[u8; 32]>,
 }
 
 impl SessionDay {
@@ -82,6 +83,9 @@ impl SessionDay {
                     tool: session.tool,
                     identity: Sha256::digest(session.id.as_bytes()).into(),
                     tokens,
+                    codex_title_key: (session.tool == Tool::Codex)
+                        .then(|| crate::transcripts::codex_title_key(&session.id))
+                        .flatten(),
                 });
             }
         }

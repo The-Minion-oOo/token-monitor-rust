@@ -50,7 +50,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, Sender},
+};
 use std::time::Instant;
 use std::{env, thread};
 use windows_sys::Win32::Foundation::HWND;
@@ -1261,6 +1264,9 @@ struct TrayApp {
     hub_stale: bool,
     hub_usage_version: u64,
     hub_session_days: Option<(NaiveDate, Result<Vec<SessionDay>, SessionDayError>)>,
+    hub_title_owner: Option<Arc<str>>,
+    hub_title_epoch: u64,
+    hub_title_names: Option<crate::transcripts::SharedCodexTitles>,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
     snapshot_saved: bool,
@@ -1386,6 +1392,9 @@ impl TrayApp {
             hub_stale: false,
             hub_usage_version: 0,
             hub_session_days: None,
+            hub_title_owner: None,
+            hub_title_epoch: 0,
+            hub_title_names: None,
             actions,
             snapshot: None,
             snapshot_saved: false,
@@ -1816,7 +1825,7 @@ impl TrayApp {
 
     fn share_hub_usage(&mut self) {
         use crate::hub::fixed_ranges::outbound::{BuildError, SessionUploads};
-        use crate::hub_client::SessionPages;
+        use crate::hub_client::{SessionPages, TitleOffer};
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         let sharing_sessions = !self.quitting && self.hub_receiver.shares_sessions(own_hub);
@@ -1824,6 +1833,20 @@ impl TrayApp {
         if !sharing_sessions {
             self.hub_session_days = None;
         }
+        let owner = sharing_sessions
+            .then(|| self.hub_receiver.title_owner(own_hub))
+            .flatten();
+        if owner != self.hub_title_owner.as_deref() {
+            self.hub_title_owner = owner.map(Arc::from);
+            self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
+            self.hub_title_names = None;
+            self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
+        }
+        let epoch = self
+            .hub_title_owner
+            .as_ref()
+            .map_or(0, |_| self.hub_title_epoch);
+        self.collector.watch_hub_title_index(epoch);
         let freshness = self.usage_freshness();
         let observed = self
             .snapshot
@@ -1833,7 +1856,7 @@ impl TrayApp {
         self.hub_receiver.offer_usage(
             observed.map(|_| self.hub_usage_version),
             own_hub,
-            |id, share_sessions| {
+            |id, share_sessions, connection| {
                 let (snapshot, stamp) = observed?;
                 if snapshot.day != Local::now().date_naive() {
                     return None;
@@ -1855,6 +1878,7 @@ impl TrayApp {
                 let expiration = chrono::TimeDelta::from_std(interval * 3).ok()?;
                 let expires = day_end.min(stamp.checked_add_signed(expiration)?);
                 let mut session_pages = SessionPages::Disabled;
+                let mut titles = None;
                 if share_sessions {
                     session_pages = SessionPages::Preparing;
                     if let Some((_, prior)) = self
@@ -1869,7 +1893,35 @@ impl TrayApp {
                                 match SessionDay::today(snapshot, &mut room)
                                     .ok_or(BuildError::TooLarge)
                                     .and_then(|today| {
-                                        SessionUploads::prepare(id, observed_at, &today, prior)
+                                        let plain = SessionUploads::prepare(
+                                            id,
+                                            observed_at,
+                                            &today,
+                                            prior,
+                                            connection,
+                                            None,
+                                        )?;
+                                        if let Some((owner, names)) =
+                                            self.hub_title_owner.as_ref().zip(
+                                                self.hub_title_names
+                                                    .as_ref()
+                                                    .filter(|names| !names.is_empty()),
+                                            )
+                                            && let Ok(plans) = SessionUploads::prepare(
+                                                id,
+                                                observed_at,
+                                                &today,
+                                                prior,
+                                                connection,
+                                                Some(names),
+                                            )
+                                        {
+                                            titles = Some(TitleOffer {
+                                                owner: owner.clone(),
+                                                plans,
+                                            });
+                                        }
+                                        Ok(plain)
                                     }) {
                                     Ok(ranges) => SessionPages::Ready(ranges),
                                     Err(BuildError::Unavailable) => SessionPages::Preparing,
@@ -1897,6 +1949,12 @@ impl TrayApp {
                             daily_bytes = Some(annotated.into());
                         } else {
                             ranges.daily = None;
+                            if let Some(offer) = &mut titles {
+                                offer.plans.daily = None;
+                                if offer.plans.named.is_none() {
+                                    titles = None;
+                                }
+                            }
                             if ranges.named.is_none() {
                                 session_pages = SessionPages::TooLarge;
                             }
@@ -1910,6 +1968,7 @@ impl TrayApp {
                         daily_bytes,
                         expires,
                         session_pages,
+                        titles,
                     }
                 })
             },
@@ -2374,6 +2433,8 @@ impl TrayApp {
         self.hub_observed_at = None;
         self.hub_stale = false;
         self.hub_session_days = None;
+        self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
+        self.hub_title_names = None;
         if let Some(hub) = &self.hub {
             hub.reset();
         }
@@ -2541,6 +2602,15 @@ impl eframe::App for TrayApp {
                 Update::HubSessionDays(day, rows) => {
                     self.hub_session_days = Some((day, rows));
                     publish_hub = true;
+                }
+                Update::HubTitles(epoch, names) => {
+                    if self.hub_title_owner.is_some()
+                        && epoch == self.hub_title_epoch
+                        && self.hub_title_names != names
+                    {
+                        self.hub_title_names = names;
+                        self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
+                    }
                 }
                 Update::Detail { revision, result } => {
                     if revision == self.detail_revision {

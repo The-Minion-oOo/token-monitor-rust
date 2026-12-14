@@ -5,6 +5,7 @@ mod projects_view;
 mod sessions_view;
 mod shared_form;
 mod shared_settings_view;
+mod title_sharing;
 
 use crate::hub::{DeviceSummary, Hub};
 use crate::hub_client::{
@@ -25,6 +26,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{BenchmarkEvent, emit_benchmark, format_tokens, model_settings};
@@ -48,6 +50,9 @@ pub(super) enum Command {
         enabled: bool,
     },
     ShareSessions {
+        enabled: bool,
+    },
+    ShareTitles {
         enabled: bool,
     },
     Inspect,
@@ -81,7 +86,9 @@ pub(super) struct Receiver {
     sessions: SessionsView,
     shared: SharedSettingsView,
     accounts: AccountSync,
+    title_sharing: Sharing,
     outbound: Option<(u64, u64, bool)>,
+    outbound_connection: uuid::Uuid,
     own_hub: Option<SocketAddr>,
 }
 
@@ -108,7 +115,9 @@ impl Receiver {
             sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
+            title_sharing: Sharing::default(),
             outbound: None,
+            outbound_connection: uuid::Uuid::nil(),
             own_hub: None,
         };
         match receiver.profiles.resume() {
@@ -174,6 +183,12 @@ impl Receiver {
             Status::Rejected => "Could not open a stats stream at this Hub address.",
         });
         self.sharing_ui(ui);
+        if self.profiles.cleanup_owners().next().is_some() {
+            ui.small("Waiting to remove previously shared titles from a Hub.");
+        }
+        if let Some(error) = self.title_sharing.error() {
+            ui.small(error);
+        }
         if let Some(error) = self.error {
             ui.label(error);
         }
@@ -230,6 +245,15 @@ impl Receiver {
             if ui.checkbox(&mut sessions, "Share session usage").changed() {
                 self.share_sessions(sessions);
             }
+            if sessions {
+                let mut titles = self.title_sharing.enabled(&self.profiles, id);
+                if ui.checkbox(&mut titles, "Share Codex session titles")
+                    .on_hover_text("Shares titles from the local Codex session index with this Hub. Titles can contain private information.")
+                    .changed()
+                {
+                    self.share_titles(titles);
+                }
+            }
             let status = self
                 .connection
                 .as_ref()
@@ -252,6 +276,9 @@ impl Receiver {
                 UploadStatus::SessionWaiting => {
                     "Usage totals shared. Waiting to finish session ranges…"
                 }
+                UploadStatus::TitlesShared => "Usage and Codex session titles shared",
+                UploadStatus::TitlesWaiting => "Waiting for the Hub to confirm shared titles…",
+                UploadStatus::TitleOwnerChanged(_) => "The Hub title owner changed.",
             });
         }
     }
@@ -273,11 +300,12 @@ impl Receiver {
         }
         if let Err(error) = self.profiles.share_usage(id, enabled) {
             self.error = Some(error);
-        } else if !enabled {
-            self.outbound = None;
-            if let Some(connection) = &self.connection {
-                connection.offer_usage(None);
+            if !enabled {
+                self.title_sharing.change(&mut self.profiles, id, false);
             }
+        }
+        if !enabled {
+            self.cancel_upload();
         }
     }
 
@@ -288,11 +316,30 @@ impl Receiver {
         }
         if let Err(error) = self.profiles.share_sessions(id, enabled) {
             self.error = Some(error);
-        } else if !enabled {
-            self.outbound = None;
-            if let Some(connection) = &self.connection {
-                connection.offer_usage(None);
+            if !enabled {
+                self.title_sharing.change(&mut self.profiles, id, false);
             }
+        }
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
+    fn share_titles(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        self.title_sharing.change(&mut self.profiles, id, enabled);
+        if !enabled {
+            self.cancel_upload();
+        }
+    }
+
+    fn cancel_upload(&mut self) {
+        self.outbound = None;
+        if let Some(connection) = &self.connection {
+            connection.offer_usage(None);
         }
     }
 
@@ -306,11 +353,18 @@ impl Receiver {
             })
     }
 
+    pub(super) fn title_owner(&self, own_hub: Option<SocketAddr>) -> Option<&str> {
+        if !self.shares_sessions(own_hub) {
+            return None;
+        }
+        self.title_sharing.owner(&self.profiles, self.active?)
+    }
+
     pub(super) fn offer_usage(
         &mut self,
         version: Option<u64>,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str, bool) -> Option<Upload>,
+        build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Upload>,
     ) {
         self.own_hub = own_hub;
         let Some(connection) = &self.connection else {
@@ -329,7 +383,7 @@ impl Receiver {
         let next = scope.map(|(key, _)| key);
         if next != self.outbound {
             let upload = scope
-                .and_then(|((_, _, sessions), id)| build(id, sessions))
+                .and_then(|((_, _, sessions), id)| build(id, sessions, self.outbound_connection))
                 .map(Arc::new);
             connection.offer_usage(upload);
             self.outbound = next;
@@ -466,6 +520,7 @@ impl Receiver {
     }
 
     pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
+        let mut lost_title_owner = None;
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
             self.history.poll(connection, &self.state, benchmark);
@@ -478,11 +533,23 @@ impl Receiver {
             if let Some(result) = connection.removal_result() {
                 self.error = result.err();
             }
+            if let UploadStatus::TitleOwnerChanged(owner) = connection.upload_status() {
+                lost_title_owner = Some(owner);
+            }
             if self.state.status.finished() {
                 self.connection = None;
                 self.pause_resume();
             }
         }
+        if let (Some(id), Some(owner)) = (self.active, lost_title_owner) {
+            self.title_sharing
+                .owner_changed(&mut self.profiles, id, &owner);
+        }
+        let title_profile = (self.state.status == Status::Connected && !self.sending_to_own_hub())
+            .then_some(self.active)
+            .flatten();
+        self.title_sharing
+            .poll(&mut self.profiles, title_profile, ctx);
         self.sessions.poll(
             self.connection.as_ref(),
             &self.state,
@@ -588,6 +655,7 @@ impl Receiver {
     }
 
     pub(super) fn benchmark_profiles(&mut self, command: Command, ctx: &Context) {
+        let title_command = matches!(command, Command::ShareTitles { .. });
         match command {
             Command::Save {
                 id,
@@ -605,6 +673,7 @@ impl Receiver {
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
+            Command::ShareTitles { enabled } => self.share_titles(enabled),
             Command::Inspect => (),
         }
         emit_benchmark(BenchmarkEvent::HubProfiles {
@@ -612,7 +681,7 @@ impl Receiver {
             active: self.active,
             ids: self.profiles.hubs().iter().map(|hub| hub.id).collect(),
             status: self.state.status.code(),
-            error: self.error.is_some(),
+            error: self.error.is_some() || (title_command && self.title_sharing.error().is_some()),
         });
     }
 
@@ -710,6 +779,7 @@ impl Receiver {
     fn start(&mut self, endpoint: Endpoint, profile: Option<u64>, ctx: &Context) {
         self.stop();
         self.active = profile;
+        self.outbound_connection = uuid::Uuid::new_v4();
         self.accounts
             .select(profile.and_then(|id| self.profiles.presentation_scope(id)));
         let ctx = ctx.clone();

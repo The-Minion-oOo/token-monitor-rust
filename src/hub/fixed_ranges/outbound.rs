@@ -3,6 +3,7 @@ use super::{
     schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
 };
 use crate::history::SessionDay;
+use crate::transcripts::SharedCodexTitles;
 use crate::usage::{Tool, empty_tool_counts};
 use axum::body::Bytes;
 use chrono::{Datelike, NaiveDate};
@@ -33,12 +34,16 @@ pub(crate) enum BuildError {
     TooLarge,
 }
 
+type TitlesByIdentity<'a> = BTreeMap<[u8; 32], &'a str>;
+
 impl SessionUploads {
     pub(crate) fn prepare(
         device: &str,
         observed_at: &str,
         today: &SessionDay,
         prior: &[SessionDay],
+        connection: uuid::Uuid,
+        names: Option<&SharedCodexTitles>,
     ) -> Result<Self, BuildError> {
         let date = today.totals.day;
         let mut days = BTreeMap::new();
@@ -46,6 +51,12 @@ impl SessionUploads {
             if day.totals.day > date || days.insert(day.totals.day, day).is_some() {
                 return Err(BuildError::Unavailable);
             }
+        }
+        let titles = names
+            .map(|names| titles_for_sessions(names, days.values().copied()))
+            .unwrap_or_default();
+        if names.is_some() && titles.is_empty() {
+            return Err(BuildError::Unavailable);
         }
         let named_windows = Range::ALL
             .into_iter()
@@ -58,21 +69,21 @@ impl SessionUploads {
             .ok_or(BuildError::Unavailable)
             .and_then(|windows| {
                 RangeUpload::encode_windows(
-                    device,
-                    observed_at,
+                    (device, observed_at, connection),
                     &days,
                     windows.into_iter(),
                     MAX_PAGES,
+                    &titles,
                 )
             });
         let daily =
             if day_keys(date).count() == 31 && day_keys(date).all(|day| days.contains_key(&day)) {
                 RangeUpload::encode_windows(
-                    device,
-                    observed_at,
+                    (device, observed_at, connection),
                     &days,
                     day_keys(date).map(|day| (Key::Date(day), day, day)),
                     MAX_DAILY_PAGES,
+                    &titles,
                 )
             } else {
                 Err(BuildError::Unavailable)
@@ -105,15 +116,31 @@ impl SessionUploads {
             omitted,
         })
     }
+
+    pub(crate) fn bind(&self, salt: uuid::Uuid, generation: Option<u64>) -> Option<Self> {
+        let named = self
+            .named
+            .as_ref()
+            .and_then(|plan| plan.bind(salt, generation));
+        let daily = self
+            .daily
+            .as_ref()
+            .and_then(|plan| plan.bind(salt, generation));
+        (named.is_some() || daily.is_some()).then_some(Self {
+            named,
+            daily,
+            omitted: self.omitted,
+        })
+    }
 }
 
 impl RangeUpload {
     fn encode_windows(
-        device: &str,
-        observed_at: &str,
+        (device, observed_at, connection): (&str, &str, uuid::Uuid),
         all_days: &BTreeMap<NaiveDate, &SessionDay>,
         windows: impl Iterator<Item = (Key, NaiveDate, NaiveDate)>,
         page_limit: usize,
+        titles: &TitlesByIdentity<'_>,
     ) -> Result<Self, BuildError> {
         let mut index = Index::new();
         let mut pages = Vec::new();
@@ -124,7 +151,7 @@ impl RangeUpload {
             if days.clone().count() as i64 != expected_days {
                 return Err(BuildError::Unavailable);
             }
-            let (totals, rows) = encode(key, device, days)?;
+            let (totals, rows) = encode(key, device, days, titles)?;
             let count = rows.len();
             pack(rows, &mut pages, page_limit)?;
             index.insert(
@@ -143,6 +170,7 @@ impl RangeUpload {
 
         let mut digest = Sha256::new();
         digest.update(b"token-monitor-rust/fixed-range-sender\0");
+        digest.update(connection.as_bytes());
         digest.update(device.as_bytes());
         digest.update(b"\0");
         digest.update(observed_at.as_bytes());
@@ -173,12 +201,59 @@ impl RangeUpload {
         }
         Ok(Self { revision, bodies })
     }
+
+    fn bind(&self, salt: uuid::Uuid, generation: Option<u64>) -> Option<Self> {
+        let mut digest = Sha256::new();
+        digest.update(b"token-monitor-rust/session-title-publication\0");
+        digest.update(salt.as_bytes());
+        digest.update(generation.unwrap_or_default().to_le_bytes());
+        digest.update(self.revision.as_bytes());
+        let revision = format!("{:x}", digest.finalize());
+        let bodies = self
+            .bodies
+            .iter()
+            .map(|bytes| {
+                let mut body: Value = serde_json::from_slice(bytes).ok()?;
+                body["revision"] = revision.as_str().into();
+                if let Some(generation) = generation {
+                    body["sessionTitleSyncGeneration"] = generation.into();
+                }
+                let body = serde_json::to_vec(&body).ok()?;
+                (body.len() <= REQUEST_BYTES).then(|| body.into())
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { revision, bodies })
+    }
+}
+
+fn titles_for_sessions<'a, 'day>(
+    names: &'a SharedCodexTitles,
+    days: impl Iterator<Item = &'day SessionDay>,
+) -> TitlesByIdentity<'a> {
+    let mut matched = BTreeMap::new();
+    for session in days
+        .flat_map(|day| &day.sessions)
+        .filter(|session| session.tool == Tool::Codex)
+    {
+        if let Some(key) = session.codex_title_key
+            && let Some(name) = names.get(&key)
+        {
+            let record = matched
+                .entry(key)
+                .or_insert(Some((session.identity, name.as_str())));
+            if record.is_some_and(|(identity, _)| identity != session.identity) {
+                *record = None;
+            }
+        }
+    }
+    matched.into_values().flatten().collect()
 }
 
 fn encode<'a>(
     key: Key,
     device: &str,
     days: impl Iterator<Item = &'a SessionDay>,
+    titles: &TitlesByIdentity<'_>,
 ) -> Result<(Value, Vec<Row>), BuildError> {
     let mut clients = empty_tool_counts::<u64>();
     let mut sessions = BTreeMap::new();
@@ -220,12 +295,14 @@ fn encode<'a>(
         digest.update(b"\0");
         digest.update(source_id);
         let id = format!("{:x}", digest.finalize());
-        rows.push(Row(
-            key,
-            Kind::Sessions,
-            format!("{}:{id}", tool.id()),
-            json!({"client":tool.id(),"sessionId":id,"totalTokens":tokens,"unpricedTokens":tokens}),
-        ));
+        let mut row =
+            json!({"client":tool.id(),"sessionId":id,"totalTokens":tokens,"unpricedTokens":tokens});
+        if tool == Tool::Codex
+            && let Some(&title) = titles.get(&source_id)
+        {
+            row["title"] = title.into();
+        }
+        rows.push(Row(key, Kind::Sessions, format!("{}:{id}", tool.id()), row));
     }
     let totals = json!({
         "totalTokens":total,"unpricedTokens":total,
@@ -296,6 +373,7 @@ mod tests {
                 .then_some(SessionCount {
                     tool: Tool::Claude,
                     identity: [7; 32],
+                    codex_title_key: None,
                     tokens,
                 })
                 .into_iter()
@@ -317,10 +395,12 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let stamp = "2026-12-14T18:00:00.000Z";
-        let legacy = SessionUploads::prepare("generated", stamp, &today, &prior).unwrap();
+        let connection = uuid::Uuid::nil();
+        let legacy =
+            SessionUploads::prepare("generated", stamp, &today, &prior, connection, None).unwrap();
         assert!(legacy.daily.is_none());
         let first = legacy.named.unwrap();
-        let repeat = SessionUploads::prepare("generated", stamp, &today, &prior)
+        let repeat = SessionUploads::prepare("generated", stamp, &today, &prior, connection, None)
             .unwrap()
             .named
             .unwrap();
@@ -342,7 +422,7 @@ mod tests {
                 .all(|page| page["rows"][0][3]["title"].is_null())
         );
         assert!(matches!(
-            SessionUploads::prepare("generated", stamp, &today, &prior[1..]),
+            SessionUploads::prepare("generated", stamp, &today, &prior[1..], connection, None),
             Err(BuildError::Unavailable)
         ));
     }

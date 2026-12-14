@@ -1681,6 +1681,7 @@ enum Request {
     PricingChanged,
     TrayQuota(bool),
     HubSessionDays,
+    HubTitles,
     Refresh {
         today_only: bool,
     },
@@ -1721,6 +1722,7 @@ pub enum Update {
         NaiveDate,
         Result<Vec<history::SessionDay>, history::SessionDayError>,
     ),
+    HubTitles(u64, Option<crate::transcripts::SharedCodexTitles>),
     Detail {
         revision: u64,
         result: Result<DetailReport, &'static str>,
@@ -1741,6 +1743,7 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     sharing_session_days: Arc<AtomicBool>,
+    hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
@@ -1777,6 +1780,9 @@ impl Collector {
         let watch_titles = Arc::clone(&watching_sessions);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
+        let hub_title_epoch = Arc::new(AtomicU64::new(0));
+        let share_titles = Arc::clone(&hub_title_epoch);
+        let watch_shared_titles = Arc::clone(&hub_title_epoch);
         // Even revisions have live rate disabled.
         let rate_revision = Arc::new(AtomicU64::new(u64::from(live_rate)));
         let rate_requested = Arc::clone(&rate_revision);
@@ -1864,7 +1870,9 @@ impl Collector {
                                     {
                                         if smart {
                                             activity_event.store(true, Ordering::Relaxed);
-                                        } else if watch_titles.load(Ordering::Relaxed)
+                                        }
+                                        if ((!smart && watch_titles.load(Ordering::Relaxed))
+                                            || watch_shared_titles.load(Ordering::Relaxed) != 0)
                                             && !title_event.swap(true, Ordering::Relaxed)
                                         {
                                             let _ = forward.send(Request::Titles);
@@ -1943,6 +1951,7 @@ impl Collector {
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
                 let mut next_detail = Some(next_today);
+                let mut next_shared_titles = None;
                 let mut detail = None;
                 let mut titles = TitleCache::default();
                 let mut turns_request = None;
@@ -1980,6 +1989,7 @@ impl Collector {
                                     next_recent = Some(now);
                                 }
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
+                                Ok(Request::HubTitles) => next_shared_titles = Some(now),
                                 Ok(Request::Detail { revision, view }) => {
                                     active_revision = revision;
                                     detail = view;
@@ -1993,7 +2003,10 @@ impl Collector {
                                     turns_request = Some((revision, transcript));
                                 }
                                 Ok(Request::Titles) => {
-                                    title_pending.store(false, Ordering::Relaxed)
+                                    title_pending.store(false, Ordering::Relaxed);
+                                    if share_titles.load(Ordering::Relaxed) != 0 {
+                                        next_shared_titles = Some(now + DEBOUNCE);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -2144,6 +2157,24 @@ impl Collector {
                     let detail_changed =
                         || detail_revision_worker.load(Ordering::Relaxed) != active_revision;
                     let background_interrupted = || interrupted() || detail_changed();
+                    if next_shared_titles.is_some_and(|due| now >= due) {
+                        let epoch = share_titles.load(Ordering::Relaxed);
+                        next_shared_titles = None;
+                        if epoch != 0 {
+                            let names = crate::transcripts::shared_codex_titles(&config, || {
+                                interrupted() || share_titles.load(Ordering::Relaxed) != epoch
+                            });
+                            if share_titles.load(Ordering::Relaxed) == epoch {
+                                let delay = if names.is_some() {
+                                    interval
+                                } else {
+                                    HISTORY_RETRY
+                                };
+                                send(Update::HubTitles(epoch, names));
+                                next_shared_titles = Some(Instant::now() + delay);
+                            }
+                        }
+                    }
                     if let Some((revision, transcript)) = turns_request.take() {
                         let cancelled = || {
                             stop_worker.load(Ordering::Relaxed)
@@ -2386,6 +2417,7 @@ impl Collector {
                             next_history,
                             next_models,
                             next_detail.filter(|_| detail.is_some()),
+                            next_shared_titles,
                         ]
                         .into_iter()
                         .flatten()
@@ -2400,6 +2432,7 @@ impl Collector {
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::HubSessionDays) => next_history = Some(Instant::now()),
+                        Ok(Request::HubTitles) => next_shared_titles = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
@@ -2435,6 +2468,11 @@ impl Collector {
                         }
                         Ok(Request::Titles) => {
                             title_pending.store(false, Ordering::Relaxed);
+                            if share_titles.load(Ordering::Relaxed) != 0 {
+                                let due = Instant::now() + DEBOUNCE;
+                                next_shared_titles =
+                                    Some(next_shared_titles.map_or(due, |next| next.min(due)));
+                            }
                             if detail == Some(DetailView::Sessions) {
                                 let due = Instant::now() + DEBOUNCE;
                                 next_detail = Some(next_detail.map_or(due, |next| next.min(due)));
@@ -2470,6 +2508,7 @@ impl Collector {
             turn_revision,
             watching_sessions,
             sharing_session_days,
+            hub_title_epoch,
             rate_revision,
             price_revision,
             worker: Some(worker),
@@ -2501,6 +2540,12 @@ impl Collector {
     pub(crate) fn watch_hub_session_days(&self, enabled: bool) {
         if !self.sharing_session_days.swap(enabled, Ordering::Relaxed) && enabled {
             let _ = self.requests.send(Request::HubSessionDays);
+        }
+    }
+
+    pub(crate) fn watch_hub_title_index(&self, epoch: u64) {
+        if self.hub_title_epoch.swap(epoch, Ordering::Relaxed) != epoch {
+            let _ = self.requests.send(Request::HubTitles);
         }
     }
 
