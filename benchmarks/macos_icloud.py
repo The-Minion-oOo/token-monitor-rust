@@ -50,7 +50,6 @@ def check_totals(wait, today, month, all_time, devices, *, delayed=None, waiting
 
 
 def select_and_start(mac, command, wait):
-    wait(icloud={'selected': False, 'enabled': False})
     command('icloud-fixture')
     wait(icloud={'selected': True, 'enabled': False})
     assert not mac.records.exists()
@@ -67,8 +66,9 @@ def replay(exe, root):
     prior_month = 140 if now.day > 1 else 0
     with running(exe, a.profile, a.env, root / 'a.log') as (a_command, a_wait), \
             running(exe, b.profile, b.env, root / 'b.log') as (b_command, b_wait):
-        a_wait(tokens=350, stale=False)
-        b_wait(tokens=210, stale=False)
+        off = {'selected': False, 'enabled': False}
+        a_wait(tokens=350, stale=False, icloud=off)
+        b_wait(tokens=210, stale=False, icloud=off)
         select_and_start(a, a_command, a_wait)
         select_and_start(b, b_command, b_wait)
         check_totals(a_wait, 350, 350 + prior_month, 490, 1)
