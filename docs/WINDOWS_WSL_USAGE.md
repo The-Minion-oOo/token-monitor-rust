@@ -35,7 +35,13 @@ I used generated logs and a generated Hermes database in a disposable Alpine 3.2
 | Rust, closed Hermes export | 1,650 Hermes tokens, 2,280 Today tokens overall |
 | Rust, additional WSL turn after refresh | 2,420 Today tokens overall |
 
-Both homes held the same 350-token pair of files. The WSL home added 280 new Today tokens. A fresh Windows start with collection enabled left the stopped distribution stopped and reported 350 Windows tokens. After the live replay, the fixture appeared as running again during a three-second polling interval before a second Windows process was started. The cause, opening a cached session after its distribution stops, and the rest of the reference WSL source list are open checks. [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Fixture runner](../benchmarks/windows_wsl_usage.py) · [Raw WSL results](../benchmarks/windows_wsl_usage_results.json) · [Javis WSL collector](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/wslUsage.js)
+Both homes held the same 350-token pair of files. The WSL home added 280 new Today tokens. A fresh Windows start with collection enabled left the stopped distribution stopped and reported 350 Windows tokens. The initial replay saw a running result after termination. It did not record a confirmed stop before that result, so it could not establish that the distribution restarted. [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Fixture runner](../benchmarks/windows_wsl_usage.py) · [Raw WSL results](../benchmarks/windows_wsl_usage_results.json) · [Javis WSL collector](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/wslUsage.js)
+
+### Reopening a cached session
+
+I repeated the check with the same Windows process and the same session index. The live session showed three turns totaling 420 tokens. After the test distribution stopped, reopening the cached session showed **The WSL distribution is stopped.** The fixture stayed stopped through the reopen, refresh and exit. Refresh reported the 350 Windows tokens again. A sleep-only control and a separate file-read control also stayed stopped. [Fixture runner](../benchmarks/windows_wsl_usage.py)
+
+I ran six more generated sources under a regular WSL home. Rust and Javis v0.108.0 agreed on Gemini CLI (37), Droid (135), Jcode (38) and Junie (37), and on Grok Build with either log format (125 each, 250 together). The unified log also works in Rust when no legacy sessions folder exists. Rust counted 10,300 Qwen Code tokens, including 120 reasoning tokens. The reference counted 10,180. More file layouts and databases remain open. [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110)
 
 ## Windows usage regression
 

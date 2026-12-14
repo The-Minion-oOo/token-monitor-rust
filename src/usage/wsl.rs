@@ -1,5 +1,5 @@
-use std::fs;
-use std::io::Read;
+use std::fs::{self, Metadata};
+use std::io::{ErrorKind, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
@@ -37,7 +37,7 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Kimi, ".kimi/sessions"),
     (Tool::Kimi, ".kimi-code/sessions"),
     (Tool::Qwen, ".qwen/projects"),
-    (Tool::Grok, ".grok/sessions"),
+    (Tool::Grok, ".grok"),
     (Tool::Gemini, ".gemini/tmp"),
     (
         Tool::Cline,
@@ -112,7 +112,9 @@ impl Sources {
             && cached.read_at.elapsed() < DISCOVERY_TTL
         {
             let mut roots = cached.roots.clone();
-            roots.roots.retain(|(_, path)| safe_ancestors(path));
+            roots
+                .roots
+                .retain(|(tool, path)| cached_root_available(*tool, path));
             return roots;
         }
         let mut roots = Roots::default();
@@ -344,9 +346,41 @@ fn file_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
                     return None;
                 }
             }
+            if tool == Tool::Grok {
+                return grok_sessions(&candidate).map(|sessions| (tool, sessions));
+            }
             Some((tool, candidate))
         })
         .collect()
+}
+
+fn cached_root_available(tool: Tool, path: &Path) -> bool {
+    if tool == Tool::Grok {
+        return path
+            .parent()
+            .is_some_and(|root| safe_ancestors(root) && grok_sessions(root).is_some());
+    }
+    safe_ancestors(path)
+}
+
+fn grok_sessions(root: &Path) -> Option<PathBuf> {
+    let sessions = root.join("sessions");
+    let legacy = ordinary_if_present(&sessions, Metadata::is_dir)?;
+    let logs = root.join("logs");
+    let unified = ordinary_if_present(&logs, Metadata::is_dir)?
+        && ordinary_if_present(&logs.join("unified.jsonl"), Metadata::is_file)?;
+
+    // Tokscale derives the unified log as a sibling of the sessions directory,
+    // even when the legacy directory was never created.
+    (legacy || unified).then_some(sessions)
+}
+
+fn ordinary_if_present(path: &Path, kind: impl FnOnce(&Metadata) -> bool) -> Option<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if kind(&metadata) && ordinary(&metadata) => Some(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -362,6 +396,32 @@ mod tests {
         assert_eq!(parse_distros(&wide), expected);
         assert!(parse_distros(&[0xff, 0xfe, 0]).is_empty());
         assert!(parse_distros(b"").is_empty());
+    }
+
+    #[test]
+    fn registers_unified_grok_without_a_legacy_directory() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        let logs = home.join(".grok/logs");
+        let unified = logs.join("unified.jsonl");
+        let sessions = home.join(".grok/sessions");
+        fs::create_dir_all(&logs).unwrap();
+        assert!(file_roots(home).is_empty());
+
+        fs::write(&unified, b"{}\n").unwrap();
+        let roots = file_roots(home);
+        assert_eq!(roots, [(Tool::Grok, sessions.clone())]);
+        assert!(cached_root_available(roots[0].0, &roots[0].1));
+
+        fs::create_dir(&sessions).unwrap();
+        assert_eq!(file_roots(home), [(Tool::Grok, sessions.clone())]);
+        fs::remove_file(&unified).unwrap();
+        assert_eq!(file_roots(home), [(Tool::Grok, sessions)]);
+
+        // A usable legacy directory must not authorize an unexpected sibling.
+        fs::create_dir(&unified).unwrap();
+        assert!(file_roots(home).is_empty());
+        assert!(!cached_root_available(roots[0].0, &roots[0].1));
     }
 
     #[test]
