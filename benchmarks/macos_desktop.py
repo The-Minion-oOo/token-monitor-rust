@@ -126,6 +126,54 @@ def notch_replay(home, identity, scanner, command, wait):
     wait(visible=False, notch={'activity': {'running': 0, 'waiting': 0}, 'visible': False, 'frame': None})
 
 
+def edge_dock_replay(home, identity, stamp, scanner, command, wait):
+    command('toggle')
+    wait(visible=False)
+    command('dock-test-display')
+    command('dock-auto')
+    handle = wait(dock_mode='autoHide', visible=False,
+                  dock={'visible': True, 'expanded': False, 'preferred_display': True, 'key_window': False})
+    assert handle['dock']['frame']['width'] == 10.0
+    command('dock-enter')
+    rail = wait(dock={'visible': True, 'expanded': True, 'today': 490, 'key_window': False})
+    assert rail['dock']['frame']['width'] == 64.0
+    command('dock-display-disconnected')
+    primary = wait(dock={'preferred_display': False, 'expanded': True})
+    assert primary['dock']['frame']['x'] > rail['dock']['frame']['x']
+    command('dock-display-returned')
+    returned = wait(dock={'preferred_display': True, 'expanded': True})
+    assert returned['dock']['frame'] == rail['dock']['frame']
+    command('dock-left')
+    left = wait(dock_edge='left', dock={'expanded': True})
+    assert left['dock']['frame']['x'] < returned['dock']['frame']['x']
+    command('dock-leave')
+    wait(dock={'visible': True, 'expanded': False})
+    command('dock-fullscreen-mode')
+    command('dock-fullscreen-off')
+    wait(dock_mode='fullscreenAutoHide', dock={'fullscreen': False, 'expanded': True})
+    command('dock-fullscreen-on')
+    wait(dock={'fullscreen': True, 'visible': True, 'expanded': False})
+    command('dock-enter')
+    wait(dock={'fullscreen': True, 'expanded': True, 'key_window': False})
+
+    command('dock-always')
+    wait(dock_mode='always', dock={'expanded': True, 'today': 490})
+    write_codex(home, stamp, 3, identity)
+    command('refresh')
+    wait(visible=False, dock={'expanded': True, 'today': 630})
+    disabled = scanner.with_name('tokscale.disabled')
+    scanner.rename(disabled)
+    try:
+        command('refresh')
+        wait(stale=True, visible=False, dock={'expanded': True, 'today': None})
+    finally:
+        disabled.rename(scanner)
+    command('refresh')
+    wait(stale=False, visible=False, dock={'today': 630})
+    command('dock-click')
+    wait(page='Home', visible=True, dock={'today': 630, 'key_window': False})
+
+
 def replay(bundle, root):
     bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
     exe = bundle / 'Contents/MacOS/token-monitor-rust'
@@ -216,12 +264,19 @@ def replay(bundle, root):
         wait(page='Dashboard', shortcut=None, settings_error=False)
         command('notch-off')
         wait(notch_mode='off', notch={'visible': False})
+        edge_dock_replay(home, codex, now, scanner, command, wait)
+
+    with running(exe, profile, env, root / 'dock-restart.log') as (command, wait):
+        wait(visible=False, dock_mode='always', dock_edge='left',
+             dock={'visible': True, 'expanded': True, 'today': 630, 'preferred_display': False})
+        command('dock-off')
+        wait(dock_mode='off', dock={'visible': False})
 
     return {'today_first': initial['tokens'], 'month_first': month['tokens'], 'lifetime_first': 490,
             'today_after_edit': 490, 'lifetime_after_edit': 630, 'menu_created': True,
             'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
             'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
-            'notch_activity_and_pill_verified': True}
+            'notch_activity_and_pill_verified': True, 'edge_dock_verified': True}
 
 
 def main():

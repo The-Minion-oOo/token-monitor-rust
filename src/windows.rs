@@ -27,7 +27,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
-use crate::desktop_ui::{format_tokens, icon_pixels, token_total, usage_row};
+use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total, usage_row};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
@@ -3560,15 +3560,6 @@ fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
     if session.tokens.reasoning != 0 {
         usage_row(ui, "Reasoning", session.tokens.reasoning);
     }
-}
-
-fn compact_tokens(tokens: u64) -> String {
-    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
-        if tokens as f64 >= size {
-            return format!("{:.1}{unit}", tokens as f64 / size);
-        }
-    }
-    tokens.to_string()
 }
 
 #[cfg(test)]

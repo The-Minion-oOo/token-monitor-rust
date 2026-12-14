@@ -1,11 +1,15 @@
+mod edge_dock;
 mod notch;
+mod panel;
 mod platform;
 mod preferences;
 
 use crate::agent::scan::Scanner;
 use crate::desktop_ui::{ThemeChoice, format_tokens, icon_pixels, token_total, usage_row};
+use crate::edge_geometry::{Edge, Mode as DockMode};
 use crate::notch_geometry::NotchMode;
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
+use edge_dock::{Dock, FIXTURE_DISPLAY};
 use eframe::egui::{self, Context, Key, Ui, ViewportCommand};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState, hotkey::HotKey};
 use notch::Notch;
@@ -210,6 +214,18 @@ enum Action {
     NotchMode(NotchMode),
     NotchHover(bool),
     NotchClick,
+    Dock(DockCommand),
+}
+
+#[derive(Clone, Copy)]
+enum DockCommand {
+    Mode(DockMode),
+    Edge(Edge),
+    SelectFixtureDisplay,
+    DisplaysChanged(bool),
+    Fullscreen(bool),
+    Hover(bool),
+    Click,
 }
 
 fn menu_action(id: &str) -> Option<Action> {
@@ -302,6 +318,22 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "notch-enter" => Some(Action::NotchHover(true)),
         "notch-leave" => Some(Action::NotchHover(false)),
         "notch-click" => Some(Action::NotchClick),
+        "dock-auto" => Some(Action::Dock(DockCommand::Mode(DockMode::AutoHide))),
+        "dock-always" => Some(Action::Dock(DockCommand::Mode(DockMode::Always))),
+        "dock-fullscreen-mode" => Some(Action::Dock(DockCommand::Mode(
+            DockMode::FullscreenAutoHide,
+        ))),
+        "dock-off" => Some(Action::Dock(DockCommand::Mode(DockMode::Off))),
+        "dock-left" => Some(Action::Dock(DockCommand::Edge(Edge::Left))),
+        "dock-right" => Some(Action::Dock(DockCommand::Edge(Edge::Right))),
+        "dock-test-display" => Some(Action::Dock(DockCommand::SelectFixtureDisplay)),
+        "dock-display-disconnected" => Some(Action::Dock(DockCommand::DisplaysChanged(false))),
+        "dock-display-returned" => Some(Action::Dock(DockCommand::DisplaysChanged(true))),
+        "dock-fullscreen-on" => Some(Action::Dock(DockCommand::Fullscreen(true))),
+        "dock-fullscreen-off" => Some(Action::Dock(DockCommand::Fullscreen(false))),
+        "dock-enter" => Some(Action::Dock(DockCommand::Hover(true))),
+        "dock-leave" => Some(Action::Dock(DockCommand::Hover(false))),
+        "dock-click" => Some(Action::Dock(DockCommand::Click)),
         name => menu_action(name),
     }
 }
@@ -324,6 +356,7 @@ struct Desktop {
     period: usize,
     preferences: Preferences,
     notch: Notch,
+    dock: Dock,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -374,6 +407,7 @@ impl Desktop {
             period: 0,
             preferences,
             notch: Notch::new(codex),
+            dock: Dock::default(),
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -458,8 +492,28 @@ impl Desktop {
             }
             Action::NotchHover(value) => self.notch.benchmark_hover(value),
             Action::NotchClick => self.notch.benchmark_click(),
+            Action::Dock(command) => self.dock_command(ctx, command),
         }
         self.pending_report = true;
+    }
+
+    fn dock_command(&mut self, ctx: &Context, command: DockCommand) {
+        let mut next = self.preferences.saved;
+        match command {
+            DockCommand::Mode(mode) => next.edge_dock.mode = mode,
+            DockCommand::Edge(edge) => next.edge_dock.edge = edge,
+            DockCommand::SelectFixtureDisplay => {
+                self.dock.test_displays(true);
+                next.edge_dock.display = Some(FIXTURE_DISPLAY);
+            }
+            DockCommand::DisplaysChanged(connected) => self.dock.test_displays(connected),
+            DockCommand::Fullscreen(fullscreen) => self.dock.test_fullscreen(fullscreen),
+            DockCommand::Hover(inside) => self.dock.test_hover(inside),
+            DockCommand::Click => self.dock.test_click(),
+        }
+        if next != self.preferences.saved {
+            self.preferences.save(ctx, next);
+        }
     }
 
     fn toggle(&mut self, ctx: &Context, frame: &eframe::Frame) {
@@ -477,7 +531,7 @@ impl Desktop {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
-        self.preferences.ui(ui);
+        self.preferences.ui(ui, &edge_dock::displays());
         ui.separator();
         ui.heading("Launch");
         let status = self.login.status();
@@ -536,6 +590,9 @@ impl Desktop {
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
+                    "dock_mode": self.preferences.saved.edge_dock.mode,
+                    "dock_edge": self.preferences.saved.edge_dock.edge,
+                    "dock": self.dock.status(),
                 })
             );
         }
@@ -590,16 +647,23 @@ impl eframe::App for Desktop {
             self.pending_report = true;
         }
         let mode = self.preferences.saved.notch;
-        let today = if mode != NotchMode::Off && self.error.is_none() {
-            self.reports.as_ref().and_then(|reports| {
-                let report = &reports[0];
-                (report.day == chrono::Local::now().date_naive())
-                    .then(|| report.tool_totals().into_iter().sum::<u128>())
-            })
-        } else {
-            None
-        };
+        let dock = self.preferences.saved.edge_dock;
+        let report =
+            if (mode != NotchMode::Off || dock.mode != DockMode::Off) && self.error.is_none() {
+                self.reports.as_ref().and_then(|reports| {
+                    let report = &reports[0];
+                    (report.day == chrono::Local::now().date_naive()).then_some(report)
+                })
+            } else {
+                None
+            };
+        let today = report.map(|report| report.tool_totals().into_iter().sum::<u128>());
         self.pending_report |= self.notch.update(ctx, frame, mode, today);
+        let (changed, open_home) = self.dock.update(ctx, dock, report);
+        self.pending_report |= changed;
+        if open_home {
+            self.action(ctx, frame, Action::Open(Page::Home));
+        }
         if !self.visible {
             self.emit(ctx, frame);
         }

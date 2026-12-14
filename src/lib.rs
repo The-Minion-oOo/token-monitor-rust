@@ -10,10 +10,14 @@ mod standalone;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop_ui;
+#[cfg(any(windows, target_os = "macos", test))]
+mod edge_geometry;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod notch_geometry;
+#[cfg(any(target_os = "macos", test))]
+mod screen_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod session_activity;
 

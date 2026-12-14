@@ -35,11 +35,11 @@ tray-icon = { version = "0.28", default-features = false }
 global-hotkey = { version = "0.11", features = ["serde"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSScreen",
+    "NSApplication", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSScreen",
     "NSText", "NSTextField", "NSTrackingArea", "NSView", "NSWindow",
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSString", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSGeometry", "NSString", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 
