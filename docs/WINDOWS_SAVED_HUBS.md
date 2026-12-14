@@ -12,7 +12,7 @@ Connect to a saved Hub and select **Share local usage with this Hub**. The optio
 
 Disable the option to stop uploads. Use **Remove device** on the receiving Hub to clear usage already shared. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
-With local usage sharing on, choose **Share session usage** to send session token counts for Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. Titles and transcripts stay on this computer. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+With local usage sharing on, choose **Share session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. Titles and transcripts stay on this computer. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
 
 ## Windows replay
 

@@ -473,6 +473,24 @@ impl Store {
         SessionDay::from_scan(snapshot, totals, room, |tool| self.sources.tracks(tool))
     }
 
+    pub(crate) fn extra_session_day(
+        &self,
+        snapshot: &Snapshot,
+        room: &mut usize,
+    ) -> Option<SessionDay> {
+        let totals = DailyTotal {
+            day: snapshot.day,
+            tokens: Tool::ALL.map(|tool| {
+                snapshot
+                    .tools
+                    .get(&tool)
+                    .filter(|_| self.sources.tracks(tool))
+                    .map_or(0, |tokens| tokens.total())
+            }),
+        };
+        self.session_day(snapshot, totals, room)
+    }
+
     pub fn activity(&mut self, through: NaiveDate) -> History {
         self.history_since(activity_start(through), through)
     }

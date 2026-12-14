@@ -1351,6 +1351,16 @@ fn scan_history(
     first: NaiveDate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Snapshot>, &'static str> {
+    scan_history_with_extra(config, calendar, first, None, cancelled).map(|(days, _)| days)
+}
+
+fn scan_history_with_extra(
+    config: &Config,
+    calendar: &Calendar,
+    first: NaiveDate,
+    extra: Option<NaiveDate>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Vec<Snapshot>, Option<Snapshot>), &'static str> {
     let dates: Vec<_> = first
         .iter_days()
         .take_while(|day| *day < calendar.day)
@@ -1358,14 +1368,26 @@ fn scan_history(
     let arguments = dates
         .iter()
         .enumerate()
-        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
+        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")])
+        .chain(
+            extra
+                .into_iter()
+                .flat_map(|day| ["--window".to_owned(), format!("extra:{day}:{day}")]),
+        );
     let bytes = run_report(config, &calendar.zone, SESSION_GROUP, arguments, cancelled)?;
     let mut batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned an unreadable history report.")?;
-    if batch.schema_version != 1 || batch.windows.len() != dates.len() {
+    if batch.schema_version != 1 {
         return Err("The scanner did not return all history dates.");
     }
-    dates
+    let optional = extra.and_then(|day| {
+        let report = batch.windows.remove("extra")?;
+        read_usage(report, day, SESSION_GROUP, None).ok()
+    });
+    if batch.windows.len() != dates.len() {
+        return Err("The scanner did not return all history dates.");
+    }
+    let days = dates
         .into_iter()
         .enumerate()
         .map(|(i, day)| {
@@ -1375,7 +1397,8 @@ fn scan_history(
                 .ok_or("A history date is missing from the report.")?;
             read_usage(report, day, SESSION_GROUP, None)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((days, optional))
 }
 
 fn run_report(
@@ -2253,8 +2276,27 @@ impl Collector {
                         && !background_interrupted()
                     {
                         let first = history::window_start(calendar.day);
-                        let history =
-                            scan_history(&config, calendar, first, background_interrupted);
+                        let collect_sessions = share_days.load(Ordering::Relaxed);
+                        let extra = collect_sessions
+                            .then(|| calendar.day.checked_sub_days(chrono::Days::new(30)))
+                            .flatten()
+                            .filter(|extra| *extra < first);
+                        let mut history = scan_history_with_extra(
+                            &config,
+                            calendar,
+                            first,
+                            extra,
+                            background_interrupted,
+                        );
+                        if history.is_err() && extra.is_some() && !background_interrupted() {
+                            history = scan_history_with_extra(
+                                &config,
+                                calendar,
+                                first,
+                                None,
+                                background_interrupted,
+                            );
+                        }
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -2265,10 +2307,9 @@ impl Collector {
                             next_history = Some(Instant::now() + HISTORY_QUIET);
                         } else {
                             match history {
-                                Ok(days) => {
+                                Ok((days, extra)) => {
                                     let mut saved = true;
-                                    let mut shared =
-                                        share_days.load(Ordering::Relaxed).then(|| Ok(Vec::new()));
+                                    let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
                                     for day in days {
                                         if background_interrupted() {
@@ -2297,6 +2338,12 @@ impl Collector {
                                     if background_interrupted() {
                                         next_history = Some(Instant::now() + HISTORY_QUIET);
                                         continue;
+                                    }
+                                    if let (Some(Ok(rows)), Some(extra)) = (&mut shared, extra)
+                                        && let Some(extra) =
+                                            store.extra_session_day(&extra, &mut room)
+                                    {
+                                        rows.push(extra);
                                     }
                                     send(Update::History {
                                         history: store.history(calendar.day),

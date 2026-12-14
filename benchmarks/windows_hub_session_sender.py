@@ -1,7 +1,10 @@
 """Check Windows session publishing against the real Rust and pinned Javis Hubs."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +14,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from threading import Thread
 import uuid
 from urllib.error import HTTPError
 
@@ -28,17 +32,100 @@ NODE_READ = """
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {base, secret, device, revision, ranges} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const {base, secret, device, revision, ranges, daily, periodRows} = JSON.parse(fs.readFileSync(0, 'utf8'));
 const {fetchFixedRange} = require(path.join(process.argv[1], 'src/shared/fixedRangeClient.js'));
+const {resolveSyncedSessionPeriod} = require(path.join(process.argv[1], 'src/electron/syncedFixedPeriod.js'));
 (async () => {
+  const headers = {authorization: 'Bearer ' + secret};
   for (const [name, dates, rows, tokens] of ranges) {
-    const period = await fetchFixedRange(fetch, base, device, name, dates,
-      {authorization: 'Bearer ' + secret}, revision);
+    const period = await fetchFixedRange(fetch, base, device, name, dates, headers, revision);
     assert.equal(period.totalTokens, tokens);
     assert.equal(Object.keys(period.sessions).length, rows);
   }
+  const stats = await (await fetch(base + '/api/stats', {headers})).json();
+  const producer = stats.devices.filter(row => row.deviceId === device);
+  assert.equal(producer.length, 1);
+  if (daily) {
+    for (const [name, count, tokens] of periodRows) {
+      assert.equal(producer[0].sessionDetailsOmitted[name], count);
+      assert.ok(stats.sessionDetailsOmitted[name] >= count);
+      const result = await resolveSyncedSessionPeriod(name, producer, stats.fixedRangeRevisions, {
+        now: Date.now(),
+        read: (id, range, dates, revision) => fetchFixedRange(fetch, base, id, range, dates, headers, revision)
+      });
+      assert.equal(result.detailsAvailable, true);
+      assert.equal(result.period.totalTokens, tokens);
+      assert.equal(Object.keys(result.period.sessions).length, count);
+    }
+  } else {
+    assert.ok(!producer[0].sessionDetailsOmitted);
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
+
+
+@contextmanager
+def negotiation_proxy(port, scenario):
+    seen = {'daily_rejections': 0, 'legacy_acknowledgments': 0}
+    if scenario is None:
+        yield port, seen
+        return
+
+    class Proxy(BaseHTTPRequestHandler):
+        def forward(self):
+            size = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(size) if size else None
+            if (scenario == 'reject-daily' and self.command == 'PUT'
+                    and self.path.startswith('/api/fixed-ranges?') and body):
+                ranges = json.loads(body).get('ranges', {})
+                if any(re.fullmatch(r'\d{4}-\d{2}-\d{2}', name) for name in ranges):
+                    seen['daily_rejections'] += 1
+                    self.send_response(413)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"fixture_daily_limit"}')
+                    return
+            upstream = HTTPConnection('127.0.0.1', port, timeout=70)
+            headers = {key: value for key, value in self.headers.items()
+                       if key.lower() not in ('host', 'connection', 'content-length')}
+            try:
+                upstream.request(self.command, self.path, body, headers)
+                response = upstream.getresponse()
+                self.send_response(response.status)
+                self.send_header('Content-Type', response.getheader('Content-Type', 'application/json'))
+                if self.path.startswith('/api/stats/stream'):
+                    self.end_headers()
+                    while chunk := response.read1(16384):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    return
+                payload = response.read()
+                if scenario == 'legacy-ack' and self.path == '/api/ingest' and response.status == 200:
+                    reply = json.loads(payload)
+                    if reply.pop('dailySessionRanges', None) == 1:
+                        seen['legacy_acknowledgments'] += 1
+                    payload = json.dumps(reply).encode()
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                pass
+            finally:
+                upstream.close()
+
+        do_GET = do_POST = do_PUT = forward
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Proxy) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, seen
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def seed(root):
@@ -53,6 +140,8 @@ def seed(root):
         identity = str(uuid.uuid5(uuid.NAMESPACE_URL, f'token-monitor-range-sender/{n}'))
         target = path.with_name(identity + '.jsonl')
         json_lines(target, [claude_turn(yesterday, identity, 1)])
+    oldest = str(uuid.uuid5(uuid.NAMESPACE_URL, 'token-monitor-range-sender/day30'))
+    json_lines(path.with_name(oldest + '.jsonl'), [claude_turn(now - timedelta(days=30), oldest, 1)])
     return now.date(), path, active
 
 
@@ -60,12 +149,23 @@ def published(port, secret, device):
     return request(port, '/api/stats', secret).get('fixedRangeRevisions', {}).get(device)
 
 
-def check_pages(port, secret, device, revision, expectations):
+def check_pages(port, secret, device, revision, expectations, day, daily):
     route = '/api/fixed-ranges?deviceId=' + device
     index = request(port, route, secret)
     assert index['revision'] == revision
     assert set(index['ranges']) == set(expectations)
-    assert index['ranges']['yesterday']['pageCount'] > 1
+    days = [(day - timedelta(days=offset)).isoformat() for offset in range(30, -1, -1)]
+    date_index = request(port, route + '&daily=1', secret)
+    assert date_index['revision'] == index['revision']
+    assert date_index['observedAt'] == index['observedAt']
+    if daily:
+        assert list(date_index['ranges']) == days
+        assert date_index['ranges'][days[-2]]['pageCount'] > 1
+        assert date_index['ranges'][days[0]]['totals']['totalTokens'] == 210
+        assert date_index['ranges'][days[0]]['sessions'] == 1
+    else:
+        assert date_index['ranges'] == index['ranges']
+        assert index['ranges']['yesterday']['pageCount'] > 1
     shared_ids = {}
     for name, (dates, count, total) in expectations.items():
         entry = index['ranges'][name]
@@ -90,7 +190,7 @@ def check_pages(port, secret, device, revision, expectations):
     assert len(across) == 1 and shared_ids['yesterday'][across.pop()] == 210
 
 
-def replay(args, root, mode):
+def replay(args, root, mode, scenario=None):
     host_root, source_root, reader_root = (root / name for name in ('hub', 'producer', 'reader'))
     _, source_env = roots_and_settings(source_root)
     _, reader_env = roots_and_settings(reader_root)
@@ -116,9 +216,9 @@ def replay(args, root, mode):
     app = [str(args.exe), '--benchmark', '--scanner', str(args.scanner)]
     profile = Path(source_env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'hub-profiles.json'
 
-    def producer(process):
+    def producer(process, sender_address):
         events = RenderEvents(process)
-        _, marker, state = saved(process, events, 'save', name='Fixture Hub', address=address, secret=secret)
+        _, marker, state = saved(process, events, 'save', name='Fixture Hub', address=sender_address, secret=secret)
         client_state(events, marker, 'connected', starting, state['active'])
         saved(process, events, 'share_usage', enabled=True)
         ready(port, secret, starting + 350, 'aggregate sharing', hub)
@@ -127,8 +227,22 @@ def replay(args, root, mode):
 
         saved(process, events, 'share_sessions', enabled=True)
         revision = repeat_until(lambda: published(port, secret, device), 'named session revision', process, timeout=65)
-        check_pages(port, secret, device, revision, expected)
+        daily = not args.legacy and scenario is None
+        if daily:
+            def counts_ready():
+                stats = request(port, '/api/stats', secret)
+                return stats.get('sessionDetailsOmitted', {}).get('today') == 2
+            repeat_until(counts_ready, 'published Today omissions', process, timeout=25)
+        check_pages(port, secret, device, revision, expected, day, daily)
+        month_count, month_tokens = 2, 350
+        if day.day > 1:
+            month_count += SIDE_SESSIONS
+            month_tokens += yesterday
+        if day.day == 31:
+            month_count += 1
+            month_tokens += 210
         payload = {'base': address, 'secret': secret, 'device': device, 'revision': revision,
+                   'daily': daily, 'periodRows': [('today', 2, 350), ('month', month_count, month_tokens)],
                    'ranges': [[name, {'start': dates[0].isoformat(), 'end': dates[1].isoformat()}, count, total]
                               for name, (dates, count, total) in expected.items()]}
         subprocess.run(['node', '-e', NODE_READ, str(args.reference)], input=json.dumps(payload),
@@ -155,19 +269,27 @@ def replay(args, root, mode):
             raise AssertionError('The newer observation still published session pages')
         quit_client(process)
 
-    with host(argv, host_root, env) as hub:
+    with host(argv, host_root, env) as hub, negotiation_proxy(port, scenario) as (sender_port, seen):
         ready(port, secret, starting, mode, hub)
-        run_app(source_root, source_env, app, producer, True)
+        run_app(source_root, source_env, app, lambda process:
+                producer(process, f'http://127.0.0.1:{sender_port}'), True)
+    if scenario == 'legacy-ack':
+        assert seen['legacy_acknowledgments'] > 0
+    if scenario == 'reject-daily':
+        assert seen['daily_rejections'] > 0
     return {'ranges': len(expected), 'last7_tokens': expected['last7'][2],
             'last7_sessions': expected['last7'][1], 'multi_page': True,
             'opaque_sessions': True, 'cross_midnight_session_tokens': [210, 420],
-            'without_sessions_page': True, 'disabled_detail_kept_aggregate': True}
+            'without_sessions_page': True, 'disabled_detail_kept_aggregate': True,
+            'daily_days': 31 if not args.legacy and scenario is None else 0}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     if not __debug__:
         parser.error('Run with Python assertions enabled')
+    parser.add_argument('--legacy', action='store_true', help='Expect a build that sends only named ranges')
+    parser.add_argument('--negotiation', action='store_true', help='Replay legacy and rejected daily uploads')
     for key in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{key}', type=Path, required=True)
     args = parser.parse_args()
@@ -177,7 +299,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='token-monitor-session-sender-') as directory:
         root = Path(directory)
         result = {mode: replay(args, root / mode, mode) for mode in ('rust', 'javis')}
-    assert result['rust'] == result['javis']
+        assert result['rust'] == result['javis']
+        if args.negotiation:
+            result['legacy_ack'] = replay(args, root / 'legacy', 'rust', 'legacy-ack')
+            result['daily_rejected'] = replay(args, root / 'rejected', 'javis', 'reject-daily')
     result.update(windows_build=platform.version(), app_exe_sha256=sha(args.exe),
                   scanner_sha256=sha(args.scanner),
                   reference_hub_sha256=sha(args.reference / 'src/hub/server.js'))

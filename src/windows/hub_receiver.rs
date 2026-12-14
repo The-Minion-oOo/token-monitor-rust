@@ -245,6 +245,7 @@ impl Receiver {
                     "Usage totals shared. Session ranges exceed the upload limit."
                 }
                 UploadStatus::SessionShared => "Usage totals and session ranges shared",
+                UploadStatus::DailySessionsShared => "Usage totals and daily session ranges shared",
                 UploadStatus::SessionUnavailable => {
                     "Usage totals shared. Session ranges are unavailable on this Hub."
                 }

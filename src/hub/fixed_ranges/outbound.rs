@@ -1,22 +1,30 @@
 use super::{
-    MAX_PAGES, PAGE_BYTES, REQUEST_BYTES,
-    schema::{Index, Key, Kind, Range, RangeEntry, Row},
+    MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES,
+    schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
 };
 use crate::history::SessionDay;
 use crate::usage::{Tool, empty_tool_counts};
 use axum::body::Bytes;
+use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_SAFE_COUNT: u64 = (1 << 53) - 1;
 // The pinned Javis Hub expands sparse session rows to its normalized shape.
 const NORMALIZED_ROW_RESERVE: usize = 1024;
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct NamedUpload {
+pub(crate) struct RangeUpload {
     pub revision: String,
     pub bodies: Vec<Bytes>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct SessionUploads {
+    pub named: Option<RangeUpload>,
+    pub daily: Option<RangeUpload>,
+    pub omitted: [usize; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,33 +33,102 @@ pub(crate) enum BuildError {
     TooLarge,
 }
 
-impl NamedUpload {
+impl SessionUploads {
     pub(crate) fn prepare(
         device: &str,
         observed_at: &str,
         today: &SessionDay,
         prior: &[SessionDay],
     ) -> Result<Self, BuildError> {
+        let date = today.totals.day;
+        let mut days = BTreeMap::new();
+        for day in prior.iter().chain([today]) {
+            if day.totals.day > date || days.insert(day.totals.day, day).is_some() {
+                return Err(BuildError::Unavailable);
+            }
+        }
+        let named_windows = Range::ALL
+            .into_iter()
+            .map(|range| {
+                let (start, end) = range.window(date)?;
+                Some((Key::Named(range), start, end))
+            })
+            .collect::<Option<Vec<_>>>();
+        let named = named_windows
+            .ok_or(BuildError::Unavailable)
+            .and_then(|windows| {
+                RangeUpload::encode_windows(
+                    device,
+                    observed_at,
+                    &days,
+                    windows.into_iter(),
+                    MAX_PAGES,
+                )
+            });
+        let daily =
+            if day_keys(date).count() == 31 && day_keys(date).all(|day| days.contains_key(&day)) {
+                RangeUpload::encode_windows(
+                    device,
+                    observed_at,
+                    &days,
+                    day_keys(date).map(|day| (Key::Date(day), day, day)),
+                    MAX_DAILY_PAGES,
+                )
+            } else {
+                Err(BuildError::Unavailable)
+            };
+        if let (Err(named), Err(daily)) = (&named, &daily) {
+            return Err(
+                if *named == BuildError::TooLarge || *daily == BuildError::TooLarge {
+                    BuildError::TooLarge
+                } else {
+                    BuildError::Unavailable
+                },
+            );
+        }
+        let omitted = if daily.is_ok() {
+            let month = date.with_day(1).ok_or(BuildError::Unavailable)?;
+            [
+                today.sessions.len(),
+                days.range(month..=date)
+                    .flat_map(|(_, day)| &day.sessions)
+                    .map(|session| (session.tool, session.identity))
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+            ]
+        } else {
+            [0, 0]
+        };
+        Ok(Self {
+            named: named.ok(),
+            daily: daily.ok(),
+            omitted,
+        })
+    }
+}
+
+impl RangeUpload {
+    fn encode_windows(
+        device: &str,
+        observed_at: &str,
+        all_days: &BTreeMap<NaiveDate, &SessionDay>,
+        windows: impl Iterator<Item = (Key, NaiveDate, NaiveDate)>,
+        page_limit: usize,
+    ) -> Result<Self, BuildError> {
         let mut index = Index::new();
         let mut pages = Vec::new();
-        for range in Range::ALL {
-            let (start, end) = range
-                .window(today.totals.day)
-                .ok_or(BuildError::Unavailable)?;
-            let days = prior
-                .iter()
-                .chain([today])
-                .filter(|day| (start..=end).contains(&day.totals.day));
+        for (key, start, end) in windows {
+            let days = all_days.range(start..=end).map(|(_, day)| *day);
             let first_page = pages.len();
             let expected_days = (end - start).num_days() + 1;
             if days.clone().count() as i64 != expected_days {
                 return Err(BuildError::Unavailable);
             }
-            let (totals, rows) = encode(range, device, days)?;
+            let (totals, rows) = encode(key, device, days)?;
             let count = rows.len();
-            pack(rows, &mut pages)?;
+            pack(rows, &mut pages, page_limit)?;
             index.insert(
-                Key::Named(range),
+                key,
                 RangeEntry {
                     start: start.to_string(),
                     end: end.to_string(),
@@ -99,7 +176,7 @@ impl NamedUpload {
 }
 
 fn encode<'a>(
-    range: Range,
+    key: Key,
     device: &str,
     days: impl Iterator<Item = &'a SessionDay>,
 ) -> Result<(Value, Vec<Row>), BuildError> {
@@ -144,7 +221,7 @@ fn encode<'a>(
         digest.update(source_id);
         let id = format!("{:x}", digest.finalize());
         rows.push(Row(
-            Key::Named(range),
+            key,
             Kind::Sessions,
             format!("{}:{id}", tool.id()),
             json!({"client":tool.id(),"sessionId":id,"totalTokens":tokens,"unpricedTokens":tokens}),
@@ -165,7 +242,7 @@ fn add(total: &mut u64, value: u64) -> Result<(), BuildError> {
     Ok(())
 }
 
-fn pack(rows: Vec<Row>, pages: &mut Vec<Vec<Row>>) -> Result<(), BuildError> {
+fn pack(rows: Vec<Row>, pages: &mut Vec<Vec<Row>>, page_limit: usize) -> Result<(), BuildError> {
     let mut page = Vec::new();
     let mut bytes = 2;
     for row in rows {
@@ -177,20 +254,24 @@ fn pack(rows: Vec<Row>, pages: &mut Vec<Vec<Row>>) -> Result<(), BuildError> {
             return Err(BuildError::TooLarge);
         }
         if bytes + usize::from(!page.is_empty()) + size > PAGE_BYTES {
-            push_page(pages, std::mem::take(&mut page))?;
+            push_page(pages, std::mem::take(&mut page), page_limit)?;
             bytes = 2;
         }
         bytes += usize::from(!page.is_empty()) + size;
         page.push(row);
     }
     if !page.is_empty() {
-        push_page(pages, page)?;
+        push_page(pages, page, page_limit)?;
     }
     Ok(())
 }
 
-fn push_page(pages: &mut Vec<Vec<Row>>, page: Vec<Row>) -> Result<(), BuildError> {
-    if pages.len() >= MAX_PAGES {
+fn push_page(
+    pages: &mut Vec<Vec<Row>>,
+    page: Vec<Row>,
+    page_limit: usize,
+) -> Result<(), BuildError> {
+    if pages.len() >= page_limit {
         return Err(BuildError::TooLarge);
     }
     pages.push(page);
@@ -236,8 +317,13 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let stamp = "2026-12-14T18:00:00.000Z";
-        let first = NamedUpload::prepare("generated", stamp, &today, &prior).unwrap();
-        let repeat = NamedUpload::prepare("generated", stamp, &today, &prior).unwrap();
+        let legacy = SessionUploads::prepare("generated", stamp, &today, &prior).unwrap();
+        assert!(legacy.daily.is_none());
+        let first = legacy.named.unwrap();
+        let repeat = SessionUploads::prepare("generated", stamp, &today, &prior)
+            .unwrap()
+            .named
+            .unwrap();
         assert_eq!(first.revision, repeat.revision);
         assert!(first.bodies == repeat.bodies);
         let pages = first
@@ -256,7 +342,7 @@ mod tests {
                 .all(|page| page["rows"][0][3]["title"].is_null())
         );
         assert!(matches!(
-            NamedUpload::prepare("generated", stamp, &today, &prior[1..]),
+            SessionUploads::prepare("generated", stamp, &today, &prior[1..]),
             Err(BuildError::Unavailable)
         ));
     }
