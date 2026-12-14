@@ -115,8 +115,8 @@ impl Worker {
                 runtime.block_on(async {
                 loop {
                         let register = async {
-                            let handle = item.clone().spawn().await.ok()?;
                             let connection = zbus::Connection::session().await.ok()?;
+                            let handle = item.clone().spawn().await.ok()?;
                             Some((handle, connection))
                         };
                     let registration = tokio::select! {
