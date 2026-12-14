@@ -28,7 +28,7 @@ const PROJECT_WAIT: Duration = Duration::from_secs(45);
 mod projects;
 pub(crate) use projects::ProjectRange;
 mod sender;
-pub(crate) use sender::{MAX_UPLOAD_BYTES, Upload, UploadStatus};
+pub(crate) use sender::{MAX_UPLOAD_BYTES, SessionPages, Upload, UploadStatus};
 mod sessions;
 pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;

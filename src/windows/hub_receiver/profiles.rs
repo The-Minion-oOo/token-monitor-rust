@@ -21,6 +21,8 @@ pub(super) struct HubProfile {
     protected_secret: Vec<u8>,
     #[serde(default)]
     share_usage: bool,
+    #[serde(default)]
+    share_sessions: bool,
 }
 
 impl HubProfile {
@@ -84,6 +86,7 @@ impl ProfileFile {
                 && hub.name.chars().count() <= 120
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
+                && (!hub.share_sessions || hub.share_usage)
                 && Endpoint::address(&hub.address)
                     .is_ok_and(|address| address.as_str() == hub.address)
         }) && self.selected.is_none_or(|id| ids.contains(&id))
@@ -149,8 +152,33 @@ impl Profiles {
         if enabled {
             next.producer_id
                 .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        } else {
+            profile.share_sessions = false;
         }
         self.install(next)
+    }
+
+    pub(super) fn shares_sessions(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|profile| profile.id == id && profile.share_sessions)
+    }
+
+    pub(super) fn share_sessions(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let profile = next
+            .hubs
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or(FIND_ERROR)?;
+        if enabled && !profile.share_usage {
+            return Err("Turn on local usage sharing for this Hub first.");
+        }
+        if profile.share_sessions != enabled {
+            profile.share_sessions = enabled;
+            self.install(next)?;
+        }
+        Ok(())
     }
 
     pub fn resumes_on_startup(&self) -> bool {
@@ -191,6 +219,7 @@ impl Profiles {
             address: address.into(),
             protected_secret: Vec::new(),
             share_usage: false,
+            share_sessions: false,
         };
         let previous = match editing {
             Some(id) => Some(
@@ -208,6 +237,7 @@ impl Profiles {
                 .ok_or("Enter the secret for this Hub address.")?;
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
+            record.share_sessions = saved.share_sessions;
             record.endpoint()?
         } else {
             let endpoint = Endpoint::new(&record.address, secret)?;
@@ -350,9 +380,13 @@ mod tests {
             .save(None, "First", FIRST, "fixture-first-secret")
             .unwrap();
         assert!(profiles.usage_device(id).is_none());
+        assert!(profiles.share_sessions(id, true).is_err());
         profiles.share_usage(id, true).unwrap();
+        assert!(!profiles.shares_sessions(id));
+        profiles.share_sessions(id, true).unwrap();
         let identity = profiles.usage_device(id).unwrap().to_owned();
         profiles.save(Some(id), "Renamed", FIRST, "").unwrap();
+        assert!(Profiles::open(&root.0).shares_sessions(id));
         assert_eq!(
             Profiles::open(&root.0).usage_device(id),
             Some(identity.as_str())
@@ -362,10 +396,13 @@ mod tests {
             .save(Some(id), "Moved", SECOND, "fixture-second-secret")
             .unwrap();
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
+        assert!(!Profiles::open(&root.0).shares_sessions(id));
         profiles.share_usage(id, true).unwrap();
         assert_eq!(profiles.usage_device(id), Some(identity.as_str()));
+        profiles.share_sessions(id, true).unwrap();
         profiles.share_usage(id, false).unwrap();
         assert!(Profiles::open(&root.0).usage_device(id).is_none());
+        assert!(!Profiles::open(&root.0).shares_sessions(id));
     }
 
     #[test]

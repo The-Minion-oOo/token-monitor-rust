@@ -47,6 +47,9 @@ pub(super) enum Command {
     ShareUsage {
         enabled: bool,
     },
+    ShareSessions {
+        enabled: bool,
+    },
     Inspect,
 }
 
@@ -78,7 +81,7 @@ pub(super) struct Receiver {
     sessions: SessionsView,
     shared: SharedSettingsView,
     accounts: AccountSync,
-    outbound: Option<(u64, u64)>,
+    outbound: Option<(u64, u64, bool)>,
     own_hub: Option<SocketAddr>,
 }
 
@@ -223,6 +226,10 @@ impl Receiver {
         if same_hub {
             ui.small("This app already publishes local usage to its own Hub.");
         } else if enabled {
+            let mut sessions = self.profiles.shares_sessions(id);
+            if ui.checkbox(&mut sessions, "Share session usage").changed() {
+                self.share_sessions(sessions);
+            }
             let status = self
                 .connection
                 .as_ref()
@@ -233,6 +240,17 @@ impl Receiver {
                 UploadStatus::Shared => "Local usage shared",
                 UploadStatus::Rejected => "The Hub did not accept the local usage summary.",
                 UploadStatus::Unauthorized => "The Hub rejected the upload secret.",
+                UploadStatus::SessionPreparing => "Usage totals shared. Preparing session ranges…",
+                UploadStatus::SessionTooLarge => {
+                    "Usage totals shared. Session ranges exceed the upload limit."
+                }
+                UploadStatus::SessionShared => "Usage totals and session ranges shared",
+                UploadStatus::SessionUnavailable => {
+                    "Usage totals shared. Session ranges are unavailable on this Hub."
+                }
+                UploadStatus::SessionWaiting => {
+                    "Usage totals shared. Waiting to finish session ranges…"
+                }
             });
         }
     }
@@ -262,11 +280,36 @@ impl Receiver {
         }
     }
 
+    fn share_sessions(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_sessions(id, enabled) {
+            self.error = Some(error);
+        } else if !enabled {
+            self.outbound = None;
+            if let Some(connection) = &self.connection {
+                connection.offer_usage(None);
+            }
+        }
+    }
+
+    pub(super) fn shares_sessions(&self, own_hub: Option<SocketAddr>) -> bool {
+        self.state.status == Status::Connected
+            && self
+                .active
+                .is_some_and(|id| self.profiles.shares_sessions(id))
+            && self.connection.as_ref().is_some_and(|connection| {
+                !own_hub.is_some_and(|address| connection.sends_to(address))
+            })
+    }
+
     pub(super) fn offer_usage(
         &mut self,
         version: Option<u64>,
         own_hub: Option<SocketAddr>,
-        build: impl FnOnce(&str) -> Option<Upload>,
+        build: impl FnOnce(&str, bool) -> Option<Upload>,
     ) {
         self.own_hub = own_hub;
         let Some(connection) = &self.connection else {
@@ -277,13 +320,16 @@ impl Receiver {
                 return None;
             }
             let epoch = self.state.snapshot.as_ref()?.connection_epoch;
-            let id = self.profiles.usage_device(self.active?)?;
-            Some(((version?, epoch), id))
+            let active = self.active?;
+            let id = self.profiles.usage_device(active)?;
+            Some(((version?, epoch, self.profiles.shares_sessions(active)), id))
         };
         let scope = eligible();
         let next = scope.map(|(key, _)| key);
         if next != self.outbound {
-            let upload = scope.and_then(|(_, id)| build(id)).map(Arc::new);
+            let upload = scope
+                .and_then(|((_, _, sessions), id)| build(id, sessions))
+                .map(Arc::new);
             connection.offer_usage(upload);
             self.outbound = next;
         }
@@ -557,6 +603,7 @@ impl Receiver {
             Command::Select { id } => self.select(id, ctx),
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
+            Command::ShareSessions { enabled } => self.share_sessions(enabled),
             Command::Inspect => (),
         }
         emit_benchmark(BenchmarkEvent::HubProfiles {

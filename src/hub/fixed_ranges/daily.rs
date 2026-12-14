@@ -3,7 +3,7 @@ use super::{
     schema::{Index, Key, Kind, Range, RangeEntry, Row},
 };
 use crate::hub::{devices, projects::ProjectReport};
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -33,18 +33,7 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<View, Fault> {
     let mut pages = Vec::new();
     let mut bytes = 0;
     for range in Range::ALL {
-        let (start, end) = match range {
-            Range::Yesterday => (1, 1),
-            Range::Week => (u64::from(today.weekday().num_days_from_monday()), 0),
-            Range::Last7 => (6, 0),
-            Range::Last30 => (29, 0),
-        };
-        let start = today
-            .checked_sub_days(Days::new(start))
-            .ok_or(Fault::Malformed)?;
-        let end = today
-            .checked_sub_days(Days::new(end))
-            .ok_or(Fault::Malformed)?;
+        let (start, end) = range.window(today).ok_or(Fault::Malformed)?;
         let key = Key::Named(range);
         let first_page = pages.len();
         let (totals, sessions, projects) = merge_range(snapshot, start, end)?;

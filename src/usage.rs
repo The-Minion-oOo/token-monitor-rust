@@ -1657,6 +1657,7 @@ enum Request {
     RefreshPrices,
     PricingChanged,
     TrayQuota(bool),
+    HubSessionDays,
     Refresh {
         today_only: bool,
     },
@@ -1693,6 +1694,10 @@ pub enum Update {
         reconciled: bool,
     },
     HistoryError(&'static str),
+    HubSessionDays(
+        NaiveDate,
+        Result<Vec<history::SessionDay>, history::SessionDayError>,
+    ),
     Detail {
         revision: u64,
         result: Result<DetailReport, &'static str>,
@@ -1712,6 +1717,7 @@ pub struct Collector {
     detail_revision: Arc<AtomicU64>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
+    sharing_session_days: Arc<AtomicBool>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
@@ -1746,6 +1752,8 @@ impl Collector {
         let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
         let watch_titles = Arc::clone(&watching_sessions);
+        let sharing_session_days = Arc::new(AtomicBool::new(false));
+        let share_days = Arc::clone(&sharing_session_days);
         // Even revisions have live rate disabled.
         let rate_revision = Arc::new(AtomicU64::new(u64::from(live_rate)));
         let rate_requested = Arc::clone(&rate_revision);
@@ -1948,6 +1956,7 @@ impl Collector {
                                     next_lifetime = Some(now);
                                     next_recent = Some(now);
                                 }
+                                Ok(Request::HubSessionDays) => next_history = Some(now),
                                 Ok(Request::Detail { revision, view }) => {
                                     active_revision = revision;
                                     detail = view;
@@ -2258,11 +2267,29 @@ impl Collector {
                             match history {
                                 Ok(days) => {
                                     let mut saved = true;
+                                    let mut shared =
+                                        share_days.load(Ordering::Relaxed).then(|| Ok(Vec::new()));
+                                    let mut room = history::MAX_SHARED_SESSIONS;
                                     for day in days {
                                         if background_interrupted() {
                                             break;
                                         }
-                                        saved &= store.record(&day).is_ok();
+                                        match store.record(&day) {
+                                            Ok(totals) => {
+                                                if let Some(Ok(rows)) = &mut shared {
+                                                    if let Some(day) =
+                                                        store.session_day(&day, totals, &mut room)
+                                                    {
+                                                        rows.push(day);
+                                                    } else {
+                                                        shared = Some(Err(
+                                                            history::SessionDayError::TooLarge,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            Err(_) => saved = false,
+                                        }
                                     }
                                     if stop_worker.load(Ordering::Relaxed) {
                                         break;
@@ -2275,6 +2302,16 @@ impl Collector {
                                         history: store.history(calendar.day),
                                         reconciled: saved,
                                     });
+                                    if share_days.load(Ordering::Relaxed) {
+                                        let rows = if saved {
+                                            shared.unwrap_or(Err(
+                                                history::SessionDayError::Unavailable,
+                                            ))
+                                        } else {
+                                            Err(history::SessionDayError::Unavailable)
+                                        };
+                                        send(Update::HubSessionDays(calendar.day, rows));
+                                    }
                                     if !saved {
                                         send(Update::HistoryError(
                                             "Some history days could not be saved.",
@@ -2315,6 +2352,7 @@ impl Collector {
                             show_quota = enabled;
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
+                        Ok(Request::HubSessionDays) => next_history = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
@@ -2384,6 +2422,7 @@ impl Collector {
             detail_revision,
             turn_revision,
             watching_sessions,
+            sharing_session_days,
             rate_revision,
             price_revision,
             worker: Some(worker),
@@ -2410,6 +2449,12 @@ impl Collector {
 
     pub fn refresh(&self) {
         self.request_refresh(false);
+    }
+
+    pub(crate) fn watch_hub_session_days(&self, enabled: bool) {
+        if !self.sharing_session_days.swap(enabled, Ordering::Relaxed) && enabled {
+            let _ = self.requests.send(Request::HubSessionDays);
+        }
     }
 
     pub fn set_tray_quota(&self, enabled: bool) {

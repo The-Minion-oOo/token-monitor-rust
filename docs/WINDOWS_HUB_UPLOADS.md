@@ -22,7 +22,7 @@ With `dailySessionRanges: 1`, a producer can upload 31 consecutive days through 
 
 Revoking title consent clears unfinished uploads and retires any named publication that contained titles. Daily usage stays available under a fresh revision with the titles removed. [Fixed-range replay](../benchmarks/windows_hub_fixed_ranges.py)
 
-Windows can read named ranges and send aggregate usage to either Hub. Outbound session ranges from Windows are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Shared sessions](WINDOWS_DESKTOP_HUB_CLIENT.md#shared-sessions) · [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
+Windows can read named ranges and share aggregate usage or named session counts with either Hub. Outbound daily pages and title sharing from Windows are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Shared sessions](WINDOWS_DESKTOP_HUB_CLIENT.md#shared-sessions) · [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
 
 ## Windows replay
 

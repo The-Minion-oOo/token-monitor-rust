@@ -28,7 +28,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
-use crate::history::History;
+use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
 use crate::projects::{ProjectRange, ProjectReport};
@@ -1260,6 +1260,7 @@ struct TrayApp {
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     hub_usage_version: u64,
+    hub_session_days: Option<(NaiveDate, Result<Vec<SessionDay>, SessionDayError>)>,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
     snapshot_saved: bool,
@@ -1384,6 +1385,7 @@ impl TrayApp {
             hub_observed_at: None,
             hub_stale: false,
             hub_usage_version: 0,
+            hub_session_days: None,
             actions,
             snapshot: None,
             snapshot_saved: false,
@@ -1813,6 +1815,15 @@ impl TrayApp {
     }
 
     fn share_hub_usage(&mut self) {
+        use crate::hub::fixed_ranges::outbound::{BuildError, NamedUpload};
+        use crate::hub_client::SessionPages;
+
+        let own_hub = self.hub.as_ref().map(|hub| hub.address);
+        let sharing_sessions = !self.quitting && self.hub_receiver.shares_sessions(own_hub);
+        self.collector.watch_hub_session_days(sharing_sessions);
+        if !sharing_sessions {
+            self.hub_session_days = None;
+        }
         let freshness = self.usage_freshness();
         let observed = self
             .snapshot
@@ -1821,8 +1832,8 @@ impl TrayApp {
             .filter(|_| freshness.snapshot && !self.quitting);
         self.hub_receiver.offer_usage(
             observed.map(|_| self.hub_usage_version),
-            self.hub.as_ref().map(|hub| hub.address),
-            |id| {
+            own_hub,
+            |id, share_sessions| {
                 let (snapshot, stamp) = observed?;
                 if snapshot.day != Local::now().date_naive() {
                     return None;
@@ -1843,12 +1854,40 @@ impl TrayApp {
                     .ok()?;
                 let expiration = chrono::TimeDelta::from_std(interval * 3).ok()?;
                 let expires = day_end.min(stamp.checked_add_signed(expiration)?);
+                let mut session_pages = SessionPages::Disabled;
+                if share_sessions {
+                    session_pages = SessionPages::Preparing;
+                    if let Some((_, prior)) = self
+                        .hub_session_days
+                        .as_ref()
+                        .filter(|(day, _)| freshness.history && *day == snapshot.day)
+                        && let Some(observed_at) = summary["updatedAt"].as_str()
+                    {
+                        session_pages = match prior {
+                            Ok(prior) => {
+                                let mut room = crate::history::MAX_SHARED_SESSIONS;
+                                match SessionDay::today(snapshot, &mut room)
+                                    .ok_or(BuildError::TooLarge)
+                                    .and_then(|today| {
+                                        NamedUpload::prepare(id, observed_at, &today, prior)
+                                    }) {
+                                    Ok(ranges) => SessionPages::Ready(std::sync::Arc::new(ranges)),
+                                    Err(BuildError::Unavailable) => SessionPages::Preparing,
+                                    Err(BuildError::TooLarge) => SessionPages::TooLarge,
+                                }
+                            }
+                            Err(SessionDayError::TooLarge) => SessionPages::TooLarge,
+                            Err(SessionDayError::Unavailable) => SessionPages::Preparing,
+                        };
+                    }
+                }
                 let bytes = serde_json::to_vec(&summary).ok()?;
                 (bytes.len() <= crate::hub_client::MAX_UPLOAD_BYTES).then(|| {
                     crate::hub_client::Upload {
                         device: id.into(),
                         bytes: bytes.into(),
                         expires,
+                        session_pages,
                     }
                 })
             },
@@ -2312,6 +2351,7 @@ impl TrayApp {
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
+        self.hub_session_days = None;
         if let Some(hub) = &self.hub {
             hub.reset();
         }
@@ -2469,9 +2509,17 @@ impl eframe::App for TrayApp {
                     self.history = Some(history);
                     self.history_error = None;
                     self.history_reconciled = reconciled;
+                    self.hub_session_days = None;
                     self.reported_models = None;
                 }
-                Update::HistoryError(message) => self.history_error = Some(message),
+                Update::HistoryError(message) => {
+                    self.history_error = Some(message);
+                    publish_hub |= self.hub_session_days.take().is_some();
+                }
+                Update::HubSessionDays(day, rows) => {
+                    self.hub_session_days = Some((day, rows));
+                    publish_hub = true;
+                }
                 Update::Detail { revision, result } => {
                     if revision == self.detail_revision {
                         match result {
