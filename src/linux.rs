@@ -1,6 +1,9 @@
+mod credentials;
 mod launch;
+mod settings;
 mod tray;
 
+use crate::desktop_ui::ThemeChoice;
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
 use eframe::egui::{self, Context, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -9,6 +12,7 @@ use std::io::{self, BufRead};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use zeroize::Zeroizing;
 
 const APP_ID: &str = "token-monitor-rust";
 
@@ -38,14 +42,16 @@ pub(crate) fn run() -> eframe::Result {
         },
         Box::new(move |context| {
             let ctx = &context.egui_ctx;
-            ctx.set_theme(egui::ThemePreference::System);
+            let collector = Collector::new(ctx.clone(), scanner, profile.clone())?;
+            let settings = settings::Settings::open(ctx, &profile);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
                 listen_for_benchmark(ctx.clone(), sender);
             }
             Ok(Box::new(Desktop {
-                collector: Collector::new(ctx.clone(), scanner, profile)?,
+                collector,
+                settings,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -86,6 +92,7 @@ fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
 enum Page {
     Home,
     Dashboard,
+    Settings,
 }
 
 impl Page {
@@ -93,11 +100,11 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
+            Self::Settings => "Settings",
         }
     }
 }
 
-#[derive(Clone, Copy)]
 enum Action {
     Open(Page),
     Period(usize),
@@ -107,6 +114,13 @@ enum Action {
     Hide,
     TrayReady(bool),
     StartAtLogin(bool),
+    Theme(ThemeChoice),
+    Zoom(u8),
+    HubAddress(String),
+    HubAddressDraft(String),
+    HubToken(Zeroizing<String>),
+    HubTest,
+    HubForget,
 }
 
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
@@ -118,22 +132,45 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
 fn listen_for_benchmark(ctx: Context, sender: Sender<Action>) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            let action = match line.as_str() {
-                "home" => Action::Open(Page::Home),
-                "dashboard" => Action::Open(Page::Dashboard),
-                "today" => Action::Period(0),
-                "month" => Action::Period(1),
-                "all-time" => Action::Period(2),
-                "refresh" => Action::Refresh,
-                "quit" => Action::Quit,
-                "hide" => Action::Hide,
-                "login-on" => Action::StartAtLogin(true),
-                "login-off" => Action::StartAtLogin(false),
-                _ => continue,
-            };
-            dispatch(&sender, &ctx, action);
+            let line = Zeroizing::new(line);
+            if let Some(action) = benchmark_action(&line) {
+                dispatch(&sender, &ctx, action);
+            }
         }
     });
+}
+
+fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(address) = line.strip_prefix("hub-draft ") {
+        return Some(Action::HubAddressDraft(address.into()));
+    }
+    if let Some(address) = line.strip_prefix("hub-address ") {
+        return Some(Action::HubAddress(address.into()));
+    }
+    if let Some(token) = line.strip_prefix("hub-token ") {
+        return Some(Action::HubToken(Zeroizing::new(token.into())));
+    }
+    if let Some(zoom) = line.strip_prefix("zoom ") {
+        return zoom.parse().ok().map(Action::Zoom);
+    }
+    match line {
+        "home" => Some(Action::Open(Page::Home)),
+        "dashboard" => Some(Action::Open(Page::Dashboard)),
+        "settings" => Some(Action::Open(Page::Settings)),
+        "today" => Some(Action::Period(0)),
+        "month" => Some(Action::Period(1)),
+        "all-time" => Some(Action::Period(2)),
+        "refresh" => Some(Action::Refresh),
+        "quit" => Some(Action::Quit),
+        "hide" => Some(Action::Hide),
+        "login-on" => Some(Action::StartAtLogin(true)),
+        "login-off" => Some(Action::StartAtLogin(false)),
+        "theme-light" => Some(Action::Theme(ThemeChoice::Light)),
+        "theme-dark" => Some(Action::Theme(ThemeChoice::Dark)),
+        "hub-test" => Some(Action::HubTest),
+        "hub-forget" => Some(Action::HubForget),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +199,7 @@ impl Backend {
 
 struct Desktop {
     collector: Collector,
+    settings: settings::Settings,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -211,7 +249,7 @@ impl Desktop {
     fn action(&mut self, ctx: &Context, action: Action) {
         match action {
             Action::Open(page) => {
-                self.page = page;
+                self.open_page(page);
                 self.show(ctx);
             }
             Action::Period(period) => self.period = period,
@@ -232,8 +270,28 @@ impl Desktop {
                     .as_mut()
                     .is_some_and(|entry| entry.set(enable).is_err());
             }
+            Action::Theme(theme) => self.settings.appearance(ctx, Some(theme), None),
+            Action::Zoom(zoom) => self.settings.appearance(ctx, None, Some(zoom)),
+            Action::HubAddress(address) => self.settings.set_address(address),
+            Action::HubAddressDraft(address) => self.settings.set_address_draft(address),
+            Action::HubToken(token) => self.settings.save_secret(token),
+            Action::HubTest => self.settings.request(credentials::Operation::Test),
+            Action::HubForget => self.settings.request(credentials::Operation::Forget),
         }
         self.pending_report = true;
+    }
+
+    fn open_page(&mut self, page: Page) {
+        if self.page == page {
+            return;
+        }
+        if self.page == Page::Settings {
+            self.settings.leave();
+        }
+        self.page = page;
+        if page == Page::Settings {
+            self.settings.enter();
+        }
     }
 
     fn launch_state(&self) -> launch::State {
@@ -261,6 +319,7 @@ impl Desktop {
                 "visible": self.visible,
                 "tray": self.tray_ready,
                 "start_at_login": self.launch_state(),
+                "settings": self.settings.status(),
                 "page": self.page.label(),
                 "period": PERIODS[self.period],
                 "generation": self.generation,
@@ -281,6 +340,7 @@ impl eframe::App for Desktop {
         while let Ok(action) = self.actions.try_recv() {
             self.action(ctx, action);
         }
+        self.pending_report |= self.settings.poll();
         for result in self.collector.updates.try_iter() {
             match result {
                 Ok(reports) => {
@@ -302,9 +362,10 @@ impl eframe::App for Desktop {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for page in [Page::Home, Page::Dashboard] {
-                    ui.selectable_value(&mut self.page, page, page.label());
+            let mut page = self.page;
+            ui.horizontal_wrapped(|ui| {
+                for choice in [Page::Home, Page::Dashboard, Page::Settings] {
+                    ui.selectable_value(&mut page, choice, choice.label());
                 }
                 if ui.button("Refresh").clicked() {
                     self.refresh();
@@ -313,6 +374,29 @@ impl eframe::App for Desktop {
                     self.action(ui.ctx(), Action::Hide);
                 }
             });
+            self.open_page(page);
+            if self.page == Page::Settings {
+                ui.separator();
+                let state = self.launch_state();
+                let mut enabled = state == launch::State::On;
+                if ui
+                    .add_enabled(
+                        matches!(state, launch::State::On | launch::State::Off),
+                        egui::Checkbox::new(&mut enabled, "Start at Login"),
+                    )
+                    .changed()
+                {
+                    self.action(ui.ctx(), Action::StartAtLogin(enabled));
+                }
+                if state == launch::State::OtherEntry {
+                    ui.label("A different sign-in entry already exists.");
+                } else if self.launch_error {
+                    ui.label("Could not update Start at Login.");
+                }
+                ui.separator();
+                self.settings.ui(ui);
+                return;
+            }
             usage_view(
                 ui,
                 &mut self.period,
@@ -320,23 +404,6 @@ impl eframe::App for Desktop {
                 self.error.as_ref(),
                 self.page == Page::Dashboard,
             );
-            ui.separator();
-            let state = self.launch_state();
-            let mut enabled = state == launch::State::On;
-            if ui
-                .add_enabled(
-                    matches!(state, launch::State::On | launch::State::Off),
-                    egui::Checkbox::new(&mut enabled, "Start at Login"),
-                )
-                .changed()
-            {
-                self.action(ui.ctx(), Action::StartAtLogin(enabled));
-            }
-            if state == launch::State::OtherEntry {
-                ui.label("A different sign-in entry already exists.");
-            } else if self.launch_error {
-                ui.label("Could not update Start at Login.");
-            }
         });
         self.size = ui.max_rect().size();
         self.emit();

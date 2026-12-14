@@ -23,12 +23,12 @@ jobs:
           rustup default stable
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dbus-x11 desktop-file-utils libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libwayland-dev \
+            dbus-x11 desktop-file-utils gnome-keyring libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libwayland-dev \
             libxkbcommon-dev libxkbcommon-x11-0 python3-dbus python3-gi weston x11-utils xauth xvfb
       - name: Test and build the Linux desktop
         run: |
           cargo test --locked --features linux-desktop --all-targets
-          cargo build --release --locked --features linux-desktop --bin token-monitor-rust
+          cargo build --release --locked --features linux-desktop --bin token-monitor-rust --bin token-monitor-hub
       - name: Verify pinned scanner
         run: |
           scanner="$RUNNER_TEMP/tokscale-linux-x64"
@@ -49,6 +49,13 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend x11 \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Verify Settings and the desktop keyring on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            /usr/bin/python3 -B benchmarks/linux_settings.py --backend x11 \
+            --exe target/release/token-monitor-rust --hub target/release/token-monitor-hub \
+            --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Replay usage on Wayland
         run: |
           unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -74,3 +81,7 @@ jobs:
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend wayland \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            /usr/bin/python3 -B benchmarks/linux_settings.py --backend wayland \
+            --exe target/release/token-monitor-rust --hub target/release/token-monitor-hub \
+            --scanner "$RUNNER_TEMP/tokscale-linux-x64"

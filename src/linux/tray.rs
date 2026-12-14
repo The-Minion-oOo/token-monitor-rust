@@ -73,22 +73,23 @@ impl Tray for Item {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        [
-            ("Home", Action::Open(Page::Home)),
-            ("Dashboard", Action::Open(Page::Dashboard)),
-            ("Refresh", Action::Refresh),
-            ("Quit", Action::Quit),
-        ]
-        .into_iter()
-        .map(|(label, action)| {
-            StandardItem {
-                label: label.into(),
-                activate: Box::new(move |item: &mut Self| item.send(action)),
-                ..Default::default()
-            }
-            .into()
-        })
-        .collect()
+        let entries: [(&str, fn() -> Action); 4] = [
+            ("Home", || Action::Open(Page::Home)),
+            ("Dashboard", || Action::Open(Page::Dashboard)),
+            ("Refresh", || Action::Refresh),
+            ("Quit", || Action::Quit),
+        ];
+        entries
+            .into_iter()
+            .map(|(label, action)| {
+                StandardItem {
+                    label: label.into(),
+                    activate: Box::new(move |item: &mut Self| item.send(action())),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect()
     }
 
     fn watcher_offline(&self, _reason: OfflineReason) -> bool {
