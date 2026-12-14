@@ -1815,7 +1815,7 @@ impl TrayApp {
     }
 
     fn share_hub_usage(&mut self) {
-        use crate::hub::fixed_ranges::outbound::{BuildError, NamedUpload};
+        use crate::hub::fixed_ranges::outbound::{BuildError, SessionUploads};
         use crate::hub_client::SessionPages;
 
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
@@ -1839,7 +1839,7 @@ impl TrayApp {
                     return None;
                 }
                 let interval = self.collection_settings.interval();
-                let summary = crate::hub_wire::sender_device(
+                let mut summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
                     self.history.as_ref().filter(|_| freshness.history),
@@ -1869,9 +1869,9 @@ impl TrayApp {
                                 match SessionDay::today(snapshot, &mut room)
                                     .ok_or(BuildError::TooLarge)
                                     .and_then(|today| {
-                                        NamedUpload::prepare(id, observed_at, &today, prior)
+                                        SessionUploads::prepare(id, observed_at, &today, prior)
                                     }) {
-                                    Ok(ranges) => SessionPages::Ready(std::sync::Arc::new(ranges)),
+                                    Ok(ranges) => SessionPages::Ready(ranges),
                                     Err(BuildError::Unavailable) => SessionPages::Preparing,
                                     Err(BuildError::TooLarge) => SessionPages::TooLarge,
                                 }
@@ -1882,10 +1882,32 @@ impl TrayApp {
                     }
                 }
                 let bytes = serde_json::to_vec(&summary).ok()?;
+                let mut daily_bytes = None;
+                if let SessionPages::Ready(ranges) = &mut session_pages
+                    && ranges.daily.is_some()
+                {
+                    for (period, count) in ["today", "month"].into_iter().zip(ranges.omitted) {
+                        if count > 0 && summary["periods"][period].is_object() {
+                            summary["sessionDetailsOmitted"][period] = count.into();
+                        }
+                    }
+                    if summary.get("sessionDetailsOmitted").is_some() {
+                        let annotated = serde_json::to_vec(&summary).ok()?;
+                        if annotated.len() <= crate::hub_client::MAX_UPLOAD_BYTES {
+                            daily_bytes = Some(annotated.into());
+                        } else {
+                            ranges.daily = None;
+                            if ranges.named.is_none() {
+                                session_pages = SessionPages::TooLarge;
+                            }
+                        }
+                    }
+                }
                 (bytes.len() <= crate::hub_client::MAX_UPLOAD_BYTES).then(|| {
                     crate::hub_client::Upload {
                         device: id.into(),
                         bytes: bytes.into(),
+                        daily_bytes,
                         expires,
                         session_pages,
                     }

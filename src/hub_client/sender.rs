@@ -1,5 +1,5 @@
 use super::{Client, Endpoint, read_json};
-use crate::hub::fixed_ranges::outbound::NamedUpload;
+use crate::hub::fixed_ranges::outbound::{RangeUpload, SessionUploads};
 use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
@@ -19,6 +19,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) struct Upload {
     pub device: Arc<str>,
     pub bytes: Bytes,
+    pub daily_bytes: Option<Bytes>,
     pub expires: DateTime<Utc>,
     pub session_pages: SessionPages,
 }
@@ -29,14 +30,17 @@ pub(crate) enum SessionPages {
     Disabled,
     Preparing,
     TooLarge,
-    Ready(Arc<NamedUpload>),
+    Ready(SessionUploads),
 }
 
 impl SessionPages {
-    fn revision(&self) -> Option<&str> {
+    fn revisions(&self) -> (Option<&str>, Option<&str>) {
         match self {
-            Self::Ready(ranges) => Some(&ranges.revision),
-            _ => None,
+            Self::Ready(ranges) => (
+                ranges.named.as_ref().map(|upload| upload.revision.as_str()),
+                ranges.daily.as_ref().map(|upload| upload.revision.as_str()),
+            ),
+            _ => (None, None),
         }
     }
 }
@@ -53,8 +57,15 @@ pub(crate) enum UploadStatus {
     SessionPreparing,
     SessionTooLarge,
     SessionShared,
+    DailySessionsShared,
     SessionUnavailable,
     SessionWaiting,
+}
+
+struct Completed {
+    preferred: String,
+    actual: String,
+    daily: bool,
 }
 
 pub(super) async fn run(
@@ -65,7 +76,8 @@ pub(super) async fn run(
     wake: &impl Fn(),
 ) {
     let mut wait = MIN_BACKOFF;
-    let mut completed = None::<String>;
+    let mut completed = None;
+    let mut supports_daily = false;
     let mut latest = requests.borrow_and_update().clone();
     'uploads: loop {
         let Some(upload) = latest.as_ref().filter(|upload| upload.expires > Utc::now()) else {
@@ -79,7 +91,8 @@ pub(super) async fn run(
         };
         report(&status, UploadStatus::Sending, wake);
         let sent = upload.clone();
-        let sending = deliver(client, endpoint, &sent);
+        let decorated = supports_daily && sent.daily_bytes.is_some();
+        let sending = deliver(client, endpoint, &sent, decorated);
         tokio::pin!(sending);
         let ingest = loop {
             tokio::select! {
@@ -98,27 +111,29 @@ pub(super) async fn run(
         };
         let result = match ingest {
             Err(error) => error,
-            Ok(ack) => match &sent.session_pages {
-                SessionPages::Disabled => UploadStatus::Shared,
-                SessionPages::Preparing => UploadStatus::SessionPreparing,
-                SessionPages::TooLarge => UploadStatus::SessionTooLarge,
-                SessionPages::Ready(ranges) => {
-                    if ack["fixedRanges"] != 1 {
-                        UploadStatus::SessionUnavailable
-                    } else if completed.as_deref() == Some(&ranges.revision)
-                        && ack
-                            .get("fixedRangeRevision")
-                            .is_none_or(|revision| revision == &ranges.revision)
-                    {
-                        UploadStatus::SessionShared
-                    } else {
-                        let range_send = send_pages(client, endpoint, &sent, ranges);
+            Ok(ack) => {
+                supports_daily = ack["dailySessionRanges"] == 1;
+                match &sent.session_pages {
+                    SessionPages::Disabled => UploadStatus::Shared,
+                    SessionPages::Preparing => UploadStatus::SessionPreparing,
+                    SessionPages::TooLarge => UploadStatus::SessionTooLarge,
+                    SessionPages::Ready(ranges) => {
+                        let revisions = sent.session_pages.revisions();
+                        let range_send = publish_ranges(
+                            client,
+                            endpoint,
+                            &sent,
+                            ranges,
+                            ack,
+                            decorated,
+                            &mut completed,
+                        );
                         tokio::pin!(range_send);
                         loop {
                             if latest
                                 .as_ref()
-                                .and_then(|upload| upload.session_pages.revision())
-                                != Some(&ranges.revision)
+                                .map(|upload| upload.session_pages.revisions())
+                                != Some(revisions)
                             {
                                 continue 'uploads;
                             }
@@ -130,17 +145,12 @@ pub(super) async fn run(
                                     }
                                     latest = requests.borrow_and_update().clone();
                                 }
-                                result = &mut range_send => {
-                                    if result == UploadStatus::SessionShared {
-                                        completed = Some(ranges.revision.clone());
-                                    }
-                                    break result;
-                                }
+                                result = &mut range_send => break result,
                             }
                         }
                     }
                 }
-            },
+            }
         };
         report(&status, result, wake);
         if result == UploadStatus::Unauthorized {
@@ -202,7 +212,13 @@ async fn deliver(
     client: &Client,
     endpoint: &Endpoint,
     upload: &Upload,
+    with_daily_counts: bool,
 ) -> Result<Value, UploadStatus> {
+    let bytes = if with_daily_counts {
+        upload.daily_bytes.as_ref().unwrap_or(&upload.bytes)
+    } else {
+        &upload.bytes
+    };
     let mut request = client
         .post(endpoint.resource(&["ingest"]))
         .header(AUTHORIZATION, endpoint.authorization.clone())
@@ -210,7 +226,7 @@ async fn deliver(
         .header(CONTENT_TYPE, "application/json")
         .header("x-token-monitor-response", "minimal")
         .timeout(SEND_TIMEOUT)
-        .body(upload.bytes.clone());
+        .body(bytes.clone());
     if upload.session_pages != SessionPages::Disabled {
         request = request.header("x-token-monitor-fixed-ranges", "1");
     }
@@ -239,19 +255,117 @@ fn retryable(status: StatusCode) -> bool {
         )
 }
 
+enum Pages {
+    Complete,
+    TryNamed,
+    Failed(UploadStatus),
+}
+
+async fn publish_ranges(
+    client: &Client,
+    endpoint: &Endpoint,
+    upload: &Upload,
+    ranges: &SessionUploads,
+    ack: Value,
+    decorated: bool,
+    completed: &mut Option<Completed>,
+) -> UploadStatus {
+    let selected = if ack["fixedRanges"] != 1 {
+        None
+    } else if ack["dailySessionRanges"] == 1
+        && let Some(daily) = &ranges.daily
+    {
+        Some((daily, true))
+    } else {
+        ranges.named.as_ref().map(|named| (named, false))
+    };
+    let outcome = if let Some((preferred, daily)) = selected {
+        if let Some(confirmed) = completed.as_ref().filter(|confirmed| {
+            confirmed.preferred == preferred.revision && confirms_revision(&ack, &confirmed.actual)
+        }) {
+            shared_status(confirmed.daily)
+        } else {
+            let preferred_result = send_pages(client, endpoint, upload, preferred).await;
+            let (actual, daily, result) = match (preferred_result, daily, &ranges.named) {
+                (Pages::TryNamed, true, Some(named)) => (
+                    named,
+                    false,
+                    send_pages(client, endpoint, upload, named).await,
+                ),
+                (result, _, _) => (preferred, daily, result),
+            };
+            match result {
+                Pages::Complete => {
+                    *completed = Some(Completed {
+                        preferred: preferred.revision.clone(),
+                        actual: actual.revision.clone(),
+                        daily,
+                    });
+                    shared_status(daily)
+                }
+                Pages::TryNamed => UploadStatus::SessionUnavailable,
+                Pages::Failed(status) => status,
+            }
+        }
+    } else {
+        UploadStatus::SessionUnavailable
+    };
+    let want_counts = outcome == UploadStatus::DailySessionsShared && upload.daily_bytes.is_some();
+    let settled = matches!(
+        outcome,
+        UploadStatus::DailySessionsShared
+            | UploadStatus::SessionShared
+            | UploadStatus::SessionUnavailable
+    );
+    if settled && decorated != want_counts {
+        match deliver(client, endpoint, upload, want_counts).await {
+            Ok(ack) => {
+                let published = matches!(
+                    outcome,
+                    UploadStatus::DailySessionsShared | UploadStatus::SessionShared
+                );
+                if published
+                    && completed
+                        .as_ref()
+                        .is_some_and(|result| !confirms_revision(&ack, &result.actual))
+                {
+                    *completed = None;
+                    return UploadStatus::SessionWaiting;
+                }
+            }
+            Err(UploadStatus::Waiting) => return UploadStatus::SessionWaiting,
+            Err(error) => return error,
+        }
+    }
+    outcome
+}
+
+fn confirms_revision(ack: &Value, revision: &str) -> bool {
+    ack.get("fixedRangeRevision")
+        .is_none_or(|reported| reported.as_str() == Some(revision))
+}
+
+fn shared_status(daily: bool) -> UploadStatus {
+    if daily {
+        UploadStatus::DailySessionsShared
+    } else {
+        UploadStatus::SessionShared
+    }
+}
+
 async fn send_pages(
     client: &Client,
     endpoint: &Endpoint,
     upload: &Upload,
-    ranges: &NamedUpload,
-) -> UploadStatus {
+    ranges: &RangeUpload,
+) -> Pages {
     let mut target = endpoint.resource(&["fixed-ranges"]);
     target
         .query_pairs_mut()
         .append_pair("deviceId", &upload.device);
     for page in &ranges.bodies {
         if Utc::now() >= upload.expires {
-            return UploadStatus::SessionWaiting;
+            return Pages::Failed(UploadStatus::SessionWaiting);
         }
         let response = client
             .put(target.clone())
@@ -263,20 +377,27 @@ async fn send_pages(
             .send()
             .await;
         let Ok(mut response) = response else {
-            return UploadStatus::SessionWaiting;
+            return Pages::Failed(UploadStatus::SessionWaiting);
         };
         match response.status() {
             StatusCode::OK => match read_json::<Value>(&mut response, MAX_ACK_BYTES).await {
-                Ok(ack) if ack["complete"] == true => return UploadStatus::SessionShared,
+                Ok(ack) if ack["complete"] == true => return Pages::Complete,
                 Ok(ack) if ack["complete"] == false => (),
-                _ => return UploadStatus::SessionWaiting,
+                _ => return Pages::Failed(UploadStatus::SessionWaiting),
             },
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return UploadStatus::Unauthorized,
-            status if retryable(status) => return UploadStatus::SessionWaiting,
-            _ => return UploadStatus::SessionUnavailable,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Pages::Failed(UploadStatus::Unauthorized);
+            }
+            status if retryable(status) => return Pages::Failed(UploadStatus::SessionWaiting),
+            StatusCode::BAD_REQUEST
+            | StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::CONFLICT
+            | StatusCode::PAYLOAD_TOO_LARGE => return Pages::TryNamed,
+            _ => return Pages::Failed(UploadStatus::SessionUnavailable),
         }
     }
-    UploadStatus::SessionUnavailable
+    Pages::Failed(UploadStatus::SessionUnavailable)
 }
 
 #[cfg(test)]
@@ -307,6 +428,7 @@ mod tests {
         Some(Arc::new(Upload {
             device: "generated-sender".into(),
             bytes: json!({"totalTokens":count}).to_string().into(),
+            daily_bytes: None,
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Disabled,
         }))
@@ -350,6 +472,160 @@ mod tests {
         drop(send);
         worker.await.unwrap();
         assert!(received.try_recv().is_err());
+        server.abort();
+    }
+
+    async fn fallback_page(
+        State(hits): State<mpsc::Sender<&'static str>>,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        let daily = body["ranges"].get("2026-12-14").is_some();
+        hits.send(if daily { "daily" } else { "named" })
+            .await
+            .unwrap();
+        (
+            if daily {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::OK
+            },
+            Json(json!({"complete": !daily})),
+        )
+    }
+
+    async fn fallback_ingest(
+        State(hits): State<mpsc::Sender<&'static str>>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        assert!(body.get("sessionDetailsOmitted").is_none());
+        hits.send("clear-counts").await.unwrap();
+        Json(
+            json!({"ok":true, "deviceId":"generated-sender", "fixedRanges":1,
+            "dailySessionRanges":1, "fixedRangeRevision":"named"}),
+        )
+    }
+
+    #[tokio::test]
+    async fn rejected_daily_pages_fall_back_and_clear_omissions_without_repeating_uploads() {
+        use axum::routing::put;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "generated-secret",
+        )
+        .unwrap();
+        let (hits, mut received) = mpsc::channel(4);
+        let router = Router::new()
+            .route("/api/ingest", post(fallback_ingest))
+            .route("/api/fixed-ranges", put(fallback_page))
+            .with_state(hits);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let ranges = SessionUploads {
+            named: Some(RangeUpload {
+                revision: "named".into(),
+                bodies: vec![Bytes::from_static(br#"{"ranges":{"last7":{}}}"#)],
+            }),
+            daily: Some(RangeUpload {
+                revision: "daily".into(),
+                bodies: vec![Bytes::from_static(br#"{"ranges":{"2026-12-14":{}}}"#)],
+            }),
+            omitted: [1, 1],
+        };
+        let upload = Upload {
+            device: "generated-sender".into(),
+            bytes: Bytes::from_static(b"{}"),
+            daily_bytes: Some(Bytes::from_static(
+                br#"{"sessionDetailsOmitted":{"today":1,"month":1}}"#,
+            )),
+            expires: Utc::now() + chrono::TimeDelta::seconds(15),
+            session_pages: SessionPages::Preparing,
+        };
+        let mut completed = None;
+        let first = publish_ranges(
+            &client,
+            &endpoint,
+            &upload,
+            &ranges,
+            json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":null}),
+            true,
+            &mut completed,
+        )
+        .await;
+        assert_eq!(first, UploadStatus::SessionShared);
+        assert_eq!(received.try_recv().unwrap(), "daily");
+        assert_eq!(received.try_recv().unwrap(), "named");
+        assert_eq!(received.try_recv().unwrap(), "clear-counts");
+        let duplicate = publish_ranges(
+            &client,
+            &endpoint,
+            &upload,
+            &ranges,
+            json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":"named"}),
+            false,
+            &mut completed,
+        )
+        .await;
+        assert_eq!(duplicate, UploadStatus::SessionShared);
+        assert!(received.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_missing_revision_in_the_metadata_ack_retries_the_publication() {
+        use axum::routing::put;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "generated-secret",
+        )
+        .unwrap();
+        let router = Router::new()
+            .route(
+                "/api/fixed-ranges",
+                put(|| async { Json(json!({"complete":true})) }),
+            )
+            .route(
+                "/api/ingest",
+                post(|| async {
+                    Json(json!({
+                        "ok": true, "deviceId": "generated-sender", "fixedRanges": 1,
+                        "dailySessionRanges": 1, "fixedRangeRevision": null,
+                    }))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let ranges = SessionUploads {
+            named: None,
+            daily: Some(RangeUpload {
+                revision: "daily".into(),
+                bodies: vec![Bytes::from_static(b"{}")],
+            }),
+            omitted: [1, 1],
+        };
+        let upload = Upload {
+            device: "generated-sender".into(),
+            bytes: Bytes::from_static(b"{}"),
+            daily_bytes: Some(Bytes::from_static(
+                br#"{"sessionDetailsOmitted":{"today":1}}"#,
+            )),
+            expires: Utc::now() + chrono::TimeDelta::seconds(15),
+            session_pages: SessionPages::Preparing,
+        };
+        let mut completed = None;
+        let result = publish_ranges(
+            &client,
+            &endpoint,
+            &upload,
+            &ranges,
+            json!({"fixedRanges":1,"dailySessionRanges":1}),
+            false,
+            &mut completed,
+        )
+        .await;
+        assert_eq!(result, UploadStatus::SessionWaiting);
+        assert!(completed.is_none());
         server.abort();
     }
 }
