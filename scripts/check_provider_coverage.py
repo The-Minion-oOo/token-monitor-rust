@@ -66,7 +66,7 @@ def evidence_links(tool, evidence):
 
 
 def check_rust_catalog(usage_ids, limit_ids, limits_open):
-    usage = (ROOT / "src/usage.rs").read_text(encoding="utf-8")
+    usage = (ROOT / "src/scanner_report.rs").read_text(encoding="utf-8")
     variants = usage.partition("pub const ALL:")[2].partition("];")[0]
     variants = re.findall(r"Self::(\w+),", variants)
     id_method = usage.partition("pub const fn id(")[2].partition("\n    }")[0]
@@ -116,9 +116,14 @@ def check_evidence(tool, evidence, steps, reports, has_usage, has_limits, has_tu
 
 
 def check_coverage(reference):
-    commit = git(reference, "rev-parse", f"{REFERENCE_TAG}^{{commit}}").strip()
-    if commit != REFERENCE_COMMIT:
-        raise SystemExit(f"Expected {REFERENCE_COMMIT} at {REFERENCE_TAG}, found {commit}")
+    try:
+        commit = git(reference, "rev-parse", "--verify", f"{REFERENCE_COMMIT}^{{commit}}").strip()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"Fetch {REFERENCE_TAG} ({REFERENCE_COMMIT}) in the reference checkout") from error
+    if git(reference, "tag", "--list", REFERENCE_TAG).strip():
+        tagged = git(reference, "rev-parse", f"{REFERENCE_TAG}^{{commit}}").strip()
+        if tagged != commit:
+            raise SystemExit(f"Expected {commit} at {REFERENCE_TAG}, found {tagged}")
 
     published = []
     for line in reference_file(reference, "README.md").splitlines():

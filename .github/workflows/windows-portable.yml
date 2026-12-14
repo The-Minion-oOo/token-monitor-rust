@@ -59,6 +59,8 @@ jobs:
             plugins/openai-api-credit
             src/shared
             tests/fixtures/trusted-plugin
+      - name: Check the pinned provider matrix
+        run: python -B scripts/check_provider_coverage.py upstream-plugin-fixtures
       - name: Replay the installed archive
         shell: pwsh
         run: |
