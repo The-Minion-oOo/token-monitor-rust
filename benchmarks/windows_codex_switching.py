@@ -46,11 +46,21 @@ def check(exe, scanner, root):
     unavailable = root / 'signed-out-codex'
     for home in (default_home, work, unavailable):
         home.mkdir()
+    auth_files = {
+        default_home / 'auth.json': b'{"account":{"email":"default@example.invalid"}}',
+        work / 'auth.json': b'{"account":{"email":"work@example.invalid"}}',
+    }
+    for file, data in auth_files.items():
+        file.write_bytes(data)
     replies(default_home, 18, 'fixture-default', 'fixture-personal')
     replies(work, 40, 'fixture-work', 'fixture-business')
     replies(unavailable, 25)
     profile_file = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'codex-quota-profiles.json'
     observations = []
+
+    def assert_auth_unchanged():
+        assert all(file.read_bytes() == data for file, data in auth_files.items())
+        assert not (unavailable / 'auth.json').exists()
 
     def active():
         return json.loads(profile_file.read_text(encoding='utf-8'))['active']
@@ -91,6 +101,7 @@ def check(exe, scanner, root):
             at = event(lambda payload: payload['event'] == 'codexprofile'
                        and payload['status'] == status and payload['selected'] == selected)
             assert active() == selected
+            assert_auth_unchanged()
             observations.append({'scenario': scenario, 'result': status,
                                  'selected': selected, 'elapsed_ms': round((at-marker)*1000, 1)})
 
@@ -150,6 +161,8 @@ def check(exe, scanner, root):
     command = [exe, '--benchmark', '--scanner', scanner]
     run_app(root, env, command, lambda process: collect(process, False), rust=True)
     run_app(root, env, command, lambda process: collect(process, True), rust=True)
+    assert_auth_unchanged()
+    observations.append({'scenario': 'default and managed authentication files unchanged', 'result': 'preserved'})
     content = profile_file.read_text(encoding='utf-8')
     assert 'same@example.invalid' not in content
     assert 'fixture-business' not in content and 'fixture-work' not in content
@@ -162,6 +175,8 @@ def main():
     parser.add_argument('--scanner', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('Run with assertions enabled')
     exe = args.exe.resolve(strict=True)
     scanner = args.scanner.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='token-monitor-codex-switch-') as temp:

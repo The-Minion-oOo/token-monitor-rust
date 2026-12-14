@@ -1,0 +1,33 @@
+# Desktop parity with Token Monitor
+
+I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The links below lead to the tested workflows and their remaining checks. The [project checklist](PARITY_CHECKLIST.md) tracks each development step and the separate Windows visual pass. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
+
+## Verified workflows
+
+| Area | What I checked |
+| --- | --- |
+| Windows usage and history | Local collection, date ranges, usage and costs by model, projects, activity, session search, and per-turn details. [History](WINDOWS_HISTORY.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Session details](WINDOWS_SESSION_DETAILS.md) |
+| Windows settings and surfaces | Source selection, pricing and aliases, currency, manual and scheduled exports, tray, shortcuts, Edge Dock, floating bubble, and desktop acceptance. [Collection](WINDOWS_COLLECTION.md) · [Exports](WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md) · [Desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md) |
+| Quotas and provider coverage | Codex and Claude Code have dedicated Limits views. The Windows fixture matrix lists 44 usage rows, 34 quota rows, and 10 session-detail rows. Each row links the evidence and any missing host or sign-in path. [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Provider coverage](PROVIDER_COVERAGE.md) |
+| Hub and Android | Desktop Hub connections, shared history and sessions, standalone collection, Node and Cloudflare Worker compatibility, and Android emulator pairing and reconnect. [Hub client](WINDOWS_DESKTOP_HUB_CLIENT.md) · [Hub interoperability](WINDOWS_HUB_UPLOADS.md) · [Android](ANDROID_HUB.md) |
+| macOS | Hosted Apple silicon and Intel builds opened Home, Dashboard, menu bar, Settings, and overlay controls. The acceptance issue tracks physical use. [macOS checks](PARITY_CHECKLIST.md#14-macos-desktop) |
+| Linux | The x64 AppImage ran in hosted X11 and Wayland desktops. The replays checked usage, tray behavior, Settings, keyring, and launch entry changes. [Linux checks](PARITY_CHECKLIST.md#15-linux-desktop) |
+| Integrations and plugins | Provider status ran on three desktops. Quota alerts mounts native settings and delivers Codex quota alerts in the Windows app. OpenAI API Credit and the placement fixture can be reviewed. [Integrations](PARITY_CHECKLIST.md#16-platform-and-opt-in-integrations) · [Plugin compatibility](PLUGIN_COMPATIBILITY.md) |
+| Migration | Replayed shared workspace language selection and imported language, display size, and archived daily tokens into separate profiles. The rollback replay preserved Windows archived history and restored preferences on both Mac builds and Linux X11. [Localization PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207) · [Import PR #209](https://github.com/The-Minion-oOo/token-monitor-rust/pull/209) · [Rollback PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213) |
+
+## Codex account switching
+
+I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history. The replay verified that both auth files stayed unchanged. System-wide switching is still a reference workflow gap. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)
+
+## Still open
+
+| Check | What still needs testing |
+| --- | --- |
+| 11.11 and 11.13–11.15 | Real provider accounts, remaining sign-in methods, WSL layouts and databases, and other host paths. [Tool quotas #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Web quotas #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [WSL #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Provider acceptance #112](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112) |
+| 12.7 | Matching and ordering for the remaining shared quota cards. [Shared settings #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) |
+| 13.6 | Pair and reconnect on a physical Android phone over a private route. [Physical phone #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) |
+| 14.6 and 15.5 | Physical Mac VoiceOver, keyboard and pointer, sign-in, displays and fullscreen. Physical Linux FUSE launch and sign-in. [macOS #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176) · [Linux #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186) |
+| 16.1, 16.2 and 16.4 | Intel widget rendering and signed gallery refresh, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |
+| 18.3 | Verify publisher-signed packages and macOS notarization. [Package signing #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) |
+| 18.6 | Complete the release build comparisons and publish the verified preview. [Release acceptance](PARITY_CHECKLIST.md#18-migration-and-release-acceptance) |
+| V2–V17 | Compare the remaining Windows screens and overlays using matched inputs and window settings. [Windows visual checks](PARITY_CHECKLIST.md#windows-visual-parity-open) |

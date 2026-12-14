@@ -27,6 +27,8 @@ These features are in the source tree and will be available in a later Windows p
 
 [Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md)
 
+[Desktop workflow parity and remaining checks](docs/DESKTOP_PARITY.md)
+
 ## Build the macOS app
 
 On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.sh` from the repository. Extract the ZIP from `dist` and open **Token Monitor Rust.app**. Use the menu bar item to open Home or Dashboard, refresh usage, or quit.
