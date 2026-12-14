@@ -518,6 +518,18 @@ impl Plugins {
                             ui.small(format!("{mode} {}", view.targets.join(", ")));
                         }
                     }
+                    if report.host_settings {
+                        ui.small("Package settings declared");
+                    }
+                    match report.limits_modules {
+                        0 => {}
+                        1 => {
+                            ui.small("1 Limits module declared");
+                        }
+                        count => {
+                            ui.small(format!("{count} Limits modules declared"));
+                        }
+                    }
                     if self.supported() {
                         if !self.installed() && ui.button("Add to Settings").clicked() {
                             self.add();
@@ -616,6 +628,11 @@ impl Plugins {
     pub(crate) fn evidence(&self, show_settings: bool) -> Value {
         let status = json!({
             "package": self.preview.as_ref().map(|report| &report.id),
+            "packageVersion": self.preview.as_ref().map(|report| &report.version),
+            "contentDigest": self.preview.as_ref().map(|report| &report.content_digest),
+            "fileCount": self.preview.as_ref().map(|report| report.files),
+            "hostSettings": self.preview.as_ref().map(|report| report.host_settings),
+            "limitsModules": self.preview.as_ref().map(|report| report.limits_modules),
             "supported": self.supported(),
             "placements": self.preview.as_ref().map(|report| report.views.iter()
                 .flat_map(|view| view.surfaces.iter().copied()).collect::<Vec<_>>()),

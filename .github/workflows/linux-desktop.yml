@@ -103,6 +103,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             plugins/quota-alerts
+            plugins/openai-api-credit
             tests/fixtures/trusted-plugin
       - name: Replay native plugin placement on X11
         run: |

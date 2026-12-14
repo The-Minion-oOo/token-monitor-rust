@@ -54,7 +54,17 @@ jobs:
           ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
           path: upstream-plugin-fixtures
           persist-credentials: false
-          sparse-checkout: plugins/quota-alerts
+          sparse-checkout: |
+            plugins/quota-alerts
+            plugins/openai-api-credit
+            tests/fixtures/trusted-plugin
+      - name: Verify the three plugin manifests
+        shell: pwsh
+        run: |
+          cargo build --locked --example plugin_manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B benchmarks/plugin_views_desktop.py --manifest-tool target/debug/examples/plugin_manifest.exe --reference upstream-plugin-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the Javis quota alert fixture
         shell: pwsh
         run: |
