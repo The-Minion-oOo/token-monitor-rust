@@ -311,7 +311,7 @@ impl Settings {
                         .char_limit(513)
                         .show(ui);
                     let id = edit.response.id;
-                    let _ = edit.response.accessible_name("Hub token");
+                    let _ = edit.response.response.accessible_name("Hub token");
                     edit.state.clear_undoer();
                     edit.state.store(ui.ctx(), id);
                     ui.horizontal_wrapped(|ui| {
