@@ -68,6 +68,19 @@ impl ActivityView {
         (saved.is_some(), days)
     }
 
+    pub(super) fn trend_days(
+        &self,
+        today: NaiveDate,
+        days: u64,
+        recent: Option<&History>,
+        snapshot: Option<&Snapshot>,
+    ) -> Vec<ChartDay> {
+        let first = today
+            .checked_sub_days(chrono::Days::new(days.saturating_sub(1)))
+            .unwrap_or(NaiveDate::MIN);
+        self.days(first, today, recent, snapshot).1
+    }
+
     pub(super) fn home(
         &self,
         today: NaiveDate,

@@ -2,7 +2,7 @@ use super::{ChartDay, appearance::Palette};
 use crate::usage::{DailyModels, ModelTrends, OTHER_MODELS, Tool};
 use eframe::egui::Color32;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const UNAVAILABLE: &str = "Model unavailable";
 type Counts<'a> = BTreeMap<&'a str, u128>;
@@ -50,6 +50,24 @@ impl<'a> ModelChart<'a> {
             .iter()
             .map(|day| counts(day, report.days.get(&day.date)))
             .collect();
+        Self::from_daily(daily, palette)
+    }
+
+    pub(super) fn filtered(&self, models: &BTreeSet<String>, palette: Palette) -> Self {
+        let daily = self
+            .daily
+            .iter()
+            .map(|day| {
+                day.iter()
+                    .filter(|&(&name, _)| models.contains(name))
+                    .map(|(&name, &tokens)| (name, tokens))
+                    .collect()
+            })
+            .collect();
+        Self::from_daily(daily, palette)
+    }
+
+    fn from_daily(daily: Vec<Counts<'a>>, palette: Palette) -> Self {
         let mut totals = Counts::new();
         for day in &daily {
             for (&model, &tokens) in day {
