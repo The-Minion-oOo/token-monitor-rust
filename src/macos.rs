@@ -6,11 +6,11 @@ mod platform;
 mod preferences;
 mod readout;
 
-use crate::agent::scan::Scanner;
-use crate::desktop_ui::{ThemeChoice, format_tokens, icon_pixels, token_total, usage_row};
+use crate::desktop_ui::{ThemeChoice, icon_pixels};
+use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
 use crate::edge_geometry::{Edge, Mode as DockMode};
 use crate::notch_geometry::NotchMode;
-use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
+use crate::scanner_report::ModelReport;
 use bubble::Bubble;
 use edge_dock::{Dock, FIXTURE_DISPLAY};
 use eframe::egui::{self, Context, Key, Ui, ViewportCommand};
@@ -26,15 +26,10 @@ use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
 };
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
-use tokio::sync::{mpsc as async_channel, oneshot};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-
-const TITLE: &str = "Token Monitor Rust";
-const REFRESH: Duration = Duration::from_secs(60);
-const PERIODS: [&str; 3] = ["Today", "This Month", "All Time"];
 
 struct Options {
     scanner: PathBuf,
@@ -45,25 +40,11 @@ struct Options {
 
 impl Options {
     fn parse() -> io::Result<Self> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid desktop option.");
-        let mut args = std::env::args_os().skip(1);
-        let mut scanner = None;
-        let mut profile = None;
-        let mut benchmark = false;
-        while let Some(arg) = args.next() {
-            let mut value = || {
-                args.next()
-                    .filter(|path| !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-"))
-                    .map(PathBuf::from)
-                    .ok_or_else(invalid)
-            };
-            match arg.to_str() {
-                Some("--scanner") => scanner = Some(value()?),
-                Some("--profile") => profile = Some(value()?),
-                Some("--benchmark") => benchmark = true,
-                _ => return Err(invalid()),
-            }
-        }
+        let LaunchArgs {
+            scanner,
+            profile,
+            benchmark,
+        } = LaunchArgs::parse()?;
         let scanner = scanner
             .or_else(|| {
                 let exe = std::env::current_exe().ok()?;
@@ -92,96 +73,14 @@ impl Options {
 pub(crate) fn run() -> eframe::Result {
     let options = Options::parse().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let initial = Preferences::read(&options.profile);
-    let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([420.0, 610.0])
-        .with_min_inner_size([300.0, 380.0])
-        .with_icon(egui::IconData {
-            rgba: icon_pixels(),
-            width: 32,
-            height: 32,
-        });
     eframe::run_native(
         TITLE,
         eframe::NativeOptions {
-            viewport,
+            viewport: viewport(),
             ..Default::default()
         },
         Box::new(move |context| Ok(Box::new(Desktop::new(&context.egui_ctx, options, initial)?))),
     )
-}
-
-type Reports = [ModelReport; 3];
-
-struct Collector {
-    refresh: async_channel::Sender<()>,
-    updates: Receiver<io::Result<Reports>>,
-    shutdown: Option<oneshot::Sender<()>>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Collector {
-    fn new(ctx: Context, exe: PathBuf, profile: PathBuf) -> io::Result<Self> {
-        let cache = profile.join("tokscale");
-        std::fs::create_dir_all(&cache)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let (refresh, mut commands) = async_channel::channel(1);
-        let (send, updates) = mpsc::channel();
-        let (shutdown, mut closing) = oneshot::channel();
-        let worker = thread::Builder::new()
-            .name("usage collection".into())
-            .spawn(move || {
-                runtime.block_on(async {
-                    let clients = [Tool::Codex, Tool::Claude].map(|tool| ScannerClient {
-                        tool,
-                        id: tool.scanner_id(),
-                    });
-                    let scanner = match Scanner::new(&exe, clients.to_vec(), cache) {
-                        Ok(scanner) => scanner,
-                        Err(error) => {
-                            let _ = send.send(Err(error));
-                            ctx.request_repaint();
-                            return;
-                        }
-                    };
-                    loop {
-                        let result = tokio::select! {
-                            biased;
-                            _ = &mut closing => return,
-                            result = scanner.reports() => result,
-                        };
-                        if send.send(result).is_err() {
-                            return;
-                        }
-                        ctx.request_repaint();
-                        tokio::select! {
-                            biased;
-                            _ = &mut closing => return,
-                            _ = commands.recv() => {},
-                            _ = tokio::time::sleep(REFRESH) => {},
-                        }
-                    }
-                });
-            })?;
-        Ok(Self {
-            refresh,
-            updates,
-            shutdown: Some(shutdown),
-            worker: Some(worker),
-        })
-    }
-}
-
-impl Drop for Collector {
-    fn drop(&mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -764,54 +663,14 @@ impl eframe::App for Desktop {
                 egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                for (period, label) in PERIODS.into_iter().enumerate() {
-                    ui.selectable_value(&mut self.period, period, label);
-                }
-            });
-            ui.separator();
-            if let Some(error) = &self.error {
-                ui.label(error.to_string());
-                if self.reports.is_some() {
-                    ui.label("Showing the last successful collection.");
-                }
-            }
-            if let Some(report) = self.reports.as_ref().map(|reports| &reports[self.period]) {
-                egui::ScrollArea::vertical().show(ui, |ui| show_report(ui, self.page, report));
-            } else if self.error.is_none() {
-                ui.spinner();
-                ui.label("Collecting usage…");
-            }
+            usage_view(
+                ui,
+                &mut self.period,
+                self.reports.as_ref(),
+                self.error.as_ref(),
+                self.page == Page::Dashboard,
+            );
         });
         self.emit(ui.ctx(), frame);
-    }
-}
-
-fn show_report(ui: &mut Ui, page: Page, report: &ModelReport) {
-    let total = report.tool_totals().into_iter().sum::<u128>();
-    let (cost, unpriced) = report.pricing_totals();
-    let (text, secondary) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    token_total(ui, total, text, secondary);
-    if total > 0 && unpriced == total {
-        ui.label("Cost unavailable");
-    } else {
-        ui.label(format!("${cost:.4} USD"));
-    }
-    if unpriced > 0 {
-        ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
-    }
-    ui.separator();
-    for tool in [Tool::Codex, Tool::Claude] {
-        let count = report.tools.get(&tool).map_or(0, |row| row.tokens.total());
-        usage_row(ui, tool.name(), count);
-        if page == Page::Dashboard
-            && let Some(models) = report.models.get(&tool)
-        {
-            ui.indent(tool.id(), |ui| {
-                for (model, usage) in models {
-                    usage_row(ui, shared_model_label(model), usage.tokens.total());
-                }
-            });
-        }
     }
 }

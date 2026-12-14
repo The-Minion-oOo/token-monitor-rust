@@ -185,7 +185,11 @@ impl Tool {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        all(target_os = "linux", feature = "linux-desktop")
+    ))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -388,7 +392,11 @@ pub struct ModelReport {
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
 impl ModelReport {
     pub fn tool_totals(&self) -> ByTool<u128> {
         Tool::ALL.map(|tool| {

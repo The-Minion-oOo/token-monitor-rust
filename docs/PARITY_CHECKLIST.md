@@ -168,7 +168,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 
 ### 15. Linux desktop
 
-- [ ] **15.1 Native Linux window and shared views.** Verify collection, history, and the main window in supported sessions.
+- [x] **15.1 Native Linux window and shared views.** Open Home and Dashboard on X11 and Wayland. Replay date ranges, edits, retained local logs, and scanner recovery. [Issue #178](https://github.com/The-Minion-oOo/token-monitor-rust/issues/178) · [Linux setup](../README.md#build-the-linux-app)
 - [ ] **15.2 Linux tray and launch behavior.** Verify tray actions, autostart, and focus on supported desktop environments.
 - [ ] **15.3 Settings and credential storage.** Verify persistence and protected secret handling across restarts.
 - [ ] **15.4 AppImage packaging.** Build and test an AppImage and verify its bundled scanner.
