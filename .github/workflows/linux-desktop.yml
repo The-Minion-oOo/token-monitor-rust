@@ -6,9 +6,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      previous_run:
+        description: Successful Linux desktop run to use for a profile rollback replay
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   desktop:
@@ -18,6 +24,8 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install Rust and display servers
         run: |
           rustup default stable
@@ -131,6 +139,33 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             python3 -B benchmarks/desktop_import_replay.py --native --reference upstream-plugin-fixtures \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay upgrade and rollback with the earlier AppImage
+        if: github.event_name == 'workflow_dispatch' && inputs.previous_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ inputs.previous_run }}
+        run: |
+          [[ "$PREVIOUS_RUN" =~ ^[0-9]+$ ]]
+          earlier=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS_RUN" --jq 'select(.status == "completed" and .conclusion == "success" and .head_repository.full_name == .repository.full_name and .path == ".github/workflows/linux-desktop.yml") | .head_sha')
+          [[ "$earlier" =~ ^[[:xdigit:]]{40}$ && "$earlier" != "$GITHUB_SHA" ]]
+          printf 'Earlier package source %s\n' "$earlier"
+          previous="$RUNNER_TEMP/previous-linux"
+          gh run download "$PREVIOUS_RUN" --repo "$GITHUB_REPOSITORY" -n linux-desktop-x86_64-appimage --dir "$previous"
+          unset GH_TOKEN
+          (
+            cd "$previous"
+            image=(./*.AppImage)
+            test "${#image[@]}" = 1
+            name=${image[0]#./}
+            checksum=$(sha256sum "$name")
+            test "$checksum" = "$(cat "$name.sha256")"
+            printf '%s\n' "$checksum"
+          )
+          previous_images=("$previous"/*.AppImage)
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/desktop_profile_rollback.py --backend x11 \
+            --previous "${previous_images[0]}" --current "$LINUX_APPIMAGE"
       - name: Replay AppImage on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET

@@ -6,9 +6,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      previous_run:
+        description: Successful macOS desktop run to use for a profile rollback replay
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   desktop:
@@ -24,6 +30,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build the WidgetKit layout fixture
         run: |
           sdk=$(xcrun --sdk macosx --show-sdk-path)
@@ -105,6 +113,32 @@ jobs:
         run: |
           python3 -B benchmarks/desktop_import_replay.py --native --reference upstream-plugin-fixtures \
             --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
+      - name: Replay upgrade and rollback with the earlier bundle
+        if: github.event_name == 'workflow_dispatch' && inputs.previous_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ inputs.previous_run }}
+          DESKTOP_ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$PREVIOUS_RUN" =~ ^[0-9]+$ ]]
+          earlier=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS_RUN" --jq 'select(.status == "completed" and .conclusion == "success" and .head_repository.full_name == .repository.full_name and .path == ".github/workflows/macos-desktop.yml") | .head_sha')
+          [[ "$earlier" =~ ^[[:xdigit:]]{40}$ && "$earlier" != "$GITHUB_SHA" ]]
+          printf 'Earlier package source %s\n' "$earlier"
+          previous="$RUNNER_TEMP/previous-mac"
+          gh run download "$PREVIOUS_RUN" --repo "$GITHUB_REPOSITORY" -n "macos-desktop-$DESKTOP_ARCH" --dir "$previous"
+          unset GH_TOKEN
+          (
+            cd "$previous"
+            archive=(./*.zip)
+            test "${#archive[@]}" = 1
+            name=${archive[0]#./}
+            checksum=$(shasum -a 256 "$name")
+            test "$checksum" = "$(cat "$name.sha256")"
+            printf '%s\n' "$checksum"
+            ditto -x -k "$name" "$previous"
+          )
+          python3 -B benchmarks/desktop_profile_rollback.py \
+            --previous "$previous/Token Monitor Rust.app" --current "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-desktop-${{ matrix.arch }}

@@ -8,7 +8,13 @@ Open **Settings → Multi-device Sync** to pair with the Android companion. The 
 
 ## Upgrade from an earlier preview
 
-Choose **Quit** in the earlier preview’s tray menu. Extract the new build into its own folder and open it from the same Windows account. The new copy opens the usage history in the existing Rust profile. Keep the earlier program folder until you have verified the new build.
+Choose **Quit** in the earlier build’s tray menu. In File Explorer, open `%LOCALAPPDATA%` and make a private copy of the whole `TokenMonitorRust` folder. Record which build created the copy. Extract the verified new ZIP into its own program folder and open it from the same Windows account. Check that the expected history appears before removing the older program folder.
+
+### Return to an earlier build
+
+Quit the new build and keep a copy of its `TokenMonitorRust` folder. Move that folder aside, then copy the earlier backup back to `%LOCALAPPDATA%\TokenMonitorRust`. Open the earlier executable. The app matches its archive to the original profile location, source folders, and time zone. Live usage can include turns written to the tools’ logs since the backup.
+
+To return to the newer build, quit the earlier app and restore the newer profile copy to the original location. Keep the backups on this computer. They can contain local history and machine-bound pairing data.
 
 ## Verify the ZIP
 

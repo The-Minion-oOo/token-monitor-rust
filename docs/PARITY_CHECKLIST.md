@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**11 of 18 milestones complete · 75 of 90 development steps verified**
+**11 of 18 milestones complete · 76 of 90 development steps verified**
 
-**Current work is migration and release acceptance.** [Native package issue #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210)
+**Current work is migration and release acceptance.** [Upgrade and rollback PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -193,7 +193,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **18.1 Localization.** Verify desktop language selection, translated workspace controls, usage formats, and the Settings picker on Windows, macOS, and Linux. [Issue #204](https://github.com/The-Minion-oOo/token-monitor-rust/issues/204) · [PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207)
 - [x] **18.2 Import from the existing desktop app.** Preview and import language, display size, and archived daily tokens into a separate Rust profile. [Issue #208](https://github.com/The-Minion-oOo/token-monitor-rust/issues/208) · [PR #209](https://github.com/The-Minion-oOo/token-monitor-rust/pull/209)
 - [ ] **18.3 Installation and signing.** Replay the Windows ZIP, macOS bundles, and Linux AppImage from per-user locations. Publisher-signed packages and macOS notarization still need verification. [Issue #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) · [PR #211](https://github.com/The-Minion-oOo/token-monitor-rust/pull/211)
-- [ ] **18.4 Upgrades and rollback.** Test upgrades with existing data and recover from a failed or incompatible update.
+- [x] **18.4 Upgrades and rollback.** Test Windows archived history across upgrade, failed launch, and backup restore. Replay earlier and newer profiles on macOS and Linux. [Issue #212](https://github.com/The-Minion-oOo/token-monitor-rust/issues/212) · [PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213)
 - [ ] **18.5 Final parity matrix.** Verify each supported workflow, including Javis’s system-wide Codex switch, and record any remaining platform or provider gaps.
 - [ ] **18.6 Final performance comparison.** Rerun equivalent workloads on Windows, macOS, and Linux and publish the results with the verified release.
 
