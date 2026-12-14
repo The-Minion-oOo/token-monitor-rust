@@ -61,7 +61,7 @@ mod macos;
 mod notch_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod screen_geometry;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod session_activity;
 
 #[cfg(windows)]

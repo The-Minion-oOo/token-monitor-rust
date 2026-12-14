@@ -1,10 +1,12 @@
 # Windows Home
 
-![Windows Home with the date controls, token total, and two Codex quota windows.](assets/windows-home-limits/after-populated.jpg)
+![Windows Home with quota windows, model shares, and current and recent sessions.](assets/windows-home-rows/rust-home-rows.jpg)
 
 [Home header comparison](assets/windows-matched/home-rust-after.jpg) · [Previous visual pass](assets/windows-final-home.jpg) · [Original window capture](assets/windows-home.jpg)
 
 Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. The calendar opens Dashboard Activity, and the chart labels dates and token counts. [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
+
+Select **Models** to open the model breakdown and costs for the selected usage range. Select a session on Home to open its details. Local Codex and Claude activity labels come from their transcripts. [Home rows comparison](WINDOWS_MATCHED_PARITY.md#home-model-and-session-rows)
 
 Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 

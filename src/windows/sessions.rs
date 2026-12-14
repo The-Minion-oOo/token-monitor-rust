@@ -1,7 +1,8 @@
 use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
-use super::{SessionView, format_tokens, session_usage};
+use super::{SessionView, format_tokens};
+use crate::desktop_ui::usage_row;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
 use crate::usage::{Session, Tool};
@@ -208,6 +209,9 @@ impl SessionView {
         self.dates(ui);
         ui.add_space(8.0);
         self.heading(ui, today, currency);
+        if self.home_target_missing {
+            ui.small("The session selected on Home is no longer available.");
+        }
         if self.selected.is_none() {
             self.search_controls(ui);
         }
@@ -393,6 +397,20 @@ fn cost_text(
             format!("{amount} partial")
         }
     })
+}
+
+fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
+    for (model, tokens) in &session.models {
+        usage_row(ui, model_label(aliases, model), tokens.total());
+    }
+    ui.separator();
+    usage_row(ui, "Input", session.tokens.input);
+    usage_row(ui, "Output", session.tokens.output);
+    usage_row(ui, "Cache read", session.tokens.cache_read);
+    usage_row(ui, "Cache write", session.tokens.cache_write);
+    if session.tokens.reasoning != 0 {
+        usage_row(ui, "Reasoning", session.tokens.reasoning);
+    }
 }
 
 fn session_cost(currency: currency::Display, session: &Session) -> Option<String> {

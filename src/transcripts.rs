@@ -72,6 +72,16 @@ impl Transcript {
     fn open(&self) -> io::Result<File> {
         open_local(&self.checked_path()?)
     }
+
+    pub(crate) fn home_activity(
+        &self,
+        now: DateTime<Utc>,
+    ) -> io::Result<crate::session_activity::State> {
+        if self.tool == Tool::Codex && self.root.ends_with("archived_sessions") {
+            return Ok(crate::session_activity::State::Idle);
+        }
+        crate::session_activity::transcript_state(self.open()?, self.tool, now)
+    }
 }
 
 fn open_local(path: &Path) -> io::Result<File> {
@@ -138,9 +148,49 @@ impl TitleCache {
         if sessions.iter().any(|s| s.tool == Tool::OpenCode) {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
+        if !self.scan_roots(roots, &mut catalog, false, &cancelled) {
+            return catalog;
+        }
+        buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
+        dsh::add_sources(config, &mut catalog.sources, &cancelled);
+        catalog
+    }
+
+    pub(crate) fn scan_home(
+        &mut self,
+        config: &Config,
+        keys: impl Iterator<Item = (Tool, String)>,
+        cancelled: impl Fn() -> bool,
+    ) -> Catalog {
+        let mut catalog = Catalog {
+            sources: keys.map(|key| (key, SessionSource::default())).collect(),
+            more_titles: false,
+        };
+        catalog.more_titles = self
+            .codex
+            .scan(&config.codex_home, &mut catalog.sources, &cancelled);
+        let complete = self.scan_roots(
+            config.roots().filter(|(tool, _)| tool.is_core()),
+            &mut catalog,
+            true,
+            &cancelled,
+        );
+        catalog.more_titles |= !complete;
+        catalog
+    }
+
+    fn scan_roots(
+        &mut self,
+        roots: impl Iterator<Item = (Tool, PathBuf)>,
+        catalog: &mut Catalog,
+        stop_at_match: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> bool {
+        let sources = &mut catalog.sources;
+        let mut remaining = sources.len();
         let mut title_deadline = None;
         let mut scanned = BTreeSet::new();
-        for (tool, dir) in roots {
+        'roots: for (tool, dir) in roots {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
             }
@@ -157,7 +207,7 @@ impl TitleCache {
                 };
                 for entry in entries.flatten() {
                     if cancelled() {
-                        return catalog;
+                        return false;
                     }
                     let Ok(meta) = entry.metadata() else { continue };
                     if !ordinary(&meta) {
@@ -203,11 +253,15 @@ impl TitleCache {
                             };
                             if tool == Tool::Claude {
                                 let (title, pending) =
-                                    self.claude_title(&transcript, &mut title_deadline, &cancelled);
+                                    self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 source.title = title;
                                 catalog.more_titles |= pending;
                             }
                             source.transcript = Some(transcript);
+                            remaining -= 1;
+                            if stop_at_match && remaining == 0 {
+                                break 'roots;
+                            }
                         }
                     }
                 }
@@ -218,9 +272,7 @@ impl TitleCache {
             .filter_map(|row| row.transcript.as_ref().map(|t| &t.path))
             .collect();
         self.claude.retain(|path, _| retained.contains(path));
-        buddy_extension::add_sources(config, sessions, sources, &cancelled);
-        dsh::add_sources(config, sources, &cancelled);
-        catalog
+        true
     }
 
     fn claude_title(
