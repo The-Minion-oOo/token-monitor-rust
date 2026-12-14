@@ -50,28 +50,76 @@ exe="$bundle/Contents/MacOS/token-monitor-rust"
 cp "$target_dir/$target/release/token-monitor-rust" "$exe"
 test "$(lipo -archs "$exe")" = "$arch"
 
-python3 - "$bundle/Contents/Info.plist" "$version" <<'PY'
+app_id=io.github.theminionooo.token-monitor-rust
+identity=${TOKEN_MONITOR_MAC_SIGN_IDENTITY:--}
+sign=(codesign --force --sign "$identity")
+group=
+if [[ "$identity" != '-' ]]; then
+  sign+=(--options runtime)
+  "${sign[@]}" "$exe"
+  team=$(codesign --display --verbose=4 "$exe" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+    printf 'Widget sharing needs a macOS signing identity with a Team ID.\n' >&2
+    exit 1
+  fi
+  group="$team.$app_id.widget-data"
+fi
+
+widget="$bundle/Contents/PlugIns/TokenMonitorRustWidget.appex"
+frameworks="$bundle/Contents/Frameworks"
+mkdir -p "$widget/Contents/MacOS" "$frameworks"
+swift=(xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target "$arch-apple-macosx14.0" -O -parse-as-library)
+sources=native/macos/widget
+widget_exe="$widget/Contents/MacOS/TokenMonitorRustWidget"
+bridge="$frameworks/libTokenMonitorRustWidgetRefresh.dylib"
+"${swift[@]}" -application-extension -module-name TokenMonitorRustWidget \
+  "$sources/UsageSnapshot.swift" "$sources/UsageWidgetView.swift" "$sources/UsageWidget.swift" -o "$widget_exe"
+"${swift[@]}" -emit-library -module-name TokenMonitorRustWidgetRefresh \
+  "$sources/UsageSnapshot.swift" "$sources/WidgetRefresh.swift" -o "$bridge"
+test "$(lipo -archs "$widget_exe")" = "$arch"
+test "$(lipo -archs "$bridge")" = "$arch"
+
+python3 - "$bundle/Contents/Info.plist" "$widget/Contents/Info.plist" \
+  "$work" "$version" "$app_id" "$group" <<'PY'
 import plistlib
 import sys
+from pathlib import Path
 
-path, version = sys.argv[1:]
-with open(path, 'wb') as manifest:
-    plistlib.dump({
-        'CFBundleDevelopmentRegion': 'en',
-        'CFBundleDisplayName': 'Token Monitor Rust',
-        'CFBundleExecutable': 'token-monitor-rust',
-        'CFBundleIdentifier': 'io.github.theminionooo.token-monitor-rust',
-        'CFBundleName': 'Token Monitor Rust',
-        'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': version.split('-', 1)[0],
-        'CFBundleVersion': '1',
-        'LSMinimumSystemVersion': '13.0',
-        'NSHighResolutionCapable': True,
-    }, manifest)
+app_path, widget_path, work, version, app_id, group = sys.argv[1:]
+base = {
+    'CFBundleDevelopmentRegion': 'en',
+    'CFBundleDisplayName': 'Token Monitor Rust',
+    'CFBundleName': 'Token Monitor Rust',
+    'CFBundleShortVersionString': version.split('-', 1)[0],
+    'CFBundleVersion': '1',
+}
+app = dict(base, CFBundleExecutable='token-monitor-rust', CFBundleIdentifier=app_id,
+           CFBundlePackageType='APPL', LSMinimumSystemVersion='13.0', NSHighResolutionCapable=True)
+widget = dict(base, CFBundleExecutable='TokenMonitorRustWidget', CFBundleIdentifier=app_id + '.widget',
+              CFBundlePackageType='XPC!', LSMinimumSystemVersion='14.0',
+              NSExtension={'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'})
+app_entitlements = {}
+if group:
+    app['TokenMonitorRustWidgetGroup'] = group
+    widget['TokenMonitorRustWidgetGroup'] = group
+    app_entitlements['com.apple.security.application-groups'] = [group]
+widget_entitlements = dict(app_entitlements)
+widget_entitlements['com.apple.security.app-sandbox'] = True
+for path, values in ((app_path, app), (widget_path, widget),
+                     (Path(work) / 'widget-entitlements.plist', widget_entitlements),
+                     (Path(work) / 'app-entitlements.plist', app_entitlements)):
+    with open(path, 'wb') as manifest:
+        plistlib.dump(values, manifest)
 PY
-plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --sign - "$bundle"
-codesign --verify --strict "$bundle"
+plutil -lint "$bundle/Contents/Info.plist" "$widget/Contents/Info.plist"
+"${sign[@]}" "$bridge"
+"${sign[@]}" --entitlements "$work/widget-entitlements.plist" "$widget"
+if [[ -n "$group" ]]; then
+  "${sign[@]}" --entitlements "$work/app-entitlements.plist" "$bundle"
+else
+  "${sign[@]}" "$bundle"
+fi
+codesign --verify --deep --strict "$bundle"
 (cd "$resource" && shasum -a 256 --check TOKSCALE.sha256)
 archive="token-monitor-rust-v$version-macos-$arch.zip"
 ditto -c -k --keepParent "$bundle" "$work/$archive"

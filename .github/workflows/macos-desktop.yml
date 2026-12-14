@@ -24,6 +24,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Build the WidgetKit layout fixture
+        run: |
+          sdk=$(xcrun --sdk macosx --show-sdk-path)
+          swift=(xcrun swiftc -sdk "$sdk" -target '${{ matrix.arch }}-apple-macosx14.0' -parse-as-library)
+          widget=native/macos/widget
+          "${swift[@]}" -typecheck -application-extension \
+            "$widget/UsageSnapshot.swift" "$widget/UsageWidgetView.swift" "$widget/UsageWidget.swift"
+          "${swift[@]}" -typecheck "$widget/UsageSnapshot.swift" "$widget/WidgetRefresh.swift"
+          "${swift[@]}" "$widget/UsageSnapshot.swift" "$widget/UsageWidgetView.swift" \
+            benchmarks/macos_widget_fixture.swift -o "$RUNNER_TEMP/widget-fixture"
       - name: Install Rust
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
@@ -38,14 +48,28 @@ jobs:
           shasum -a 256 --check ./*.zip.sha256
           ditto -x -k ./*.zip "$RUNNER_TEMP/mac-smoke"
           bundle="$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
-          codesign --verify --strict "$bundle"
+          codesign --verify --deep --strict "$bundle"
           test "$(lipo -archs "$bundle/Contents/MacOS/token-monitor-rust")" = "${{ matrix.arch }}"
           test "$(lipo -archs "$bundle/Contents/Resources/tokscale")" = "${{ matrix.arch }}"
           test -s "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.txt"
           (cd "$bundle/Contents/Resources" && shasum -a 256 --check TOKSCALE.sha256)
+          widget="$bundle/Contents/PlugIns/TokenMonitorRustWidget.appex"
+          plist="$widget/Contents/Info.plist"
+          test "$(lipo -archs "$widget/Contents/MacOS/TokenMonitorRustWidget")" = "${{ matrix.arch }}"
+          test "$(lipo -archs "$bundle/Contents/Frameworks/libTokenMonitorRustWidgetRefresh.dylib")" = "${{ matrix.arch }}"
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw -o - "$plist")" = com.apple.widgetkit-extension
+          test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = 'XPC!'
+          codesign --display --entitlements - --xml "$widget" > "$RUNNER_TEMP/widget-entitlements.plist"
+          python3 - "$RUNNER_TEMP/widget-entitlements.plist" <<'PY'
+          import plistlib
+          import sys
+          with open(sys.argv[1], 'rb') as signature:
+              assert plistlib.load(signature) == {'com.apple.security.app-sandbox': True}
+          PY
       - name: Launch app and replay usage
         run: |
-          python3 -B benchmarks/macos_desktop.py --bundle "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+          python3 -B benchmarks/macos_desktop.py --bundle "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app" \
+            --widget-fixture "$RUNNER_TEMP/widget-fixture"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-desktop-${{ matrix.arch }}

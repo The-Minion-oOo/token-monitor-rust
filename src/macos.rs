@@ -5,6 +5,7 @@ mod panel;
 mod platform;
 mod preferences;
 mod readout;
+mod widget;
 
 use crate::desktop_ui::{ThemeChoice, icon_pixels};
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
@@ -36,6 +37,7 @@ struct Options {
     profile: PathBuf,
     benchmark: bool,
     login_changes: bool,
+    widget_fixture: bool,
 }
 
 impl Options {
@@ -53,6 +55,7 @@ impl Options {
             })
             .unwrap_or_else(|| PathBuf::from("tokscale"));
         let login_changes = !benchmark && profile.is_none();
+        let widget_fixture = benchmark && profile.is_some();
         let profile = profile
             .or_else(|| {
                 let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -66,6 +69,7 @@ impl Options {
             profile,
             benchmark,
             login_changes,
+            widget_fixture,
         })
     }
 }
@@ -124,6 +128,7 @@ enum Action {
     BubbleTestDrag(f64, f64, bool),
     BubblePress,
     MenuLayout(Layout),
+    WidgetSharing(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -248,6 +253,8 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "dock-press" => Some(Action::Dock(DockCommand::Press)),
         "bubble-on" => Some(Action::BubbleEnabled(true)),
         "bubble-off" => Some(Action::BubbleEnabled(false)),
+        "widgets-on" => Some(Action::WidgetSharing(true)),
+        "widgets-off" => Some(Action::WidgetSharing(false)),
         "bubble-today" => Some(Action::BubbleLayout(Layout {
             content: Content::Tokens,
             ..Layout::default()
@@ -287,6 +294,8 @@ struct Desktop {
     notch: Notch,
     dock: Dock,
     bubble: Bubble,
+    widgets: Option<widget::Publisher>,
+    widget_failed: bool,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -306,6 +315,12 @@ impl Desktop {
     fn new(ctx: &Context, options: Options, initial: io::Result<Saved>) -> io::Result<Self> {
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let preferences = Preferences::open(&options.profile, ctx, initial);
+        let widgets = widget::Publisher::open(
+            &options.profile,
+            options.widget_fixture,
+            options.login_changes,
+            ctx,
+        );
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -340,6 +355,8 @@ impl Desktop {
             notch: Notch::new(codex),
             dock: Dock::default(),
             bubble: Bubble::default(),
+            widgets,
+            widget_failed: false,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -443,6 +460,7 @@ impl Desktop {
                 next.menu_readout = layout;
                 self.preferences.save(ctx, next);
             }
+            Action::WidgetSharing(enable) => self.share_widgets(enable),
         }
         self.pending_report = true;
     }
@@ -502,6 +520,37 @@ impl Desktop {
         if let Some(error) = &self.login_error {
             ui.label(error);
         }
+        ui.separator();
+        ui.heading("Widgets");
+        let mut enabled = self
+            .widgets
+            .as_ref()
+            .is_some_and(widget::Publisher::sharing);
+        if ui
+            .add_enabled(
+                self.widgets.is_some(),
+                egui::Checkbox::new(&mut enabled, "Share usage with macOS widgets"),
+            )
+            .changed()
+        {
+            self.share_widgets(enabled);
+        }
+        if self.widgets.is_none() {
+            ui.label("Widget sharing requires macOS 14 or later and a signed build.");
+        } else if self.widget_failed {
+            ui.label("Could not update the widget's shared usage.");
+        }
+    }
+
+    fn share_widgets(&mut self, enable: bool) {
+        if let Some(widgets) = &mut self.widgets
+            && widgets.set_sharing(enable)
+            && enable
+            && let Some(reports) = &self.reports
+            && self.error.is_none()
+        {
+            widgets.record(reports);
+        }
     }
 
     fn emit(&mut self, ctx: &Context, frame: &eframe::Frame) {
@@ -540,6 +589,9 @@ impl Desktop {
                     "settings_error": self.preferences.notice.is_some(),
                     "login": self.login.status(),
                     "login_changes_allowed": self.login.can_change(),
+                    "widgets_available": self.widgets.is_some(),
+                    "widget_sharing": self.widgets.as_ref().is_some_and(widget::Publisher::sharing),
+                    "widget_error": self.widget_failed,
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -593,14 +645,25 @@ impl eframe::App for Desktop {
         while let Ok(update) = self.collector.updates.try_recv() {
             match update {
                 Ok(reports) => {
+                    if let Some(widgets) = &self.widgets {
+                        widgets.record(&reports);
+                    }
                     self.reports = Some(reports);
                     self.error = None;
                     self.generation += 1;
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    if let Some(widgets) = &self.widgets {
+                        widgets.stale();
+                    }
+                    self.error = Some(error);
+                }
             }
             self.pending_report = true;
         }
+        let widget_failed = self.widgets.as_ref().is_some_and(widget::Publisher::failed);
+        self.pending_report |= self.widget_failed != widget_failed;
+        self.widget_failed = widget_failed;
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
         let reports = self.reports.as_ref().filter(|reports| {

@@ -44,6 +44,7 @@ zeroize = { version = "1.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = { version = "0.11", features = ["serde"] }
+libloading = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSApplication",
@@ -52,7 +53,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSGeometry", "NSString", "NSValue", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSString", "NSURL", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 
