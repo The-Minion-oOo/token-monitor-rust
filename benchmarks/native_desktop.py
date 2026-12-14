@@ -24,7 +24,7 @@ def contains(actual, expected):
 
 
 @contextmanager
-def running(exe, profile, env, log, *, scanner=None):
+def running(exe, profile, env, log, *, scanner=None, stop_by_command=True):
     args = [str(exe), '--benchmark']
     if profile is not None:
         args.extend(('--profile', str(profile)))
@@ -59,7 +59,8 @@ def running(exe, profile, env, log, *, scanner=None):
 
         try:
             yield command, wait
-            command('quit')
+            if stop_by_command:
+                command('quit')
             assert process.wait(timeout=12) == 0
         finally:
             if process.poll() is None:

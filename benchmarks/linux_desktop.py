@@ -12,17 +12,21 @@ from headless_agent import write_claude, write_codex
 from native_desktop import running
 
 
-def replay(exe, scanner, backend, root):
+def isolated_env(root):
     home = root / 'home'
-    state = root / 'state'
+    return dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'),
+                CLAUDE_CONFIG_DIR=str(home / '.claude'), TZ='UTC',
+                PATH=str(root) + os.pathsep + os.environ.get('PATH', ''),
+                XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
+                XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+
+
+def replay(exe, scanner, backend, root):
+    env = isolated_env(root)
+    home = Path(env['HOME'])
     profile = root / 'explicit-profile'
-    default_cache = state / 'token-monitor-rust' / 'tokscale'
+    default_cache = Path(env['XDG_STATE_HOME']) / 'token-monitor-rust' / 'tokscale'
     copy = Path(shutil.copy2(scanner, root / 'tokscale'))
-    env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'),
-               CLAUDE_CONFIG_DIR=str(home / '.claude'), TZ='UTC',
-               PATH=str(root) + os.pathsep + os.environ.get('PATH', ''),
-               XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
-               XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(root / 'cache'))
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_codex(home, now - timedelta(days=1), 1)
