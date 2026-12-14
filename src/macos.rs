@@ -1,7 +1,13 @@
+mod platform;
+mod preferences;
+
 use crate::agent::scan::Scanner;
-use crate::desktop_ui::{format_tokens, icon_pixels, token_total, usage_row};
+use crate::desktop_ui::{ThemeChoice, format_tokens, icon_pixels, token_total, usage_row};
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
-use eframe::egui::{self, Context, Ui, ViewportCommand};
+use eframe::egui::{self, Context, Key, Ui, ViewportCommand};
+use global_hotkey::{GlobalHotKeyEvent, HotKeyState, hotkey::HotKey};
+use platform::{LoginItem, LoginStatus, apply_window_mode, set_window_alpha, window_state};
+use preferences::{Preferences, Saved, WindowMode, Zoom};
 use serde_json::json;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
@@ -23,6 +29,7 @@ struct Options {
     scanner: PathBuf,
     profile: PathBuf,
     benchmark: bool,
+    login_changes: bool,
 }
 
 impl Options {
@@ -53,6 +60,7 @@ impl Options {
                 resource.is_file().then_some(resource)
             })
             .unwrap_or_else(|| PathBuf::from("tokscale"));
+        let login_changes = !benchmark && profile.is_none();
         let profile = profile
             .or_else(|| {
                 let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -65,12 +73,14 @@ impl Options {
             scanner,
             profile,
             benchmark,
+            login_changes,
         })
     }
 }
 
 pub(crate) fn run() -> eframe::Result {
     let options = Options::parse().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let initial = Preferences::read(&options.profile);
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([420.0, 610.0])
         .with_min_inner_size([300.0, 380.0])
@@ -85,7 +95,7 @@ pub(crate) fn run() -> eframe::Result {
             viewport,
             ..Default::default()
         },
-        Box::new(move |context| Ok(Box::new(Desktop::new(&context.egui_ctx, options)?))),
+        Box::new(move |context| Ok(Box::new(Desktop::new(&context.egui_ctx, options, initial)?))),
     )
 }
 
@@ -167,6 +177,7 @@ impl Drop for Collector {
 enum Page {
     Home,
     Dashboard,
+    Settings,
 }
 
 impl Page {
@@ -174,6 +185,7 @@ impl Page {
         match self {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -183,14 +195,22 @@ enum Action {
     Open(Page),
     Period(usize),
     Toggle,
+    Shortcut(u32),
     Refresh,
     Quit,
+    Zoom(Zoom),
+    Theme(ThemeChoice),
+    Mode(Page, WindowMode),
+    StartHidden(bool),
+    SetShortcut(Option<HotKey>),
+    TestShortcutConflict(HotKey),
 }
 
 fn menu_action(id: &str) -> Option<Action> {
     match id {
         "home" => Some(Action::Open(Page::Home)),
         "dashboard" => Some(Action::Open(Page::Dashboard)),
+        "settings" => Some(Action::Open(Page::Settings)),
         "refresh" => Some(Action::Refresh),
         "quit" => Some(Action::Quit),
         _ => None,
@@ -208,6 +228,7 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
     for (id, label) in [
         ("home", "Home"),
         ("dashboard", "Dashboard"),
+        ("settings", "Settings"),
         ("refresh", "Refresh"),
         ("quit", "Quit"),
     ] {
@@ -241,17 +262,42 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
     Ok(tray)
 }
 
+fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(shortcut) = line.strip_prefix("shortcut ") {
+        return shortcut
+            .parse()
+            .ok()
+            .map(|hotkey| Action::SetShortcut(Some(hotkey)));
+    }
+    if let Some(shortcut) = line.strip_prefix("shortcut-conflict ") {
+        return shortcut.parse().ok().map(Action::TestShortcutConflict);
+    }
+    if let Some(shortcut) = line.strip_prefix("shortcut-press ") {
+        return shortcut.parse().ok().map(Action::Shortcut);
+    }
+    match line {
+        "today" => Some(Action::Period(0)),
+        "month" => Some(Action::Period(1)),
+        "all-time" => Some(Action::Period(2)),
+        "toggle" => Some(Action::Toggle),
+        "zoom-in" => Some(Action::Zoom(Zoom::In)),
+        "zoom-out" => Some(Action::Zoom(Zoom::Out)),
+        "zoom-reset" => Some(Action::Zoom(Zoom::Reset)),
+        "theme-light" => Some(Action::Theme(ThemeChoice::Light)),
+        "theme-dark" => Some(Action::Theme(ThemeChoice::Dark)),
+        "theme-system" => Some(Action::Theme(ThemeChoice::System)),
+        "home-desktop" => Some(Action::Mode(Page::Home, WindowMode::Desktop)),
+        "dashboard-floating" => Some(Action::Mode(Page::Dashboard, WindowMode::Floating)),
+        "start-hidden" => Some(Action::StartHidden(true)),
+        "clear-shortcut" => Some(Action::SetShortcut(None)),
+        name => menu_action(name),
+    }
+}
+
 fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            let action = match line.as_str() {
-                "today" => Some(Action::Period(0)),
-                "month" => Some(Action::Period(1)),
-                "all-time" => Some(Action::Period(2)),
-                "toggle" => Some(Action::Toggle),
-                name => menu_action(name),
-            };
-            if let Some(action) = action {
+            if let Some(action) = benchmark_action(&line) {
                 dispatch(&sender, &ctx, action);
             }
         }
@@ -264,22 +310,41 @@ struct Desktop {
     actions: Receiver<Action>,
     page: Page,
     period: usize,
+    preferences: Preferences,
+    applied_mode: Option<WindowMode>,
+    login: LoginItem,
+    login_error: Option<String>,
     reports: Option<Reports>,
     error: Option<io::Error>,
     visible: bool,
     quitting: bool,
+    first_frame: bool,
+    hide_after_first_frame: bool,
+    startup_transparent: bool,
     benchmark: bool,
     pending_report: bool,
     generation: u64,
 }
 
 impl Desktop {
-    fn new(ctx: &Context, options: Options) -> io::Result<Self> {
+    fn new(ctx: &Context, options: Options, initial: io::Result<Saved>) -> io::Result<Self> {
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        let preferences = Preferences::open(&options.profile, ctx, initial);
         let collector = Collector::new(ctx.clone(), options.scanner, options.profile)?;
         let (sender, actions) = mpsc::channel();
         let tray = tray(&sender, ctx)
             .map_err(|error| eprintln!("Could not create the menu bar item: {error}"))
             .ok();
+        let (shortcut_sender, shortcut_ctx) = (sender.clone(), ctx.clone());
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.state == HotKeyState::Pressed {
+                dispatch(&shortcut_sender, &shortcut_ctx, Action::Shortcut(event.id));
+            }
+        }));
+        let visible = !preferences.saved.start_hidden || tray.is_none();
+        if preferences.saved.start_hidden && visible {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
@@ -289,10 +354,17 @@ impl Desktop {
             actions,
             page: Page::Home,
             period: 0,
+            preferences,
+            applied_mode: None,
+            login: LoginItem::open(options.login_changes),
+            login_error: None,
             reports: None,
             error: None,
-            visible: true,
+            visible,
             quitting: false,
+            first_frame: true,
+            hide_after_first_frame: false,
+            startup_transparent: false,
             benchmark: options.benchmark,
             pending_report: true,
             generation: 0,
@@ -303,19 +375,32 @@ impl Desktop {
         self.visible = visible;
         ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
         if visible {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
+        } else {
+            self.preferences.cancel_capture();
         }
         self.pending_report = true;
     }
 
-    fn action(&mut self, ctx: &Context, action: Action) {
+    fn action(&mut self, ctx: &Context, frame: &eframe::Frame, action: Action) {
         match action {
             Action::Open(page) => {
+                self.preferences.cancel_capture();
                 self.page = page;
                 self.set_visible(ctx, true);
             }
             Action::Period(period) => self.period = period,
-            Action::Toggle => self.set_visible(ctx, !self.visible),
+            Action::Toggle => self.toggle(ctx, frame),
+            Action::Shortcut(id) => {
+                if self
+                    .preferences
+                    .registered()
+                    .is_some_and(|shortcut| shortcut.id() == id)
+                {
+                    self.toggle(ctx, frame);
+                }
+            }
             Action::Refresh => {
                 let _ = self.collector.refresh.try_send(());
             }
@@ -323,12 +408,83 @@ impl Desktop {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            Action::Zoom(zoom) => self.preferences.zoom(ctx, zoom),
+            Action::Theme(theme) => {
+                let mut next = self.preferences.saved;
+                next.theme = theme;
+                self.preferences.save(ctx, next);
+            }
+            Action::Mode(page, mode) => {
+                let mut next = self.preferences.saved;
+                match page {
+                    Page::Home => next.home_mode = mode,
+                    Page::Dashboard => next.dashboard_mode = mode,
+                    Page::Settings => return,
+                }
+                self.preferences.save(ctx, next);
+            }
+            Action::StartHidden(hidden) => {
+                let mut next = self.preferences.saved;
+                next.start_hidden = hidden;
+                self.preferences.save(ctx, next);
+            }
+            Action::SetShortcut(shortcut) => self.preferences.set_shortcut(ctx, shortcut),
+            Action::TestShortcutConflict(shortcut) => {
+                self.preferences.test_shortcut_conflict(ctx, shortcut);
+            }
         }
         self.pending_report = true;
     }
 
-    fn emit(&mut self) {
-        if self.benchmark && std::mem::take(&mut self.pending_report) {
+    fn toggle(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let visible =
+            window_state(frame).map_or(self.visible, |state| state.visible && !state.minimized);
+        self.set_visible(ctx, !visible);
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        match self.page {
+            Page::Home => self.preferences.saved.home_mode,
+            Page::Dashboard => self.preferences.saved.dashboard_mode,
+            Page::Settings => WindowMode::Normal,
+        }
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        self.preferences.ui(ui);
+        ui.separator();
+        ui.heading("Launch");
+        let status = self.login.status();
+        ui.label(format!("Start at Login · {}", status.label()));
+        if self.login.can_change() {
+            let enable = status == LoginStatus::Off;
+            if ui
+                .button(if enable { "Turn On" } else { "Turn Off" })
+                .clicked()
+            {
+                self.login_error = self.login.set(enable).err();
+            }
+            if status == LoginStatus::NeedsApproval && ui.button("Open Login Items").clicked() {
+                self.login.system_settings();
+            }
+        }
+        if let Some(error) = &self.login_error {
+            ui.label(error);
+        }
+    }
+
+    fn emit(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        if self.benchmark && self.pending_report {
+            let window = window_state(frame);
+            if !self.visible
+                && (self.first_frame
+                    || self.hide_after_first_frame
+                    || window.as_ref().is_some_and(|window| window.visible))
+            {
+                ctx.request_repaint_after(Duration::from_millis(10));
+                return;
+            }
+            self.pending_report = false;
             let report = self.reports.as_ref().map(|reports| &reports[self.period]);
             let tokens = report.map(|report| report.tool_totals().into_iter().sum::<u128>());
             let cost = report.map(|report| report.pricing_totals().0);
@@ -343,6 +499,15 @@ impl Desktop {
                     "menu": self.tray.is_some(),
                     "stale": self.error.is_some(),
                     "generation": self.generation,
+                    "theme": self.preferences.saved.theme,
+                    "zoom": self.preferences.saved.zoom,
+                    "start_hidden": self.preferences.saved.start_hidden,
+                    "shortcut": self.preferences.registered().map(|shortcut| shortcut.id()),
+                    "shortcut_active": self.preferences.registered().is_some(),
+                    "settings_error": self.preferences.notice.is_some(),
+                    "login": self.login.status(),
+                    "login_changes_allowed": self.login.can_change(),
+                    "window": window,
                 })
             );
         }
@@ -350,7 +515,20 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if self.first_frame && !self.visible && !self.startup_transparent {
+            self.startup_transparent = set_window_alpha(frame, 0.0);
+        }
+        if std::mem::take(&mut self.hide_after_first_frame) && !self.visible {
+            self.set_visible(ctx, false);
+        }
+        if self.startup_transparent && !self.first_frame {
+            if self.visible || window_state(frame).is_some_and(|window| !window.visible) {
+                self.startup_transparent = !set_window_alpha(frame, 1.0);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(10));
+            }
+        }
         if !self.quitting
             && self.tray.is_some()
             && ctx.input(|input| input.viewport().close_requested())
@@ -359,7 +537,18 @@ impl eframe::App for Desktop {
             self.set_visible(ctx, false);
         }
         while let Ok(action) = self.actions.try_recv() {
-            self.action(ctx, action);
+            self.action(ctx, frame, action);
+        }
+        if self.visible {
+            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+                self.action(ctx, frame, Action::Open(Page::Settings));
+            }
+            self.preferences.keys(ctx);
+        }
+        let mode = self.window_mode();
+        if self.applied_mode != Some(mode) && apply_window_mode(frame, mode) {
+            self.applied_mode = Some(mode);
+            self.pending_report = true;
         }
         while let Ok(update) = self.collector.updates.try_recv() {
             match update {
@@ -373,19 +562,37 @@ impl eframe::App for Desktop {
             self.pending_report = true;
         }
         if !self.visible {
-            self.emit();
+            self.emit(ctx, frame);
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.first_frame) && !self.visible {
+            // The native renderer shows its window after the first frame.
+            self.hide_after_first_frame = true;
+            ui.ctx().request_repaint();
+            return;
+        }
+        if !self.visible {
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
+            let previous = self.page;
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.page, Page::Home, Page::Home.label());
                 ui.selectable_value(&mut self.page, Page::Dashboard, Page::Dashboard.label());
+                ui.selectable_value(&mut self.page, Page::Settings, Page::Settings.label());
                 if ui.button("Refresh").clicked() {
-                    self.action(ui.ctx(), Action::Refresh);
+                    self.action(ui.ctx(), frame, Action::Refresh);
                 }
             });
+            if previous != self.page {
+                self.preferences.cancel_capture();
+            }
+            if self.page == Page::Settings {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 for (period, label) in PERIODS.into_iter().enumerate() {
                     ui.selectable_value(&mut self.period, period, label);
@@ -405,7 +612,7 @@ impl eframe::App for Desktop {
                 ui.label("Collecting usage…");
             }
         });
-        self.emit();
+        self.emit(ui.ctx(), frame);
     }
 }
 

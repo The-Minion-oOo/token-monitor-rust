@@ -1,7 +1,7 @@
 """Check the native app bundle against isolated Codex and Claude Code logs."""
 
 import argparse
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -24,20 +24,10 @@ def read_frames(process, frames):
     frames.put(None)
 
 
-def replay(bundle, root):
-    bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
-    exe = bundle / 'Contents/MacOS/token-monitor-rust'
-    scanner = bundle / 'Contents/Resources/tokscale'
-    home = root / 'home'
-    now = datetime.now(timezone.utc)
-    codex = write_codex(home, now, 1)
-    write_claude(home, now)
-    write_codex(home, now - timedelta(days=1), 1)
-    month_extra = 140 if now.day > 1 else 0
-    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), TZ='UTC',
-               CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'))
-    with (root / 'app.log').open('w+', encoding='utf-8') as errors, subprocess.Popen(
-            [str(exe), '--benchmark', '--profile', str(root / 'profile')],
+@contextmanager
+def running(exe, profile, env, log):
+    with log.open('w+', encoding='utf-8') as errors, subprocess.Popen(
+            [str(exe), '--benchmark', '--profile', str(profile)],
             env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
             start_new_session=True) as process:
         frames = Queue()
@@ -64,33 +54,7 @@ def replay(bundle, root):
             raise TimeoutError(f'Expected frame fields {expected}, last frame was {last}')
 
         try:
-            initial = wait(page='Home', period='Today', tokens=350, visible=True, menu=True, stale=False)
-            assert 0 < initial['cost'] < 0.01
-            command('dashboard')
-            wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
-            command('month')
-            month = wait(page='Dashboard', period='This Month', tokens=350 + month_extra)
-            command('all-time')
-            wait(page='Dashboard', period='All Time', tokens=490)
-            command('toggle')
-            wait(visible=False, tokens=490)
-            write_codex(home, now, 2, codex)
-            command('refresh')
-            wait(visible=False, tokens=630, stale=False)
-            command('home')
-            wait(page='Home', visible=True, period='All Time', tokens=630)
-
-            parked = scanner.with_name('tokscale.disabled')
-            scanner.rename(parked)
-            try:
-                command('refresh')
-                wait(page='Home', visible=True, tokens=630, stale=True)
-            finally:
-                parked.rename(scanner)
-            command('today')
-            wait(page='Home', visible=True, period='Today', tokens=490, stale=True)
-            command('refresh')
-            wait(page='Home', visible=True, period='Today', tokens=490, stale=False)
+            yield command, wait
             command('quit')
             assert process.wait(timeout=12) == 0
         finally:
@@ -102,9 +66,98 @@ def replay(bundle, root):
                     with suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
+
+
+def replay(bundle, root):
+    bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
+    exe = bundle / 'Contents/MacOS/token-monitor-rust'
+    scanner = bundle / 'Contents/Resources/tokscale'
+    profile = root / 'profile'
+    home = root / 'home'
+    now = datetime.now(timezone.utc)
+    codex = write_codex(home, now, 1)
+    write_claude(home, now)
+    write_codex(home, now - timedelta(days=1), 1)
+    month_extra = 140 if now.day > 1 else 0
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), TZ='UTC',
+               CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'))
+    with running(exe, profile, env, root / 'app.log') as (command, wait):
+        initial = wait(page='Home', period='Today', tokens=350, visible=True, menu=True, stale=False)
+        assert 0 < initial['cost'] < 0.01
+        assert initial['window']['level'] == 3 and initial['window']['resizable']
+        command('dashboard')
+        dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
+        assert dashboard['window']['level'] == 0 and dashboard['window']['movable']
+        command('month')
+        month = wait(page='Dashboard', period='This Month', tokens=350 + month_extra)
+        command('all-time')
+        wait(page='Dashboard', period='All Time', tokens=490)
+        command('toggle')
+        wait(visible=False, tokens=490)
+        write_codex(home, now, 2, codex)
+        command('refresh')
+        wait(visible=False, tokens=630, stale=False)
+        command('home')
+        wait(page='Home', visible=True, period='All Time', tokens=630)
+
+        parked = scanner.with_name('tokscale.disabled')
+        scanner.rename(parked)
+        try:
+            command('refresh')
+            wait(page='Home', visible=True, tokens=630, stale=True)
+        finally:
+            parked.rename(scanner)
+        command('today')
+        wait(page='Home', visible=True, period='Today', tokens=490, stale=True)
+        command('refresh')
+        wait(page='Home', visible=True, period='Today', tokens=490, stale=False)
+
+        command('settings')
+        settings = wait(page='Settings', visible=True)
+        assert settings['login'] in ('off', 'unavailable', 'on', 'needsApproval')
+        assert not settings['login_changes_allowed']
+        command('theme-light')
+        wait(page='Settings', theme='light')
+        command('zoom-in')
+        wait(page='Settings', zoom=110)
+        command('zoom-reset')
+        wait(page='Settings', zoom=100)
+        command('zoom-in')
+        wait(page='Settings', zoom=110)
+        command('home-desktop')
+        command('home')
+        mode = wait(page='Home', visible=True)['window']
+        assert (mode['level'], mode['movable'], mode['resizable']) == (0, False, False)
+        command('dashboard-floating')
+        command('dashboard')
+        mode = wait(page='Dashboard', visible=True)['window']
+        assert (mode['level'], mode['movable'], mode['resizable']) == (3, True, True)
+        command('shortcut Command+Control+Shift+F8')
+        shortcut = wait(page='Dashboard', shortcut_active=True, settings_error=False)['shortcut']
+        assert isinstance(shortcut, int)
+        command('shortcut-conflict Command+Control+Shift+F9')
+        wait(shortcut=shortcut, settings_error=True)
+        command(f'shortcut-press {shortcut}')
+        wait(visible=False, shortcut=shortcut)
+        command('dashboard')
+        wait(page='Dashboard', visible=True, shortcut=shortcut)
+        command('start-hidden')
+        wait(start_hidden=True, shortcut=shortcut)
+
+    with running(exe, profile, env, root / 'restart.log') as (command, wait):
+        persisted = wait(page='Home', visible=False, tokens=490, zoom=110, theme='light', shortcut=shortcut)
+        assert persisted['window']['level'] == 0 and not persisted['window']['resizable']
+        assert not persisted['window']['visible']
+        command('dashboard')
+        persisted = wait(page='Dashboard', visible=True, tokens=490, settings_error=False)
+        assert persisted['window']['level'] == 3
+        command('clear-shortcut')
+        wait(page='Dashboard', shortcut=None, settings_error=False)
+
     return {'today_first': initial['tokens'], 'month_first': month['tokens'], 'lifetime_first': 490,
             'today_after_edit': 490, 'lifetime_after_edit': 630, 'menu_created': True,
-            'hidden_refresh': True, 'retained_on_failure': True}
+            'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
+            'shortcut_conflict_preserved_binding': True, 'login_status': settings['login']}
 
 
 def main():

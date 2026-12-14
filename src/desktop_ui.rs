@@ -1,5 +1,35 @@
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, Color32, RichText, ThemePreference, Ui};
+use serde::{Deserialize, Serialize};
 use std::fmt::Display;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ThemeChoice {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeChoice {
+    pub(crate) const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub(crate) fn label(self, system: &'static str) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => system,
+        }
+    }
+
+    pub(crate) fn preference(self) -> ThemePreference {
+        match self {
+            Self::Dark => ThemePreference::Dark,
+            Self::Light => ThemePreference::Light,
+            Self::System => ThemePreference::System,
+        }
+    }
+}
 
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
     let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;

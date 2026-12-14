@@ -160,7 +160,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 ### 14. macOS desktop
 
 - [x] **14.1 Native macOS window and menu bar.** Build the native window and menu bar on Apple silicon and Intel, and replay local usage in Home and Dashboard. [Issue #166](https://github.com/The-Minion-oOo/token-monitor-rust/issues/166) · [Build steps](../README.md#build-the-macos-app)
-- [ ] **14.2 macOS appearance and controls.** Verify window behavior, keyboard controls, and launch settings.
+- [x] **14.2 macOS appearance and controls.** Save theme, zoom, window modes and shortcuts. Verify native window state, shortcut conflicts, profile restart, and Start at Login status. [Issue #168](https://github.com/The-Minion-oOo/token-monitor-rust/issues/168) · [macOS setup](../README.md#build-the-macos-app)
 - [ ] **14.3 Notch Panel.** Test supported notch and pill behavior with active and waiting sessions.
 - [ ] **14.4 macOS Edge Dock.** Verify monitor changes, auto-hide, and fullscreen behavior.
 - [ ] **14.5 macOS floating surfaces.** Verify floating bubble and menu-bar layout settings.
