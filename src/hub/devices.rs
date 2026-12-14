@@ -234,6 +234,9 @@ impl Device {
         if let Some(kind) = &self.kind {
             object["deviceKind"] = kind.as_str().into();
         }
+        if self.interval_ms > 0 {
+            object["syncUploadIntervalMs"] = self.interval_ms.into();
+        }
         for (index, end) in self.ends_at.iter().enumerate() {
             if let Some(end) = end {
                 object["periodWindows"][PERIODS[index]]["endsAt"] = json!(end);

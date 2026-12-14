@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, mpsc as results};
 use std::thread;
 use std::time::Duration;
@@ -27,6 +27,8 @@ const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
 mod projects;
 pub(crate) use projects::ProjectRange;
+mod sender;
+pub(crate) use sender::{MAX_UPLOAD_BYTES, Upload, UploadStatus};
 mod sessions;
 pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
@@ -46,6 +48,16 @@ impl Endpoint {
             .pop()
             .extend(parts.iter().copied());
         url
+    }
+
+    fn socket(&self) -> Option<SocketAddr> {
+        let host = self
+            .stream
+            .host_str()?
+            .trim_matches(['[', ']'])
+            .parse()
+            .ok()?;
+        Some(SocketAddr::new(host, self.stream.port_or_known_default()?))
     }
 
     pub fn address(address: &str) -> Result<Url, &'static str> {
@@ -193,6 +205,11 @@ struct ReadWorkers {
     session_replies: results::Sender<SessionReply>,
 }
 
+struct SendWorker {
+    requests: watch::Receiver<Option<Arc<Upload>>>,
+    status: watch::Sender<UploadStatus>,
+}
+
 pub struct Connection {
     updates: watch::Receiver<State>,
     removals: mpsc::Sender<String>,
@@ -205,11 +222,15 @@ pub struct Connection {
     session_replies: results::Receiver<SessionReply>,
     settings_requests: mpsc::Sender<SettingsRequest>,
     settings_replies: results::Receiver<SettingsReply>,
+    upload_requests: watch::Sender<Option<Arc<Upload>>>,
+    upload_status: watch::Receiver<UploadStatus>,
+    socket: Option<SocketAddr>,
     _cancel: oneshot::Sender<()>,
 }
 
 impl Connection {
     pub fn start(settings: Endpoint, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let socket = settings.socket();
         let (send, updates) = watch::channel(State {
             status: Status::Connecting,
             snapshot: None,
@@ -225,6 +246,8 @@ impl Connection {
         let (session_respond, session_replies) = results::channel();
         let (settings_requests, setting_commands) = mpsc::channel(1);
         let (setting_respond, settings_replies) = results::channel();
+        let (upload_requests, offers) = watch::channel(None);
+        let (upload_respond, upload_status) = watch::channel(UploadStatus::Idle);
         thread::Builder::new()
             .name("token-monitor-hub-client".to_owned())
             .spawn(move || {
@@ -244,7 +267,7 @@ impl Connection {
                     };
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, (commands, reply), reads, (setting_commands, setting_respond)) => (),
+                        _ = run(settings, send, wake, (commands, reply), reads, (setting_commands, setting_respond), SendWorker { requests: offers, status: upload_respond }) => (),
                     }
                 });
             })?;
@@ -260,6 +283,9 @@ impl Connection {
             session_replies,
             settings_requests,
             settings_replies,
+            upload_requests,
+            upload_status,
+            socket,
             _cancel: cancel,
         })
     }
@@ -307,6 +333,24 @@ impl Connection {
     pub(crate) fn setting_reply(&self) -> Option<SettingsReply> {
         self.settings_replies.try_recv().ok()
     }
+
+    pub(crate) fn sends_to(&self, address: SocketAddr) -> bool {
+        self.socket == Some(address)
+    }
+
+    pub(crate) fn offer_usage(&self, upload: Option<Arc<Upload>>) {
+        self.upload_requests.send_if_modified(|last| {
+            if *last == upload {
+                return false;
+            }
+            *last = upload;
+            true
+        });
+    }
+
+    pub(crate) fn upload_status(&self) -> UploadStatus {
+        *self.upload_status.borrow()
+    }
 }
 
 fn report(
@@ -334,6 +378,7 @@ async fn run(
     removal: Worker<String, Result<(), &'static str>>,
     reads: ReadWorkers,
     shared: Worker<SettingsRequest, SettingsReply>,
+    outbound: SendWorker,
 ) {
     let Ok(client) = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -359,6 +404,7 @@ async fn run(
         }) => (),
         _ = sessions::receive(&client, &settings, reads.session_requests, reads.session_replies, &wake) => (),
         _ = receive_reports(shared, &wake, async |request| shared_settings::fetch(&client, &settings, request).await) => (),
+        _ = sender::run(&client, &settings, outbound.requests, outbound.status, &wake) => (),
     }
 }
 

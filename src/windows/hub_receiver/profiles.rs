@@ -19,6 +19,8 @@ pub(super) struct HubProfile {
     pub name: String,
     pub address: String,
     protected_secret: Vec<u8>,
+    #[serde(default)]
+    share_usage: bool,
 }
 
 impl HubProfile {
@@ -44,6 +46,8 @@ struct ProfileFile {
     selected: Option<u64>,
     resume: bool,
     hubs: Vec<HubProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    producer_id: Option<String>,
 }
 
 impl Default for ProfileFile {
@@ -54,6 +58,7 @@ impl Default for ProfileFile {
             selected: None,
             resume: false,
             hubs: Vec::new(),
+            producer_id: None,
         }
     }
 }
@@ -65,6 +70,12 @@ impl ProfileFile {
             return false;
         }
         let mut ids = BTreeSet::new();
+        if self.producer_id.as_deref().is_some_and(|id| {
+            !uuid::Uuid::parse_str(id)
+                .is_ok_and(|id| id.get_version() == Some(uuid::Version::Random))
+        }) {
+            return false;
+        }
         self.hubs.iter().all(|hub| {
             hub.id != 0
                 && hub.id < self.next_id
@@ -72,6 +83,7 @@ impl ProfileFile {
                 && !hub.name.trim().is_empty()
                 && hub.name.chars().count() <= 120
                 && !hub.protected_secret.is_empty()
+                && (!hub.share_usage || self.producer_id.is_some())
                 && Endpoint::address(&hub.address)
                     .is_ok_and(|address| address.as_str() == hub.address)
         }) && self.selected.is_none_or(|id| ids.contains(&id))
@@ -115,6 +127,32 @@ impl Profiles {
         self.file.as_ref().and_then(|file| file.selected)
     }
 
+    pub(super) fn usage_device(&self, id: u64) -> Option<&str> {
+        let file = self.file.as_ref()?;
+        file.hubs
+            .iter()
+            .find(|profile| profile.id == id && profile.share_usage)?;
+        file.producer_id.as_deref()
+    }
+
+    pub(super) fn share_usage(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let profile = next
+            .hubs
+            .iter_mut()
+            .find(|profile| profile.id == id)
+            .ok_or(FIND_ERROR)?;
+        if profile.share_usage == enabled {
+            return Ok(());
+        }
+        profile.share_usage = enabled;
+        if enabled {
+            next.producer_id
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        }
+        self.install(next)
+    }
+
     pub fn resumes_on_startup(&self) -> bool {
         self.file.as_ref().is_some_and(|file| file.resume)
     }
@@ -152,6 +190,7 @@ impl Profiles {
             name,
             address: address.into(),
             protected_secret: Vec::new(),
+            share_usage: false,
         };
         let previous = match editing {
             Some(id) => Some(
@@ -168,6 +207,7 @@ impl Profiles {
                 .filter(|hub| hub.address == record.address)
                 .ok_or("Enter the secret for this Hub address.")?;
             record.protected_secret.clone_from(&saved.protected_secret);
+            record.share_usage = saved.share_usage;
             record.endpoint()?
         } else {
             let endpoint = Endpoint::new(&record.address, secret)?;
@@ -300,6 +340,32 @@ mod tests {
             .save(Some(id), "Renamed", SECOND, "fixture-rotated-secret")
             .unwrap();
         assert_ne!(profiles.presentation_scope(id).unwrap(), rotated);
+    }
+
+    #[test]
+    fn usage_consent_follows_the_original_address_and_credential() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        assert!(profiles.usage_device(id).is_none());
+        profiles.share_usage(id, true).unwrap();
+        let identity = profiles.usage_device(id).unwrap().to_owned();
+        profiles.save(Some(id), "Renamed", FIRST, "").unwrap();
+        assert_eq!(
+            Profiles::open(&root.0).usage_device(id),
+            Some(identity.as_str())
+        );
+
+        profiles
+            .save(Some(id), "Moved", SECOND, "fixture-second-secret")
+            .unwrap();
+        assert!(Profiles::open(&root.0).usage_device(id).is_none());
+        profiles.share_usage(id, true).unwrap();
+        assert_eq!(profiles.usage_device(id), Some(identity.as_str()));
+        profiles.share_usage(id, false).unwrap();
+        assert!(Profiles::open(&root.0).usage_device(id).is_none());
     }
 
     #[test]
