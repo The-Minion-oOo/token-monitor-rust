@@ -1,7 +1,7 @@
 use crate::desktop_ui::ThemeChoice;
 use crate::hub_endpoint::Endpoint;
 use crate::profile_json;
-use eframe::egui::{Context, ScrollArea, TextEdit, Ui};
+use eframe::egui::{Button, Context, ScrollArea, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -316,7 +316,7 @@ impl Settings {
                     edit.state.store(ui.ctx(), id);
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .add_enabled(!self.secret.is_empty(), egui::Button::new("Save token"))
+                            .add_enabled(!self.secret.is_empty(), Button::new("Save token"))
                             .clicked()
                         {
                             let secret = std::mem::take(&mut self.secret);
