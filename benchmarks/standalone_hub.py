@@ -22,7 +22,8 @@ STATE_ROUTE = '/api/sync/settings/modelAliases'
 VALUE = {'modelAliases': {'gpt-5.4': 'Generated model'}, 'modelAliasGrouping': 'duplicates'}
 
 
-def request(port, path, secret=None, method='GET', payload=None, duplicate=False, *, headers=None):
+def request(port, path, secret=None, method='GET', payload=None, duplicate=False, *,
+            headers=None, expect_json=True):
     headers = dict(headers or {})
     if secret:
         headers['Authorization'] = 'Bearer ' + secret
@@ -39,7 +40,7 @@ def request(port, path, secret=None, method='GET', payload=None, duplicate=False
             body = json.dumps(payload).encode() if payload is not None else None
             connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        return response.status, json.load(response)
+        return response.status, json.load(response) if expect_json else response.read()
     finally:
         connection.close()
 

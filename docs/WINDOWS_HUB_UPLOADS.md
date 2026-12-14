@@ -36,6 +36,12 @@ I ran the Javis v0.108.0 Worker locally with a SQLite-backed Durable Object. The
 
 The Javis Node uploader recovered a 31-date calendar with 203,000 tokens and kept it on the next delta. The Worker also preserved usage totals when a producer revoked session title consent. A missing or wrong secret returned 401 on the configured Worker. With no secret configured, private stats returned 503. [Worker replay](../benchmarks/windows_worker_hub.py) · [Pinned Worker](https://github.com/Javis603/token-monitor/tree/v0.108.0/worker)
 
+### iOS widget requests
+
+I replayed the Scriptable Bearer request and the Widgy compatibility request against the local Worker. Both read 1,600 tokens for Today, 3,800 for This Month, and 10,000 for All Time, with the same costs before and after restart. The public stats route returned 404. The standalone Rust Hub served the same agent usage through Bearer authorization.
+
+Use a Bearer header where the widget supports it and keep the Hub credential out of shared URLs and screenshots. The replay covers HTTP and JSON. iPhone rendering and widget refresh timing remain unverified. [Widget setup](https://github.com/Javis603/token-monitor/blob/v0.108.0/worker/README.md#iphone-via-widgy-or-scriptable) · [Widget replay](../benchmarks/windows_worker_widget.py)
+
 ## Windows replay
 
 I ran the pinned Javis v0.108.0 producer against the Rust and Javis Node Hubs on loopback. Both returned the same status sequence. Between the second and third requests, I sent a legacy full snapshot to invalidate the last revision. The local Rust Hub continued to report 350 tokens from its own generated logs.

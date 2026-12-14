@@ -107,15 +107,28 @@ def check_health(runtime, secret):
     return health['hubBuild']
 
 
+def publish_agent(args, root, port, secret):
+    _, env = roots_and_settings(root)
+    assert write_fixture(root, 'small')[3] == 350
+    env['TOKEN_MONITOR_RUST_HUB_SECRET'] = secret
+    command = [str(args.agent), '--hub', f'http://127.0.0.1:{port}', '--scanner', str(args.scanner),
+               '--state-dir', str(root / 'state'), '--once']
+    with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True) as publisher:
+        try:
+            _, errors = publisher.communicate(timeout=65)
+        except subprocess.TimeoutExpired:
+            kill_tree(publisher)
+            raise
+        assert publisher.returncode == 0, errors.strip()
+
+
 def windows(args, runtime, root, secret):
-    desktop, agent = root / 'desktop', root / 'agent'
+    desktop = root / 'desktop'
     _, desktop_env = roots_and_settings(desktop)
-    _, agent_env = roots_and_settings(agent)
     assert write_fixture(desktop, 'small')[3] == 350
-    assert write_fixture(agent, 'small')[3] == 350
     port = runtime.port
     url = f'http://127.0.0.1:{port}'
-    agent_env['TOKEN_MONITOR_RUST_HUB_SECRET'] = secret
     profile = Path(desktop_env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'hub-profiles.json'
 
     def with_auth(route):
@@ -154,16 +167,7 @@ def windows(args, runtime, root, secret):
             ('claude', 210), ('codex', 140)]
         assert set(with_auth(route)['ranges']) == {'yesterday', 'week', 'last7', 'last30'}
         mark = time.perf_counter()
-        command = [str(args.agent), '--hub', url, '--scanner', str(args.scanner),
-                   '--state-dir', str(agent / 'state'), '--once']
-        with subprocess.Popen(command, env=agent_env, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, text=True) as publisher:
-            try:
-                _, errors = publisher.communicate(timeout=65)
-            except subprocess.TimeoutExpired:
-                kill_tree(publisher)
-                raise
-            assert publisher.returncode == 0, errors.strip()
+        publish_agent(args, root / 'agent', port, secret)
         client_state(events, mark, 'connected', 700, saved_id)
 
         # Stop the Windows sender so a new publication cannot hide lost stored pages.
