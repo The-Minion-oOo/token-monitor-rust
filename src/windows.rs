@@ -82,6 +82,8 @@ enum Action {
     HubCodexLabel(String),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
+    ProviderStatus,
+    CheckProviderStatus,
     Subscriptions(
         Option<NaiveDate>,
         Option<(Option<usize>, subscriptions::Draft)>,
@@ -376,6 +378,8 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Cancel)
                 }
                 "claude-limits" => Action::ClaudeLimits,
+                "provider-status" => Action::ProviderStatus,
+                "provider-status-check" => Action::CheckProviderStatus,
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None, None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
@@ -598,6 +602,9 @@ enum BenchmarkEvent {
         status: &'static str,
         rows: Vec<String>,
         history_samples: Option<usize>,
+    },
+    ProviderStatus {
+        status: serde_json::Value,
     },
     TopUps {
         accounts: Vec<top_ups::LedgerRow>,
@@ -935,6 +942,7 @@ enum Page {
     CodexLimits,
     ClaudeLimits,
     ToolLimits,
+    ProviderStatus,
     Subscriptions,
     TopUps,
     Dashboard,
@@ -1206,6 +1214,7 @@ struct TrayApp {
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
     tool_limits: tool_limits::Limits,
+    provider_status: crate::desktop_status::Status,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1334,6 +1343,7 @@ impl TrayApp {
             codex_limits,
             claude_limits,
             tool_limits: tool_limits::Limits::default(),
+            provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             collector,
             hub,
             android_sync,
@@ -1495,6 +1505,7 @@ impl TrayApp {
                 Page::CodexLimits
                 | Page::ClaudeLimits
                 | Page::ToolLimits
+                | Page::ProviderStatus
                 | Page::Dashboard
                 | Page::Sessions
                 | Page::Subscriptions
@@ -2232,6 +2243,7 @@ impl TrayApp {
                         (Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits, _) => "Limits",
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
+                        (Page::ProviderStatus, _) => "Status",
                         (Page::Subscriptions, _) => "Subscriptions",
                         (Page::TopUps, _) => "Top-ups",
                         _ => "Home",
@@ -2251,6 +2263,7 @@ impl TrayApp {
                                 ("Codex limits", Page::CodexLimits),
                                 ("Claude Code limits", Page::ClaudeLimits),
                                 ("Tool quotas", Page::ToolLimits),
+                                ("Status", Page::ProviderStatus),
                                 ("Subscriptions", Page::Subscriptions),
                                 ("Top-ups", Page::TopUps),
                             ] {
@@ -2320,7 +2333,10 @@ impl TrayApp {
                             );
                         }
                         if !is_settings
-                            && !matches!(current, Page::Subscriptions | Page::TopUps)
+                            && !matches!(
+                                current,
+                                Page::Subscriptions | Page::TopUps | Page::ProviderStatus
+                            )
                             && ui.button("Refresh").clicked()
                         {
                             if let Some(limits) = self.limits(current) {
@@ -2745,6 +2761,15 @@ impl eframe::App for TrayApp {
                     self.codex_limits.benchmark_proxy(saved, ctx);
                 }
                 Action::CodexProxy(_) => (),
+                Action::ProviderStatus => {
+                    self.set_page(Page::ProviderStatus, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::CheckProviderStatus => {
+                    if self.visible && self.page == Page::ProviderStatus {
+                        self.provider_status.check(ctx);
+                    }
+                }
                 Action::Subscriptions(day, draft) => {
                     self.subscriptions.benchmark(day, draft);
                     self.set_page(Page::Subscriptions, ctx);
@@ -2847,6 +2872,15 @@ impl eframe::App for TrayApp {
                     }
                 }
             }
+        }
+        let visible_status = self.visible
+            && !self.quitting
+            && self.page == Page::ProviderStatus
+            && ctx.input(|input| input.viewport().minimized != Some(true));
+        if self.provider_status.update(ctx, visible_status) && self.benchmark {
+            emit_benchmark(BenchmarkEvent::ProviderStatus {
+                status: self.provider_status.evidence(),
+            });
         }
         self.hub_receiver.poll(
             ctx,
@@ -2998,6 +3032,13 @@ impl eframe::App for TrayApp {
                         self.workspace_navigation(ui, Page::ToolLimits);
                         if self.page == Page::ToolLimits {
                             self.tool_limits.ui(ui, !self.benchmark && !self.quitting);
+                        }
+                        return;
+                    }
+                    Page::ProviderStatus => {
+                        self.workspace_navigation(ui, Page::ProviderStatus);
+                        if self.page == Page::ProviderStatus {
+                            self.provider_status.page(ui);
                         }
                         return;
                     }

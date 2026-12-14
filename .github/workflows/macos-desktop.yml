@@ -72,6 +72,10 @@ jobs:
             --widget-fixture "$RUNNER_TEMP/widget-fixture"
       - name: Replay iCloud folder exchange
         run: python3 -B benchmarks/macos_icloud.py --bundle "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+      - name: Replay provider status
+        run: |
+          python3 -B benchmarks/provider_status_desktop.py \
+            --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-desktop-${{ matrix.arch }}

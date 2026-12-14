@@ -82,6 +82,12 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend x11 \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay provider status on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/provider_status_desktop.py \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Verify Settings and the desktop keyring on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -116,6 +122,9 @@ jobs:
           [[ -S "$XDG_RUNTIME_DIR/wayland-test" ]] || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             python3 -B benchmarks/linux_desktop.py --backend wayland \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            python3 -B benchmarks/provider_status_desktop.py \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend wayland \
