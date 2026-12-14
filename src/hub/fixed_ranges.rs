@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) mod read;
 mod schema;
 use schema::{Index, Kind, Page, Range, Row};
 

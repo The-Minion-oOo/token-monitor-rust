@@ -8,6 +8,12 @@ The connection lasts for the current session. Saved Hubs and switching are track
 
 The receiver reads the authenticated stats stream. Each connection starts with a complete snapshot. The Rust Hub and Javis v0.108.0 both provide subsequent complete updates when the client uses the default stream. The panel shows the last reading while retrying a dropped connection. A rejected secret clears the remote reading and stops retries until the next connection. [Javis Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
 
+## Shared sessions
+
+Open **Sessions** and choose a Hub device under **Session source**. Yesterday, This Week, Last 7 Days and Last 30 Days show the selected device’s dates and token total. Choose **This computer** to return to local history.
+
+**Show shared titles** starts off. It displays titles only when the producer and Hub allowed that revision to share them. If the producer changes title consent, choose **Show shared titles** again. The list clears on disconnect, device removal or a revision change. Shared sessions are read-only. [Windows receiver replay](../benchmarks/windows_hub_session_receiver.py)
+
 ## Windows replay
 
 I used separate loopback Hubs and an isolated Windows client. The Rust Hub collected generated local logs. The pinned Javis Node Hub received generated uploads. The client itself continued to publish its own 350 tokens while connected to each remote Hub.

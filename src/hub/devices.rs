@@ -327,6 +327,9 @@ pub(crate) struct DeviceSummary {
     pub today: Option<u64>,
     pub received_at: Option<DateTime<Utc>>,
     pub stale: bool,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub observation_day: Option<NaiveDate>,
+    pub shares_projects: bool,
 }
 
 impl DeviceSummary {
@@ -343,7 +346,8 @@ impl DeviceSummary {
                 }
                 let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));
                 let end = time(&row["periodWindows"]["today"]["endsAt"]);
-                let updated = time(&row["updatedAt"]).or(received_at);
+                let observed_at = time(&row["updatedAt"]);
+                let updated = observed_at.or(received_at);
                 let today = if expired(0, end, updated, now) {
                     None
                 } else {
@@ -356,6 +360,11 @@ impl DeviceSummary {
                     today,
                     received_at,
                     stale: row["stale"] == true,
+                    observed_at,
+                    observation_day: row["periodWindows"]["today"]["key"]
+                        .as_str()
+                        .and_then(history::parse_date),
+                    shares_projects: row["projectsEnabled"] != false,
                 })
             })
             .collect()

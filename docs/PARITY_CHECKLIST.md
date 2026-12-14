@@ -146,7 +146,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **12.5 History and date-range requests.** Combine shared history and verify inclusive dates and partial coverage. [Issue #122](https://github.com/The-Minion-oOo/token-monitor-rust/issues/122) · [Results](WINDOWS_HUB_HISTORY.md)
 - [x] **12.6 Project requests.** Combine shared project labels and verify All Time pages, replacement and removal. [Issue #124](https://github.com/The-Minion-oOo/token-monitor-rust/issues/124) · [Results](WINDOWS_HUB_PROJECTS.md)
 - [ ] **12.7 Shared settings and account labels.** Two-client edits, conflicts and restart are verified. Codex cards use shared labels and replay saved Hub edits after reconnecting. Other provider cards and shared ordering remain open. [Issue #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) · [Results](WINDOWS_HUB_SHARED_SETTINGS.md)
-- [ ] **12.8 Privacy controls and desktop interoperability.** Default-off title consent, revocation and paged usage for four named ranges are verified on the Windows Hub. Daily detail and both directions of Windows desktop sync remain open. [Issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146)
+- [ ] **12.8 Privacy controls and desktop interoperability.** Default-off title consent, revocation and the Windows reader for four named ranges are verified against both Hubs. Daily uploads to the Windows Hub and the Windows desktop sender remain open. [Issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146)
 
 ### 13. Standalone Hub, agent, and mobile interoperability
 

@@ -2,11 +2,12 @@ mod account_sync;
 mod history_view;
 mod profiles;
 mod projects_view;
+mod sessions_view;
 mod shared_form;
 mod shared_settings_view;
 
 use crate::hub::{DeviceSummary, Hub};
-use crate::hub_client::{Connection, Endpoint, ProjectRange, State, Status};
+use crate::hub_client::{Connection, Endpoint, NamedRange, ProjectRange, State, Status};
 use crate::hub_wire::LOCAL_DEVICE_ID;
 use account_sync::AccountSync;
 use chrono::{Local, NaiveDate};
@@ -15,6 +16,7 @@ use history_view::HistoryView;
 use profiles::Profiles;
 use projects_view::ProjectsView;
 use serde::Deserialize;
+use sessions_view::SessionsView;
 pub(super) use shared_settings_view::Command as SharedCommand;
 use shared_settings_view::SharedSettingsView;
 use std::path::Path;
@@ -41,6 +43,14 @@ pub(super) enum Command {
     Inspect,
 }
 
+#[derive(Deserialize)]
+pub(super) struct SessionSelection {
+    device: Option<String>,
+    range: NamedRange,
+    #[serde(default)]
+    titles: bool,
+}
+
 pub(super) struct Receiver {
     profiles: Profiles,
     address: String,
@@ -58,6 +68,7 @@ pub(super) struct Receiver {
     hosted_removal: Option<String>,
     history: HistoryView,
     projects: ProjectsView,
+    sessions: SessionsView,
     shared: SharedSettingsView,
     accounts: AccountSync,
 }
@@ -82,6 +93,7 @@ impl Receiver {
             hosted_removal: None,
             history: HistoryView::default(),
             projects: ProjectsView::default(),
+            sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
         };
@@ -313,7 +325,7 @@ impl Receiver {
         });
     }
 
-    pub(super) fn poll(&mut self, ctx: &Context, benchmark: bool) {
+    pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
             self.history.poll(connection, &self.state, benchmark);
@@ -331,6 +343,12 @@ impl Receiver {
                 self.pause_resume();
             }
         }
+        self.sessions.poll(
+            self.connection.as_ref(),
+            &self.state,
+            sessions_visible,
+            benchmark,
+        );
         if benchmark && (self.state != self.reported.0 || self.active != self.reported.1) {
             self.reported = (self.state.clone(), self.active);
             emit_benchmark(BenchmarkEvent::HubClient {
@@ -396,6 +414,33 @@ impl Receiver {
         self.projects.select(range);
     }
 
+    pub(super) fn remote_sessions(&self) -> bool {
+        self.sessions.remote()
+    }
+
+    pub(super) fn session_source(&mut self, ui: &mut Ui) {
+        self.sessions.select_ui(ui, &self.state);
+    }
+
+    pub(super) fn sessions_ui(&mut self, ui: &mut Ui) {
+        self.sessions.ui(ui, &self.state);
+    }
+
+    pub(super) fn refresh_sessions(&mut self) {
+        self.sessions.refresh();
+    }
+
+    pub(super) fn local_sessions(&mut self) {
+        if self.sessions.remote() {
+            self.sessions.select(None, NamedRange::default(), false);
+        }
+    }
+
+    pub(super) fn benchmark_sessions(&mut self, selection: SessionSelection) {
+        self.sessions
+            .select(selection.device, selection.range, selection.titles);
+    }
+
     pub(super) fn benchmark_shared(&mut self, command: SharedCommand) {
         if let Some(connection) = &self.connection {
             self.shared.benchmark(connection, command);
@@ -457,6 +502,7 @@ impl Receiver {
         self.remote_removal = None;
         self.history = HistoryView::default();
         self.projects = ProjectsView::default();
+        self.sessions.new_connection();
         self.shared = SharedSettingsView::default();
         self.accounts.select(None);
     }
