@@ -10,10 +10,6 @@ import subprocess
 import tempfile
 import time
 
-from windows_activity import run_app
-from windows_baseline import RenderEvents, roots_and_settings, send_command
-
-
 def mock_codex(root):
     code = root / 'mock-codex.cs'
     code.write_text(r"""
@@ -77,6 +73,9 @@ static class MockCodex {
 
 
 def check(exe, scanner, root):
+    from windows_activity import run_app
+    from windows_baseline import RenderEvents, roots_and_settings, send_command
+
     _, env = roots_and_settings(root)
     mock_codex(root)
     env['PATH'] = str(root) + os.pathsep + env['PATH']

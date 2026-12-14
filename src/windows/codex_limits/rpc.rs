@@ -29,6 +29,7 @@ pub(super) struct Window {
 pub(super) struct Snapshot {
     pub checked: DateTime<Utc>,
     pub windows: Vec<Window>,
+    pub quota_session: Option<Window>,
     pub account: Option<Account>,
     pub credits: Option<Credits>,
 }
@@ -128,8 +129,56 @@ struct Rate {
     resets_at: Option<Value>,
 }
 
-fn parse(value: Value) -> Result<Vec<Window>, Error> {
-    let reading: Reading = serde_json::from_value(value).map_err(|_| Error::Unavailable)?;
+fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
+    let rate = Rate::deserialize(value).ok()?;
+    if !(0.0..=100.0).contains(&rate.used_percent) || rate.window_duration_mins == 0 {
+        return None;
+    }
+    let reset = rate.resets_at.and_then(|value| {
+        value
+            .as_i64()
+            .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
+            .or_else(|| value.as_str()?.parse::<DateTime<Utc>>().ok())
+    });
+    Some(Window {
+        bucket,
+        minutes: rate.window_duration_mins,
+        used: rate.used_percent,
+        reset,
+    })
+}
+
+fn alert_session(bucket: &Bucket) -> Option<Window> {
+    if bucket.limit_id.as_ref().is_some_and(|id| id != "codex") {
+        return None;
+    }
+    let mut session = None;
+    for rate in [bucket.primary.as_ref(), bucket.secondary.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if !rate.is_object() {
+            return None;
+        }
+        let parsed = window(rate, None)?;
+        if parsed.minutes == 300 {
+            if session.is_some() || parsed.reset.is_none() {
+                return None;
+            }
+            session = Some(parsed);
+        }
+    }
+    session
+}
+
+fn parse(value: &Value) -> Result<(Vec<Window>, Option<Window>), Error> {
+    let raw_canonical = value
+        .get("rateLimitsByLimitId")
+        .or_else(|| value.get("rate_limits_by_limit_id"))
+        .and_then(|buckets| buckets.get("codex"))
+        .or_else(|| value.get("rateLimits"))
+        .or_else(|| value.get("rate_limits"));
+    let reading = Reading::deserialize(value).map_err(|_| Error::Unavailable)?;
     if reading.rate_limits.is_none() && reading.rate_limits_by_limit_id.is_none() {
         return Err(Error::Unavailable);
     }
@@ -143,6 +192,11 @@ fn parse(value: Value) -> Result<Vec<Window>, Error> {
         }
     });
     let canonical = by_id.remove("codex").or(direct);
+    let quota_session = if raw_canonical.is_some_and(Value::is_object) {
+        canonical.as_ref().and_then(alert_session)
+    } else {
+        None
+    };
     let named = by_id.into_iter().filter_map(|(id, bucket)| {
         let label: String = bucket
             .limit_name
@@ -164,29 +218,11 @@ fn parse(value: Value) -> Result<Vec<Window>, Error> {
             [limits.primary, limits.secondary]
                 .into_iter()
                 .flatten()
-                .filter_map(move |rate| {
-                    let rate: Rate = serde_json::from_value(rate).ok()?;
-                    if !(0.0..=100.0).contains(&rate.used_percent) || rate.window_duration_mins == 0
-                    {
-                        return None;
-                    }
-                    let reset = rate.resets_at.and_then(|value| {
-                        value
-                            .as_i64()
-                            .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
-                            .or_else(|| value.as_str()?.parse::<DateTime<Utc>>().ok())
-                    });
-                    Some(Window {
-                        bucket: bucket.clone(),
-                        minutes: rate.window_duration_mins,
-                        used: rate.used_percent,
-                        reset,
-                    })
-                })
+                .filter_map(move |rate| window(&rate, bucket.clone()))
         })
         .take(24)
         .collect();
-    Ok(windows)
+    Ok((windows, quota_session))
 }
 
 fn executable() -> Option<PathBuf> {
@@ -296,9 +332,9 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     )?;
     let response = response(&mut output, 2, &mut account_changed)?;
     let credits = credits(&response);
-    let windows = match parse(response) {
+    let (windows, quota_session) = match parse(&response) {
         Ok(windows) => windows,
-        Err(_) if credits.is_some() => Vec::new(),
+        Err(_) if credits.is_some() => (Vec::new(), None),
         Err(error) => return Err(error),
     };
     let checked = Utc::now();
@@ -313,6 +349,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     Ok(Snapshot {
         checked,
         windows,
+        quota_session,
         account,
         credits,
     })
@@ -414,7 +451,7 @@ mod tests {
 
     #[test]
     fn canonical_bucket_wins_and_named_windows_keep_their_labels() {
-        let windows = parse(json!({
+        let (windows, quota_session) = parse(&json!({
             "rateLimits": {"primary": {"usedPercent": 99, "windowDurationMins": 300}},
             "rateLimitsByLimitId": {
                 "codex": {"secondary": {"usedPercent": 20.5, "windowDurationMins": 10080, "resetsAt": 1800000000}},
@@ -428,6 +465,39 @@ mod tests {
         assert_eq!(windows[1].bucket.as_deref(), Some("Other model"));
         assert_eq!(windows[1].used, 100.0);
         assert_eq!(windows[1].reset, None);
+        assert!(quota_session.is_none());
+    }
+
+    #[test]
+    fn quota_alerts_require_an_unambiguous_canonical_session() {
+        let complete = json!({"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1800000000});
+        for malformed in [
+            json!({"usedPercent": 105, "windowDurationMins": 300, "resetsAt": 1800000000}),
+            json!({"windowDurationMins": 300, "resetsAt": 1800000000}),
+            complete.clone(),
+        ] {
+            let (display, session) = parse(&json!({"rateLimits": {
+                "primary": malformed, "secondary": complete.clone(),
+            }}))
+            .unwrap();
+            assert!(!display.is_empty());
+            assert!(session.is_none());
+        }
+        for positional in [
+            json!({"rateLimits": {"primary": [0.0, 300, 1800000000]}}),
+            json!({"rateLimits": [null, null, complete.clone(), null]}),
+        ] {
+            assert!(parse(&positional).unwrap().1.is_none());
+        }
+        let mislabeled = json!({"rateLimitsByLimitId": {
+            "codex": {"limitId": "other", "primary": complete.clone()},
+        }});
+        assert!(parse(&mislabeled).unwrap().1.is_none());
+        let parsed = parse(&json!({"rateLimits": {"primary": complete}}))
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!((parsed.minutes, parsed.used), (300, 0.0));
     }
 
     #[test]
@@ -457,7 +527,7 @@ mod tests {
         );
         let error = b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{\"account\":null}}\n{\"id\":2,\"error\":{}}\n";
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
-        assert!(parse(json!({"unrelated": true})).is_err());
+        assert!(parse(&json!({"unrelated": true})).is_err());
     }
 
     #[test]

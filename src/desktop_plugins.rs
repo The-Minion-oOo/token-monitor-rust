@@ -1,4 +1,9 @@
 mod picker;
+#[cfg(windows)]
+mod quota_alerts;
+
+#[cfg(windows)]
+pub(crate) use quota_alerts::Reading as QuotaReading;
 
 use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
 use crate::profile_json;
@@ -44,6 +49,8 @@ struct Saved {
     revision: u64,
     quota_alerts: Option<Installation>,
     preferences: Preferences,
+    #[serde(default)]
+    windows_quota_delivery: bool,
 }
 
 impl Default for Saved {
@@ -53,6 +60,7 @@ impl Default for Saved {
             revision: 0,
             quota_alerts: None,
             preferences: Preferences::default(),
+            windows_quota_delivery: false,
         }
     }
 }
@@ -65,6 +73,7 @@ fn load(path: &Path) -> io::Result<Saved> {
     };
     if saved.version != 1
         || !(1..=99).contains(&saved.preferences.threshold)
+        || saved.windows_quota_delivery && saved.quota_alerts.is_none()
         || saved.quota_alerts.as_ref().is_some_and(|installed| {
             installed.digest != QUOTA_ALERTS_DIGEST || installed.placement != Surface::Settings
         })
@@ -89,6 +98,8 @@ pub(crate) enum Command {
     Threshold(u8),
     LowQuota(bool),
     Recovery(bool),
+    #[cfg(windows)]
+    Delivery(bool),
 }
 
 impl Command {
@@ -102,11 +113,19 @@ impl Command {
             "plugin-low-off" => Self::LowQuota(false),
             "plugin-recovery-on" => Self::Recovery(true),
             "plugin-recovery-off" => Self::Recovery(false),
+            #[cfg(windows)]
+            "plugin-delivery-on" => Self::Delivery(true),
+            #[cfg(windows)]
+            "plugin-delivery-off" => Self::Delivery(false),
             other => Self::Threshold(other.strip_prefix("plugin-threshold ")?.parse().ok()?),
         })
     }
 
     pub(crate) fn edits_settings(self) -> bool {
+        #[cfg(windows)]
+        if matches!(self, Self::Delivery(_)) {
+            return true;
+        }
         matches!(
             self,
             Self::Threshold(_) | Self::LowQuota(_) | Self::Recovery(_)
@@ -135,6 +154,8 @@ pub(crate) struct Plugins {
     threshold_draft: String,
     focus_settings: bool,
     settings_drawn: bool,
+    #[cfg(windows)]
+    quota: quota_alerts::Monitor,
 }
 
 impl Plugins {
@@ -164,6 +185,12 @@ impl Plugins {
             threshold_draft,
             focus_settings: false,
             settings_drawn: false,
+            #[cfg(windows)]
+            quota: quota_alerts::Monitor::new(profile.join(if benchmark {
+                "quota-alerts-fixture.json"
+            } else {
+                "quota-alerts.json"
+            })),
         }
     }
 
@@ -172,6 +199,10 @@ impl Plugins {
     }
 
     fn adopt(&mut self, saved: Saved) {
+        #[cfg(windows)]
+        if saved != self.saved {
+            self.quota.stop();
+        }
         if saved.preferences.threshold != self.saved.preferences.threshold {
             self.threshold_draft = saved.preferences.threshold.to_string();
         }
@@ -210,6 +241,19 @@ impl Plugins {
         }
         self.settings_error = None;
         true
+    }
+
+    fn settings_feedback(&mut self, ui: &mut Ui) {
+        if let Some(message) = self.settings_error {
+            ui.label(message);
+        }
+        if !self.valid_settings
+            && ui.button("Reload plugin settings").clicked()
+            && let Ok(settings) = load(&self.settings_path)
+        {
+            self.adopt(settings);
+            self.settings_error = None;
+        }
     }
 
     fn clear_preview(&mut self) {
@@ -286,7 +330,12 @@ impl Plugins {
     }
 
     fn remove(&mut self) {
-        if self.installed() && self.edit(|saved| saved.quota_alerts = None) {
+        if self.installed()
+            && self.edit(|saved| {
+                saved.quota_alerts = None;
+                saved.windows_quota_delivery = false;
+            })
+        {
             self.leave_settings();
         }
     }
@@ -295,6 +344,56 @@ impl Plugins {
         if self.installed() {
             self.edit(|saved| change(&mut saved.preferences));
         }
+    }
+
+    #[cfg(windows)]
+    fn set_delivery(&mut self, enabled: bool) {
+        if self.installed() {
+            self.edit(|saved| saved.windows_quota_delivery = enabled);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn close_quota_alert(&mut self) {
+        self.quota.close_limits();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn observe_quota(
+        &mut self,
+        reading: Option<QuotaReading<'_>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        self.close_quota_alert();
+        let Some(reading) = reading else { return };
+        if self.saved.quota_alerts.is_none()
+            || !self.saved.windows_quota_delivery
+            || !(self.saved.preferences.low_quota || self.saved.preferences.recovery)
+        {
+            return;
+        }
+        let Ok(_lock) = profile_json::lock_directory(&self.profile, self.lock) else {
+            self.quota.pause();
+            return;
+        };
+        let Ok(current) = load(&self.settings_path) else {
+            self.quota.stop();
+            self.valid_settings = false;
+            self.settings_error = Some("Could not read plugin settings.");
+            return;
+        };
+        if current != self.saved || !self.valid_settings {
+            self.adopt(current);
+            self.settings_error = None;
+            return;
+        }
+        self.quota
+            .accept(current.revision, current.preferences, reading, now);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn show_quota_alert(&mut self, ui: &mut Ui) {
+        self.quota.show(ui);
     }
 
     fn threshold(&mut self, threshold: Option<u8>) {
@@ -341,6 +440,8 @@ impl Plugins {
             Command::Recovery(value) => {
                 self.change_preferences(|preferences| preferences.recovery = value);
             }
+            #[cfg(windows)]
+            Command::Delivery(value) => self.set_delivery(value),
             _ => {}
         }
         None
@@ -441,9 +542,7 @@ impl Plugins {
                         }
                     });
                 }
-                if let Some(message) = self.settings_error {
-                    ui.label(message);
-                }
+                self.settings_feedback(ui);
             });
         action
     }
@@ -451,18 +550,15 @@ impl Plugins {
     pub(crate) fn settings(&mut self, ui: &mut Ui) {
         if !self.installed() {
             ui.label("Add a supported package from Plugins.");
-            if let Some(message) = self.settings_error {
-                ui.label(message);
-            }
+            self.settings_feedback(ui);
             return;
         }
         let heading = ui.heading("Quota alerts");
         if std::mem::take(&mut self.focus_settings) {
             heading.scroll_to_me(Some(Align::TOP));
         }
-        ui.small(
-            "Preferences are saved here. Alerts will run when the quota backend is available.",
-        );
+        #[cfg(not(windows))]
+        ui.small("Alert delivery is available in Windows Codex Limits.");
         let saved_threshold = self.saved.preferences.threshold.to_string();
         let save_threshold = ui
             .horizontal(|ui| {
@@ -495,14 +591,30 @@ impl Plugins {
         if ui.checkbox(&mut recovery, "Recovery alerts").changed() {
             self.change_preferences(|preferences| preferences.recovery = recovery);
         }
-        if let Some(message) = self.settings_error {
-            ui.label(message);
+        #[cfg(windows)]
+        {
+            let mut enabled = self.saved.windows_quota_delivery;
+            if ui
+                .checkbox(&mut enabled, "Show alerts in Codex Limits")
+                .changed()
+            {
+                self.set_delivery(enabled);
+            }
+            if self.saved.windows_quota_delivery {
+                let preferences = self.saved.preferences;
+                ui.small(if preferences.low_quota || preferences.recovery {
+                    self.quota.status()
+                } else {
+                    "Choose at least one alert type."
+                });
+            }
         }
+        self.settings_feedback(ui);
         self.settings_drawn = true;
     }
 
     pub(crate) fn evidence(&self, show_settings: bool) -> Value {
-        json!({
+        let status = json!({
             "package": self.preview.as_ref().map(|report| &report.id),
             "supported": self.supported(),
             "placements": self.preview.as_ref().map(|report| report.views.iter()
@@ -516,7 +628,16 @@ impl Plugins {
             "settingsMounted": show_settings && self.installed() && self.settings_drawn,
             "preferences": self.saved.preferences,
             "revision": self.saved.revision,
-        })
+        });
+        #[cfg(windows)]
+        {
+            let mut status = status;
+            status["deliveryEnabled"] = json!(self.saved.windows_quota_delivery);
+            status["quotaAlerts"] = self.quota.evidence();
+            status
+        }
+        #[cfg(not(windows))]
+        status
     }
 }
 
@@ -602,5 +723,30 @@ mod tests {
         assert!(plugins.settings_error.is_some());
         assert_eq!(std::fs::read(&plugins.settings_path).unwrap(), b"{broken");
         assert!(!Plugins::open(profile.path(), false).installed());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn old_preferences_and_reinstallation_require_delivery_opt_in() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        install(&mut plugins);
+        plugins.change_preferences(|preferences| preferences.low_quota = true);
+        let mut previous = serde_json::to_value(&plugins.saved).unwrap();
+        previous
+            .as_object_mut()
+            .unwrap()
+            .remove("windowsQuotaDelivery");
+        profile_json::write(&plugins.settings_path, &previous).unwrap();
+
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert!(!plugins.saved.windows_quota_delivery);
+        assert!(plugins.saved.preferences.low_quota);
+        plugins.set_delivery(true);
+        assert!(plugins.saved.windows_quota_delivery);
+        plugins.remove();
+        install(&mut plugins);
+        assert!(!plugins.saved.windows_quota_delivery);
+        assert!(plugins.saved.preferences.low_quota);
     }
 }

@@ -1520,6 +1520,7 @@ impl TrayApp {
         if !visible {
             self.shortcuts.stop_recording();
             self.tool_limits.close();
+            self.plugins.close_quota_alert();
             if let Some(limits) = self.limits(self.page) {
                 limits.close();
             }
@@ -1563,6 +1564,9 @@ impl TrayApp {
         }
         if let Some(limits) = self.limits(self.page) {
             limits.close();
+        }
+        if self.page == Page::CodexLimits {
+            self.plugins.close_quota_alert();
         }
         if self.page == Page::ToolLimits {
             self.tool_limits.close();
@@ -2962,6 +2966,7 @@ impl eframe::App for TrayApp {
                     self.codex_limits.close();
                     self.claude_limits.close();
                     self.tool_limits.close();
+                    self.plugins.close_quota_alert();
                     self.quitting = true;
                     if self.export.in_progress() {
                         self.message = Some("Finishing the export before quitting.");
@@ -3132,6 +3137,24 @@ impl eframe::App for TrayApp {
                             } else {
                                 &mut self.claude_limits
                             };
+                            let received = limits.poll(self.benchmark);
+                            if page == Page::CodexLimits {
+                                let now = Utc::now();
+                                let quota = if self.quitting
+                                    || ui.input(|input| input.viewport().minimized == Some(true))
+                                {
+                                    None
+                                } else {
+                                    limits.quota_reading(now)
+                                };
+                                if received {
+                                    self.plugins.observe_quota(quota, now);
+                                    self.report_plugins_after_draw = true;
+                                } else if quota.is_none() {
+                                    self.plugins.close_quota_alert();
+                                }
+                                self.plugins.show_quota_alert(ui);
+                            }
                             limits.ui(ui, self.benchmark, &mut self.hub_receiver);
                         }
                         return;
