@@ -82,6 +82,13 @@ def activity_row(path, kind, stamp=None, **fields):
         output.write(json.dumps(record) + '\n')
 
 
+def check_accessible_button(control, label):
+    accessibility = control['accessibility']
+    assert accessibility['element'] and accessibility['enabled'], accessibility
+    assert accessibility['role'] == 'AXButton' and accessibility['label'] == label, accessibility
+    assert accessibility['frame']['width'] > 0 and accessibility['frame']['height'] > 0, accessibility
+
+
 def notch_replay(home, identity, scanner, command, wait):
     primary, = (home / '.codex/sessions').rglob(f'*{identity}.jsonl')
     folder = primary.parent
@@ -114,6 +121,14 @@ def notch_replay(home, identity, scanner, command, wait):
     command('refresh')
     wait(stale=False, notch={'pose': 'open', 'today': 490})
     command('notch-leave')
+    closed = wait(notch={'pose': 'closed', 'visible': True})
+    check_accessible_button(closed['notch'], 'Toggle Codex activity in the Notch Panel')
+    command('notch-press')
+    wait(notch={'pose': 'open', 'today': 490, 'key_window': False})
+    time.sleep(0.25)
+    command('today')
+    wait(notch={'pose': 'open', 'today': 490})
+    command('notch-press')
     wait(notch={'pose': 'closed', 'visible': True})
     command('toggle')
     wait(visible=False, notch={'activity': active, 'visible': True, 'key_window': False})
@@ -134,6 +149,11 @@ def edge_dock_replay(home, identity, stamp, scanner, command, wait):
     handle = wait(dock_mode='autoHide', visible=False,
                   dock={'visible': True, 'expanded': False, 'preferred_display': True, 'key_window': False})
     assert handle['dock']['frame']['width'] == 10.0
+    check_accessible_button(handle['dock'], 'Open Home from the Edge Dock')
+    command('dock-press')
+    wait(page='Home', visible=True, dock={'expanded': False, 'key_window': False})
+    command('toggle')
+    wait(visible=False, dock={'expanded': False})
     command('dock-enter')
     rail = wait(dock={'visible': True, 'expanded': True, 'today': 490, 'key_window': False})
     assert rail['dock']['frame']['width'] == 64.0
@@ -188,6 +208,7 @@ def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     icon = wait(visible=False, bubble_enabled=True,
                 bubble={'visible': True, 'key_window': False, 'text': '◉'})
     assert icon['bubble']['frame']['width'] == 18.0
+    check_accessible_button(icon['bubble'], 'Open Home from the floating bubble')
     command('bubble-today')
     initial = wait(visible=False, bubble={'text': '630', 'key_window': False})
     assert initial['bubble']['frame']['width'] == 78.0
@@ -217,6 +238,10 @@ def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     command('refresh')
     wait(stale=False, visible=False, menu_title=updated['menu_title'], bubble={'text': '770'})
     command('bubble-click')
+    wait(page='Home', visible=True, bubble={'text': '770', 'key_window': False})
+    command('toggle')
+    wait(visible=False)
+    command('bubble-press')
     wait(page='Home', visible=True, bubble={'text': '770', 'key_window': False})
     return moved['bubble']['frame'], updated['menu_title']
 
@@ -334,7 +359,7 @@ def replay(bundle, root):
             'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
             'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
             'notch_activity_and_pill_verified': True, 'edge_dock_verified': True,
-            'floating_surfaces_verified': True}
+            'floating_surfaces_verified': True, 'accessible_controls_verified': True}
 
 
 def main():

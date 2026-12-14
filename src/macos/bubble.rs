@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::Reports;
 use super::edge_dock::displays;
-use super::panel::{NativePanel, bounds, rect};
+use super::panel::{AccessibleControl, NativePanel, bounds, rect};
 use super::readout::{Content, Layout};
 
 const RESAMPLE: Duration = Duration::from_millis(500);
@@ -85,7 +85,7 @@ struct Panel {
 impl Panel {
     fn new(ctx: &Context) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let native = NativePanel::draggable(ctx, mtm);
+        let native = NativePanel::draggable(ctx, mtm, "Open Home from the floating bubble");
         let label = native.label(mtm, 11.0);
         Some(Self {
             native,
@@ -145,6 +145,7 @@ pub(super) struct Status {
     moving: bool,
     frame: Option<Rect>,
     text: Option<String>,
+    accessibility: Option<AccessibleControl>,
 }
 
 impl Bubble {
@@ -215,9 +216,10 @@ impl Bubble {
             position.filter(|_| preferred.is_none() || display.id == preferred),
         );
         let text = settings.layout.text(reports).unwrap_or_else(|| "◉".into());
+        let clicked = panel.native.take_click();
         Update {
             changed: panel.show(frame, text),
-            opened: panel.native.take_click(),
+            opened: panel.native.take_press() || clicked,
             moved,
         }
     }
@@ -228,12 +230,19 @@ impl Bubble {
         }
     }
 
+    pub(super) fn test_press(&self) {
+        if let Some(panel) = &self.panel {
+            panel.native.test_press();
+        }
+    }
+
     pub(super) fn status(&self) -> Status {
         let panel = self
             .panel
             .as_ref()
             .filter(|panel| panel.native.window.isVisible());
         Status {
+            accessibility: panel.and_then(|panel| panel.native.accessible_control()),
             visible: panel.is_some(),
             key_window: panel.is_some_and(|panel| panel.native.window.isKeyWindow()),
             moving: panel.is_some_and(|panel| panel.drag_origin.is_some()),

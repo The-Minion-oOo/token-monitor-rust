@@ -164,7 +164,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **14.3 Notch Panel.** Show running and waiting Codex sessions in the optional panel and verify camera geometry, pill behavior, and updates while Home is hidden. [Issue #170](https://github.com/The-Minion-oOo/token-monitor-rust/issues/170) · [macOS setup](../README.md#build-the-macos-app)
 - [x] **14.4 macOS Edge Dock.** Verify the native dock and replay monitor changes, auto-hide, and active-app fullscreen. Physical display and fullscreen checks are part of macOS acceptance. [Issue #172](https://github.com/The-Minion-oOo/token-monitor-rust/issues/172) · [macOS setup](../README.md#build-the-macos-app)
 - [x] **14.5 macOS floating surfaces.** Verify the movable bubble and separate menu-bar and bubble usage layouts across updates and restarts. [Issue #174](https://github.com/The-Minion-oOo/token-monitor-rust/issues/174) · [macOS setup](../README.md#build-the-macos-app)
-- [ ] **14.6 macOS acceptance.** Check accessibility and platform-specific behavior on actual Apple silicon and Intel systems.
+- [ ] **14.6 macOS acceptance.** Replay named AppKit controls on both packaged builds. Check VoiceOver, keyboard and pointer delivery, sign-in, display changes, and fullscreen Spaces on physical Macs. [Issue #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176)
 
 ### 15. Linux desktop
 

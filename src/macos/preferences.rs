@@ -315,13 +315,13 @@ impl Preferences {
         });
         ui.horizontal(|ui| {
             ui.label(format!("Zoom {}%", next.zoom));
-            if ui.button("−").clicked() {
+            if ui.button("−").accessible_name("Zoom out").clicked() {
                 next.zoom = Zoom::Out.next(next.zoom);
             }
-            if ui.button("+").clicked() {
+            if ui.button("+").accessible_name("Zoom in").clicked() {
                 next.zoom = Zoom::In.next(next.zoom);
             }
-            if ui.button("Reset").clicked() {
+            if ui.button("Reset").accessible_name("Reset zoom").clicked() {
                 next.zoom = DEFAULT_ZOOM;
             }
         });

@@ -10,7 +10,7 @@ use objc2_quartz_core::CACornerMask;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
-use super::panel::{NativePanel, bounds, rect};
+use super::panel::{AccessibleControl, NativePanel, bounds, rect};
 use super::platform::active_app_fullscreen;
 use super::readout::Usage;
 
@@ -83,7 +83,7 @@ struct Drawn {
 impl Panel {
     fn new(ctx: &Context) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let native = NativePanel::new(ctx, mtm);
+        let native = NativePanel::new(ctx, mtm, "Open Home from the Edge Dock");
         let labels = [11.0, 13.0, 11.0, 10.0, 10.0].map(|size| native.label(mtm, size));
         Some(Self {
             native,
@@ -144,6 +144,7 @@ pub(super) struct Status {
     preferred_display: bool,
     frame: Option<Rect>,
     today: Option<u128>,
+    accessibility: Option<AccessibleControl>,
 }
 
 #[derive(Default)]
@@ -228,7 +229,7 @@ impl Dock {
             return (changed, false);
         };
         let clicked = panel.native.take_click();
-        let open_home = clicked && self.hover.open;
+        let open_home = panel.native.take_press() || (clicked && self.hover.open);
         self.hover.update(
             settings.mode.auto_hide(self.fullscreen),
             panel.native.is_hovered(),
@@ -270,12 +271,19 @@ impl Dock {
         }
     }
 
+    pub(super) fn test_press(&self) {
+        if let Some(panel) = &self.panel {
+            panel.native.test_press();
+        }
+    }
+
     pub(super) fn status(&self) -> Status {
         let active = self
             .panel
             .as_ref()
             .filter(|panel| panel.native.window.isVisible());
         Status {
+            accessibility: active.and_then(|panel| panel.native.accessible_control()),
             visible: active.is_some(),
             key_window: active.is_some_and(|panel| panel.native.window.isKeyWindow()),
             expanded: self.hover.open,
