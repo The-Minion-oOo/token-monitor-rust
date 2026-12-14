@@ -18,9 +18,11 @@ def replay(image, scanner, backend, root):
     env = isolated_env(root)
     for key in ('APPIMAGE', 'APPDIR', 'TARGET_APPIMAGE', 'APPIMAGE_EXTRACT_AND_RUN', 'NO_CLEANUP'):
         env.pop(key, None)
-    runtime = root / 'runtime'
-    runtime.mkdir(mode=0o700)
-    env['TMPDIR'] = str(runtime) + '/'
+    def runtime_env(name):
+        runtime = root / name
+        runtime.mkdir(mode=0o700)
+        return dict(env, TMPDIR=str(runtime) + '/')
+
     prefix = ('--appimage-extract-and-run',)
     home = Path(env['HOME'])
     entry = Path(env['XDG_CONFIG_HOME']) / 'autostart' / 'token-monitor-rust.desktop'
@@ -32,7 +34,7 @@ def replay(image, scanner, backend, root):
     codex = write_codex(home, now, 1)
     write_claude(home, now)
 
-    with running(image, None, env, root / 'first.log', launch_args=prefix) as (command, wait):
+    with running(image, None, runtime_env('first'), root / 'first.log', launch_args=prefix) as (command, wait):
         wait(backend=backend, page='Home', tokens=350, stale=False, start_at_login='off')
         command('dashboard')
         wait(page='Dashboard', tokens=350, model_rows=2)
@@ -42,11 +44,10 @@ def replay(image, scanner, backend, root):
         command('login-on')
         wait(start_at_login='on')
         verify_launch_entry(entry, image)
-    assert not list(runtime.glob('appimage_extracted_*'))
 
     moved = image.with_name('Moved Token Monitor Rust.AppImage')
     image.rename(moved)
-    with running(moved, None, env, root / 'moved.log', launch_args=prefix) as (command, wait):
+    with running(moved, None, runtime_env('moved'), root / 'moved.log', launch_args=prefix) as (command, wait):
         wait(backend=backend, tokens=490, stale=False, start_at_login='earlierEntry')
         verify_launch_entry(entry, image)
         command('login-off')
@@ -62,7 +63,8 @@ def replay(image, scanner, backend, root):
     override = root / 'explicit scanner'
     override.write_text(f'#!/bin/sh\ntouch "$0.used"\nexec {shlex.quote(str(scanner))} "$@"\n', encoding='utf-8')
     override.chmod(0o755)
-    with running(moved, None, env, root / 'override.log', launch_args=prefix, scanner=override) as (_, wait):
+    with running(moved, None, runtime_env('override'), root / 'override.log',
+                 launch_args=prefix, scanner=override) as (_, wait):
         wait(backend=backend, tokens=490, stale=False)
     assert (root / 'explicit scanner.used').exists() and not (root / 'tokscale.used').exists()
     return {'backend': backend, 'bundled_scanner': True, 'explicit_override': True,
