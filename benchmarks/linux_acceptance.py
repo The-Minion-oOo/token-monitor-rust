@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -45,9 +46,10 @@ XFCE_PANEL = '''<channel name="xfce4-panel" version="1.0">
 
 
 @contextmanager
-def desktop_process(args, env, log_path):
+def desktop_process(args, env, log_path, *, pass_fds=()):
     with log_path.open('w', encoding='utf-8') as log, subprocess.Popen(
-            args, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as process:
+            args, env=env, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True, pass_fds=pass_fds) as process:
         try:
             yield process
         except Exception:
@@ -77,6 +79,22 @@ def until(label, check):
 def read_command(env, *args, check=True):
     completed = subprocess.run(args, env=env, text=True, capture_output=True, check=check, timeout=5)
     return completed.stdout if completed.returncode == 0 else ''
+
+
+def start_xvfb(root, env, stack):
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, encoding='ascii') as number:
+        try:
+            args = ['Xvfb', '-displayfd', str(write_fd), '-screen', '0', '1280x800x24', '-nolisten', 'tcp']
+            stack.enter_context(desktop_process(args, env, root / 'xvfb.log', pass_fds=(write_fd,)))
+        finally:
+            os.close(write_fd)
+        if not select.select([number], [], [], 12)[0]:
+            raise TimeoutError('Xvfb did not report its display')
+        display = number.readline().strip()
+    if not display.isdecimal():
+        raise RuntimeError('Xvfb did not start a private X11 display')
+    env['DISPLAY'] = f':{display}'
 
 
 def configure_desktop(root, backend, env, stack):
@@ -177,7 +195,7 @@ def replay(image, backend, root, env, bus):
 
             def wait_window(x11_visible):
                 if x11:
-                    wait_x11_map(initial['window_id'], x11_visible)
+                    wait_x11_map(initial['window_id'], x11_visible, env)
                 else:
                     until('visible Wayland window', lambda: sway_window(env).get('visible') is True)
 
@@ -233,20 +251,22 @@ def main():
         runtime = root / 'runtime'
         runtime.mkdir(mode=0o700)
         env.update(XDG_RUNTIME_DIR=str(runtime), XDG_SESSION_TYPE=args.backend, TMPDIR=str(runtime))
-        for key in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_SESSION_BUS_PID', 'APPIMAGE', 'APPDIR',
+        for key in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_SESSION_BUS_PID', 'DISPLAY', 'XAUTHORITY', 'APPIMAGE', 'APPDIR',
                     'TARGET_APPIMAGE', 'APPIMAGE_EXTRACT_AND_RUN', 'NO_CLEANUP', 'WAYLAND_DISPLAY',
                     'WAYLAND_SOCKET', 'SWAYSOCK'):
             env.pop(key, None)
         if args.backend == 'wayland':
-            env.pop('DISPLAY', None)
             env.update(WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1', WLR_RENDERER='pixman',
                        WLR_LIBINPUT_NO_DEVICES='1', XDG_CURRENT_DESKTOP='sway')
         else:
             env.update(GDK_BACKEND='x11', XDG_CURRENT_DESKTOP='XFCE')
         socket = runtime / 'session-bus'
         address = f'unix:path={quote(str(socket))}'
-        with desktop_process(['dbus-daemon', '--session', '--nofork', f'--address={address}'],
-                             env, root / 'dbus.log'):
+        with ExitStack() as session:
+            if args.backend == 'x11':
+                start_xvfb(root, env, session)
+            session.enter_context(desktop_process(['dbus-daemon', '--session', '--nofork', f'--address={address}'],
+                                                  env, root / 'dbus.log'))
             until('private session bus', socket.is_socket)
             env['DBUS_SESSION_BUS_ADDRESS'] = address
             bus = BusConnection(address)

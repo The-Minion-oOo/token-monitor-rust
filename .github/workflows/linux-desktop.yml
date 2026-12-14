@@ -154,7 +154,7 @@ jobs:
       - name: Install desktop and tray panel
         run: |
           if [[ "$BACKEND" == x11 ]]; then
-            packages=(wmctrl x11-utils xauth xfce4-panel xfconf xfwm4 xvfb)
+            packages=(wmctrl x11-utils xfce4-panel xfconf xfwm4 xvfb)
           else
             packages=(sway waybar)
           fi
@@ -169,9 +169,4 @@ jobs:
           chmod 0755 ./*.AppImage
           appimage=$(realpath ./*.AppImage)
           cd "$GITHUB_WORKSPACE"
-          command=(/usr/bin/python3 -B benchmarks/linux_acceptance.py --backend "$BACKEND" --image "$appimage")
-          if [[ "$BACKEND" == x11 ]]; then
-            xvfb-run -a -s '-screen 0 1280x800x24' "${command[@]}"
-          else
-            "${command[@]}"
-          fi
+          /usr/bin/python3 -B benchmarks/linux_acceptance.py --backend "$BACKEND" --image "$appimage"

@@ -85,11 +85,11 @@ def choose(bus, service, label):
     raise AssertionError(f'Missing tray action {label}')
 
 
-def wait_x11_map(window, visible):
+def wait_x11_map(window, visible, env=None):
     expected = 'IsViewable' if visible else 'IsUnMapped'
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        result = subprocess.run(['xwininfo', '-id', str(window)], text=True, capture_output=True, check=True)
+        result = subprocess.run(['xwininfo', '-id', str(window)], env=env, text=True, capture_output=True, check=True)
         if f'Map State: {expected}' in result.stdout:
             return
         time.sleep(0.05)
