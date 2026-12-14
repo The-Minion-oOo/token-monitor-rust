@@ -105,7 +105,7 @@ impl Settings {
                 .parent()
                 .expect("Linux settings belong to the profile");
             let _lock = profile_json::lock_directory(parent, ".settings.lock")?;
-            let mut next = Saved::read(&self.path).unwrap_or_else(|_| self.saved.clone());
+            let mut next = Saved::read(&self.path)?;
             update(&mut next);
             profile_json::write(&self.path, &next)?;
             Ok(next)
@@ -156,6 +156,23 @@ impl Settings {
         self.secret.zeroize();
     }
 
+    fn address_is_saved(&self) -> bool {
+        self.saved.hub.as_deref() == Some(self.address.as_str())
+    }
+
+    fn address_edited(&mut self) {
+        self.leave();
+        self.credential = State::Unknown;
+        self.notice = None;
+    }
+
+    pub(super) fn set_address_draft(&mut self, address: String) {
+        if !self.pending && self.address != address {
+            self.address = address;
+            self.address_edited();
+        }
+    }
+
     pub(super) fn set_address(&mut self, address: String) {
         if self.pending {
             return;
@@ -179,6 +196,10 @@ impl Settings {
         if self.pending {
             return;
         }
+        if !self.address_is_saved() {
+            self.notice = Some("Save this Hub address first.");
+            return;
+        }
         if let Some(address) = &self.saved.hub
             && let Err(error) = Endpoint::new(address, &secret)
         {
@@ -189,8 +210,8 @@ impl Settings {
     }
 
     pub(super) fn request(&mut self, operation: Operation) {
-        let Some(address) = &self.saved.hub else {
-            self.notice = Some("Save a Hub address first.");
+        let Some(address) = self.saved.hub.as_ref().filter(|_| self.address_is_saved()) else {
+            self.notice = Some("Save this Hub address first.");
             return;
         };
         if self.pending {
@@ -265,21 +286,24 @@ impl Settings {
             ui.separator();
             ui.heading("Hub");
             ui.add_enabled_ui(!self.pending, |ui| {
-                let _ = ui
+                let address = ui
                     .add(
                         TextEdit::singleline(&mut self.address)
                             .hint_text("Hub address")
-                            .char_limit(2048),
+                            .char_limit(2049),
                     )
                     .accessible_name("Hub address");
+                if address.changed() {
+                    self.address_edited();
+                }
                 if ui.button("Save address").clicked() {
                     self.set_address(self.address.clone());
                 }
-                if self.saved.hub.is_some() {
+                if self.address_is_saved() {
                     let mut edit = TextEdit::singleline(&mut *self.secret)
                         .password(true)
                         .hint_text("Hub token")
-                        .char_limit(512)
+                        .char_limit(513)
                         .show(ui);
                     let id = edit.response.id;
                     let _ = edit.response.accessible_name("Hub token");

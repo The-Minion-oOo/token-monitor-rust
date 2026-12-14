@@ -117,6 +117,7 @@ enum Action {
     Theme(ThemeChoice),
     Zoom(u8),
     HubAddress(String),
+    HubAddressDraft(String),
     HubToken(Zeroizing<String>),
     HubTest,
     HubForget,
@@ -140,6 +141,9 @@ fn listen_for_benchmark(ctx: Context, sender: Sender<Action>) {
 }
 
 fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(address) = line.strip_prefix("hub-draft ") {
+        return Some(Action::HubAddressDraft(address.into()));
+    }
     if let Some(address) = line.strip_prefix("hub-address ") {
         return Some(Action::HubAddress(address.into()));
     }
@@ -269,6 +273,7 @@ impl Desktop {
             Action::Theme(theme) => self.settings.appearance(ctx, Some(theme), None),
             Action::Zoom(zoom) => self.settings.appearance(ctx, None, Some(zoom)),
             Action::HubAddress(address) => self.settings.set_address(address),
+            Action::HubAddressDraft(address) => self.settings.set_address_draft(address),
             Action::HubToken(token) => self.settings.save_secret(token),
             Action::HubTest => self.settings.request(credentials::Operation::Test),
             Action::HubForget => self.settings.request(credentials::Operation::Forget),

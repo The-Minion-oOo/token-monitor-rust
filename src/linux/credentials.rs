@@ -171,7 +171,7 @@ impl Worker {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (sender, mut jobs) = async_channel::channel(1);
+        let (sender, mut jobs) = async_channel::channel::<Job>(1);
         let (send, results) = mpsc::channel();
         let (stop, mut closing) = oneshot::channel();
         let worker = thread::Builder::new().name("desktop keyring".into()).spawn(move || {

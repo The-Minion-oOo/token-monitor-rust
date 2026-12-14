@@ -71,7 +71,8 @@ def replay(exe, hub, scanner, backend, root):
         env['XDG_RUNTIME_DIR'] = str(runtime)
     profile = root / 'profile'
     token, replacement = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    forbidden = (token, replacement)
+    oversized = replacement + 'z' * (513 - len(replacement))
+    forbidden = (token, replacement, oversized)
     appearance = {'theme': 'light', 'zoom': 120, 'hub_configured': True}
 
     with service(hub, root / 'hub', token) as (_, port, _, _), desktop_keyring(env):
@@ -95,20 +96,32 @@ def replay(exe, hub, scanner, backend, root):
         with running(exe, profile, env, root / 'restart.log', scanner=scanner, forbidden=forbidden) as (command, wait):
             command('settings')
             credential(wait, 'stored', 1, **appearance)
-            command(f'hub-address {address}/another-hub')
-            credential(wait, 'missing', 2)
-            command(f'hub-address {address}')
-            credential(wait, 'stored', 3)
+            command(f'hub-draft {address}/another-hub')
+            credential(wait, 'unknown', 1, notice=False)
             command(f'hub-token {replacement}')
-            credential(wait, 'stored', 4)
+            credential(wait, 'unknown', 1, notice=True)
             command('hub-test')
-            credential(wait, 'rejected', 5)
-            command(f'hub-token {token}')
+            credential(wait, 'unknown', 1, notice=True)
+            command(f'hub-address {address}')
+            credential(wait, 'stored', 2)
+            command(f'hub-token {oversized}')
+            credential(wait, 'stored', 2, notice=True)
+            command('hub-test')
+            credential(wait, 'connected', 3)
+            command(f'hub-address {address}/another-hub')
+            credential(wait, 'missing', 4)
+            command(f'hub-address {address}')
+            credential(wait, 'stored', 5)
+            command(f'hub-token {replacement}')
             credential(wait, 'stored', 6)
             command('hub-test')
-            credential(wait, 'connected', 7)
+            credential(wait, 'rejected', 7)
+            command(f'hub-token {token}')
+            credential(wait, 'stored', 8)
+            command('hub-test')
+            credential(wait, 'connected', 9)
             command('hub-forget')
-            credential(wait, 'missing', 8)
+            credential(wait, 'missing', 10)
         check_profile(profile, forbidden)
 
         with running(exe, profile, env, root / 'forgot.log', scanner=scanner, forbidden=forbidden) as (command, wait):
@@ -124,7 +137,7 @@ def replay(exe, hub, scanner, backend, root):
             credential(wait, 'keyringUnavailable', 2)
         check_profile(profile, forbidden)
 
-    return {'backend': backend, 'appearance_persisted': True, 'secret_service_restarted': True,
+    return {'backend': backend, 'appearance_persisted': True, 'credential_persisted_after_restart': True,
             'hub_connection_verified': True, 'replacement_and_removal_verified': True,
             'credentials_scoped_to_hub': True, 'unavailable_keyring_no_plaintext': True}
 
