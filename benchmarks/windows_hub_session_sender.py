@@ -65,9 +65,9 @@ const {resolveSyncedSessionPeriod} = require(path.join(process.argv[1], 'src/ele
 
 
 @contextmanager
-def negotiation_proxy(port, scenario):
+def negotiation_proxy(port, scenario=None, intercept=None):
     seen = {'daily_rejections': 0, 'legacy_acknowledgments': 0}
-    if scenario is None:
+    if scenario is None and intercept is None:
         yield port, seen
         return
 
@@ -75,6 +75,12 @@ def negotiation_proxy(port, scenario):
         def forward(self):
             size = int(self.headers.get('Content-Length', 0))
             body = self.rfile.read(size) if size else None
+            if intercept is not None and body and (status := intercept(self.command, self.path, body)):
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"error":"fixture_intercept"}')
+                return
             if (scenario == 'reject-daily' and self.command == 'PUT'
                     and self.path.startswith('/api/fixed-ranges?') and body):
                 ranges = json.loads(body).get('ranges', {})
@@ -108,7 +114,7 @@ def negotiation_proxy(port, scenario):
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except (ConnectionError, TimeoutError):
                 pass
             finally:
                 upstream.close()

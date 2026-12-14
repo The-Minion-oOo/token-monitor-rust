@@ -28,10 +28,11 @@ const PROJECT_WAIT: Duration = Duration::from_secs(45);
 mod projects;
 pub(crate) use projects::ProjectRange;
 mod sender;
-pub(crate) use sender::{MAX_UPLOAD_BYTES, SessionPages, Upload, UploadStatus};
+pub(crate) use sender::{MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload, UploadStatus};
 mod sessions;
 pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
+pub(crate) mod titles;
 pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
 pub struct Endpoint {
@@ -349,7 +350,7 @@ impl Connection {
     }
 
     pub(crate) fn upload_status(&self) -> UploadStatus {
-        *self.upload_status.borrow()
+        self.upload_status.borrow().clone()
     }
 }
 

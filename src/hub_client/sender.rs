@@ -1,5 +1,7 @@
+use super::titles::{self, Intent, Outcome};
 use super::{Client, Endpoint, read_json};
 use crate::hub::fixed_ranges::outbound::{RangeUpload, SessionUploads};
+use crate::hub::fixed_ranges::read::READ_MANIFEST_BYTES;
 use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
@@ -22,6 +24,13 @@ pub(crate) struct Upload {
     pub daily_bytes: Option<Bytes>,
     pub expires: DateTime<Utc>,
     pub session_pages: SessionPages,
+    pub titles: Option<TitleOffer>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct TitleOffer {
+    pub owner: Arc<str>,
+    pub plans: SessionUploads,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -45,7 +54,7 @@ impl SessionPages {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum UploadStatus {
     #[default]
     Idle,
@@ -60,12 +69,43 @@ pub(crate) enum UploadStatus {
     DailySessionsShared,
     SessionUnavailable,
     SessionWaiting,
+    TitlesShared,
+    TitlesWaiting,
+    TitleOwnerChanged(Arc<str>),
 }
 
 struct Completed {
     preferred: String,
     actual: String,
     daily: bool,
+}
+
+struct Metadata {
+    ack: Value,
+    decorated: bool,
+}
+
+#[derive(Default)]
+struct Binding {
+    mode: Option<(Arc<str>, u64)>,
+    salt: Option<uuid::Uuid>,
+    revisions: (Option<String>, Option<String>),
+}
+
+impl Binding {
+    fn choose(&mut self, mode: Option<(Arc<str>, u64)>, plans: &SessionUploads) {
+        let named = plans.named.as_ref().map(|plan| plan.revision.as_str());
+        let daily = plans.daily.as_ref().map(|plan| plan.revision.as_str());
+        if self.mode != mode
+            || (self.salt.is_some()
+                && (self.revisions.0.as_deref(), self.revisions.1.as_deref()) != (named, daily))
+        {
+            // A replaced revision cannot be reused for the same observation.
+            self.salt = Some(uuid::Uuid::new_v4());
+            self.mode = mode;
+            self.revisions = (named.map(str::to_owned), daily.map(str::to_owned));
+        }
+    }
 }
 
 pub(super) async fn run(
@@ -77,6 +117,7 @@ pub(super) async fn run(
 ) {
     let mut wait = MIN_BACKOFF;
     let mut completed = None;
+    let mut binding = Binding::default();
     let mut supports_daily = false;
     let mut latest = requests.borrow_and_update().clone();
     'uploads: loop {
@@ -119,22 +160,21 @@ pub(super) async fn run(
                     SessionPages::TooLarge => UploadStatus::SessionTooLarge,
                     SessionPages::Ready(ranges) => {
                         let revisions = sent.session_pages.revisions();
-                        let range_send = publish_ranges(
+                        let range_send = publish_observation(
                             client,
                             endpoint,
                             &sent,
                             ranges,
-                            ack,
-                            decorated,
+                            Metadata { ack, decorated },
                             &mut completed,
+                            &mut binding,
                         );
                         tokio::pin!(range_send);
                         loop {
-                            if latest
-                                .as_ref()
-                                .map(|upload| upload.session_pages.revisions())
-                                != Some(revisions)
-                            {
+                            if latest.as_ref().is_none_or(|upload| {
+                                upload.session_pages.revisions() != revisions
+                                    || title_identity(upload) != title_identity(&sent)
+                            }) {
                                 continue 'uploads;
                             }
                             tokio::select! {
@@ -152,13 +192,16 @@ pub(super) async fn run(
                 }
             }
         };
-        report(&status, result, wake);
+        report(&status, result.clone(), wake);
         if result == UploadStatus::Unauthorized {
             // Authentication cannot recover without replacing this connection.
             std::future::pending::<()>().await;
             return;
         }
-        if matches!(result, UploadStatus::Waiting | UploadStatus::SessionWaiting) {
+        if matches!(
+            result,
+            UploadStatus::Waiting | UploadStatus::SessionWaiting | UploadStatus::TitlesWaiting
+        ) {
             let valid_for = (latest
                 .as_ref()
                 .map_or(sent.expires, |upload| upload.expires)
@@ -194,6 +237,86 @@ pub(super) async fn run(
         }
         wait = MIN_BACKOFF;
     }
+}
+
+fn title_identity(upload: &Upload) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let offer = upload.titles.as_ref()?;
+    Some((
+        &offer.owner,
+        offer
+            .plans
+            .named
+            .as_ref()
+            .map(|plan| plan.revision.as_str()),
+        offer
+            .plans
+            .daily
+            .as_ref()
+            .map(|plan| plan.revision.as_str()),
+    ))
+}
+
+async fn publish_observation(
+    client: &Client,
+    endpoint: &Endpoint,
+    upload: &Upload,
+    plain: &SessionUploads,
+    metadata: Metadata,
+    completed: &mut Option<Completed>,
+    binding: &mut Binding,
+) -> UploadStatus {
+    let mode = if let Some(titles) = upload
+        .titles
+        .as_ref()
+        .filter(|_| metadata.ack["fixedRanges"] == 1)
+    {
+        match titles::policy(
+            client,
+            endpoint,
+            &upload.device,
+            &titles.owner,
+            Intent::Renew,
+        )
+        .await
+        {
+            Outcome::Granted(generation) => Some((titles.owner.clone(), generation)),
+            Outcome::OwnerChanged => return UploadStatus::TitleOwnerChanged(titles.owner.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let generation = mode.as_ref().map(|(_, generation)| *generation);
+    let selected = upload
+        .titles
+        .as_ref()
+        .filter(|_| generation.is_some())
+        .map_or(plain, |titles| &titles.plans);
+    binding.choose(mode, selected);
+    let bound;
+    let plans = if let Some(salt) = binding.salt {
+        bound = selected.bind(salt, generation);
+        let Some(plans) = &bound else {
+            return UploadStatus::SessionUnavailable;
+        };
+        plans
+    } else {
+        selected
+    };
+    let result = publish_ranges(
+        client, endpoint, upload, plans, metadata, completed, generation,
+    )
+    .await;
+    if upload.titles.is_some()
+        && generation.is_none()
+        && matches!(
+            result,
+            UploadStatus::DailySessionsShared | UploadStatus::SessionShared
+        )
+    {
+        return UploadStatus::TitlesWaiting;
+    }
+    result
 }
 
 fn report(status: &watch::Sender<UploadStatus>, next: UploadStatus, wake: &impl Fn()) {
@@ -266,9 +389,9 @@ async fn publish_ranges(
     endpoint: &Endpoint,
     upload: &Upload,
     ranges: &SessionUploads,
-    ack: Value,
-    decorated: bool,
+    Metadata { ack, decorated }: Metadata,
     completed: &mut Option<Completed>,
+    generation: Option<u64>,
 ) -> UploadStatus {
     let selected = if ack["fixedRanges"] != 1 {
         None
@@ -337,7 +460,51 @@ async fn publish_ranges(
             Err(error) => return error,
         }
     }
+    if let Some(generation) = generation
+        && matches!(
+            outcome,
+            UploadStatus::DailySessionsShared | UploadStatus::SessionShared
+        )
+        && let Some(confirmed) = completed.as_ref()
+    {
+        return if confirm_titles(client, endpoint, upload, confirmed, generation).await {
+            UploadStatus::TitlesShared
+        } else {
+            UploadStatus::TitlesWaiting
+        };
+    }
     outcome
+}
+
+async fn confirm_titles(
+    client: &Client,
+    endpoint: &Endpoint,
+    upload: &Upload,
+    completed: &Completed,
+    generation: u64,
+) -> bool {
+    let mut url = endpoint.resource(&["fixed-ranges"]);
+    url.query_pairs_mut()
+        .append_pair("deviceId", &upload.device);
+    if completed.daily {
+        url.query_pairs_mut().append_pair("daily", "1");
+    }
+    let response = client
+        .get(url)
+        .header(AUTHORIZATION, endpoint.authorization.clone())
+        .header(ACCEPT, "application/json")
+        .timeout(SEND_TIMEOUT)
+        .send()
+        .await;
+    let Ok(mut response) = response else {
+        return false;
+    };
+    response.status() == StatusCode::OK
+        && read_json::<Value>(&mut response, READ_MANIFEST_BYTES)
+            .await
+            .is_ok_and(|body| {
+                body["revision"] == completed.actual && body["titleGeneration"] == generation
+            })
 }
 
 fn confirms_revision(ack: &Value, revision: &str) -> bool {
@@ -431,6 +598,7 @@ mod tests {
             daily_bytes: None,
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Disabled,
+            titles: None,
         }))
     }
 
@@ -540,6 +708,7 @@ mod tests {
             )),
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Preparing,
+            titles: None,
         };
         let mut completed = None;
         let first = publish_ranges(
@@ -547,9 +716,12 @@ mod tests {
             &endpoint,
             &upload,
             &ranges,
-            json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":null}),
-            true,
+            Metadata {
+                ack: json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":null}),
+                decorated: true,
+            },
             &mut completed,
+            None,
         )
         .await;
         assert_eq!(first, UploadStatus::SessionShared);
@@ -561,9 +733,12 @@ mod tests {
             &endpoint,
             &upload,
             &ranges,
-            json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":"named"}),
-            false,
+            Metadata {
+                ack: json!({"fixedRanges":1,"dailySessionRanges":1,"fixedRangeRevision":"named"}),
+                decorated: false,
+            },
             &mut completed,
+            None,
         )
         .await;
         assert_eq!(duplicate, UploadStatus::SessionShared);
@@ -612,6 +787,7 @@ mod tests {
             )),
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Preparing,
+            titles: None,
         };
         let mut completed = None;
         let result = publish_ranges(
@@ -619,9 +795,12 @@ mod tests {
             &endpoint,
             &upload,
             &ranges,
-            json!({"fixedRanges":1,"dailySessionRanges":1}),
-            false,
+            Metadata {
+                ack: json!({"fixedRanges":1,"dailySessionRanges":1}),
+                decorated: false,
+            },
             &mut completed,
+            None,
         )
         .await;
         assert_eq!(result, UploadStatus::SessionWaiting);

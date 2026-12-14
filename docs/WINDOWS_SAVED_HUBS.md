@@ -12,7 +12,11 @@ Connect to a saved Hub and select **Share local usage with this Hub**. The optio
 
 Disable the option to stop uploads. Use **Remove device** on the receiving Hub to clear usage already shared. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
-With local usage sharing on, choose **Share session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. Titles and transcripts stay on this computer. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+With local usage sharing on, choose **Share session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+
+**Share Codex session titles** is off by default. Turn it on for a saved Hub that allows title sharing to send names from the local Codex session index. Prompts, previews and transcripts stay on this computer. Titles are available for the native Codex index when collection uses a single Codex source.
+
+Turn off title sharing to remove these titles from that Hub. Turning off its session or usage sharing, changing its address or secret, or removing the saved Hub also requests removal. Windows keeps a pending cleanup for the original connection if the Hub is unavailable. [Title sender replay](../benchmarks/windows_hub_title_sender.py)
 
 ## Windows replay
 

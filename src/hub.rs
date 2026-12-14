@@ -29,7 +29,7 @@ pub(crate) mod history;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
 pub(crate) mod shared_settings;
-mod titles;
+pub(crate) mod titles;
 mod uploads;
 pub(crate) use devices::DeviceSummary;
 
