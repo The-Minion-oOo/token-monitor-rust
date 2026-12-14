@@ -10,7 +10,9 @@ use global_hotkey::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use super::bubble;
 use super::edge_dock::Screen;
+use super::readout::{Content, Layout, Period};
 
 const DEFAULT_ZOOM: u8 = 100;
 const MIN_ZOOM: u8 = 70;
@@ -45,6 +47,8 @@ pub(super) struct Saved {
     pub(super) start_hidden: bool,
     pub(super) notch: NotchMode,
     pub(super) edge_dock: DockSettings,
+    pub(super) bubble: bubble::Settings,
+    pub(super) menu_readout: Layout,
     shortcut: Option<HotKey>,
 }
 
@@ -58,6 +62,11 @@ impl Default for Saved {
             start_hidden: false,
             notch: NotchMode::Off,
             edge_dock: DockSettings::default(),
+            bubble: bubble::Settings::default(),
+            menu_readout: Layout {
+                content: Content::Tokens,
+                ..Layout::default()
+            },
             shortcut: None,
         }
     }
@@ -326,6 +335,24 @@ impl Preferences {
             }
         });
         ui.separator();
+        ui.heading("Menu bar");
+        readout_settings(ui, &mut next.menu_readout);
+        ui.separator();
+        ui.heading("Floating bubble");
+        ui.checkbox(&mut next.bubble.enabled, "Show floating bubble");
+        if next.bubble.enabled {
+            readout_settings(ui, &mut next.bubble.layout);
+            if ui
+                .add_enabled(
+                    next.bubble.position.is_some(),
+                    eframe::egui::Button::new("Reset position"),
+                )
+                .clicked()
+            {
+                next.bubble.position = None;
+            }
+        }
+        ui.separator();
         edge_dock_settings(ui, &mut next.edge_dock, screens);
         ui.separator();
         ui.heading("Keyboard shortcut");
@@ -351,6 +378,24 @@ impl Preferences {
         if let Some(notice) = self.notice {
             ui.label(notice);
         }
+    }
+}
+
+fn readout_settings(ui: &mut Ui, layout: &mut Layout) {
+    ui.horizontal_wrapped(|ui| {
+        for content in Content::ALL {
+            ui.selectable_value(&mut layout.content, content, content.label());
+        }
+    });
+    if layout.content != Content::Icon {
+        ui.horizontal_wrapped(|ui| {
+            for period in Period::ALL {
+                ui.selectable_value(&mut layout.period, period, period.label());
+            }
+        });
+    }
+    if layout.content == Content::TokensAndCost {
+        ui.checkbox(&mut layout.cost_first, "Show cost first");
     }
 }
 

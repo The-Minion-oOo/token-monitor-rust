@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
     NSWindowOrderingMode, NSWindowStyleMask,
 };
+use objc2_core_graphics::CGEvent;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CACornerMask;
 use std::cell::Cell;
@@ -15,7 +16,31 @@ use std::cell::Cell;
 struct Pointer {
     hovering: Cell<bool>,
     clicked: Cell<bool>,
+    draggable: bool,
+    gesture: Cell<Option<Gesture>>,
+    motion: Cell<Option<Motion>>,
     ctx: Context,
+}
+
+#[derive(Clone, Copy)]
+struct Gesture {
+    origin: NSPoint,
+    dragged: bool,
+}
+
+fn event_location(event: &NSEvent) -> NSPoint {
+    event
+        .CGEvent()
+        .map_or_else(NSEvent::mouseLocation, |quartz| {
+            CGEvent::unflipped_location(Some(&quartz))
+        })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Motion {
+    pub(super) dx: f64,
+    pub(super) dy: f64,
+    pub(super) finished: bool,
 }
 
 impl Pointer {
@@ -27,6 +52,33 @@ impl Pointer {
     fn click(&self) {
         self.clicked.set(true);
         self.ctx.request_repaint();
+    }
+
+    fn down(&self, location: NSPoint) {
+        if self.draggable {
+            self.gesture.set(Some(Gesture {
+                origin: location,
+                dragged: false,
+            }));
+        } else {
+            self.click();
+        }
+    }
+
+    fn move_to(&self, location: NSPoint, finished: bool) {
+        let Some(mut gesture) = self.gesture.get() else {
+            return;
+        };
+        let dx = location.x - gesture.origin.x;
+        let dy = location.y - gesture.origin.y;
+        gesture.dragged |= dx.abs().max(dy.abs()) >= 4.0;
+        self.gesture.set((!finished).then_some(gesture));
+        if gesture.dragged {
+            self.motion.set(Some(Motion { dx, dy, finished }));
+            self.ctx.request_repaint();
+        } else if finished {
+            self.click();
+        }
     }
 }
 
@@ -40,6 +92,11 @@ define_class!(
     unsafe impl NSObjectProtocol for OverlayPointerView {}
 
     impl OverlayPointerView {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) {
             self.ivars().hover(true);
@@ -51,17 +108,41 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &NSEvent) {
-            self.ivars().click();
+        fn mouse_down(&self, event: &NSEvent) {
+            let pointer = self.ivars();
+            if pointer.draggable {
+                pointer.down(event_location(event));
+            } else {
+                pointer.click();
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let pointer = self.ivars();
+            if pointer.gesture.get().is_some() {
+                pointer.move_to(event_location(event), false);
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let pointer = self.ivars();
+            if pointer.gesture.get().is_some() {
+                pointer.move_to(event_location(event), true);
+            }
         }
     }
 );
 
 impl OverlayPointerView {
-    fn new(ctx: &Context, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(ctx: &Context, mtm: MainThreadMarker, draggable: bool) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Pointer {
             hovering: Cell::new(false),
             clicked: Cell::new(false),
+            draggable,
+            gesture: Cell::default(),
+            motion: Cell::default(),
             ctx: ctx.clone(),
         });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
@@ -106,6 +187,14 @@ pub(super) fn bounds(native: NSRect) -> Rect {
 
 impl NativePanel {
     pub(super) fn new(ctx: &Context, mtm: MainThreadMarker) -> Self {
+        Self::with_drag(ctx, mtm, false)
+    }
+
+    pub(super) fn draggable(ctx: &Context, mtm: MainThreadMarker) -> Self {
+        Self::with_drag(ctx, mtm, true)
+    }
+
+    fn with_drag(ctx: &Context, mtm: MainThreadMarker, draggable: bool) -> Self {
         let first = rect(0.0, 0.0, 1.0, 1.0);
         let window = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
@@ -127,7 +216,7 @@ impl NativePanel {
         );
         let content = NSView::initWithFrame(NSView::alloc(mtm), first);
         content.setWantsLayer(true);
-        let pointer = OverlayPointerView::new(ctx, mtm);
+        let pointer = OverlayPointerView::new(ctx, mtm, draggable);
         content.addSubview(&pointer);
         window.setContentView(Some(&content));
         Self {
@@ -178,12 +267,24 @@ impl NativePanel {
         self.pointer.ivars().clicked.replace(false)
     }
 
+    pub(super) fn take_motion(&self) -> Option<Motion> {
+        self.pointer.ivars().motion.take()
+    }
+
     pub(super) fn hover(&self, value: bool) {
         self.pointer.ivars().hover(value);
     }
 
     pub(super) fn click(&self) {
         self.pointer.ivars().click();
+    }
+
+    pub(super) fn test_drag(&self, dx: f64, dy: f64, finished: bool) {
+        let pointer = self.pointer.ivars();
+        if pointer.gesture.get().is_none() {
+            pointer.down(NSPoint::new(0.0, 0.0));
+        }
+        pointer.move_to(NSPoint::new(dx, dy), finished);
     }
 
     pub(super) fn hide(&self) -> bool {
@@ -193,6 +294,8 @@ impl NativePanel {
         }
         self.pointer.ivars().hovering.set(false);
         self.pointer.ivars().clicked.set(false);
+        self.pointer.ivars().gesture.set(None);
+        self.pointer.ivars().motion.set(None);
         visible
     }
 }

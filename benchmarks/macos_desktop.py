@@ -174,6 +174,53 @@ def edge_dock_replay(home, identity, stamp, scanner, command, wait):
     wait(page='Home', visible=True, dock={'today': 630, 'key_window': False})
 
 
+def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
+    def check_menu(frame):
+        tokens, unpriced = frame['tokens'], frame['unpriced']
+        if tokens and unpriced >= tokens:
+            cost = '—'
+        else:
+            cost = f'${frame["cost"]:.2f}' + ('+' if unpriced else '')
+        expected = f'{cost} · {tokens}'
+        assert frame['menu_title'] == expected, (frame['menu_title'], expected, unpriced)
+
+    command('bubble-on')
+    icon = wait(visible=False, bubble_enabled=True,
+                bubble={'visible': True, 'key_window': False, 'text': '◉'})
+    assert icon['bubble']['frame']['width'] == 18.0
+    command('bubble-today')
+    initial = wait(visible=False, bubble={'text': '630', 'key_window': False})
+    assert initial['bubble']['frame']['width'] == 78.0
+    command('menu-all-time')
+    command('all-time')
+    totals = wait(period='All Time', tokens=770, visible=False)
+    check_menu(totals)
+
+    command('bubble-drag')
+    during = wait(visible=False, bubble={'text': '630', 'moving': True})
+    assert during['bubble']['frame']['x'] < initial['bubble']['frame']['x']
+    command('bubble-drop')
+    moved = wait(visible=False, bubble={'text': '630', 'moving': False})
+    assert moved['bubble']['frame']['x'] < during['bubble']['frame']['x']
+
+    write_codex(home, stamp, 4, identity)
+    command('refresh')
+    updated = wait(visible=False, tokens=910, stale=False, bubble={'text': '770'})
+    check_menu(updated)
+    disabled = scanner.with_name('tokscale.disabled')
+    scanner.rename(disabled)
+    try:
+        command('refresh')
+        wait(stale=True, visible=False, menu_title='— · —', bubble={'text': '—'})
+    finally:
+        disabled.rename(scanner)
+    command('refresh')
+    wait(stale=False, visible=False, menu_title=updated['menu_title'], bubble={'text': '770'})
+    command('bubble-click')
+    wait(page='Home', visible=True, bubble={'text': '770', 'key_window': False})
+    return moved['bubble']['frame'], updated['menu_title']
+
+
 def replay(bundle, root):
     bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
     exe = bundle / 'Contents/MacOS/token-monitor-rust'
@@ -192,6 +239,7 @@ def replay(bundle, root):
         assert 0 < initial['cost'] < 0.01
         assert initial['window']['level'] == 3 and initial['window']['resizable']
         assert initial['notch_mode'] == 'off' and not initial['notch']['visible']
+        assert initial['menu_title'] == '350' and not initial['bubble']['visible']
         command('dashboard')
         dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
         assert dashboard['window']['level'] == 0 and dashboard['window']['movable']
@@ -271,12 +319,22 @@ def replay(bundle, root):
              dock={'visible': True, 'expanded': True, 'today': 630, 'preferred_display': False})
         command('dock-off')
         wait(dock_mode='off', dock={'visible': False})
+        bubble_frame, menu_title = floating_surfaces_replay(home, codex, now, scanner, command, wait)
+
+    with running(exe, profile, env, root / 'floating-restart.log') as (command, wait):
+        wait(visible=False, tokens=770, bubble_enabled=True, menu_title=menu_title,
+             bubble={'visible': True, 'text': '770', 'frame': bubble_frame})
+        command('menu-icon')
+        wait(menu=True, menu_title='', bubble={'visible': True, 'text': '770'})
+        command('bubble-off')
+        wait(bubble_enabled=False, bubble={'visible': False}, menu=True, menu_title='')
 
     return {'today_first': initial['tokens'], 'month_first': month['tokens'], 'lifetime_first': 490,
             'today_after_edit': 490, 'lifetime_after_edit': 630, 'menu_created': True,
             'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
             'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
-            'notch_activity_and_pill_verified': True, 'edge_dock_verified': True}
+            'notch_activity_and_pill_verified': True, 'edge_dock_verified': True,
+            'floating_surfaces_verified': True}
 
 
 def main():

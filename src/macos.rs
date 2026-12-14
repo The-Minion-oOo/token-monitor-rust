@@ -1,20 +1,24 @@
+mod bubble;
 mod edge_dock;
 mod notch;
 mod panel;
 mod platform;
 mod preferences;
+mod readout;
 
 use crate::agent::scan::Scanner;
 use crate::desktop_ui::{ThemeChoice, format_tokens, icon_pixels, token_total, usage_row};
 use crate::edge_geometry::{Edge, Mode as DockMode};
 use crate::notch_geometry::NotchMode;
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
+use bubble::Bubble;
 use edge_dock::{Dock, FIXTURE_DISPLAY};
 use eframe::egui::{self, Context, Key, Ui, ViewportCommand};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState, hotkey::HotKey};
 use notch::Notch;
 use platform::{LoginItem, LoginStatus, apply_window_mode, set_window_alpha, window_state};
 use preferences::{Preferences, Saved, WindowMode, Zoom};
+use readout::{Content, Layout, Period};
 use serde_json::json;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
@@ -215,6 +219,10 @@ enum Action {
     NotchHover(bool),
     NotchClick,
     Dock(DockCommand),
+    BubbleEnabled(bool),
+    BubbleLayout(Layout),
+    BubbleTestDrag(f64, f64, bool),
+    MenuLayout(Layout),
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +342,21 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "dock-enter" => Some(Action::Dock(DockCommand::Hover(true))),
         "dock-leave" => Some(Action::Dock(DockCommand::Hover(false))),
         "dock-click" => Some(Action::Dock(DockCommand::Click)),
+        "bubble-on" => Some(Action::BubbleEnabled(true)),
+        "bubble-off" => Some(Action::BubbleEnabled(false)),
+        "bubble-today" => Some(Action::BubbleLayout(Layout {
+            content: Content::Tokens,
+            ..Layout::default()
+        })),
+        "bubble-drag" => Some(Action::BubbleTestDrag(-120.0, 45.0, false)),
+        "bubble-drop" => Some(Action::BubbleTestDrag(-140.0, 50.0, true)),
+        "bubble-click" => Some(Action::BubbleTestDrag(1.0, 0.0, true)),
+        "menu-icon" => Some(Action::MenuLayout(Layout::default())),
+        "menu-all-time" => Some(Action::MenuLayout(Layout {
+            content: Content::TokensAndCost,
+            period: Period::AllTime,
+            cost_first: true,
+        })),
         name => menu_action(name),
     }
 }
@@ -351,12 +374,14 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 struct Desktop {
     collector: Collector,
     tray: Option<TrayIcon>,
+    menu_title: Option<String>,
     actions: Receiver<Action>,
     page: Page,
     period: usize,
     preferences: Preferences,
     notch: Notch,
     dock: Dock,
+    bubble: Bubble,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -402,12 +427,14 @@ impl Desktop {
         Ok(Self {
             collector,
             tray,
+            menu_title: None,
             actions,
             page: Page::Home,
             period: 0,
             preferences,
             notch: Notch::new(codex),
             dock: Dock::default(),
+            bubble: Bubble::default(),
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -493,6 +520,22 @@ impl Desktop {
             Action::NotchHover(value) => self.notch.benchmark_hover(value),
             Action::NotchClick => self.notch.benchmark_click(),
             Action::Dock(command) => self.dock_command(ctx, command),
+            Action::BubbleTestDrag(dx, dy, finished) => self.bubble.test_drag(dx, dy, finished),
+            Action::BubbleEnabled(enabled) => {
+                let mut next = self.preferences.saved;
+                next.bubble.enabled = enabled;
+                self.preferences.save(ctx, next);
+            }
+            Action::BubbleLayout(layout) => {
+                let mut next = self.preferences.saved;
+                next.bubble.layout = layout;
+                self.preferences.save(ctx, next);
+            }
+            Action::MenuLayout(layout) => {
+                let mut next = self.preferences.saved;
+                next.menu_readout = layout;
+                self.preferences.save(ctx, next);
+            }
         }
         self.pending_report = true;
     }
@@ -567,16 +610,18 @@ impl Desktop {
             self.pending_report = false;
             let report = self.reports.as_ref().map(|reports| &reports[self.period]);
             let tokens = report.map(|report| report.tool_totals().into_iter().sum::<u128>());
-            let cost = report.map(|report| report.pricing_totals().0);
+            let pricing = report.map(ModelReport::pricing_totals);
             println!(
                 "{}",
                 json!({
                     "page": self.page.label(),
                     "period": PERIODS[self.period],
                     "tokens": tokens,
-                    "cost": cost,
+                    "cost": pricing.map(|(cost, _)| cost),
+                    "unpriced": pricing.map(|(_, unpriced)| unpriced),
                     "visible": self.visible,
                     "menu": self.tray.is_some(),
+                    "menu_title": self.tray.as_ref().and_then(readout::native_title),
                     "stale": self.error.is_some(),
                     "generation": self.generation,
                     "theme": self.preferences.saved.theme,
@@ -593,6 +638,8 @@ impl Desktop {
                     "dock_mode": self.preferences.saved.edge_dock.mode,
                     "dock_edge": self.preferences.saved.edge_dock.edge,
                     "dock": self.dock.status(),
+                    "bubble_enabled": self.preferences.saved.bubble.enabled,
+                    "bubble": self.bubble.status(),
                 })
             );
         }
@@ -648,20 +695,32 @@ impl eframe::App for Desktop {
         }
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
-        let report =
-            if (mode != NotchMode::Off || dock.mode != DockMode::Off) && self.error.is_none() {
-                self.reports.as_ref().and_then(|reports| {
-                    let report = &reports[0];
-                    (report.day == chrono::Local::now().date_naive()).then_some(report)
-                })
-            } else {
-                None
-            };
-        let today = report.map(|report| report.tool_totals().into_iter().sum::<u128>());
+        let reports = self.reports.as_ref().filter(|reports| {
+            self.error.is_none() && reports[0].day == chrono::Local::now().date_naive()
+        });
+        let report = reports.map(|reports| &reports[0]);
+        let today = report
+            .filter(|_| mode != NotchMode::Off)
+            .map(|report| report.tool_totals().into_iter().sum::<u128>());
         self.pending_report |= self.notch.update(ctx, frame, mode, today);
         let (changed, open_home) = self.dock.update(ctx, dock, report);
         self.pending_report |= changed;
-        if open_home {
+        let bubble = self
+            .bubble
+            .update(ctx, self.preferences.saved.bubble, reports);
+        self.pending_report |= bubble.changed;
+        if let Some(position) = bubble.moved
+            && self.preferences.saved.bubble.position != Some(position)
+        {
+            let mut next = self.preferences.saved;
+            next.bubble.position = Some(position);
+            self.preferences.save(ctx, next);
+        }
+        if let Some(tray) = &self.tray {
+            let next = self.preferences.saved.menu_readout.text(reports);
+            self.pending_report |= readout::update_title(tray, &mut self.menu_title, next);
+        }
+        if open_home || bubble.opened {
             self.action(ctx, frame, Action::Open(Page::Home));
         }
         if !self.visible {
