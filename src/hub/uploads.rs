@@ -374,6 +374,7 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
             };
             if fixed_ranges_enabled {
                 ack["fixedRanges"] = 1.into();
+                ack["dailySessionRanges"] = 1.into();
                 let available = ack
                     .get("deviceId")
                     .and_then(Value::as_str)

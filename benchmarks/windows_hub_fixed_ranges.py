@@ -29,8 +29,9 @@ def replay(args, directory, mode):
     address = f'http://127.0.0.1:{port}'
     with host(argv, directory, env) as process:
         ready(port, secret, 0, f'{mode} fixed-range Hub', process)
-        fixture = Path(__file__).with_name('hub_fixed_ranges_reference.cjs')
-        command_line = ['node', str(fixture), str(args.reference)]
+        fixture = Path(__file__).with_name(
+            'hub_daily_ranges_reference.cjs' if args.daily else 'hub_fixed_ranges_reference.cjs')
+        command_line = ['node', str(fixture), str(args.reference), mode]
         test = subprocess.run(command_line, input=json.dumps({'base': address, 'secret': secret}),
                               capture_output=True, text=True, timeout=60)
         if test.returncode:
@@ -42,6 +43,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     if not __debug__:
         parser.error('Run with Python assertions enabled')
+    parser.add_argument('--daily', action='store_true', help='Run the 31-day interoperability replay')
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
     args = parser.parse_args()
