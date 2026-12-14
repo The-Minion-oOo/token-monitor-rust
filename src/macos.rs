@@ -343,6 +343,8 @@ impl Desktop {
             options.login_changes,
             ctx,
         );
+        let provider_status =
+            crate::desktop_status::Status::open(&options.profile, options.benchmark);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -380,10 +382,7 @@ impl Desktop {
             widgets,
             widget_failed: false,
             icloud,
-            provider_status: crate::desktop_status::Status::open(
-                &options.profile,
-                options.benchmark,
-            ),
+            provider_status,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
