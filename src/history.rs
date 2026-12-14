@@ -489,7 +489,7 @@ impl Store {
     }
 
     pub fn activity(&mut self, through: NaiveDate) -> History {
-        self.history_since(activity_start(through), through)
+        self.history_since(crate::calendar::activity_scan_start(through), through)
     }
 
     fn history_since(&mut self, start: NaiveDate, through: NaiveDate) -> History {

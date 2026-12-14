@@ -1008,7 +1008,7 @@ fn scan_activity(
     store: &mut Store,
     cancelled: impl Fn() -> bool,
 ) -> Result<DetailReport, &'static str> {
-    let first = history::activity_start(calendar.day);
+    let first = crate::calendar::activity_scan_start(calendar.day);
     let warning = scan_history(config, calendar, first, &cancelled)
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.

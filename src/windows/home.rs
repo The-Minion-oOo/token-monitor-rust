@@ -310,6 +310,10 @@ pub(super) enum Section {
 }
 
 impl Section {
+    pub(super) fn uses_activity(self) -> bool {
+        matches!(self, Self::Trends | Self::Activity)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Summary => "Usage summary",

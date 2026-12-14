@@ -1,4 +1,5 @@
 mod activity;
+mod activity_home;
 mod appearance;
 mod bubble;
 mod chrome;
@@ -1740,7 +1741,7 @@ impl TrayApp {
                     if self
                         .home_settings
                         .sections()
-                        .any(|s| s == home::Section::Activity) =>
+                        .any(home::Section::uses_activity) =>
                 {
                     Some(DetailView::Activity)
                 }
@@ -2273,7 +2274,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let sections = self.home_settings.sections();
+        let mut sections = self.home_settings.sections().peekable();
         let limits = self.home_settings.show_limits();
         let has_summary = self
             .home_settings
@@ -2283,11 +2284,12 @@ impl TrayApp {
             Period::Today | Period::AllTime => Period::Last7,
             period => period,
         };
-        let uses_history = trend_range == self.period
-            || self
-                .home_settings
-                .sections()
-                .any(|section| section == home::Section::Trends);
+        let uses_history = trend_range == self.period;
+        let activity = self
+            .home_settings
+            .sections()
+            .any(home::Section::uses_activity)
+            .then(|| self.activity_view.home(today, data.history, snapshot));
         let days = (uses_history && data.history.is_some()).then(|| data.days(trend_range));
         let range_totals = days.as_deref().and_then(range_totals);
         let RangeUsage {
@@ -2319,10 +2321,8 @@ impl TrayApp {
                 if limits && !has_summary && home::limits(ui, self.quota) {
                     destination = Some(Page::CodexLimits);
                 }
-                for section in sections {
-                    if matches!(section, home::Section::Trends | home::Section::Activity)
-                        && std::mem::take(&mut show_sessions)
-                    {
+                while let Some(section) = sections.next() {
+                    if section.uses_activity() && std::mem::take(&mut show_sessions) {
                         sessions_destination = home::session_rows::show(
                             ui,
                             home_sessions,
@@ -2408,22 +2408,23 @@ impl TrayApp {
                             }
                         }
                         home::Section::Trends => {
-                            if let Some(days) = &days {
-                                show_history(ui, days, range_totals.is_some(), BarMode::Total);
-                            } else {
-                                ui.heading("Daily tokens");
-                                if self.history_error.is_none() {
-                                    ui.label("Reading daily history…");
-                                }
+                            if let Some(activity) = &activity {
+                                activity.trend(ui);
                             }
                         }
                         home::Section::Activity => {
-                            if self.activity_view.home(ui, today, data.history, snapshot) {
+                            if let Some(activity) = &activity
+                                && activity.grid(ui, today, &mut self.activity_view.selected)
+                            {
                                 destination = Some(Page::Dashboard);
                             }
                         }
                     }
-                    ui.separator();
+                    if !(section == home::Section::Activity
+                        && sections.peek() == Some(&home::Section::Trends))
+                    {
+                        ui.separator();
+                    }
                 }
                 if show_sessions {
                     sessions_destination =
@@ -3738,7 +3739,6 @@ fn show_range_summary(
 
 #[derive(Clone, Copy)]
 enum BarMode<'a> {
-    Total,
     Tool,
     Model(&'a ModelChart<'a>, &'a Aliases),
 }
@@ -3799,29 +3799,27 @@ fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMo
     } else if complete {
         ui.label("No tokens recorded in this period.");
     }
-    if !matches!(mode, BarMode::Total) {
-        let tools: Vec<_> = Tool::ALL
-            .into_iter()
-            .filter(|tool| {
-                tool.is_core()
-                    || days
-                        .iter()
-                        .any(|day| day.tokens.is_some_and(|n| n[tool.index()] > 0))
-            })
-            .map(|tool| (tool.name(), palette.tool_color(tool)))
-            .collect();
-        let (legend, aliases) = match mode {
-            BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
-            _ => (tools.as_slice(), None),
-        };
-        if !legend.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for &(name, color) in legend {
-                    let label = aliases.map_or(name, |aliases| model_label(aliases, name));
-                    ui.label(RichText::new(label).color(color));
-                }
-            });
-        }
+    let tools: Vec<_> = Tool::ALL
+        .into_iter()
+        .filter(|tool| {
+            tool.is_core()
+                || days
+                    .iter()
+                    .any(|day| day.tokens.is_some_and(|n| n[tool.index()] > 0))
+        })
+        .map(|tool| (tool.name(), palette.tool_color(tool)))
+        .collect();
+    let (legend, aliases) = match mode {
+        BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
+        _ => (tools.as_slice(), None),
+    };
+    if !legend.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for &(name, color) in legend {
+                let label = aliases.map_or(name, |aliases| model_label(aliases, name));
+                ui.label(RichText::new(label).color(color));
+            }
+        });
     }
     daily_bars(ui, days, peak, mode);
     if days.iter().any(|day| day.total() == Some(0)) {
@@ -3847,13 +3845,8 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         .layout_no_wrap(language.count(peak), font.clone(), palette.secondary)
         .size()
         .x;
-    let chart_height = if matches!(mode, BarMode::Total) {
-        113.0
-    } else {
-        209.0
-    };
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), chart_height),
+        egui::vec2(ui.available_width(), 209.0),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);

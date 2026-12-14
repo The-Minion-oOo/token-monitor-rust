@@ -21,7 +21,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 ![Windows Home showing token totals, Codex limits, model shares, and sessions.](docs/assets/windows-home-rows/rust-home-rows.jpg)
 
-[Matched Windows captures and remaining visual gaps](docs/WINDOWS_MATCHED_PARITY.md)
+[Home activity and daily trend](docs/assets/windows-home-activity/rust-home-activity-wide.jpg) · [Matched Windows captures and remaining visual gaps](docs/WINDOWS_MATCHED_PARITY.md)
 
 [Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md)
 
