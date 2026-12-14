@@ -166,7 +166,7 @@ impl Publisher {
     ) -> Option<Self> {
         let destination = if fixture {
             Destination {
-                path: profile.join(FILENAME),
+                path: profile.join("widget-fixture").join(FILENAME),
                 refresh: None,
             }
         } else if default_profile {
@@ -174,9 +174,13 @@ impl Publisher {
         } else {
             return None;
         };
+        Self::start(destination, ctx)
+    }
+
+    fn start(destination: Destination, ctx: &eframe::egui::Context) -> Option<Self> {
         let lock =
             profile_json::lock_directory(destination.path.parent()?, ".widget-usage.lock").ok()?;
-        let consent_path = profile.join("widget-sharing.json");
+        let consent_path = destination.path.with_file_name("widget-sharing.json");
         let sharing = profile_json::read(&consent_path).unwrap_or(false);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -327,4 +331,30 @@ fn apply_update(path: &Path, stored: &mut Option<Snapshot>, update: Update) -> i
         *stored = Some(next);
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consent_is_scoped_to_the_widget_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = eframe::egui::Context::default();
+        let profile = temp.path().join("profile");
+        let mut fixture = Publisher::open(&profile, true, false, &ctx).unwrap();
+        assert!(fixture.set_sharing(true));
+        drop(fixture);
+        let group = Destination {
+            path: temp.path().join("group").join(FILENAME),
+            refresh: None,
+        };
+        let live = Publisher::start(group, &ctx).unwrap();
+        assert!(!live.sharing());
+        assert!(
+            Publisher::open(&profile, true, false, &ctx)
+                .unwrap()
+                .sharing()
+        );
+    }
 }
