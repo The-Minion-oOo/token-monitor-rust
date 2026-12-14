@@ -80,6 +80,9 @@ def main():
         "Third-party software notices for " + PLATFORMS[args.target],
         "Tokscale source: https://github.com/Javis603/tokscale/tree/" + SCANNER_COMMIT,
         content(scanner / "LICENSE"),
+        "Desktop CJK font subsets derived from Noto Sans CJK 2.004 (Copyright 2014–2021 Adobe).\n"
+        "https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78",
+        content(ROOT / "src/desktop_locale/fonts/OFL.txt"),
         "Cargo package source archives are linked below. For MPL-2.0 covered files, "
         "use the linked archive to obtain that version's source code.",
     ]

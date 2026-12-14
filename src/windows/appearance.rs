@@ -1,4 +1,5 @@
 use super::{ordered_rows, profile_json};
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::ThemeChoice;
 use crate::usage::Tool;
 use eframe::egui::{self, Color32, Context, Theme, Ui};
@@ -359,8 +360,8 @@ impl Settings {
         self.saved.text_size
     }
 
-    pub(super) fn theme_name(&self) -> &'static str {
-        self.saved.theme.label("Follow Windows")
+    pub(super) fn theme_name(&self, language: Language) -> &'static str {
+        self.saved.theme.translated(language, "Follow Windows")
     }
 
     fn save(&mut self, ctx: &Context) -> io::Result<()> {
@@ -373,10 +374,19 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         let previous = self.draft;
-        ui.strong("Interface theme");
+        let language = desktop_locale::language(ui);
+        ui.strong(if language == Language::English {
+            "Interface theme"
+        } else {
+            language.text(Text::Theme)
+        });
         ui.horizontal_wrapped(|ui| {
             for theme in ThemeChoice::CHOICES {
-                ui.selectable_value(&mut self.draft.theme, theme, theme.label("Follow Windows"));
+                ui.selectable_value(
+                    &mut self.draft.theme,
+                    theme,
+                    theme.translated(language, "Follow Windows"),
+                );
             }
         });
         ui.horizontal_wrapped(|ui| {

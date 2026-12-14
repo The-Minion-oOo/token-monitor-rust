@@ -1,3 +1,4 @@
+use crate::desktop_locale::{self, Language, Text, group_digits};
 use eframe::egui::ThemePreference;
 use eframe::egui::{self, Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,17 @@ impl ThemeChoice {
         }
     }
 
+    pub(crate) fn translated(self, language: Language, system: &'static str) -> &'static str {
+        if language == Language::English {
+            return self.label(system);
+        }
+        language.text(match self {
+            Self::Dark => Text::Dark,
+            Self::Light => Text::Light,
+            Self::System => Text::ThemeSystem,
+        })
+    }
+
     pub(crate) fn preference(self) -> ThemePreference {
         match self {
             Self::Dark => ThemePreference::Dark,
@@ -35,13 +47,13 @@ impl ThemeChoice {
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
     let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
     ui.label(
-        RichText::new("TOTAL TOKENS")
+        RichText::new(desktop_locale::text(ui, Text::TotalTokens))
             .small()
             .monospace()
             .color(secondary),
     );
     ui.label(
-        RichText::new(format_tokens(total))
+        RichText::new(desktop_locale::language(ui).count(total))
             .size(size)
             .strong()
             .color(text),
@@ -52,21 +64,13 @@ pub(crate) fn usage_row(ui: &mut Ui, name: &str, tokens: impl Display) {
     ui.horizontal(|ui| {
         ui.label(name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format_tokens(tokens)).strong());
+            ui.label(RichText::new(desktop_locale::language(ui).count(tokens)).strong());
         });
     });
 }
 
 pub(crate) fn format_tokens(tokens: impl Display) -> String {
-    let digits = tokens.to_string();
-    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, digit) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i).is_multiple_of(3) {
-            result.push(',');
-        }
-        result.push(digit);
-    }
-    result
+    group_digits(&tokens.to_string(), ',')
 }
 
 pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {

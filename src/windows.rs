@@ -27,6 +27,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total, usage_row};
 use crate::history::{History, SessionDay, SessionDayError};
@@ -90,6 +91,7 @@ enum Action {
     DiscordSharing(bool),
     Plugins,
     PluginCommand(desktop_plugins::Command),
+    Language(Language),
     Subscriptions(
         Option<NaiveDate>,
         Option<(Option<usize>, subscriptions::Draft)>,
@@ -389,6 +391,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "discord-on" => Action::DiscordSharing(true),
                 "discord-off" => Action::DiscordSharing(false),
                 "plugins" => Action::Plugins,
+                line if line.starts_with("language ") => {
+                    let Some(choice) = Language::choice(&line["language ".len()..]) else {
+                        continue;
+                    };
+                    Action::Language(choice)
+                }
                 line if line.starts_with("plugin-") => {
                     let Some(command) = desktop_plugins::Command::parse(line) else {
                         continue;
@@ -613,6 +621,9 @@ enum BenchmarkEvent {
     ToolAccountCards {
         cards: Vec<String>,
     },
+    DesktopLanguage {
+        status: serde_json::Value,
+    },
     HubSharedSettings {
         kind: crate::hub::shared_settings::Kind,
         status: &'static str,
@@ -806,14 +817,18 @@ impl Period {
     ];
 
     fn label(self) -> &'static str {
+        Language::English.text(self.title())
+    }
+
+    fn title(self) -> Text {
         match self {
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::Month => "This Month",
-            Self::Last30 => "Last 30 Days",
-            Self::AllTime => "All Time",
-            Self::Last7 => "Last 7 Days",
-            Self::Week => "This Week",
+            Self::Today => Text::Today,
+            Self::Yesterday => Text::Yesterday,
+            Self::Month => Text::ThisMonth,
+            Self::Last30 => Text::Last30Days,
+            Self::AllTime => Text::AllTime,
+            Self::Last7 => Text::Last7Days,
+            Self::Week => Text::ThisWeek,
         }
     }
 
@@ -920,18 +935,22 @@ impl ChartDay {
             .map(|counts| counts.into_iter().map(u128::from).sum())
     }
 
-    fn label(&self) -> String {
-        let date = self.date.format("%b %-d, %Y");
+    fn label(&self, language: Language) -> String {
+        let date = history_date(language, self.date);
         let Some(total) = self.total() else {
-            return format!("{date} · Usage unavailable");
+            return format!("{date} · {}", language.text(Text::UsageUnavailable));
         };
-        let mut label = format!("{date} · {} tokens", format_tokens(total));
+        let mut label = format!(
+            "{date} · {} {}",
+            language.count(total),
+            language.text(Text::Tokens)
+        );
         for (tool, count) in Tool::ALL
             .into_iter()
             .zip(self.tokens.unwrap_or_else(crate::usage::empty_tool_counts))
         {
             if tool.is_core() || count > 0 {
-                let _ = write!(label, " · {} {}", tool.name(), format_tokens(count));
+                let _ = write!(label, " · {} {}", tool.name(), language.count(count));
             }
         }
         label
@@ -1256,6 +1275,7 @@ struct TrayApp {
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
+    language: desktop_locale::Settings,
     report_plugins_after_draw: bool,
     collector: Collector,
     hub: Option<Hub>,
@@ -1388,6 +1408,7 @@ impl TrayApp {
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
+            language: desktop_locale::Settings::open(&state_root, &ctx, options.benchmark),
             report_plugins_after_draw: false,
             collector,
             hub,
@@ -1727,17 +1748,25 @@ impl TrayApp {
         }
         ui.horizontal_wrapped(|ui| {
             for (tab, label) in [
-                (DashboardTab::Overview, "Overview"),
-                (DashboardTab::Trends, "Trends"),
+                (DashboardTab::Overview, Text::Overview),
+                (DashboardTab::Trends, Text::Trends),
             ] {
-                ui.selectable_value(&mut self.dashboard_tab, tab, label);
+                ui.selectable_value(
+                    &mut self.dashboard_tab,
+                    tab,
+                    desktop_locale::text(ui, label),
+                );
             }
             ui.separator();
             for (tab, label) in [
-                (DashboardTab::Projects, "Projects"),
-                (DashboardTab::Activity, "Activity"),
+                (DashboardTab::Projects, Text::Projects),
+                (DashboardTab::Activity, Text::Activity),
             ] {
-                ui.selectable_value(&mut self.dashboard_tab, tab, label);
+                ui.selectable_value(
+                    &mut self.dashboard_tab,
+                    tab,
+                    desktop_locale::text(ui, label),
+                );
             }
         });
         ui.add_space(8.0);
@@ -2105,6 +2134,7 @@ impl TrayApp {
 
     fn home_ui(&mut self, ui: &mut Ui) {
         self.workspace_navigation(ui, Page::Usage);
+        let language = desktop_locale::language(ui);
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
         }
@@ -2115,7 +2145,7 @@ impl TrayApp {
             self.period,
             Period::Yesterday | Period::Week | Period::Last7 | Period::Last30
         ) {
-            ui.small(RichText::new(self.period.label()).color(muted(ui)));
+            ui.small(RichText::new(language.text(self.period.title())).color(muted(ui)));
         }
         if self.home_settings.show_live_rate() {
             self.live_rate_ui(ui);
@@ -2195,7 +2225,7 @@ impl TrayApp {
                             );
                             let cost = report
                                 .filter(|_| shows_cost)
-                                .map(|report| estimated_cost(report, currency));
+                                .map(|report| estimated_cost(report, currency, language));
                             let cost_metric = cost
                                 .as_ref()
                                 .map(|(label, unpriced)| (label.as_str(), *unpriced, currency));
@@ -2333,17 +2363,17 @@ impl TrayApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let label = match (current, is_home) {
-                        (Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits, _) => "Limits",
-                        (Page::Dashboard, _) => "Dashboard",
-                        (Page::Sessions, _) => "Sessions",
-                        (Page::ProviderStatus, _) => "Status",
-                        (Page::Plugins, _) => "Plugins",
-                        (Page::Subscriptions, _) => "Subscriptions",
-                        (Page::TopUps, _) => "Top-ups",
-                        _ => "Home",
+                    let label = match current {
+                        Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => Text::Limits,
+                        Page::Dashboard => Text::Dashboard,
+                        Page::Sessions => Text::Sessions,
+                        Page::ProviderStatus => Text::Status,
+                        Page::Plugins => Text::Plugins,
+                        Page::Subscriptions => Text::Subscriptions,
+                        Page::TopUps => Text::TopUps,
+                        _ => Text::Home,
                     };
-                    let button = egui::Button::new(label);
+                    let button = egui::Button::new(desktop_locale::text(ui, label));
                     let button = if is_home {
                         button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
                     } else {
@@ -2352,18 +2382,20 @@ impl TrayApp {
                     let (switcher, _) =
                         egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                             for (label, page) in [
-                                ("Home", Page::Usage),
-                                ("Dashboard", Page::Dashboard),
-                                ("Sessions", Page::Sessions),
-                                ("Codex limits", Page::CodexLimits),
-                                ("Claude Code limits", Page::ClaudeLimits),
-                                ("Tool quotas", Page::ToolLimits),
-                                ("Status", Page::ProviderStatus),
-                                ("Plugins", Page::Plugins),
-                                ("Subscriptions", Page::Subscriptions),
-                                ("Top-ups", Page::TopUps),
+                                (Text::Home, Page::Usage),
+                                (Text::Dashboard, Page::Dashboard),
+                                (Text::Sessions, Page::Sessions),
+                                (Text::CodexLimits, Page::CodexLimits),
+                                (Text::ClaudeLimits, Page::ClaudeLimits),
+                                (Text::ToolQuotas, Page::ToolLimits),
+                                (Text::Status, Page::ProviderStatus),
+                                (Text::Plugins, Page::Plugins),
+                                (Text::Subscriptions, Page::Subscriptions),
+                                (Text::TopUps, Page::TopUps),
                             ] {
-                                if page != current && ui.button(label).clicked() {
+                                if page != current
+                                    && ui.button(desktop_locale::text(ui, label)).clicked()
+                                {
                                     if page == Page::Dashboard {
                                         self.dashboard_tab = DashboardTab::Overview;
                                     }
@@ -2373,7 +2405,10 @@ impl TrayApp {
                             }
                             if is_home {
                                 ui.separator();
-                                if ui.button("Refresh usage").clicked() {
+                                if ui
+                                    .button(desktop_locale::text(ui, Text::RefreshUsage))
+                                    .clicked()
+                                {
                                     self.refresh();
                                     if self.detail_view == Some(DetailView::Activity) {
                                         self.refresh_detail();
@@ -2418,11 +2453,14 @@ impl TrayApp {
                             return;
                         }
                         let settings_label = if is_settings {
-                            "Close Settings"
+                            Text::CloseSettings
                         } else {
-                            "Settings"
+                            Text::Settings
                         };
-                        if ui.selectable_label(is_settings, settings_label).clicked() {
+                        if ui
+                            .selectable_label(is_settings, desktop_locale::text(ui, settings_label))
+                            .clicked()
+                        {
                             self.set_page(
                                 if is_settings { current } else { Page::Settings },
                                 ui.ctx(),
@@ -2436,7 +2474,7 @@ impl TrayApp {
                                     | Page::ProviderStatus
                                     | Page::Plugins
                             )
-                            && ui.button("Refresh").clicked()
+                            && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked()
                         {
                             if let Some(limits) = self.limits(current) {
                                 limits.refresh(ui.ctx());
@@ -2480,15 +2518,16 @@ impl TrayApp {
             period => current.selected_range(period).1,
         };
         let palette = Palette::workspace(ui);
+        let language = desktop_locale::language(ui);
         ui.label(
-            RichText::new("TOTAL TOKENS")
+            RichText::new(language.text(Text::TotalTokens))
                 .small()
                 .monospace()
                 .color(palette.secondary),
         );
         let amount = usage.totals.map_or_else(
             || "—".to_owned(),
-            |totals| format_tokens(totals.into_iter().sum::<u128>()),
+            |totals| language.count(totals.into_iter().sum::<u128>()),
         );
         ui.label(
             RichText::new(amount)
@@ -2497,7 +2536,7 @@ impl TrayApp {
         );
         if let Some(report) = usage.pricing {
             ui.small(
-                RichText::new(estimated_cost(report, self.currency.display()).0)
+                RichText::new(estimated_cost(report, self.currency.display(), language).0)
                     .monospace()
                     .color(palette.secondary),
             );
@@ -2875,6 +2914,12 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                     self.report_plugins_after_draw = true;
                 }
+                Action::Language(choice) if self.benchmark => {
+                    self.language.choose(choice, ctx);
+                    self.set_page(Page::Settings, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::Language(_) => {}
                 Action::PluginCommand(command)
                     if self.visible
                         && if command.edits_settings() {
@@ -3156,11 +3201,15 @@ impl eframe::App for TrayApp {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         for (period, label) in [
-                                            (Period::AllTime, "Total"),
-                                            (Period::Month, "Month"),
-                                            (Period::Today, "Day"),
+                                            (Period::AllTime, Text::Total),
+                                            (Period::Month, Text::Month),
+                                            (Period::Today, Text::Day),
                                         ] {
-                                            ui.selectable_value(&mut self.period, period, label);
+                                            ui.selectable_value(
+                                                &mut self.period,
+                                                period,
+                                                desktop_locale::text(ui, label),
+                                            );
                                         }
                                     },
                                 );
@@ -3288,16 +3337,18 @@ fn format_rate(value: f64) -> String {
 }
 
 fn period_controls(ui: &mut Ui, selected: &mut Period, periods: &[Period]) {
+    let language = desktop_locale::language(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Date range").color(muted(ui)));
+        ui.label(RichText::new(language.text(Text::DateRange)).color(muted(ui)));
         for &period in periods {
-            ui.selectable_value(selected, period, period.label());
+            ui.selectable_value(selected, period, language.text(period.title()));
         }
     });
 }
 
 fn home_dates(ui: &mut Ui, selected: &mut Period) {
     let palette = Palette::workspace(ui);
+    let language = desktop_locale::language(ui);
     egui::Frame::new()
         .stroke(egui::Stroke::new(
             1.0,
@@ -3308,19 +3359,21 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (period, label) in [
-                (Period::Today, "DAY"),
-                (Period::Month, "MONTH"),
-                (Period::AllTime, "TOTAL"),
+                (Period::Today, Text::Day),
+                (Period::Month, Text::Month),
+                (Period::AllTime, Text::Total),
             ] {
                 if ui
                     .add(
                         egui::Button::selectable(
                             *selected == period,
-                            RichText::new(label).monospace().small(),
+                            RichText::new(language.text(label).to_uppercase())
+                                .monospace()
+                                .small(),
                         )
                         .min_size(egui::vec2(42.0, 22.0)),
                     )
-                    .on_hover_text(period.label())
+                    .on_hover_text(language.text(period.title()))
                     .clicked()
                 {
                     *selected = period;
@@ -3337,7 +3390,7 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
                     Period::Last30,
                 ] {
                     if ui
-                        .selectable_value(selected, period, period.label())
+                        .selectable_value(selected, period, language.text(period.title()))
                         .clicked()
                     {
                         ui.close();
@@ -3345,7 +3398,11 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
                 }
             });
             more.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "More date ranges")
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    language.text(Text::MoreDateRanges),
+                )
             });
             menu_chevron(ui, more.rect.center());
         });
@@ -3399,6 +3456,7 @@ fn home_summary(
 
 fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
     let palette = Palette::workspace(ui);
+    let language = desktop_locale::language(ui);
     ui.horizontal_wrapped(|ui| {
         let additional = Tool::ALL
             .into_iter()
@@ -3406,7 +3464,7 @@ fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
         for tool in tools.visible().chain(additional) {
             let total = totals[tool.index()];
             ui.label(
-                RichText::new(format!("{}  {}", tool.name(), format_tokens(total)))
+                RichText::new(format!("{}  {}", tool.name(), language.count(total)))
                     .small()
                     .color(palette.tool_color(tool)),
             );
@@ -3429,19 +3487,34 @@ fn show_home_sessions(
     }
 }
 
-fn estimated_cost(report: &ModelReport, currency: currency::Display) -> (String, u128) {
+fn estimated_cost(
+    report: &ModelReport,
+    currency: currency::Display,
+    language: Language,
+) -> (String, u128) {
     let total = report.tool_totals().into_iter().sum();
     let (cost, unpriced) = report.pricing_totals();
-    (currency.cost(cost, total, unpriced), unpriced)
+    (
+        currency.localized_cost(language, cost, total, unpriced),
+        unpriced,
+    )
 }
 
 fn show_cost_metric(ui: &mut Ui, (label, unpriced, currency): (&str, u128, currency::Display)) {
+    let language = desktop_locale::language(ui);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(label).monospace())
             .on_hover_text(currency.source_label());
-        ui.small(RichText::new("Estimated cost").color(Palette::workspace(ui).secondary));
+        ui.small(
+            RichText::new(language.text(Text::EstimatedCost))
+                .color(Palette::workspace(ui).secondary),
+        );
         if unpriced > 0 {
-            ui.small(format!("{} unpriced tokens", format_tokens(unpriced)));
+            ui.small(format!(
+                "{} {}",
+                language.count(unpriced),
+                language.text(Text::UnpricedTokens)
+            ));
         }
     });
 }
@@ -3463,6 +3536,7 @@ fn show_models(
     aliases: &Aliases,
     currency: currency::Display,
 ) {
+    let language = desktop_locale::language(ui);
     ui.heading("Usage by model");
     if lifetime.models.values().all(|models| models.is_empty()) {
         ui.label("No model usage recorded.");
@@ -3487,12 +3561,25 @@ fn show_models(
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(model_label(aliases, model)).strong())
                     .on_hover_text(model);
-                let cost = currency.cost(usage.cost_usd, tokens.into(), missing.into());
-                ui.label(format!("{} tokens · {cost}", format_tokens(tokens)));
+                let cost = currency.localized_cost(
+                    language,
+                    usage.cost_usd,
+                    tokens.into(),
+                    missing.into(),
+                );
+                ui.label(format!(
+                    "{} {} · {cost}",
+                    language.count(tokens),
+                    language.text(Text::Tokens)
+                ));
                 if missing > 0 {
                     ui.label(
-                        RichText::new(format!("{} unpriced tokens", format_tokens(missing)))
-                            .color(muted(ui)),
+                        RichText::new(format!(
+                            "{} {}",
+                            language.count(missing),
+                            language.text(Text::UnpricedTokens)
+                        ))
+                        .color(muted(ui)),
                     );
                 }
             });
@@ -3506,11 +3593,13 @@ fn show_range_summary(
     totals: Option<ByTool<u128>>,
     tools: ToolRows,
 ) {
+    let language = desktop_locale::language(ui);
     if let Some(totals) = totals {
         ui.label(
             RichText::new(format!(
-                "{} total tokens",
-                format_tokens(totals.into_iter().sum::<u128>())
+                "{} {}",
+                language.count(totals.into_iter().sum::<u128>()),
+                language.text(Text::RangeTotal),
             ))
             .strong(),
         );
@@ -3531,12 +3620,12 @@ enum BarMode<'a> {
 }
 
 impl BarMode<'_> {
-    fn day_label(self, index: usize, day: &ChartDay, expanded: bool) -> String {
-        let mut label = day.label();
+    fn day_label(self, index: usize, day: &ChartDay, expanded: bool, language: Language) -> String {
+        let mut label = day.label(language);
         if let Self::Model(chart, aliases) = self {
             let mut append = |model, tokens| {
                 let model = model_label(aliases, model);
-                let _ = write!(label, "\n{model} · {}", format_tokens(tokens));
+                let _ = write!(label, "\n{model} · {}", language.count(tokens));
             };
             if expanded {
                 for (model, tokens) in chart.models(index) {
@@ -3556,10 +3645,19 @@ fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_
     data_card(ui, |ui| show_history_card(ui, days, complete, mode));
 }
 
+fn history_date(language: Language, date: NaiveDate) -> String {
+    if language == Language::English {
+        date.format("%b %-d, %Y").to_string()
+    } else {
+        language.date(date)
+    }
+}
+
 fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_>) {
     let palette = Palette::workspace(ui);
-    ui.heading("Daily tokens");
-    let date_label = |day: &ChartDay| day.date.format("%b %-d, %Y").to_string();
+    let language = desktop_locale::language(ui);
+    ui.heading(language.text(Text::DailyTokens));
+    let date_label = |day: &ChartDay| history_date(language, day.date);
     let mut span = date_label(&days[0]);
     if days.len() > 1 {
         span.push_str(" – ");
@@ -3568,7 +3666,12 @@ fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMo
     ui.label(RichText::new(span).color(muted(ui)));
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
     if peak > 0 {
-        ui.small(format!("Peak daily usage: {} tokens", format_tokens(peak)));
+        ui.small(format!(
+            "{}: {} {}",
+            language.text(Text::PeakUsage),
+            language.count(peak),
+            language.text(Text::Tokens),
+        ));
     } else if complete {
         ui.label("No tokens recorded in this period.");
     }
@@ -3605,18 +3708,19 @@ fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMo
     }
     egui::CollapsingHeader::new("Daily details").show(ui, |ui| {
         for (index, day) in days.iter().enumerate() {
-            ui.label(mode.day_label(index, day, true));
+            ui.label(mode.day_label(index, day, true, language));
         }
     });
 }
 
 fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
     let palette = Palette::workspace(ui);
+    let language = desktop_locale::language(ui);
     let font = egui::TextStyle::Small.resolve(ui.style());
     let axis_color = palette.secondary.gamma_multiply(0.26);
     let label_width = ui
         .painter()
-        .layout_no_wrap(format_tokens(peak), font.clone(), palette.secondary)
+        .layout_no_wrap(language.count(peak), font.clone(), palette.secondary)
         .size()
         .x;
     let chart_height = if matches!(mode, BarMode::Total) {
@@ -3645,7 +3749,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         painter.text(
             egui::pos2(plot.left() - 6.0, y),
             egui::Align2::RIGHT_CENTER,
-            format_tokens(value),
+            language.count(value),
             font.clone(),
             palette.secondary,
         );
@@ -3718,7 +3822,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         .chain([last])
     {
         let label = painter.layout_no_wrap(
-            days[index].date.format("%-m/%-d").to_string(),
+            language.short_date(days[index].date),
             font.clone(),
             palette.secondary,
         );
@@ -3731,7 +3835,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
     if let Some(pos) = response.hover_pos().filter(|pos| plot.contains(*pos)) {
         let index = ((pos.x - plot.left()) / slot) as usize;
         if let Some(day) = days.get(index) {
-            response.on_hover_text(mode.day_label(index, day, false));
+            response.on_hover_text(mode.day_label(index, day, false, language));
         }
     }
 }

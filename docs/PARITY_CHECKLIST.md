@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**11 of 18 milestones complete · 73 of 90 development steps verified**
+**11 of 18 milestones complete · 74 of 90 development steps verified**
 
-**Current work is 18.1 Desktop localization.** [Issue #204](https://github.com/The-Minion-oOo/token-monitor-rust/issues/204)
+**Current work is migration and release acceptance.** [Desktop localization PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -190,7 +190,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 
 ### 18. Migration and release acceptance
 
-- [ ] **18.1 Localization.** Verify translated strings, number and date formats, and layout on each desktop platform. [Issue #204](https://github.com/The-Minion-oOo/token-monitor-rust/issues/204)
+- [x] **18.1 Localization.** Verify desktop language selection, translated workspace controls, usage formats, and the Settings picker on Windows, macOS, and Linux. [Issue #204](https://github.com/The-Minion-oOo/token-monitor-rust/issues/204) · [PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207)
 - [ ] **18.2 Import from the existing desktop app.** Preview and verify supported settings and history imports in a separate profile.
 - [ ] **18.3 Installation and signing.** Verify signed packages and the native installation paths.
 - [ ] **18.4 Upgrades and rollback.** Test upgrades with existing data and recover from a failed or incompatible update.

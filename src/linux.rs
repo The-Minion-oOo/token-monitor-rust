@@ -4,6 +4,7 @@ mod launch;
 mod settings;
 mod tray;
 
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::ThemeChoice;
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
@@ -55,6 +56,7 @@ pub(crate) fn run() -> eframe::Result {
             let provider_status = crate::desktop_status::Status::open(&profile, benchmark);
             let discord = crate::discord_presence::Presence::open(&profile, benchmark);
             let plugins = desktop_plugins::Plugins::open(&profile, benchmark);
+            let language = desktop_locale::Settings::open(&profile, ctx, benchmark);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
@@ -66,6 +68,7 @@ pub(crate) fn run() -> eframe::Result {
                 provider_status,
                 discord,
                 plugins,
+                language,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -113,12 +116,16 @@ enum Page {
 
 impl Page {
     fn label(self) -> &'static str {
+        Language::English.text(self.title())
+    }
+
+    fn title(self) -> Text {
         match self {
-            Self::Home => "Home",
-            Self::Dashboard => "Dashboard",
-            Self::Status => "Status",
-            Self::Plugins => "Plugins",
-            Self::Settings => "Settings",
+            Self::Home => Text::Home,
+            Self::Dashboard => Text::Dashboard,
+            Self::Status => Text::Status,
+            Self::Plugins => Text::Plugins,
+            Self::Settings => Text::Settings,
         }
     }
 }
@@ -130,6 +137,7 @@ enum Action {
     CheckProviderStatus,
     DiscordSharing(bool),
     PluginCommand(desktop_plugins::Command),
+    Language(Language),
     Quit,
     Toggle,
     Hide,
@@ -162,6 +170,9 @@ fn listen_for_benchmark(ctx: Context, sender: Sender<Action>) {
 }
 
 fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(tag) = line.strip_prefix("language ") {
+        return Language::choice(tag).map(Action::Language);
+    }
     if let Some(command) = desktop_plugins::Command::parse(line) {
         return Some(Action::PluginCommand(command));
     }
@@ -232,6 +243,7 @@ struct Desktop {
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
+    language: desktop_locale::Settings,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -286,6 +298,10 @@ impl Desktop {
                 }
             }
             Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
+            Action::Language(choice) => {
+                self.language.choose(choice, ctx);
+                self.action(ctx, Action::Open(Page::Settings));
+            }
             Action::PluginCommand(command)
                 if self.visible
                     && self.page
@@ -383,6 +399,7 @@ impl Desktop {
                 "provider_status": self.provider_status.evidence(),
                 "discord": self.discord.evidence(),
                 "plugins": self.plugins.evidence(self.visible && self.page == Page::Settings),
+                "language": self.language.evidence(),
                 "page": self.page.label(),
                 "period": PERIODS[self.period],
                 "generation": self.generation,
@@ -440,12 +457,12 @@ impl eframe::App for Desktop {
             let mut page = self.page;
             ui.horizontal_wrapped(|ui| {
                 for choice in [Page::Home, Page::Dashboard, Page::Status, Page::Plugins, Page::Settings] {
-                    ui.selectable_value(&mut page, choice, choice.label());
+                    ui.selectable_value(&mut page, choice, desktop_locale::text(ui, choice.title()));
                 }
-                if !matches!(page, Page::Status | Page::Plugins) && ui.button("Refresh").clicked() {
+                if !matches!(page, Page::Status | Page::Plugins) && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
                     self.refresh();
                 }
-                if self.can_hide() && ui.button("Hide to tray").clicked() {
+                if self.can_hide() && ui.button(desktop_locale::text(ui, Text::HideToTray)).clicked() {
                     self.action(ui.ctx(), Action::Hide);
                 }
             });
@@ -455,12 +472,13 @@ impl eframe::App for Desktop {
             }
             if self.page == Page::Settings {
                 ui.separator();
+                self.pending_report |= self.language.ui(ui);
                 let state = self.launch_state();
                 let mut enabled = matches!(state, launch::State::On | launch::State::EarlierEntry);
                 if ui
                     .add_enabled(
                         matches!(state, launch::State::On | launch::State::Off | launch::State::EarlierEntry),
-                        egui::Checkbox::new(&mut enabled, "Start at Login"),
+                        egui::Checkbox::new(&mut enabled, desktop_locale::text(ui, Text::StartAtLogin)),
                     )
                     .changed()
                 {
@@ -477,7 +495,7 @@ impl eframe::App for Desktop {
                 let today = self.discord_today();
                 self.settings.ui(ui, |ui| {
                     ui.separator();
-                    ui.heading("Status");
+                    ui.heading(desktop_locale::text(ui, Text::Status));
                     self.provider_status.settings(ui);
                     ui.separator();
                     ui.heading("Discord");

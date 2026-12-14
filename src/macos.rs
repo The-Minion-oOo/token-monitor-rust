@@ -9,6 +9,7 @@ mod readout;
 mod usage_totals;
 mod widget;
 
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{ThemeChoice, icon_pixels};
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
@@ -101,12 +102,16 @@ enum Page {
 
 impl Page {
     fn label(self) -> &'static str {
+        Language::English.text(self.title())
+    }
+
+    fn title(self) -> Text {
         match self {
-            Self::Home => "Home",
-            Self::Dashboard => "Dashboard",
-            Self::Status => "Status",
-            Self::Plugins => "Plugins",
-            Self::Settings => "Settings",
+            Self::Home => Text::Home,
+            Self::Dashboard => Text::Dashboard,
+            Self::Status => Text::Status,
+            Self::Plugins => Text::Plugins,
+            Self::Settings => Text::Settings,
         }
     }
 }
@@ -121,6 +126,7 @@ enum Action {
     CheckProviderStatus,
     DiscordSharing(bool),
     PluginCommand(desktop_plugins::Command),
+    Language(Language),
     Quit,
     Zoom(Zoom),
     Theme(ThemeChoice),
@@ -213,6 +219,9 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
 }
 
 fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(tag) = line.strip_prefix("language ") {
+        return Language::choice(tag).map(Action::Language);
+    }
     if let Some(command) = desktop_plugins::Command::parse(line) {
         return Some(Action::PluginCommand(command));
     }
@@ -325,6 +334,7 @@ struct Desktop {
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
+    language: desktop_locale::Settings,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -360,6 +370,7 @@ impl Desktop {
             crate::desktop_status::Status::open(&options.profile, options.benchmark);
         let discord = crate::discord_presence::Presence::open(&options.profile, options.benchmark);
         let plugins = desktop_plugins::Plugins::open(&options.profile, options.benchmark);
+        let language = desktop_locale::Settings::open(&options.profile, ctx, options.benchmark);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -400,6 +411,7 @@ impl Desktop {
             provider_status,
             discord,
             plugins,
+            language,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -458,6 +470,10 @@ impl Desktop {
                 }
             }
             Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
+            Action::Language(choice) => {
+                self.language.choose(choice, ctx);
+                self.action(ctx, frame, Action::Open(Page::Settings));
+            }
             Action::PluginCommand(command)
                 if self.visible
                     && self.page
@@ -582,11 +598,16 @@ impl Desktop {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
+        self.pending_report |= self.language.ui(ui);
         self.preferences.ui(ui, &edge_dock::displays());
         ui.separator();
         ui.heading("Launch");
         let status = self.login.status();
-        ui.label(format!("Start at Login · {}", status.label()));
+        ui.label(format!(
+            "{} · {}",
+            desktop_locale::text(ui, Text::StartAtLogin),
+            status.label()
+        ));
         if self.login.can_change() {
             let enable = status == LoginStatus::Off;
             if ui
@@ -627,7 +648,7 @@ impl Desktop {
             icloud.settings(ui, self.reports.as_ref().filter(|_| self.error.is_none()));
         }
         ui.separator();
-        ui.heading("Status");
+        ui.heading(desktop_locale::text(ui, Text::Status));
         self.provider_status.settings(ui);
         ui.separator();
         ui.heading("Discord");
@@ -700,6 +721,7 @@ impl Desktop {
                     "provider_status": self.provider_status.evidence(),
                     "discord": self.discord.evidence(),
                     "plugins": self.plugins.evidence(self.visible && self.page == Page::Settings),
+                    "language": self.language.evidence(),
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -838,13 +860,21 @@ impl eframe::App for Desktop {
         egui::CentralPanel::default().show(ui, |ui| {
             let previous = self.page;
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.page, Page::Home, Page::Home.label());
-                ui.selectable_value(&mut self.page, Page::Dashboard, Page::Dashboard.label());
-                ui.selectable_value(&mut self.page, Page::Status, Page::Status.label());
-                ui.selectable_value(&mut self.page, Page::Plugins, Page::Plugins.label());
-                ui.selectable_value(&mut self.page, Page::Settings, Page::Settings.label());
+                for page in [
+                    Page::Home,
+                    Page::Dashboard,
+                    Page::Status,
+                    Page::Plugins,
+                    Page::Settings,
+                ] {
+                    ui.selectable_value(
+                        &mut self.page,
+                        page,
+                        desktop_locale::text(ui, page.title()),
+                    );
+                }
                 if !matches!(self.page, Page::Status | Page::Plugins)
-                    && ui.button("Refresh").clicked()
+                    && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked()
                 {
                     self.action(ui.ctx(), frame, Action::Refresh);
                 }
