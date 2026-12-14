@@ -20,10 +20,13 @@ struct UsageTimeline: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<UsageEntry>) -> Void) {
         let current = currentEntry()
         let date = WidgetSnapshot.nextRefresh(after: current.date)
-        let endsDay = WidgetSnapshot.localDay(date) != WidgetSnapshot.localDay(current.date)
-        let entries = endsDay
-            ? [current, UsageEntry(date: date, snapshot: nil)]
-            : [current]
+        var entries = [current]
+        if let snapshot = current.snapshot, let midnight = WidgetSnapshot.nextMidnight(after: current.date) {
+            if !snapshot.needsRefresh(at: current.date), snapshot.staleAt < midnight {
+                entries.append(UsageEntry(date: snapshot.staleAt, snapshot: snapshot))
+            }
+            entries.append(UsageEntry(date: midnight, snapshot: nil))
+        }
         completion(Timeline(entries: entries, policy: .after(date)))
     }
 

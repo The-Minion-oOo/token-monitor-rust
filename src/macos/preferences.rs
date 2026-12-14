@@ -49,7 +49,6 @@ pub(super) struct Saved {
     pub(super) edge_dock: DockSettings,
     pub(super) bubble: bubble::Settings,
     pub(super) menu_readout: Layout,
-    pub(super) widget_sharing: bool,
     shortcut: Option<HotKey>,
 }
 
@@ -68,7 +67,6 @@ impl Default for Saved {
                 content: Content::Tokens,
                 ..Layout::default()
             },
-            widget_sharing: false,
             shortcut: None,
         }
     }

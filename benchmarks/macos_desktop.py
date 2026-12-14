@@ -314,8 +314,14 @@ def replay(bundle, root, widget_fixture=None):
         if widget_fixture:
             assert persisted['widget_sharing']
             widget_snapshot(widget_file, 490, 630)
-            command('widgets-off')
-            wait(widget_sharing=False)
+            widget_file.rename(root / 'retained-widget-fixture.json')
+            widget_file.mkdir()
+            try:
+                command('widgets-off')
+                wait(widget_sharing=False, widget_error=True)
+            finally:
+                widget_file.rmdir()
+            wait(widget_sharing=False, widget_error=False)
             widget_snapshot(widget_file, None, None)
         assert persisted['window']['level'] == 0 and not persisted['window']['resizable']
         assert not persisted['window']['visible']

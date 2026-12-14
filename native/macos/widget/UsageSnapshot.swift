@@ -41,6 +41,7 @@ struct WidgetUsage: Codable {
 struct WidgetSnapshot: Codable {
     static let schema = 1
     static let refreshInterval: TimeInterval = 15 * 60
+    static let staleInterval: TimeInterval = 60 * 60
 
     let schemaVersion: Int
     let updatedAt: Int64
@@ -51,6 +52,7 @@ struct WidgetSnapshot: Codable {
     let allTime: WidgetUsage
 
     var updated: Date { Date(timeIntervalSince1970: TimeInterval(updatedAt)) }
+    var staleAt: Date { updated.addingTimeInterval(Self.staleInterval) }
 
     static func localDay(_ date: Date, calendar: Calendar = localCalendar) -> String {
         let day = calendar.dateComponents([.year, .month, .day], from: date)
@@ -63,12 +65,13 @@ struct WidgetSnapshot: Codable {
         return calendar
     }
 
+    static func nextMidnight(after date: Date, calendar: Calendar = localCalendar) -> Date? {
+        calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
+    }
+
     static func nextRefresh(after now: Date, calendar: Calendar = localCalendar) -> Date {
         let regular = now.addingTimeInterval(refreshInterval)
-        guard let nextDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else {
-            return regular
-        }
-        return min(regular, nextDay)
+        return min(regular, nextMidnight(after: now, calendar: calendar) ?? regular)
     }
 
     static func read(_ path: URL?, now: Date, calendar: Calendar = localCalendar) -> Self? {
@@ -84,7 +87,7 @@ struct WidgetSnapshot: Codable {
     }
 
     func needsRefresh(at now: Date) -> Bool {
-        stale || now.timeIntervalSince(updated) >= 3600
+        stale || now >= staleAt
     }
 
     static func preview(at date: Date) -> Self {

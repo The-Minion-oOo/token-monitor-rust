@@ -295,6 +295,7 @@ struct Desktop {
     dock: Dock,
     bubble: Bubble,
     widgets: Option<widget::Publisher>,
+    widget_failed: bool,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -314,13 +315,12 @@ impl Desktop {
     fn new(ctx: &Context, options: Options, initial: io::Result<Saved>) -> io::Result<Self> {
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let preferences = Preferences::open(&options.profile, ctx, initial);
-        let fixture = options.widget_fixture.then_some(options.profile.as_path());
-        let widgets = widget::Publisher::open(fixture, options.login_changes);
-        if let Some(widgets) = &widgets
-            && !preferences.saved.widget_sharing
-        {
-            widgets.clear();
-        }
+        let widgets = widget::Publisher::open(
+            &options.profile,
+            options.widget_fixture,
+            options.login_changes,
+            ctx,
+        );
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -356,6 +356,7 @@ impl Desktop {
             dock: Dock::default(),
             bubble: Bubble::default(),
             widgets,
+            widget_failed: false,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -459,7 +460,7 @@ impl Desktop {
                 next.menu_readout = layout;
                 self.preferences.save(ctx, next);
             }
-            Action::WidgetSharing(enable) => self.share_widgets(ctx, enable),
+            Action::WidgetSharing(enable) => self.share_widgets(enable),
         }
         self.pending_report = true;
     }
@@ -521,7 +522,10 @@ impl Desktop {
         }
         ui.separator();
         ui.heading("Widgets");
-        let mut enabled = self.preferences.saved.widget_sharing;
+        let mut enabled = self
+            .widgets
+            .as_ref()
+            .is_some_and(widget::Publisher::sharing);
         if ui
             .add_enabled(
                 self.widgets.is_some(),
@@ -529,33 +533,23 @@ impl Desktop {
             )
             .changed()
         {
-            self.share_widgets(ui.ctx(), enabled);
+            self.share_widgets(enabled);
         }
         if self.widgets.is_none() {
             ui.label("Widget sharing requires macOS 14 or later and a signed build.");
-        } else if self.widgets.as_ref().is_some_and(widget::Publisher::failed) {
+        } else if self.widget_failed {
             ui.label("Could not update the widget's shared usage.");
         }
     }
 
-    fn share_widgets(&mut self, ctx: &Context, enable: bool) {
-        let Some(widgets) = &self.widgets else { return };
-        if self.preferences.saved.widget_sharing == enable {
-            return;
-        }
-        let mut next = self.preferences.saved;
-        next.widget_sharing = enable;
-        self.preferences.save(ctx, next);
-        if self.preferences.saved.widget_sharing == enable {
-            if enable {
-                if let Some(reports) = &self.reports
-                    && self.error.is_none()
-                {
-                    widgets.record(reports);
-                }
-            } else {
-                widgets.clear();
-            }
+    fn share_widgets(&mut self, enable: bool) {
+        if let Some(widgets) = &mut self.widgets
+            && widgets.set_sharing(enable)
+            && enable
+            && let Some(reports) = &self.reports
+            && self.error.is_none()
+        {
+            widgets.record(reports);
         }
     }
 
@@ -596,7 +590,8 @@ impl Desktop {
                     "login": self.login.status(),
                     "login_changes_allowed": self.login.can_change(),
                     "widgets_available": self.widgets.is_some(),
-                    "widget_sharing": self.preferences.saved.widget_sharing,
+                    "widget_sharing": self.widgets.as_ref().is_some_and(widget::Publisher::sharing),
+                    "widget_error": self.widget_failed,
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -650,9 +645,7 @@ impl eframe::App for Desktop {
         while let Ok(update) = self.collector.updates.try_recv() {
             match update {
                 Ok(reports) => {
-                    if let Some(widgets) = &self.widgets
-                        && self.preferences.saved.widget_sharing
-                    {
+                    if let Some(widgets) = &self.widgets {
                         widgets.record(&reports);
                     }
                     self.reports = Some(reports);
@@ -660,9 +653,7 @@ impl eframe::App for Desktop {
                     self.generation += 1;
                 }
                 Err(error) => {
-                    if let Some(widgets) = &self.widgets
-                        && self.preferences.saved.widget_sharing
-                    {
+                    if let Some(widgets) = &self.widgets {
                         widgets.stale();
                     }
                     self.error = Some(error);
@@ -670,6 +661,9 @@ impl eframe::App for Desktop {
             }
             self.pending_report = true;
         }
+        let widget_failed = self.widgets.as_ref().is_some_and(widget::Publisher::failed);
+        self.pending_report |= self.widget_failed != widget_failed;
+        self.widget_failed = widget_failed;
         let mode = self.preferences.saved.notch;
         let dock = self.preferences.saved.edge_dock;
         let reports = self.reports.as_ref().filter(|reports| {

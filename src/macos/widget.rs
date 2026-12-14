@@ -150,27 +150,42 @@ enum Update {
 }
 
 pub(super) struct Publisher {
+    consent_path: PathBuf,
+    sharing: bool,
     updates: Option<watch::Sender<Update>>,
     failed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Publisher {
-    pub(super) fn open(fixture: Option<&Path>, default_profile: bool) -> Option<Self> {
-        let destination = match fixture {
-            Some(root) => Destination {
-                path: root.join(FILENAME),
+    pub(super) fn open(
+        profile: &Path,
+        fixture: bool,
+        default_profile: bool,
+        ctx: &eframe::egui::Context,
+    ) -> Option<Self> {
+        let destination = if fixture {
+            Destination {
+                path: profile.join(FILENAME),
                 refresh: None,
-            },
-            None if default_profile => Destination::app_group()?,
-            None => return None,
+            }
+        } else if default_profile {
+            Destination::app_group()?
+        } else {
+            return None;
         };
         let lock =
             profile_json::lock_directory(destination.path.parent()?, ".widget-usage.lock").ok()?;
-        let runtime = tokio::runtime::Builder::new_current_thread().build().ok()?;
+        let consent_path = profile.join("widget-sharing.json");
+        let sharing = profile_json::read(&consent_path).unwrap_or(false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .ok()?;
         let (updates, mut inbox) = watch::channel(Update::Clear);
         let failed = Arc::new(AtomicBool::new(false));
         let status = failed.clone();
+        let ctx = ctx.clone();
         let worker = thread::Builder::new()
             .name("widget snapshot".into())
             .spawn(move || {
@@ -180,11 +195,29 @@ impl Publisher {
                         profile_json::read_limited(&destination.path, MAX_SNAPSHOT_BYTES).ok();
                     let mut last_reload = None::<Instant>;
                     let mut reload_pending = false;
-                    while inbox.changed().await.is_ok() {
-                        let update = inbox.borrow_and_update().clone();
+                    let mut retry = Duration::ZERO;
+                    loop {
+                        let change = tokio::select! {
+                            biased;
+                            change = inbox.changed() => Some(change),
+                            _ = tokio::time::sleep(retry), if !retry.is_zero() => None,
+                        };
+                        let update = match change {
+                            Some(Ok(())) => inbox.borrow_and_update().clone(),
+                            Some(Err(_)) => break,
+                            None => Update::Clear,
+                        };
                         let clear = matches!(update, Update::Clear);
                         let result = apply_update(&destination.path, &mut stored, update);
-                        status.store(result.is_err(), Ordering::Relaxed);
+                        let failed = result.is_err();
+                        retry = if clear && failed {
+                            (retry * 2).clamp(Duration::from_secs(1), Duration::from_secs(60))
+                        } else {
+                            Duration::ZERO
+                        };
+                        if status.swap(failed, Ordering::Relaxed) != failed {
+                            ctx.request_repaint();
+                        }
                         reload_pending |= result.unwrap_or(false);
                         if reload_pending
                             && (clear
@@ -199,11 +232,17 @@ impl Publisher {
                 });
             })
             .ok()?;
-        Some(Self {
+        let publisher = Self {
+            consent_path,
+            sharing,
             updates: Some(updates),
             failed,
             worker: Some(worker),
-        })
+        };
+        if !sharing {
+            publisher.update(Update::Clear);
+        }
+        Some(publisher)
     }
 
     fn update(&self, update: Update) {
@@ -213,15 +252,35 @@ impl Publisher {
     }
 
     pub(super) fn record(&self, reports: &Reports) {
-        self.update(Update::Record(Box::new(Snapshot::from(reports))));
+        if self.sharing {
+            self.update(Update::Record(Box::new(Snapshot::from(reports))));
+        }
     }
 
     pub(super) fn stale(&self) {
-        self.update(Update::Stale);
+        if self.sharing {
+            self.update(Update::Stale);
+        }
     }
 
-    pub(super) fn clear(&self) {
-        self.update(Update::Clear);
+    pub(super) fn set_sharing(&mut self, enable: bool) -> bool {
+        if self.sharing == enable {
+            return false;
+        }
+        if profile_json::write(&self.consent_path, &enable).is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+            return false;
+        }
+        self.failed.store(false, Ordering::Relaxed);
+        self.sharing = enable;
+        if !enable {
+            self.update(Update::Clear);
+        }
+        true
+    }
+
+    pub(super) fn sharing(&self) -> bool {
+        self.sharing
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -254,8 +313,8 @@ fn apply_update(path: &Path, stored: &mut Option<Snapshot>, update: Update) -> i
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error),
             };
-            *stored = None;
-            return Ok(removed);
+            let was_stored = stored.take().is_some();
+            return Ok(removed || was_stored);
         }
     };
     let changed = stored.as_ref().is_none_or(|old| !old.same_contents(&next));

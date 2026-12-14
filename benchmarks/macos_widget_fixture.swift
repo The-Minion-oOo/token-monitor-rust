@@ -15,14 +15,14 @@ struct WidgetFixture {
         guard let snapshot = WidgetSnapshot.read(path, now: now), !snapshot.needsRefresh(at: now) else {
             throw FixtureError.expectedSnapshot
         }
-        guard Calendar.current.date(byAdding: .day, value: 1, to: now).map({
-            WidgetSnapshot.read(path, now: $0) == nil
-        }) == true else {
+        guard let midnight = WidgetSnapshot.nextMidnight(after: now),
+              WidgetSnapshot.read(path, now: midnight) == nil else {
             throw FixtureError.dayRollover
         }
 
         let next = WidgetSnapshot.nextRefresh(after: now)
-        guard next > now, next.timeIntervalSince(now) <= WidgetSnapshot.refreshInterval else {
+        guard next > now, next <= midnight, next.timeIntervalSince(now) <= WidgetSnapshot.refreshInterval,
+              snapshot.needsRefresh(at: snapshot.staleAt) else {
             throw FixtureError.invalidRefresh
         }
 
