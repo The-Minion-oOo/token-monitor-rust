@@ -85,6 +85,8 @@ def replay(exe, hub, scanner, backend, root):
             wait(settings={'theme': 'light', 'zoom': 120})
             command(f'hub-address https://fixture:{token}@example.invalid')
             wait(settings={'hub_configured': False, 'notice': True})
+            command('hub-address https://example.invalid/' + 'é' * 400)
+            wait(settings={'hub_configured': False, 'notice': True})
             command(f'hub-address {address}')
             credential(wait, 'missing', 1, **appearance)
             command(f'hub-token {token}')

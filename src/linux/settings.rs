@@ -48,10 +48,15 @@ impl Saved {
 }
 
 fn canonical_address(address: &str) -> Result<String, &'static str> {
-    Ok(Endpoint::address(address)?
-        .as_str()
-        .trim_end_matches('/')
-        .to_owned())
+    if address.len() > 2048 {
+        return Err("The Hub address is too long.");
+    }
+    let address = Endpoint::address(address)?;
+    let canonical = address.as_str().trim_end_matches('/');
+    if canonical.len() > 2048 {
+        return Err("The Hub address is too long.");
+    }
+    Ok(canonical.to_owned())
 }
 
 #[derive(Serialize)]
