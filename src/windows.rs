@@ -27,6 +27,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
+use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total, usage_row};
@@ -115,6 +116,8 @@ struct Options {
     claude_history_profile: Option<String>,
     tray_start: bool,
     hub: Option<HubSettings>,
+    isolated_profile: bool,
+    scanner_override: Option<PathBuf>,
 }
 
 fn path_env(name: &str) -> Option<PathBuf> {
@@ -126,6 +129,7 @@ fn path_env(name: &str) -> Option<PathBuf> {
 fn options() -> io::Result<Options> {
     let mut args = env::args_os().skip(1);
     let mut scanner = None;
+    let mut profile = None;
     let mut benchmark = false;
     let mut claude_statusline = false;
     let mut claude_history_profile = None;
@@ -142,6 +146,15 @@ fn options() -> io::Result<Options> {
                         "--scanner needs an executable path",
                     )
                 })?));
+            }
+            Some("--profile") => {
+                let folder = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-"))
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "--profile needs a folder path")
+                    })?;
+                profile = Some(std::path::absolute(folder)?);
             }
             Some("--benchmark") => benchmark = true,
             Some("--claude-statusline") => claude_statusline = true,
@@ -192,8 +205,9 @@ fn options() -> io::Result<Options> {
     let app_data = std::path::absolute(
         path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")),
     )?;
-    let scanner = match scanner {
-        Some(path) => std::path::absolute(path)?,
+    let scanner_override = scanner.map(std::path::absolute).transpose()?;
+    let scanner = match &scanner_override {
+        Some(path) => path.clone(),
         None => {
             let bundled = env::current_exe()?.with_file_name("tokscale.exe");
             if bundled.is_file() {
@@ -209,7 +223,10 @@ fn options() -> io::Result<Options> {
         .ok()
         .filter(|path| !path.trim().is_empty())
         .map(PathBuf::from);
-    let cache_override = scanner_config.clone().filter(|_| benchmark);
+    let cache_override = profile
+        .as_ref()
+        .map(|root| root.join("tokscale"))
+        .or_else(|| scanner_config.clone().filter(|_| benchmark));
     let cache = std::path::absolute(
         cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
     )?;
@@ -289,8 +306,10 @@ fn options() -> io::Result<Options> {
         benchmark,
         claude_statusline,
         claude_history_profile,
-        tray_start: !benchmark || start_in_tray,
+        tray_start: (!benchmark && profile.is_none()) || start_in_tray,
         hub,
+        isolated_profile: profile.is_some(),
+        scanner_override,
     })
 }
 
@@ -1277,6 +1296,8 @@ struct TrayApp {
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
     language: desktop_locale::Settings,
+    import: desktop_import::Wizard,
+    import_scanner: Option<PathBuf>,
     report_plugins_after_draw: bool,
     collector: Collector,
     hub: Option<Hub>,
@@ -1358,7 +1379,7 @@ impl TrayApp {
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
-        let startup = startup::Settings::new(options.benchmark);
+        let startup = startup::Settings::new(options.benchmark, options.isolated_profile);
         if options.benchmark {
             listen_for_benchmark(sender, ctx.clone());
         }
@@ -1410,6 +1431,8 @@ impl TrayApp {
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
             language: desktop_locale::Settings::open(&state_root, &ctx, options.benchmark),
+            import: desktop_import::Wizard::open(&state_root),
+            import_scanner: options.scanner_override,
             report_plugins_after_draw: false,
             collector,
             hub,

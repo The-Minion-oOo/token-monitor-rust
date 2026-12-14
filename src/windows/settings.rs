@@ -17,6 +17,7 @@ enum Section {
     Plugins,
     Subscriptions,
     Sync,
+    Import,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -127,6 +128,11 @@ impl TrayApp {
                 language.text(Text::Sync),
                 self.hub_receiver.summary(self.hub.is_some()),
             ),
+            (
+                Section::Import,
+                "Import",
+                "Token Monitor settings and usage",
+            ),
         ];
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
@@ -184,6 +190,9 @@ impl TrayApp {
 
     fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
         match section {
+            Section::Import => self.import.ui(ui, |profile| {
+                crate::desktop_import::launch(profile, None, self.import_scanner.as_deref())
+            }),
             Section::Status => self.provider_status.settings(ui),
             Section::Plugins => self.plugins.settings(ui),
             Section::Discord => {

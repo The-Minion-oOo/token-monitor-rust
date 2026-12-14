@@ -104,6 +104,7 @@ jobs:
           sparse-checkout: |
             plugins/quota-alerts
             plugins/openai-api-credit
+            src/shared
             tests/fixtures/trusted-plugin
       - name: Replay native plugin placement on X11
         run: |
@@ -123,6 +124,12 @@ jobs:
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             python3 -B benchmarks/desktop_locale_replay.py \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Reopen an imported profile on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/desktop_import_replay.py --native --reference upstream-plugin-fixtures \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Replay AppImage on X11
         run: |

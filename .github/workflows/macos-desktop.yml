@@ -90,6 +90,7 @@ jobs:
           sparse-checkout: |
             plugins/quota-alerts
             plugins/openai-api-credit
+            src/shared
             tests/fixtures/trusted-plugin
       - name: Replay native plugin placement
         run: |
@@ -99,6 +100,10 @@ jobs:
       - name: Replay the desktop language setting
         run: |
           python3 -B benchmarks/desktop_locale_replay.py \
+            --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
+      - name: Reopen an imported profile
+        run: |
+          python3 -B benchmarks/desktop_import_replay.py --native --reference upstream-plugin-fixtures \
             --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
       - uses: actions/upload-artifact@v4
         with:

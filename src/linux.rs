@@ -4,6 +4,7 @@ mod launch;
 mod settings;
 mod tray;
 
+use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::ThemeChoice;
@@ -26,12 +27,15 @@ pub(crate) fn run() -> eframe::Result {
         profile,
         benchmark,
     } = LaunchArgs::parse().map_err(app_error)?;
+    let isolated_profile = profile.is_some();
+    let import_scanner = scanner.clone();
     let exe = std::env::current_exe().ok();
     let image = exe.as_deref().and_then(appimage::AppImage::detect);
     let program = match &image {
         Some(image) => image.file.as_deref(),
         None => exe.as_deref(),
     };
+    let import_program = program.map(PathBuf::from);
     let launch = program
         .filter(|_| profile.is_none())
         .and_then(|program| launch::Entry::open(program, scanner.as_deref()).ok());
@@ -43,6 +47,10 @@ pub(crate) fn run() -> eframe::Result {
             "The Linux application state folder is unavailable.",
         ))
     })?;
+    let _instance = isolated_profile
+        .then(|| crate::profile_json::lock_directory(&profile, "app.lock"))
+        .transpose()
+        .map_err(app_error)?;
     eframe::run_native(
         TITLE,
         eframe::NativeOptions {
@@ -57,6 +65,7 @@ pub(crate) fn run() -> eframe::Result {
             let discord = crate::discord_presence::Presence::open(&profile, benchmark);
             let plugins = desktop_plugins::Plugins::open(&profile, benchmark);
             let language = desktop_locale::Settings::open(&profile, ctx, benchmark);
+            let import = desktop_import::Wizard::open(&profile);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
@@ -69,6 +78,9 @@ pub(crate) fn run() -> eframe::Result {
                 discord,
                 plugins,
                 language,
+                import,
+                import_program,
+                import_scanner,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -244,6 +256,9 @@ struct Desktop {
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
     language: desktop_locale::Settings,
+    import: desktop_import::Wizard,
+    import_program: Option<PathBuf>,
+    import_scanner: Option<PathBuf>,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -494,6 +509,9 @@ impl eframe::App for Desktop {
                 ui.separator();
                 let today = self.discord_today();
                 self.settings.ui(ui, |ui| {
+                    self.import.ui(ui, |profile| {
+                        desktop_import::launch(profile, self.import_program.as_deref(), self.import_scanner.as_deref())
+                    });
                     ui.separator();
                     ui.heading(desktop_locale::text(ui, Text::Status));
                     self.provider_status.settings(ui);

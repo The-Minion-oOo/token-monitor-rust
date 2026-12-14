@@ -15,6 +15,12 @@ mod standalone;
     target_os = "macos",
     all(target_os = "linux", feature = "linux-desktop")
 ))]
+mod desktop_import;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
 mod desktop_locale;
 #[cfg(any(
     windows,
@@ -86,19 +92,22 @@ mod usage;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(windows)]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
 pub fn run_desktop() -> eframe::Result {
-    windows::run()
-}
-
-#[cfg(target_os = "macos")]
-pub fn run_desktop() -> eframe::Result {
-    macos::run()
-}
-
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
-pub fn run_desktop() -> eframe::Result {
-    linux::run()
+    if let Some(result) = desktop_import::command() {
+        return result.map_err(|error| eframe::Error::AppCreation(Box::new(error)));
+    }
+    #[cfg(windows)]
+    let result = windows::run();
+    #[cfg(target_os = "macos")]
+    let result = macos::run();
+    #[cfg(target_os = "linux")]
+    let result = linux::run();
+    result
 }
 
 pub fn run_hub() -> std::io::Result<()> {

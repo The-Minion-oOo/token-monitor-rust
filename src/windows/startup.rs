@@ -149,21 +149,23 @@ impl Entry {
 
 pub(super) struct Settings {
     benchmark: bool,
+    isolated_profile: bool,
     entry: Option<Entry>,
     message: Option<&'static str>,
 }
 
 impl Settings {
-    pub(super) fn new(benchmark: bool) -> Self {
+    pub(super) fn new(benchmark: bool, isolated_profile: bool) -> Self {
         Self {
             benchmark,
+            isolated_profile,
             entry: None,
             message: None,
         }
     }
 
     pub(super) fn refresh(&mut self) {
-        if self.benchmark {
+        if self.benchmark || self.isolated_profile {
             return;
         }
         self.message = None;
@@ -187,6 +189,8 @@ impl Settings {
         let Some(entry) = &self.entry else {
             ui.label(self.message.unwrap_or(if self.benchmark {
                 "Sign-in changes are unavailable during a benchmark."
+            } else if self.isolated_profile {
+                "Manage sign-in from your main Token Monitor Rust profile."
             } else {
                 "Windows could not use this executable path for sign-in."
             }));
