@@ -59,7 +59,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSString", "NSURL", "NSValue", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
@@ -72,6 +72,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",

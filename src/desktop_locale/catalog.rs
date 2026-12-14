@@ -1,0 +1,82 @@
+// English, Traditional Chinese, Simplified Chinese, Korean, Japanese, Portuguese, Spanish.
+macro_rules! catalog {
+    ($($key:ident => [$($translation:literal),+]),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        // Some platforms do not expose all of the workspace controls.
+        #[allow(dead_code)]
+        pub(crate) enum Text {
+            $($key),+
+        }
+
+        impl Text {
+            pub(super) const fn translations(self) -> [&'static str; 7] {
+                match self {
+                    $(Self::$key => [$($translation),+]),+
+                }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) const ALL_TEXT: &[Text] = &[$(Text::$key),+];
+    };
+}
+
+catalog! {
+    Home => ["Home", "首頁", "首页", "홈", "ホーム", "Início", "Inicio"],
+    Dashboard => ["Dashboard", "儀表板", "仪表板", "대시보드", "ダッシュボード", "Painel", "Panel"],
+    Sessions => ["Sessions", "工作階段", "会话", "세션", "セッション", "Sessões", "Sesiones"],
+    Settings => ["Settings", "設定", "设置", "설정", "設定", "Configurações", "Ajustes"],
+    CloseSettings => ["Close Settings", "關閉設定", "关闭设置", "설정 닫기", "設定を閉じる", "Fechar configurações", "Cerrar ajustes"],
+    General => ["General", "一般", "常规", "일반", "一般", "Geral", "General"],
+    Appearance => ["Appearance", "外觀", "外观", "모양", "外観", "Aparência", "Apariencia"],
+    Language => ["Language", "語言", "语言", "언어", "言語", "Idioma", "Idioma"],
+    System => ["System language", "系統語言", "系统语言", "시스템 언어", "システム言語", "Idioma do sistema", "Idioma del sistema"],
+    Theme => ["Theme", "主題", "主题", "테마", "テーマ", "Tema", "Tema"],
+    ThemeSystem => ["System", "跟隨系統", "跟随系统", "시스템 설정", "システム設定", "Sistema", "Sistema"],
+    Light => ["Light", "淺色", "浅色", "밝게", "ライト", "Claro", "Claro"],
+    Dark => ["Dark", "深色", "深色", "어둡게", "ダーク", "Escuro", "Oscuro"],
+    Window => ["Window", "視窗", "窗口", "창", "ウィンドウ", "Janela", "Ventana"],
+    Main => ["Main", "主要", "主要", "메인", "メイン", "Principal", "Principal"],
+    Collection => ["Collection", "收集", "采集", "수집", "収集", "Coleta", "Recopilación"],
+    Sync => ["Multi-device Sync", "多裝置同步", "多设备同步", "기기 간 동기화", "デバイス間の同期", "Sincronização entre dispositivos", "Sincronización entre dispositivos"],
+    Limits => ["Limits", "用量上限", "用量上限", "한도", "利用上限", "Limites", "Límites"],
+    CodexLimits => ["Codex limits", "Codex 用量上限", "Codex 用量上限", "Codex 한도", "Codex の利用上限", "Limites do Codex", "Límites de Codex"],
+    ClaudeLimits => ["Claude Code limits", "Claude Code 用量上限", "Claude Code 用量上限", "Claude Code 한도", "Claude Code の利用上限", "Limites do Claude Code", "Límites de Claude Code"],
+    ToolQuotas => ["Tool quotas", "工具配額", "工具配额", "도구 할당량", "ツールの割り当て", "Cotas das ferramentas", "Cuotas de las herramientas"],
+    Status => ["Status", "狀態", "状态", "상태", "ステータス", "Status", "Estado"],
+    Plugins => ["Plugins", "外掛", "插件", "플러그인", "プラグイン", "Plugins", "Complementos"],
+    Subscriptions => ["Subscriptions", "訂閱", "订阅", "구독", "サブスクリプション", "Assinaturas", "Suscripciones"],
+    TopUps => ["Top-ups", "儲值", "充值", "충전", "チャージ", "Recargas", "Recargas"],
+    Refresh => ["Refresh", "重新整理", "刷新", "새로 고침", "更新", "Atualizar", "Actualizar"],
+    RefreshUsage => ["Refresh usage", "重新整理用量", "刷新用量", "사용량 새로 고침", "使用量を更新", "Atualizar uso", "Actualizar uso"],
+    Today => ["Today", "今天", "今天", "오늘", "今日", "Hoje", "Hoy"],
+    Yesterday => ["Yesterday", "昨天", "昨天", "어제", "昨日", "Ontem", "Ayer"],
+    ThisWeek => ["This Week", "本週", "本周", "이번 주", "今週", "Esta semana", "Esta semana"],
+    Last7Days => ["Last 7 Days", "最近 7 天", "最近 7 天", "지난 7일", "過去 7 日間", "Últimos 7 dias", "Últimos 7 días"],
+    ThisMonth => ["This Month", "本月", "本月", "이번 달", "今月", "Este mês", "Este mes"],
+    Last30Days => ["Last 30 Days", "最近 30 天", "最近 30 天", "지난 30일", "過去 30 日間", "Últimos 30 dias", "Últimos 30 días"],
+    AllTime => ["All Time", "所有時間", "所有时间", "전체 기간", "全期間", "Todo o período", "Todo el período"],
+    Day => ["Day", "日", "日", "일", "日", "Dia", "Día"],
+    Month => ["Month", "月", "月", "월", "月", "Mês", "Mes"],
+    Total => ["Total", "總計", "总计", "합계", "合計", "Total", "Total"],
+    TotalTokens => ["TOTAL TOKENS", "權杖總數", "令牌总数", "총 토큰 수", "合計トークン数", "TOTAL DE TOKENS", "TOTAL DE TOKENS"],
+    Tokens => ["tokens", "權杖", "令牌", "토큰", "トークン", "tokens", "tokens"],
+    RangeTotal => ["total tokens", "總權杖", "总令牌", "총 토큰", "合計トークン", "tokens no total", "tokens en total"],
+    PeakUsage => ["Peak daily usage", "單日最高用量", "单日最高用量", "일일 최대 사용량", "1 日の最大使用量", "Pico de uso diário", "Pico de uso diario"],
+    UnpricedTokens => ["unpriced tokens", "未定價的權杖", "未定价的令牌", "가격 미정 토큰", "未価格のトークン", "tokens sem preço", "tokens sin precio"],
+    DateRange => ["Date range", "日期範圍", "日期范围", "날짜 범위", "日付範囲", "Período", "Intervalo de fechas"],
+    MoreDateRanges => ["More date ranges", "更多日期範圍", "更多日期范围", "더 많은 날짜 범위", "その他の日付範囲", "Mais períodos", "Más intervalos de fechas"],
+    EstimatedCost => ["Estimated cost", "估計費用", "估算费用", "예상 비용", "推定費用", "Custo estimado", "Coste estimado"],
+    NoPricing => ["No pricing available", "無定價資料", "无定价信息", "가격 정보 없음", "価格情報なし", "Preço indisponível", "Precio no disponible"],
+    LessThan => ["Less than {amount}", "少於 {amount}", "少于 {amount}", "{amount} 미만", "{amount} 未満", "Menos de {amount}", "Menos de {amount}"],
+    DailyTokens => ["Daily tokens", "每日權杖", "每日令牌", "일별 토큰", "日別トークン", "Tokens por dia", "Tokens por día"],
+    UsageUnavailable => ["Usage unavailable", "用量無法取得", "用量不可用", "사용량을 확인할 수 없음", "使用量を取得できません", "Uso indisponível", "Uso no disponible"],
+    CostUnavailable => ["Cost unavailable", "費用無法取得", "费用不可用", "비용을 확인할 수 없음", "費用を取得できません", "Custo indisponível", "Coste no disponible"],
+    CollectingUsage => ["Collecting usage…", "正在收集用量…", "正在采集用量…", "사용량 수집 중…", "使用量を収集中…", "Coletando dados de uso…", "Recopilando datos de uso…"],
+    StartAtLogin => ["Start at Login", "登入時啟動", "登录时启动", "로그인 시 시작", "ログイン時に起動", "Iniciar ao entrar", "Iniciar al iniciar sesión"],
+    HideToTray => ["Hide to tray", "隱藏至系統匣", "隐藏到系统托盘", "트레이로 숨기기", "トレイに隠す", "Ocultar na bandeja", "Ocultar en la bandeja"],
+    Overview => ["Overview", "總覽", "概览", "개요", "概要", "Visão geral", "Resumen"],
+    Trends => ["Trends", "趨勢", "趋势", "추세", "傾向", "Tendências", "Tendencias"],
+    Activity => ["Activity", "活動", "活动", "활동", "アクティビティ", "Atividade", "Actividad"],
+    Projects => ["Projects", "專案", "项目", "프로젝트", "プロジェクト", "Projetos", "Proyectos"],
+}

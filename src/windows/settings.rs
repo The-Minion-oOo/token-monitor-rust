@@ -1,5 +1,6 @@
 use super::appearance::Palette;
-use super::{Page, TrayApp, UsageView, live_rate, model_settings};
+use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, live_rate, model_settings};
+use crate::desktop_locale::{self, Text};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -64,32 +65,52 @@ impl TrayApp {
         if self.page != Page::Settings {
             return;
         }
-        ui.small(RichText::new("Settings").strong());
+        ui.small(RichText::new(desktop_locale::text(ui, Text::Settings)).strong());
         ui.add_space(8.0);
+        if self.language.ui(ui)
+            && let Some(status) = self.language.evidence()
+        {
+            emit_benchmark(BenchmarkEvent::DesktopLanguage {
+                status: status.clone(),
+            });
+        }
+        let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let previous = self.settings.section;
         let count = format!("{} visible", self.home_settings.sections().count());
         let height = (ui.available_height() - 126.0).max(80.0);
         let sections = [
-            (Section::General, "General", "Shortcuts and sign-in"),
-            (Section::Main, "Main", count.as_str()),
-            (Section::Window, "Window", "Tray and overlays"),
+            (
+                Section::General,
+                language.text(Text::General),
+                "Shortcuts and sign-in",
+            ),
+            (Section::Main, language.text(Text::Main), count.as_str()),
+            (
+                Section::Window,
+                language.text(Text::Window),
+                "Tray and overlays",
+            ),
             (
                 Section::Appearance,
-                "Appearance",
-                self.appearance.theme_name(),
+                language.text(Text::Appearance),
+                self.appearance.theme_name(language),
             ),
             (
                 Section::Collection,
-                "Collection",
+                language.text(Text::Collection),
                 "Sources, models and export",
             ),
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
-            (Section::Status, "Status", "Providers and refresh"),
+            (
+                Section::Status,
+                language.text(Text::Status),
+                "Providers and refresh",
+            ),
             (Section::Discord, "Discord", "Rich Presence"),
             (
                 Section::Plugins,
-                "Plugins",
+                language.text(Text::Plugins),
                 if self.plugins.installed() {
                     "Quota alerts"
                 } else {
@@ -98,12 +119,12 @@ impl TrayApp {
             ),
             (
                 Section::Subscriptions,
-                "Subscriptions",
+                language.text(Text::Subscriptions),
                 "Plans and renewal dates",
             ),
             (
                 Section::Sync,
-                "Multi-device Sync",
+                language.text(Text::Sync),
                 self.hub_receiver.summary(self.hub.is_some()),
             ),
         ];

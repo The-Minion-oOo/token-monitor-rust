@@ -261,12 +261,17 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui, integrations: impl FnOnce(&mut Ui)) {
         ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Appearance");
+            let language = crate::desktop_locale::language(ui);
+            ui.heading(language.text(crate::desktop_locale::Text::Appearance));
             let previous = (self.saved.theme, self.saved.zoom);
             let (mut theme, mut zoom) = previous;
             ui.horizontal_wrapped(|ui| {
                 for choice in ThemeChoice::CHOICES {
-                    ui.selectable_value(&mut theme, choice, choice.label("Follow system"));
+                    ui.selectable_value(
+                        &mut theme,
+                        choice,
+                        choice.translated(language, "Follow system"),
+                    );
                 }
             });
             ui.horizontal_wrapped(|ui| {

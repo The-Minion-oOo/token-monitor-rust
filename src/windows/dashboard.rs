@@ -1,11 +1,13 @@
 use super::appearance::Palette;
-use super::{DashboardTab, Page, Period, ProjectRange, TrayApp, data_card, format_tokens};
+use super::{DashboardTab, Page, Period, ProjectRange, TrayApp, data_card};
+use crate::desktop_locale::{self, Text};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
 impl TrayApp {
     pub(super) fn dashboard_overview(&mut self, ui: &mut Ui) {
         let palette = Palette::workspace(ui);
+        let language = desktop_locale::language(ui);
         ui.horizontal_wrapped(|ui| {
             for (range, label) in [
                 (Period::Today, "Day"),
@@ -91,7 +93,7 @@ impl TrayApp {
                                     .zip(colors)
                             {
                                 ui.small(
-                                    RichText::new(format!("{label} {}", format_tokens(amount)))
+                                    RichText::new(format!("{label} {}", language.count(amount)))
                                         .color(color),
                                 );
                             }
@@ -128,7 +130,11 @@ impl TrayApp {
                                     ui.small("Device");
                                     ui.strong("This device");
                                     if let Some(tokens) = device_tokens {
-                                        ui.small(format!("{} tokens", format_tokens(tokens)));
+                                        ui.small(format!(
+                                            "{} {}",
+                                            language.count(tokens),
+                                            language.text(Text::Tokens)
+                                        ));
                                     }
                                 }
                                 1 => {

@@ -1,6 +1,7 @@
 mod feed;
 
 use super::{appearance::muted, profile_json};
+use crate::desktop_locale::{Language, Text};
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -143,18 +144,32 @@ impl Display {
     }
 
     pub(super) fn cost(self, usd: f64, tokens: u128, unpriced: u128) -> String {
+        self.localized_cost(Language::English, usd, tokens, unpriced)
+    }
+
+    pub(super) fn localized_cost(
+        self,
+        language: Language,
+        usd: f64,
+        tokens: u128,
+        unpriced: u128,
+    ) -> String {
         if usd == 0.0 && unpriced > 0 && unpriced == tokens {
-            return "No pricing available".into();
+            return language.text(Text::NoPricing).into();
         }
         let amount = usd * self.rate;
         if self.currency.code == "USD" || !amount.is_finite() {
             // Keep the existing Windows precision for small USD estimates.
             return match usd {
-                cost if cost > 0.0 && cost < 0.000001 => "Less than $0.000001 USD".into(),
-                cost if cost > 0.0 && cost < 0.01 => {
-                    format!("${} USD", format!("{cost:.6}").trim_end_matches('0'))
-                }
-                cost => format!("${cost:.2} USD"),
+                cost if cost > 0.0 && cost < 0.000001 => language.text(Text::LessThan).replace(
+                    "{amount}",
+                    &format!("${} USD", language.decimal("0.000001".into())),
+                ),
+                cost if cost > 0.0 && cost < 0.01 => format!(
+                    "${} USD",
+                    language.decimal(format!("{cost:.6}").trim_end_matches('0').to_owned()),
+                ),
+                cost => format!("${} USD", language.decimal(format!("{cost:.2}"))),
             };
         }
         let amount = fixed(amount, 6).parse::<f64>().unwrap_or(amount);
@@ -166,7 +181,7 @@ impl Display {
         format!(
             "{}{} {}",
             self.currency.symbol,
-            fixed(amount, digits),
+            language.decimal(fixed(amount, digits)),
             self.currency.code
         )
     }

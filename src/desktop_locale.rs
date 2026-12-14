@@ -1,0 +1,452 @@
+mod catalog;
+mod system;
+
+use crate::profile_json;
+pub(crate) use catalog::Text;
+use chrono::{Datelike, NaiveDate};
+use eframe::egui::{self, Context, FontData, FontDefinitions, FontFamily, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fmt::Display;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum Language {
+    #[serde(rename = "auto")]
+    System,
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-TW")]
+    TraditionalChinese,
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+    #[serde(rename = "ko")]
+    Korean,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "pt-BR")]
+    Portuguese,
+    #[serde(rename = "es")]
+    Spanish,
+}
+
+impl Language {
+    const CHOICES: [Self; 8] = [
+        Self::System,
+        Self::English,
+        Self::TraditionalChinese,
+        Self::SimplifiedChinese,
+        Self::Korean,
+        Self::Japanese,
+        Self::Portuguese,
+        Self::Spanish,
+    ];
+
+    pub(crate) const fn tag(self) -> &'static str {
+        match self {
+            Self::System => "auto",
+            Self::English => "en",
+            Self::TraditionalChinese => "zh-TW",
+            Self::SimplifiedChinese => "zh-CN",
+            Self::Korean => "ko",
+            Self::Japanese => "ja",
+            Self::Portuguese => "pt-BR",
+            Self::Spanish => "es",
+        }
+    }
+
+    pub(crate) fn choice(tag: &str) -> Option<Self> {
+        Self::CHOICES.into_iter().find(|choice| choice.tag() == tag)
+    }
+
+    fn label(self, active: Self) -> &'static str {
+        match self {
+            Self::System => active.text(Text::System),
+            Self::English => "English",
+            Self::TraditionalChinese => "Traditional Chinese",
+            Self::SimplifiedChinese => "Simplified Chinese",
+            Self::Korean => "Korean",
+            Self::Japanese => "Japanese",
+            Self::Portuguese => "Português (Brasil)",
+            Self::Spanish => "Español",
+        }
+    }
+
+    pub(crate) const fn text(self, key: Text) -> &'static str {
+        key.translations()[match self {
+            Self::System | Self::English => 0,
+            Self::TraditionalChinese => 1,
+            Self::SimplifiedChinese => 2,
+            Self::Korean => 3,
+            Self::Japanese => 4,
+            Self::Portuguese => 5,
+            Self::Spanish => 6,
+        }]
+    }
+
+    fn from_preference(tag: &str) -> Option<Self> {
+        let tag = tag
+            .trim()
+            .split(['.', '@'])
+            .next()?
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        let mut parts = tag.split('-');
+        Some(match parts.next()? {
+            "en" => Self::English,
+            "zh" => {
+                let context: Vec<_> = parts.collect();
+                if !context
+                    .iter()
+                    .any(|part| matches!(*part, "hant" | "tw" | "hk" | "mo"))
+                    && context
+                        .iter()
+                        .any(|part| matches!(*part, "hans" | "cn" | "sg" | "my"))
+                {
+                    Self::SimplifiedChinese
+                } else {
+                    Self::TraditionalChinese
+                }
+            }
+            "ko" | "kr" => Self::Korean,
+            "ja" => Self::Japanese,
+            "pt" => Self::Portuguese,
+            "es" => Self::Spanish,
+            _ => return None,
+        })
+    }
+
+    fn from_preferences(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        tags.into_iter()
+            .find_map(|tag| Self::from_preference(tag.as_ref()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn count(self, value: impl Display) -> String {
+        let digits = value.to_string();
+        let separator = match self {
+            Self::Portuguese => '.',
+            Self::Spanish if digits.trim_start_matches('-').len() <= 4 => return digits,
+            Self::Spanish => '.',
+            _ => ',',
+        };
+        group_digits(&digits, separator)
+    }
+
+    pub(crate) fn decimal(self, value: String) -> String {
+        if matches!(self, Self::Portuguese | Self::Spanish) {
+            value.replace('.', ",")
+        } else {
+            value
+        }
+    }
+
+    pub(crate) fn date(self, date: NaiveDate) -> String {
+        let day = date.day();
+        let year = date.year();
+        let month = date.month();
+        match self {
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => {
+                format!("{year}年{month}月{day}日")
+            }
+            Self::Korean => format!("{year}년 {month}월 {day}일"),
+            Self::Portuguese | Self::Spanish => {
+                let names = if self == Self::Portuguese {
+                    [
+                        "janeiro",
+                        "fevereiro",
+                        "março",
+                        "abril",
+                        "maio",
+                        "junho",
+                        "julho",
+                        "agosto",
+                        "setembro",
+                        "outubro",
+                        "novembro",
+                        "dezembro",
+                    ]
+                } else {
+                    [
+                        "enero",
+                        "febrero",
+                        "marzo",
+                        "abril",
+                        "mayo",
+                        "junio",
+                        "julio",
+                        "agosto",
+                        "septiembre",
+                        "octubre",
+                        "noviembre",
+                        "diciembre",
+                    ]
+                };
+                format!("{day} de {} de {year}", names[date.month0() as usize])
+            }
+            _ => date.format("%B %-d, %Y").to_string(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn short_date(self, date: NaiveDate) -> String {
+        match self {
+            Self::Portuguese | Self::Spanish => date.format("%-d/%-m").to_string(),
+            Self::Korean => format!("{}월 {}일", date.month(), date.day()),
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => {
+                format!("{}月{}日", date.month(), date.day())
+            }
+            _ => date.format("%-m/%-d").to_string(),
+        }
+    }
+
+    fn font(self) -> Option<&'static [u8]> {
+        Some(match self {
+            Self::TraditionalChinese => include_bytes!("desktop_locale/fonts/tc.otf"),
+            Self::SimplifiedChinese => include_bytes!("desktop_locale/fonts/sc.otf"),
+            Self::Korean => include_bytes!("desktop_locale/fonts/kr.otf"),
+            Self::Japanese => include_bytes!("desktop_locale/fonts/jp.otf"),
+            _ => return None,
+        })
+    }
+}
+
+pub(crate) fn group_digits(value: &str, separator: char) -> String {
+    let digits = value.trim_start_matches('-');
+    let mut result = String::with_capacity(value.len() + value.len() / 3);
+    if digits.len() != value.len() {
+        result.push('-');
+    }
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            result.push(separator);
+        }
+        result.push(digit);
+    }
+    result
+}
+
+fn language_id() -> egui::Id {
+    egui::Id::unique("desktop-language")
+}
+
+pub(crate) fn language(ui: &Ui) -> Language {
+    ui.ctx()
+        .data(|data| data.get_temp(language_id()))
+        .unwrap_or_default()
+}
+
+pub(crate) fn text(ui: &Ui, key: Text) -> &'static str {
+    language(ui).text(key)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Saved {
+    language: Language,
+}
+
+pub(crate) struct Settings {
+    path: PathBuf,
+    choice: Language,
+    active: Language,
+    unavailable: bool,
+    save_error: bool,
+    benchmark: bool,
+    report: Option<Value>,
+}
+
+impl Settings {
+    pub(crate) fn open(root: &Path, ctx: &Context, benchmark: bool) -> Self {
+        let path = root.join(if benchmark {
+            "desktop-language-fixture.json"
+        } else {
+            "desktop-language.json"
+        });
+        let saved: io::Result<Saved> = profile_json::read(&path);
+        let unavailable = saved.is_err();
+        let mut settings = Self {
+            path,
+            choice: Language::default(),
+            active: Language::default(),
+            unavailable,
+            save_error: false,
+            benchmark,
+            report: None,
+        };
+        settings.apply(ctx, saved.unwrap_or_default().language);
+        settings
+    }
+
+    fn apply(&mut self, ctx: &Context, choice: Language) {
+        let next = if choice == Language::System {
+            Language::from_preferences(system::preferred_languages())
+        } else {
+            choice
+        };
+        if next != self.active && (next.font().is_some() || self.active.font().is_some()) {
+            let mut definitions = FontDefinitions::default();
+            if let Some(font) = next.font() {
+                let id = "desktop-translations".to_owned();
+                definitions
+                    .font_data
+                    .insert(id.clone(), Arc::new(FontData::from_static(font)));
+                for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                    definitions
+                        .families
+                        .entry(family)
+                        .or_default()
+                        .push(id.clone());
+                }
+            }
+            ctx.set_fonts(definitions);
+        }
+        self.choice = choice;
+        self.active = next;
+        ctx.data_mut(|data| data.insert_temp(language_id(), next));
+    }
+
+    pub(crate) fn choose(&mut self, choice: Language, ctx: &Context) -> bool {
+        if self.unavailable {
+            return false;
+        }
+        self.save_error = profile_json::write(&self.path, &Saved { language: choice }).is_err();
+        if !self.save_error {
+            self.apply(ctx, choice);
+        }
+        !self.save_error
+    }
+
+    pub(crate) fn ui(&mut self, ui: &mut Ui) -> bool {
+        let right_edge = ui.clip_rect().right();
+        let row = ui.horizontal_wrapped(|ui| {
+            ui.label(self.active.text(Text::Language));
+            let mut choice = self.choice;
+            ui.add_enabled_ui(!self.unavailable, |ui| {
+                egui::ComboBox::from_id_salt("desktop-language-choice")
+                    .selected_text(choice.label(self.active))
+                    .show_ui(ui, |ui| {
+                        for option in Language::CHOICES {
+                            ui.selectable_value(&mut choice, option, option.label(self.active));
+                        }
+                    });
+            });
+            if choice != self.choice {
+                self.choose(choice, ui.ctx());
+            }
+        });
+        if self.unavailable {
+            ui.small("Could not read the desktop language setting.");
+        } else if self.save_error {
+            ui.small("Could not save the desktop language.");
+        }
+        if !self.benchmark {
+            return false;
+        }
+        let active = self.active;
+        let date = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+        let glyphs = ui.fonts_mut(|fonts| {
+            fonts.has_glyphs(
+                &egui::FontId::proportional(15.0),
+                active.text(Text::Settings),
+            )
+        });
+        let status = json!({
+            "choice": self.choice.tag(),
+            "active": active.tag(),
+            "date": active.date(date),
+            "count": active.count(1_234_567),
+            "value": active.decimal("0.000073".to_owned()),
+            "glyphsReady": glyphs,
+            "controlsFit": row.response.rect.right() <= right_edge + 0.5,
+        });
+        let changed = self.report.as_ref() != Some(&status);
+        self.report = Some(status);
+        changed
+    }
+
+    pub(crate) fn evidence(&self) -> Option<&Value> {
+        self.report.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{FontId, RawInput};
+
+    #[test]
+    fn preferred_languages_are_selected_in_order() {
+        assert_eq!(
+            Language::from_preferences(["de-DE", "pt_PT.UTF-8", "en-GB"]),
+            Language::Portuguese
+        );
+        assert_eq!(
+            Language::from_preferences(["zh_Hant_CN"]),
+            Language::TraditionalChinese
+        );
+        assert_eq!(
+            Language::from_preferences(["zh-sg"]),
+            Language::SimplifiedChinese
+        );
+        assert_eq!(Language::from_preferences(["en-SG"]), Language::English);
+        assert_eq!(
+            Language::from_preferences(["zh-Hans-HK"]),
+            Language::TraditionalChinese
+        );
+        assert_eq!(
+            Language::from_preferences(["C.UTF-8", "de-DE"]),
+            Language::English
+        );
+    }
+
+    #[test]
+    fn counts_and_date_labels_follow_the_selected_language() {
+        let date = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+        assert_eq!(Language::English.date(date), "March 4, 2026");
+        assert_eq!(Language::Japanese.date(date), "2026年3月4日");
+        assert_eq!(Language::Korean.date(date), "2026년 3월 4일");
+        assert_eq!(Language::Portuguese.date(date), "4 de março de 2026");
+        assert_eq!(Language::Spanish.date(date), "4 de marzo de 2026");
+        assert_eq!(Language::English.count(1_234_567), "1,234,567");
+        assert_eq!(Language::Portuguese.count(1_234), "1.234");
+        assert_eq!(Language::Spanish.count(1_234), "1234");
+        assert_eq!(Language::Spanish.count(12_345), "12.345");
+        assert_eq!(Language::Portuguese.decimal("0.000073".into()), "0,000073");
+    }
+
+    #[test]
+    fn translated_controls_and_dates_have_glyphs() {
+        let profile = tempfile::tempdir().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(profile.path(), &ctx, true);
+        for selected in Language::CHOICES
+            .into_iter()
+            .filter(|choice| *choice != Language::System)
+        {
+            assert!(settings.choose(selected, &ctx));
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let body = FontId::proportional(15.0);
+                let mono = FontId::monospace(15.0);
+                for value in catalog::ALL_TEXT.iter().map(|key| selected.text(*key)) {
+                    assert!(
+                        ui.fonts_mut(|fonts| fonts.has_glyphs(&body, value)),
+                        "{} {value}",
+                        selected.tag()
+                    );
+                }
+                assert!(
+                    ui.fonts_mut(|fonts| fonts.has_glyphs(&mono, selected.text(Text::TotalTokens)))
+                );
+                assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &selected.date(date))));
+            });
+            output.textures_delta.clear();
+        }
+        let reopened = Settings::open(profile.path(), &Context::default(), true);
+        assert_eq!(reopened.active, Language::Spanish);
+        assert!(!profile.path().join("desktop-language.json").exists());
+    }
+}

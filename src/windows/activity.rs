@@ -1,8 +1,6 @@
 use super::appearance::{Palette, TextSize, muted};
-use super::{
-    BenchmarkEvent, ChartDay, data_card, emit_benchmark, format_tokens, saved_tokens,
-    snapshot_totals,
-};
+use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
+use crate::desktop_locale::{self, Language, Text};
 use crate::history::{self, DailyTotal, History};
 use crate::usage::{Snapshot, Tool};
 use chrono::{Datelike, NaiveDate};
@@ -166,18 +164,25 @@ impl ActivityView {
         });
         ui.add_space(8.0);
         let index = (selected - first).num_days() as usize;
+        let language = desktop_locale::language(ui);
         data_card(ui, |ui| {
-            ui.label(RichText::new(selected.format("%A, %b %-d, %Y").to_string()).strong());
+            let date = if language == Language::English {
+                selected.format("%A, %b %-d, %Y").to_string()
+            } else {
+                language.date(selected)
+            };
+            ui.label(RichText::new(date).strong());
             if let Some(tokens) = days[index].tokens {
                 ui.label(format!(
-                    "{} tokens",
-                    format_tokens(tokens.into_iter().map(u128::from).sum::<u128>())
+                    "{} {}",
+                    language.count(tokens.into_iter().map(u128::from).sum::<u128>()),
+                    language.text(Text::Tokens),
                 ));
                 ui.horizontal_wrapped(|ui| {
                     for (tool, count) in Tool::ALL.into_iter().zip(tokens) {
                         if tool.is_core() || count > 0 {
                             ui.label(
-                                RichText::new(format!("{} {}", tool.name(), format_tokens(count)))
+                                RichText::new(format!("{} {}", tool.name(), language.count(count)))
                                     .color(palette.tool_color(tool)),
                             );
                         }
@@ -269,6 +274,7 @@ fn activity_grid(
             );
         }
     }
+    let language = desktop_locale::language(ui);
     for (i, day) in days.iter().enumerate() {
         let week = (i + lead) / 7;
         let col = week % columns;
@@ -299,7 +305,7 @@ fn activity_grid(
         }
         let selected_day = *selected == day.date;
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, true, selected_day, day.label())
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected_day, day.label(language))
         });
         let total = day.total().unwrap_or(0);
         let level = if total == 0 {
@@ -314,7 +320,7 @@ fn activity_grid(
                 .rect_stroke(tile, 2.0, (1.25, palette.text), egui::StrokeKind::Inside);
         }
         response.on_hover_ui(|ui| {
-            ui.label(day.label());
+            ui.label(day.label(language));
         });
     }
 }

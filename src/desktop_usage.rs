@@ -1,5 +1,6 @@
 use crate::agent::scan::Scanner;
-use crate::desktop_ui::{format_tokens, icon_pixels, token_total, usage_row};
+use crate::desktop_locale::{self, Text};
+use crate::desktop_ui::{icon_pixels, token_total, usage_row};
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
 use eframe::egui::{self, Context, Ui};
 use std::io;
@@ -141,8 +142,11 @@ pub(crate) fn usage_view(
     dashboard: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
-        for (index, label) in PERIODS.into_iter().enumerate() {
-            ui.selectable_value(period, index, label);
+        for (index, label) in [Text::Today, Text::ThisMonth, Text::AllTime]
+            .into_iter()
+            .enumerate()
+        {
+            ui.selectable_value(period, index, desktop_locale::text(ui, label));
         }
     });
     ui.separator();
@@ -153,25 +157,34 @@ pub(crate) fn usage_view(
         }
     }
     if let Some(report) = reports.map(|reports| &reports[*period]) {
-        egui::ScrollArea::vertical().show(ui, |ui| show_report(ui, dashboard, report));
+        egui::ScrollArea::vertical()
+            .show(ui, |ui| show_report(ui, dashboard, *period == 0, report));
     } else if error.is_none() {
         ui.spinner();
-        ui.label("Collecting usage…");
+        ui.label(desktop_locale::text(ui, Text::CollectingUsage));
     }
 }
 
-fn show_report(ui: &mut Ui, dashboard: bool, report: &ModelReport) {
+fn show_report(ui: &mut Ui, dashboard: bool, today: bool, report: &ModelReport) {
+    let language = desktop_locale::language(ui);
     let total = report.tool_totals().into_iter().sum::<u128>();
     let (cost, unpriced) = report.pricing_totals();
     let (text, secondary) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+    if today {
+        ui.small(language.date(report.day));
+    }
     token_total(ui, total, text, secondary);
     if total > 0 && unpriced == total {
-        ui.label("Cost unavailable");
+        ui.label(language.text(Text::CostUnavailable));
     } else {
-        ui.label(format!("${cost:.4} USD"));
+        ui.label(format!("${} USD", language.decimal(format!("{cost:.4}"))));
     }
     if unpriced > 0 {
-        ui.label(format!("{} unpriced tokens", format_tokens(unpriced)));
+        ui.label(format!(
+            "{} {}",
+            language.count(unpriced),
+            language.text(Text::UnpricedTokens)
+        ));
     }
     ui.separator();
     for tool in [Tool::Codex, Tool::Claude] {

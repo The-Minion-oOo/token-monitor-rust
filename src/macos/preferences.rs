@@ -310,7 +310,12 @@ impl Preferences {
         ui.horizontal_wrapped(|ui| {
             ui.label("Theme");
             for theme in ThemeChoice::CHOICES {
-                ui.selectable_value(&mut next.theme, theme, theme.label("Follow macOS"));
+                let language = crate::desktop_locale::language(ui);
+                ui.selectable_value(
+                    &mut next.theme,
+                    theme,
+                    theme.translated(language, "Follow macOS"),
+                );
             }
         });
         ui.horizontal(|ui| {

@@ -118,6 +118,12 @@ jobs:
             /usr/bin/python3 -B benchmarks/linux_settings.py --backend x11 \
             --exe target/release/token-monitor-rust --hub target/release/token-monitor-hub \
             --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay the desktop language setting on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/desktop_locale_replay.py \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Replay AppImage on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -151,6 +157,9 @@ jobs:
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             python3 -B benchmarks/plugin_views_desktop.py --reference upstream-plugin-fixtures \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            python3 -B benchmarks/desktop_locale_replay.py \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend wayland \
