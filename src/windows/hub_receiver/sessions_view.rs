@@ -1,0 +1,264 @@
+use super::super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
+use eframe::egui::{ComboBox, ScrollArea, Ui};
+
+#[derive(Clone, Default, PartialEq)]
+enum Source {
+    #[default]
+    Local,
+    Hub(Option<String>),
+}
+
+#[derive(Default)]
+pub(super) struct SessionsView {
+    source: Source,
+    range: NamedRange,
+    titles: Option<u64>,
+    epoch: Option<u64>,
+    serial: u64,
+    request: Option<SessionRequest>,
+    report: Option<Result<SessionReport, &'static str>>,
+    reported: Option<SessionNotice>,
+}
+
+#[derive(Clone, PartialEq)]
+struct SessionNotice {
+    range: NamedRange,
+    status: &'static str,
+    count: Option<usize>,
+    total: Option<u64>,
+    titles: Option<usize>,
+    dates: Option<[String; 2]>,
+}
+
+impl SessionsView {
+    pub(super) fn remote(&self) -> bool {
+        self.source != Source::Local
+    }
+
+    pub(super) fn new_connection(&mut self) {
+        if self.remote() {
+            self.source = Source::Hub(None);
+        }
+        self.epoch = None;
+        self.request = None;
+        self.report = None;
+        self.titles = None;
+    }
+
+    pub(super) fn select(&mut self, device: Option<String>, range: NamedRange, titles: bool) {
+        let same_selection = self.source == Source::Hub(device.clone()) && self.range == range;
+        self.titles = if titles && same_selection {
+            self.current_title_generation()
+        } else {
+            None
+        };
+        self.source = device.map_or(Source::Local, |id| Source::Hub(Some(id)));
+        self.range = range;
+        self.refresh();
+    }
+
+    fn current_title_generation(&self) -> Option<u64> {
+        self.report.as_ref()?.as_ref().ok()?.title_generation
+    }
+
+    pub(super) fn refresh(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+        self.report = None;
+    }
+
+    pub(super) fn select_ui(&mut self, ui: &mut Ui, state: &State) {
+        let devices = state
+            .snapshot
+            .as_ref()
+            .filter(|_| state.status == Status::Connected)
+            .map(|snapshot| snapshot.devices.as_ref())
+            .unwrap_or_default();
+        if devices.is_empty() && !self.remote() {
+            return;
+        }
+        let previous = self.source.clone();
+        let label = match &self.source {
+            Source::Local => "This computer",
+            Source::Hub(None) => "Choose a device",
+            Source::Hub(Some(id)) => devices
+                .iter()
+                .find(|device| device.id == *id)
+                .map_or("Hub device unavailable", |device| device.name.as_str()),
+        };
+        ComboBox::from_label("Session source")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.source, Source::Local, "This computer");
+                for device in devices {
+                    ui.selectable_value(
+                        &mut self.source,
+                        Source::Hub(Some(device.id.clone())),
+                        &device.name,
+                    );
+                }
+            });
+        if self.source != previous {
+            self.titles = None;
+            self.refresh();
+        }
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui, state: &State) {
+        let before = (self.range, self.titles);
+        let generation = self.current_title_generation();
+        ui.horizontal_wrapped(|ui| {
+            ComboBox::from_label("Session date range")
+                .selected_text(self.range.label())
+                .show_ui(ui, |ui| {
+                    for range in NamedRange::ALL {
+                        ui.selectable_value(&mut self.range, range, range.label());
+                    }
+                });
+            let mut show_titles = self.titles.is_some();
+            if ui
+                .add_enabled(
+                    generation.is_some() || show_titles,
+                    eframe::egui::Checkbox::new(&mut show_titles, "Show shared titles"),
+                )
+                .changed()
+            {
+                self.titles = show_titles.then_some(generation).flatten();
+            }
+        });
+        if before != (self.range, self.titles) {
+            self.refresh();
+        }
+
+        if state.status != Status::Connected {
+            ui.label("Connect to the Hub to view shared sessions.");
+        } else if let Some(report) = self.report.as_ref() {
+            match report {
+                Ok(report) => show(ui, report),
+                Err(error) => {
+                    ui.label(*error);
+                }
+            }
+        } else if self.request.is_some() {
+            ui.label("Reading shared sessions…");
+        } else {
+            ui.label("No shared sessions are available for this selection.");
+        }
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        connection: Option<&Connection>,
+        state: &State,
+        active: bool,
+        benchmark: bool,
+    ) {
+        let snapshot = state
+            .snapshot
+            .as_ref()
+            .filter(|_| state.status == Status::Connected && active);
+        let epoch = snapshot.map(|snapshot| snapshot.connection_epoch);
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.titles = None;
+            self.refresh();
+        }
+        if self.titles.is_some()
+            && let (Some(snapshot), Source::Hub(Some(id))) = (snapshot, &self.source)
+            && !snapshot.devices.iter().any(|device| device.id == *id)
+        {
+            self.titles = None;
+            self.refresh();
+        }
+        let mut request = match (snapshot, &self.source) {
+            (Some(snapshot), Source::Hub(Some(id))) => {
+                snapshot.session_request(id, self.range, self.titles, self.serial)
+            }
+            _ => None,
+        };
+        if self.request != request {
+            self.serial = self.serial.wrapping_add(1);
+            if let Some(request) = &mut request {
+                request.nonce = self.serial;
+            }
+            self.report = None;
+            self.request = request.clone();
+            if let Some(connection) = connection {
+                connection.request_sessions(request);
+            }
+        }
+        if let Some(connection) = connection {
+            while let Some((request, report)) = connection.session_reply() {
+                if self.request.as_ref() == Some(&request) {
+                    if let Ok(report) = &report
+                        && self.titles.is_some()
+                        && self.titles != report.title_generation
+                    {
+                        self.titles = None;
+                        if let Some(request) = &mut self.request {
+                            request.titles = None;
+                        }
+                    }
+                    self.report = Some(report);
+                }
+            }
+        }
+        if benchmark && active && self.remote() {
+            let report = self.report.as_ref().and_then(|report| report.as_ref().ok());
+            let status = match (&self.request, &self.report) {
+                (_, Some(Ok(_))) => "ready",
+                (_, Some(Err(_))) => "error",
+                (Some(_), None) => "loading",
+                (None, None) => "unavailable",
+            };
+            let notice = SessionNotice {
+                range: self.range,
+                status,
+                count: report.map(|report| report.rows.len()),
+                total: report.map(|report| report.total),
+                titles: report
+                    .map(|report| report.rows.iter().filter(|row| row.title.is_some()).count()),
+                dates: report.map(|report| [report.start.clone(), report.end.clone()]),
+            };
+            if self.reported.as_ref() != Some(&notice) {
+                emit_benchmark(BenchmarkEvent::HubSessions {
+                    range: notice.range,
+                    status: notice.status,
+                    count: notice.count,
+                    total: notice.total,
+                    titles: notice.titles,
+                    dates: notice.dates.clone(),
+                });
+                self.reported = Some(notice);
+            }
+        } else {
+            self.reported = None;
+        }
+    }
+}
+
+fn show(ui: &mut Ui, report: &SessionReport) {
+    ui.heading(format!("{} tokens", format_tokens(report.total)));
+    ui.small(format!("{} through {}", report.start, report.end));
+    if report.rows.is_empty() {
+        ui.label("No shared sessions in this range.");
+        return;
+    }
+    let row_height = 2.0 * ui.text_style_height(&eframe::egui::TextStyle::Body) + 8.0;
+    ScrollArea::vertical()
+        .id_salt("remote-session-results")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_height, report.rows.len(), |ui, positions| {
+            for row in &report.rows[positions] {
+                ui.vertical(|ui| {
+                    ui.strong(row.title.as_deref().unwrap_or(&row.tool));
+                    ui.horizontal(|ui| {
+                        if let Some(model) = &row.model {
+                            ui.small(model);
+                        }
+                        ui.small(format!("{} tokens", format_tokens(row.tokens)));
+                    });
+                });
+            }
+        });
+}

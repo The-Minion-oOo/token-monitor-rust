@@ -184,6 +184,7 @@ impl TrayApp {
                             self.project_view.range = ProjectRange::Today;
                             self.sync_detail_visibility(ui.ctx());
                         } else {
+                            self.hub_receiver.local_sessions();
                             self.set_page(page, ui.ctx());
                         }
                     }

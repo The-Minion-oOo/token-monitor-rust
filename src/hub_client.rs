@@ -1,4 +1,5 @@
 use crate::hub::DeviceSummary;
+pub(crate) use crate::hub::fixed_ranges::read::{NamedRange, SessionReport};
 use crate::hub::history::RangeHistory;
 use crate::hub::projects::ProjectReport;
 use chrono::Utc;
@@ -6,6 +7,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -25,6 +27,8 @@ const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
 mod projects;
 pub(crate) use projects::ProjectRange;
+mod sessions;
+pub(crate) use sessions::{SessionReply, SessionRequest};
 mod shared_settings;
 pub(crate) use shared_settings::{SettingsOutcome, SettingsReply, SettingsRequest};
 
@@ -150,6 +154,30 @@ pub struct Snapshot {
     pub history_revision: Arc<str>,
     pub project_revision: u64,
     pub settings_revisions: [Option<u64>; 3],
+    pub(crate) connection_epoch: u64,
+    session_revisions: Arc<BTreeMap<String, Arc<str>>>,
+}
+
+impl Snapshot {
+    pub(crate) fn session_request(
+        &self,
+        device: &str,
+        range: NamedRange,
+        titles: Option<u64>,
+        nonce: u64,
+    ) -> Option<SessionRequest> {
+        let summary = self.devices.iter().find(|summary| summary.id == device)?;
+        Some(SessionRequest {
+            nonce,
+            device: device.to_owned(),
+            revision: self.session_revisions.get(device)?.clone(),
+            observed: summary.observed_at?,
+            day: summary.observation_day?,
+            projects: summary.shares_projects,
+            range,
+            titles,
+        })
+    }
 }
 
 pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
@@ -157,6 +185,13 @@ pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
 pub(crate) struct ProjectRequest(pub u64, pub ProjectRange);
 pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static str>);
 type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
+
+struct ReadWorkers {
+    history: Worker<Arc<str>, HistoryReply>,
+    projects: Worker<ProjectRequest, ProjectReply>,
+    session_requests: watch::Receiver<Option<SessionRequest>>,
+    session_replies: results::Sender<SessionReply>,
+}
 
 pub struct Connection {
     updates: watch::Receiver<State>,
@@ -166,6 +201,8 @@ pub struct Connection {
     history_replies: results::Receiver<HistoryReply>,
     project_requests: mpsc::Sender<ProjectRequest>,
     project_replies: results::Receiver<ProjectReply>,
+    session_requests: watch::Sender<Option<SessionRequest>>,
+    session_replies: results::Receiver<SessionReply>,
     settings_requests: mpsc::Sender<SettingsRequest>,
     settings_replies: results::Receiver<SettingsReply>,
     _cancel: oneshot::Sender<()>,
@@ -184,6 +221,8 @@ impl Connection {
         let (respond, history_replies) = results::channel();
         let (project_requests, project_commands) = mpsc::channel(1);
         let (project_respond, project_replies) = results::channel();
+        let (session_requests, session_commands) = watch::channel(None);
+        let (session_respond, session_replies) = results::channel();
         let (settings_requests, setting_commands) = mpsc::channel(1);
         let (setting_respond, settings_replies) = results::channel();
         thread::Builder::new()
@@ -197,9 +236,15 @@ impl Connection {
                     return;
                 };
                 runtime.block_on(async {
+                    let reads = ReadWorkers {
+                        history: (requested, respond),
+                        projects: (project_commands, project_respond),
+                        session_requests: session_commands,
+                        session_replies: session_respond,
+                    };
                     tokio::select! {
                         _ = cancelled => (),
-                        _ = run(settings, send, wake, (commands, reply), (requested, respond), (project_commands, project_respond), (setting_commands, setting_respond)) => (),
+                        _ = run(settings, send, wake, (commands, reply), reads, (setting_commands, setting_respond)) => (),
                     }
                 });
             })?;
@@ -211,6 +256,8 @@ impl Connection {
             history_replies,
             project_requests,
             project_replies,
+            session_requests,
+            session_replies,
             settings_requests,
             settings_replies,
             _cancel: cancel,
@@ -245,6 +292,14 @@ impl Connection {
         self.project_replies.try_recv().ok()
     }
 
+    pub(crate) fn request_sessions(&self, request: Option<SessionRequest>) {
+        self.session_requests.send_replace(request);
+    }
+
+    pub(crate) fn session_reply(&self) -> Option<SessionReply> {
+        self.session_replies.try_recv().ok()
+    }
+
     pub(crate) fn request_setting(&self, request: SettingsRequest) -> bool {
         self.settings_requests.try_send(request).is_ok()
     }
@@ -277,8 +332,7 @@ async fn run(
     send: watch::Sender<State>,
     wake: impl Fn(),
     removal: Worker<String, Result<(), &'static str>>,
-    history: Worker<Arc<str>, HistoryReply>,
-    projects: Worker<ProjectRequest, ProjectReply>,
+    reads: ReadWorkers,
     shared: Worker<SettingsRequest, SettingsReply>,
 ) {
     let Ok(client) = Client::builder()
@@ -294,15 +348,16 @@ async fn run(
     tokio::select! {
         _ = connect(&client, &settings, &send, &wake) => (),
         _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
-        _ = receive_reports(history, &wake, async |revision| {
+        _ = receive_reports(reads.history, &wake, async |revision| {
             let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
             (revision, result)
         }) => (),
-        _ = receive_reports(projects, &wake, async |request: ProjectRequest| {
+        _ = receive_reports(reads.projects, &wake, async |request: ProjectRequest| {
             let result = tokio::time::timeout(PROJECT_WAIT, projects::load(&client, &settings, request.1))
                 .await.unwrap_or(Err("The Hub project request timed out."));
             (request, result)
         }) => (),
+        _ = sessions::receive(&client, &settings, reads.session_requests, reads.session_replies, &wake) => (),
         _ = receive_reports(shared, &wake, async |request| shared_settings::fetch(&client, &settings, request).await) => (),
     }
 }
@@ -389,8 +444,11 @@ async fn connect(
 ) {
     let mut retry = RETRY_START;
     let mut last = None;
+    let mut epoch = 0_u64;
     loop {
-        let failure = read_stream(client, settings, |snapshot| {
+        epoch = epoch.wrapping_add(1);
+        let failure = read_stream(client, settings, |mut snapshot| {
+            snapshot.connection_epoch = epoch;
             last = Some(snapshot.clone());
             retry = RETRY_START;
             report(send, Status::Connected, Some(snapshot), wake);
@@ -488,9 +546,22 @@ struct Stats {
     all_time_project_revisions: Value,
     #[serde(default)]
     sync_settings_revisions: Value,
+    #[serde(default)]
+    fixed_range_revisions: Value,
 }
 
 impl Stats {
+    fn session_revisions(&self, devices: &[DeviceSummary]) -> BTreeMap<String, Arc<str>> {
+        devices
+            .iter()
+            .filter_map(|device| {
+                let revision = self.fixed_range_revisions[&device.id].as_str()?;
+                crate::hub::fixed_ranges::read::valid_revision(revision)
+                    .then(|| (device.id.clone(), revision.into()))
+            })
+            .collect()
+    }
+
     fn project_revision(&self) -> u64 {
         let mut hash = DefaultHasher::new();
         let now = Utc::now();
@@ -593,6 +664,8 @@ impl Events {
                 let project_revision = report.stats.project_revision();
                 let settings_revisions = crate::hub::shared_settings::Kind::ALL
                     .map(|kind| report.stats.sync_settings_revisions[kind.key()].as_u64());
+                let devices = DeviceSummary::read(&report.stats.devices, Utc::now());
+                let session_revisions = report.stats.session_revisions(&devices).into();
                 let history_revision = if report.stats.history_revision.is_empty() {
                     let mut hash = DefaultHasher::new();
                     report.stats.history_preview.hash(&mut hash);
@@ -607,10 +680,12 @@ impl Events {
                         .periods
                         .and_then(|periods| periods.today)
                         .and_then(|today| today.total_tokens),
-                    devices: DeviceSummary::read(&report.stats.devices, Utc::now()).into(),
+                    devices: devices.into(),
                     history_revision: history_revision.into(),
                     project_revision,
                     settings_revisions,
+                    connection_epoch: 0,
+                    session_revisions,
                 });
             }
             self.frame_size = 0;

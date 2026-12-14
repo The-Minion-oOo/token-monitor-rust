@@ -8,13 +8,27 @@ use std::collections::BTreeMap;
 pub(super) const RANGE_ORDER: [Range; 4] =
     [Range::Yesterday, Range::Week, Range::Last7, Range::Last30];
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Range {
+pub(crate) enum Range {
     Yesterday,
     Week,
+    #[default]
     Last7,
     Last30,
+}
+
+impl Range {
+    pub(crate) const ALL: [Self; 4] = RANGE_ORDER;
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Yesterday => "Yesterday",
+            Self::Week => "This Week",
+            Self::Last7 => "Last 7 Days",
+            Self::Last30 => "Last 30 Days",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -53,13 +67,16 @@ pub(super) struct Page {
     pub total_pages: Option<usize>,
 }
 
+pub(crate) fn valid_revision(revision: &str) -> bool {
+    (16..=64).contains(&revision.len())
+        && revision
+            .bytes()
+            .all(|ch| matches!(ch, b'a'..=b'f' | b'0'..=b'9' | b'-'))
+}
+
 impl Page {
     pub fn verify(&self) -> Result<(), Fault> {
-        let revision = &self.revision;
-        if !(16..=64).contains(&revision.len())
-            || !revision
-                .bytes()
-                .all(|ch| matches!(ch, b'a'..=b'f' | b'0'..=b'9' | b'-'))
+        if !valid_revision(&self.revision)
             || self.page >= MAX_PAGES
             || self.observed_at.len() > 40
             || (self.page == 0) != (self.ranges.is_some() && self.total_pages.is_some())
@@ -72,11 +89,21 @@ impl Page {
 }
 
 pub(super) fn admit_index(
-    mut ranges: Index,
+    ranges: Index,
     pages: usize,
     observed: &Observation,
 ) -> Result<Index, Fault> {
-    if ranges.is_empty() || pages > MAX_PAGES {
+    check_index(ranges, pages, observed.day, observed.projects, MAX_PAGES)
+}
+
+pub(super) fn check_index(
+    mut ranges: Index,
+    pages: usize,
+    today: NaiveDate,
+    projects: bool,
+    max_pages: usize,
+) -> Result<Index, Fault> {
+    if ranges.is_empty() || pages > max_pages {
         return Err(Fault::Malformed);
     }
     let mut next = 0_usize;
@@ -86,8 +113,8 @@ pub(super) fn admit_index(
         };
         if entry.first_page != next
             || (entry.page_count == 0) != (entry.sessions == 0 && entry.projects == 0)
-            || (!observed.projects && entry.projects != 0)
-            || !matches_day(kind, entry, observed.day)
+            || (!projects && entry.projects != 0)
+            || !matches_day(kind, entry, today)
         {
             return Err(Fault::Malformed);
         }

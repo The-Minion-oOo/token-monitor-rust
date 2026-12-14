@@ -24,7 +24,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
-mod fixed_ranges;
+pub(crate) mod fixed_ranges;
 pub(crate) mod history;
 pub(crate) mod project_pages;
 pub(crate) mod projects;

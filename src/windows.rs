@@ -74,6 +74,7 @@ enum Action {
     RemoveHubDevice(String),
     HubHistory(NaiveDate, NaiveDate),
     HubProjects(crate::hub_client::ProjectRange),
+    HubSessions(hub_receiver::SessionSelection),
     HubSharedSettings(hub_receiver::SharedCommand),
     HubCodexLabel(String),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
@@ -451,6 +452,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::HubCodexLabel(label)
                 }
+                line if line.starts_with("hub-sessions ") => {
+                    let Ok(selection) = serde_json::from_str(&line["hub-sessions ".len()..]) else {
+                        continue;
+                    };
+                    Action::HubSessions(selection)
+                }
                 line if line.starts_with("hub-shared-settings ") => {
                     let Ok(command) = serde_json::from_str(&line["hub-shared-settings ".len()..])
                     else {
@@ -579,6 +586,14 @@ enum BenchmarkEvent {
     HubProjects {
         range: crate::hub_client::ProjectRange,
         result: Option<serde_json::Value>,
+    },
+    HubSessions {
+        range: crate::hub_client::NamedRange,
+        status: &'static str,
+        count: Option<usize>,
+        total: Option<u64>,
+        titles: Option<usize>,
+        dates: Option<[String; 2]>,
     },
     HubAccountLabel {
         status: &'static str,
@@ -1530,7 +1545,9 @@ impl TrayApp {
             && ctx.input(|input| input.viewport().minimized != Some(true))
         {
             match (self.page, self.dashboard_tab) {
-                (Page::Sessions, _) => Some(DetailView::Sessions),
+                (Page::Sessions, _) if !self.hub_receiver.remote_sessions() => {
+                    Some(DetailView::Sessions)
+                }
                 (Page::Dashboard, DashboardTab::Projects) => {
                     Some(DetailView::Projects(self.project_view.range))
                 }
@@ -1582,6 +1599,13 @@ impl TrayApp {
     fn session_history_ui(&mut self, ui: &mut Ui) {
         self.workspace_navigation(ui, Page::Sessions);
         if self.page != Page::Sessions {
+            return;
+        }
+        self.hub_receiver.session_source(ui);
+        self.sync_detail_visibility(ui.ctx());
+        if self.hub_receiver.remote_sessions() {
+            self.session_view.watch_turns(&self.collector, false);
+            self.hub_receiver.sessions_ui(ui);
             return;
         }
         if self.session_view.selected.is_some() && self.session_view.turns.is_some() {
@@ -2056,7 +2080,8 @@ impl TrayApp {
                     .inner_margin(egui::Margin::symmetric(0, 6)),
             )
             .show(ui, |ui| {
-                if current == Page::Sessions && !is_settings {
+                if current == Page::Sessions && !is_settings && !self.hub_receiver.remote_sessions()
+                {
                     self.session_view.tool_filters(ui, palette);
                 }
                 ui.separator();
@@ -2159,7 +2184,11 @@ impl TrayApp {
                             if let Some(limits) = self.limits(current) {
                                 limits.refresh(ui.ctx());
                             } else if current == Page::Sessions {
-                                self.refresh_detail();
+                                if self.hub_receiver.remote_sessions() {
+                                    self.hub_receiver.refresh_sessions();
+                                } else {
+                                    self.refresh_detail();
+                                }
                             } else if current == Page::Dashboard {
                                 if self.dashboard_tab != DashboardTab::Projects {
                                     self.refresh();
@@ -2524,6 +2553,7 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Sessions => {
+                    self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -2564,6 +2594,7 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::SearchSessions(query) => {
+                    self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                     self.session_view.query = query;
@@ -2573,6 +2604,7 @@ impl eframe::App for TrayApp {
                     self.session_view.reset_scroll = true;
                 }
                 Action::OpenSession(query) => {
+                    self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                     self.session_view.query = query;
@@ -2590,6 +2622,11 @@ impl eframe::App for TrayApp {
                     self.hub_receiver.benchmark_history(first, through)
                 }
                 Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
+                Action::HubSessions(selection) => {
+                    self.hub_receiver.benchmark_sessions(selection);
+                    self.set_page(Page::Sessions, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::HubSharedSettings(command) => self.hub_receiver.benchmark_shared(command),
                 Action::HubCodexLabel(label) => {
                     if let Some(key) = self.codex_limits.verified_presentation_key(Utc::now()) {
@@ -2649,7 +2686,11 @@ impl eframe::App for TrayApp {
                 }
             }
         }
-        self.hub_receiver.poll(ctx, self.benchmark);
+        self.hub_receiver.poll(
+            ctx,
+            self.visible && self.page == Page::Sessions,
+            self.benchmark,
+        );
         let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
         if self.quitting && !self.export.in_progress() && !finishing_cli {
             ctx.send_viewport_cmd(ViewportCommand::Close);
