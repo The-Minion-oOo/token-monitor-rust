@@ -1,17 +1,20 @@
 """Replay a packaged desktop in Xfce and in Sway with their real tray panels."""
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote
 
 import dbus
+from dbus.bus import BusConnection
 
 from headless_agent import write_claude, write_codex
 from linux_desktop import isolated_env
@@ -51,13 +54,14 @@ def desktop_process(args, env, log_path):
             print(log_path.read_text(encoding='utf-8', errors='replace')[-3000:], file=sys.stderr)
             raise
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=4)
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=4)
 
 
 def until(label, check):
@@ -79,7 +83,8 @@ def configure_desktop(root, backend, env, stack):
     if backend == 'x11':
         config = Path(env['XDG_CONFIG_HOME']) / 'xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml'
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(XFCE_PANEL, encoding='utf-8')
+        with config.open('x', encoding='utf-8') as stream:
+            stream.write(XFCE_PANEL)
         stack.enter_context(desktop_process(['xfwm4', '--compositor=off', '--sm-client-disable'],
                                              env, root / 'xfwm4.log'))
         until('Xfce window manager', lambda: 'window id # 0x' in read_command(
@@ -158,19 +163,24 @@ def check_fullscreen(env, backend, initial):
         until(f'Wayland fullscreen {enable}', lambda: sway_window(env).get('fullscreen_mode') == int(enable))
 
 
-def replay(image, backend, root):
-    env = os.environ.copy()
+def replay(image, backend, root, env, bus):
     home = Path(env['HOME'])
     x11 = backend == 'x11'
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_claude(home, now)
-    bus = dbus.SessionBus()
     with ExitStack() as stack:
         panel = configure_desktop(root, backend, env, stack)
         with running(image, None, env, root / 'app.log', launch_args=('--appimage-extract-and-run',),
                      stop_by_command=False) as (command, wait):
             initial = wait(backend=backend, page='Home', visible=True, tray=False, tokens=350, stale=False)
+
+            def wait_window(x11_visible):
+                if x11:
+                    wait_x11_map(initial['window_id'], x11_visible)
+                else:
+                    until('visible Wayland window', lambda: sway_window(env).get('visible') is True)
+
             panel_log = root / 'panel.log'
             with desktop_process(panel, env, panel_log):
                 service = until('tray item in the desktop panel', lambda: registered_item(bus))
@@ -184,21 +194,19 @@ def replay(image, backend, root):
                 check_fullscreen(env, backend, initial)
                 command('hide')
                 wait(visible=not x11, tray=True)
-                if x11:
-                    wait_x11_map(initial['window_id'], False)
+                wait_window(False)
                 choose(bus, service, 'Dashboard')
                 wait(page='Dashboard', visible=True, tray=True, model_rows=2)
-                if x11:
-                    wait_x11_map(initial['window_id'], True)
+                wait_window(True)
                 write_codex(home, now, 2, codex)
                 choose(bus, service, 'Refresh')
                 wait(page='Dashboard', tokens=490, stale=False)
                 command('hide')
                 wait(visible=not x11, tray=True)
+                wait_window(False)
 
             wait(visible=True, tray=False)
-            if x11:
-                wait_x11_map(initial['window_id'], True)
+            wait_window(True)
             with desktop_process(panel, env, root / 'panel-restart.log'):
                 service = until('tray item after panel restart', lambda: registered_item(bus))
                 wait(tray=True, visible=True)
@@ -215,15 +223,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--backend', choices=['x11', 'wayland'], required=True)
-    parser.add_argument('--session-root', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not __debug__:
         parser.error('Run with assertions enabled')
     image = args.image.resolve(strict=True)
-    if args.session_root is not None:
-        print(json.dumps(replay(image, args.backend, args.session_root)))
-        return
-
     with tempfile.TemporaryDirectory(prefix='token-monitor-linux-desktop-') as directory:
         root = Path(directory)
         env = isolated_env(root)
@@ -240,10 +243,27 @@ def main():
                        WLR_LIBINPUT_NO_DEVICES='1', XDG_CURRENT_DESKTOP='sway')
         else:
             env.update(GDK_BACKEND='x11', XDG_CURRENT_DESKTOP='XFCE')
-        subprocess.run(['dbus-run-session', '--', sys.executable, '-B', str(Path(__file__).resolve()),
-                        '--image', str(image), '--backend', args.backend, '--session-root', str(root)],
-                       env=env, check=True, timeout=180)
+        socket = runtime / 'session-bus'
+        address = f'unix:path={quote(str(socket))}'
+        with desktop_process(['dbus-daemon', '--session', '--nofork', f'--address={address}'],
+                             env, root / 'dbus.log'):
+            until('private session bus', socket.is_socket)
+            env['DBUS_SESSION_BUS_ADDRESS'] = address
+            bus = BusConnection(address)
+            try:
+                print(json.dumps(replay(image, args.backend, root, env, bus)))
+            finally:
+                bus.close()
+
+
+def deadline_expired(_signal, _frame):
+    raise TimeoutError('The Linux desktop replay did not finish')
 
 
 if __name__ == '__main__':
-    main()
+    signal.signal(signal.SIGALRM, deadline_expired)
+    signal.alarm(180)
+    try:
+        main()
+    finally:
+        signal.alarm(0)
