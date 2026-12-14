@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, Metadata};
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -253,6 +253,7 @@ fn read_turn(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
     use std::io::Write;
 
     #[test]
