@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::panel::{NativePanel, bounds, rect};
 use super::platform::active_app_fullscreen;
+use super::readout::Usage;
 
 const RESAMPLE: Duration = Duration::from_millis(500);
 pub(super) const FIXTURE_DISPLAY: u32 = 20_002;
@@ -49,22 +50,16 @@ pub(super) fn displays() -> Vec<Screen> {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Reading {
-    total: u128,
-    cost: Option<f64>,
-    unpriced: u128,
+    usage: Usage,
     codex: u64,
     claude: u64,
 }
 
 impl From<&ModelReport> for Reading {
     fn from(report: &ModelReport) -> Self {
-        let total = report.tool_totals().into_iter().sum();
-        let (cost, unpriced) = report.pricing_totals();
         let tokens = |tool| report.tools.get(&tool).map_or(0, |row| row.tokens.total());
         Self {
-            total,
-            cost: (total == 0 || unpriced < total).then_some(cost),
-            unpriced,
+            usage: report.into(),
             codex: tokens(Tool::Codex),
             claude: tokens(Tool::Claude),
         }
@@ -110,14 +105,8 @@ impl Panel {
                 || ["—".into(), "—".into(), "Codex —".into(), "Claude —".into()],
                 |reading| {
                     [
-                        compact_tokens(reading.total),
-                        reading.cost.map_or_else(
-                            || "—".into(),
-                            |cost| {
-                                let partial = if reading.unpriced > 0 { "+" } else { "" };
-                                format!("${cost:.2}{partial}")
-                            },
-                        ),
+                        compact_tokens(reading.usage.tokens),
+                        reading.usage.cost_label(),
                         format!("Codex {}", compact_tokens(reading.codex)),
                         format!("Claude {}", compact_tokens(reading.claude)),
                     ]
@@ -296,7 +285,7 @@ impl Dock {
             today: active
                 .and_then(|panel| panel.drawn)
                 .and_then(|drawn| drawn.reading)
-                .map(|reading| reading.total),
+                .map(|reading| reading.usage.tokens),
         }
     }
 }
