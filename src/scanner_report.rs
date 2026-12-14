@@ -116,6 +116,7 @@ impl Tool {
         Self::OpenCodeReview,
     ];
 
+    #[cfg(windows)]
     pub const fn index(self) -> usize {
         self as usize
     }

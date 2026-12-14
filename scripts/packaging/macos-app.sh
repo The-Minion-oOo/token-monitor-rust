@@ -32,11 +32,6 @@ metadata="$work/metadata.json"
 cargo metadata --locked --no-deps --format-version 1 > "$metadata"
 version=$(python3 -c 'import json, sys; print(next(p["version"] for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "token-monitor-rust"))' "$metadata")
 target_dir=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_directory"])' "$metadata")
-cargo build --locked --release --target "$target" --bin token-monitor-rust
-exe="$bundle/Contents/MacOS/token-monitor-rust"
-cp "$target_dir/$target/release/token-monitor-rust" "$exe"
-test "$(lipo -archs "$exe")" = "$arch"
-
 resource="$bundle/Contents/Resources"
 curl --fail --location --silent --show-error \
   "https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/$scanner" \
@@ -49,6 +44,11 @@ curl --fail --location --silent --show-error \
 unzip -q "$work/tokscale-source.zip" -d "$work"
 python3 scripts/windows_notices.py --target "$target" --output "$resource/THIRD-PARTY-NOTICES.txt" \
   --scanner-source "$work/tokscale-$pin_commit"
+
+cargo build --locked --release --target "$target" --bin token-monitor-rust
+exe="$bundle/Contents/MacOS/token-monitor-rust"
+cp "$target_dir/$target/release/token-monitor-rust" "$exe"
+test "$(lipo -archs "$exe")" = "$arch"
 
 python3 - "$bundle/Contents/Info.plist" "$version" <<'PY'
 import plistlib

@@ -26,6 +26,10 @@ SUPPLEMENTS = {
     "uuid-simd": "simd-MIT.txt",
     "vsimd": "simd-MIT.txt",
 }
+APPLE_MIT = {
+    "block2", "dispatch", "objc-sys", "objc2", "objc2-app-kit", "objc2-encode",
+    "objc2-foundation",
+}
 LICENSE_FILE = re.compile(r"^(?:unlicen[cs]e|licen[cs]e|copying|copyright|notice|patents)(?:$|[.-])", re.I)
 
 
@@ -99,6 +103,8 @@ def main():
             if not files:
                 if name in SUPPLEMENTS:
                     files = [FALLBACK / SUPPLEMENTS[name]]
+                elif name in APPLE_MIT and item["license"] == "MIT":
+                    files = [FALLBACK / "apple-bindings-MIT.txt"]
                 elif "Apache-2.0" in (item["license"] or ""):
                     files = [rust_docs / "licenses/Apache-2.0.txt"]
                 else:
