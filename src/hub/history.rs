@@ -108,6 +108,18 @@ impl HistoryUpdate {
             _ => 0,
         }
     }
+
+    pub(super) fn recovery_size(&self, history: &HistoryDocument) -> Option<usize> {
+        (self.availability != Some(false)).then_some(history.bytes)
+    }
+
+    pub(super) fn restore(&mut self, history: HistoryDocument) -> bool {
+        let changed = self.wire() != Some(&history.wire);
+        if changed {
+            self.change = HistoryChange::Available(Arc::new(history));
+        }
+        changed
+    }
 }
 
 #[derive(Clone)]
@@ -157,6 +169,11 @@ impl HistoryDocument {
             wire["dailyTotalsRevision"] = revision.into();
         }
         Some(Self::new(wire))
+    }
+
+    pub(super) fn recovery(raw: &Value) -> Option<Self> {
+        let history = Self::read(raw)?;
+        (history.wire["summary"]["activeDaysComplete"] == true).then_some(history)
     }
 }
 
@@ -741,6 +758,21 @@ mod tests {
         assert_eq!(
             reenabled.wire().unwrap()["summary"]["activeDaysComplete"],
             false
+        );
+        let recovery = HistoryDocument::recovery(original.wire().unwrap()).unwrap();
+        assert!(disabled.recovery_size(&recovery).is_none());
+        assert!(reenabled.recovery_size(&recovery).is_some());
+        assert!(reenabled.restore(recovery));
+        assert_eq!(
+            reenabled.wire().unwrap()["summary"]["activeDaysComplete"],
+            true
+        );
+        assert!(
+            HistoryDocument::recovery(&json!({
+                "dailyTotals":[{"date":day,"tokens":10},{"date":day,"tokens":20}],
+                "summary":{"activeDaysComplete":true}
+            }))
+            .is_none()
         );
 
         let mut omitted = HistoryUpdate::read(&json!({"history":{

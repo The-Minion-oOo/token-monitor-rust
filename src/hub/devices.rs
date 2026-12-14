@@ -1,5 +1,5 @@
 use super::Published;
-use super::history::{self, HistoryUpdate, Source};
+use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::projects::{self, ProjectInfo, ProjectReport};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
@@ -205,6 +205,20 @@ impl Device {
         // Include inactive periods, since an explicit producer window can use a
         // different time zone and a corrected clock may make a period visible.
         self.period_bytes + self.history.encoded_size() + 2048
+    }
+
+    pub(super) fn recovery_projection_size(&self, history: &HistoryDocument) -> Option<usize> {
+        Some(
+            self.projection_size() - self.history.encoded_size()
+                + self.history.recovery_size(history)?,
+        )
+    }
+
+    pub(super) fn restore_history(&mut self, history: HistoryDocument) -> bool {
+        let changed = self.history.restore(history);
+        let previous = self.history_cutoff;
+        self.history_cutoff = self.check_history_day();
+        changed || self.history_cutoff != previous
     }
 
     fn active_period(&self, idx: usize, now: DateTime<Utc>) -> Option<&Map<String, Value>> {
