@@ -88,12 +88,15 @@ def choose(bus, service, label):
 def wait_x11_map(window, visible, env=None):
     expected = 'IsViewable' if visible else 'IsUnMapped'
     deadline = time.monotonic() + 5
+    observed = ''
     while time.monotonic() < deadline:
-        result = subprocess.run(['xwininfo', '-id', str(window)], env=env, text=True, capture_output=True, check=True)
+        result = subprocess.run(['xwininfo', '-id', hex(window)], env=env, text=True, capture_output=True, timeout=2)
         if f'Map State: {expected}' in result.stdout:
             return
+        observed = result.stderr.strip() or next(
+            (line.strip() for line in result.stdout.splitlines() if 'Map State:' in line), 'no map state')
         time.sleep(0.05)
-    raise AssertionError(f'X11 window did not become {expected}')
+    raise AssertionError(f'X11 window did not become {expected}. Last observation was {observed}')
 
 
 def verify_launch_entry(entry, exe, scanner=None):
