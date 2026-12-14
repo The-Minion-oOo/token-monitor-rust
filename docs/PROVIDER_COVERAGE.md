@@ -93,7 +93,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 - For limits, check the supported sign-in method, account separation, refresh and reset, empty allowance, and offline and authorization failures. Record which checks use fixtures, which use the reference adapter, and which use a real account.
 - Keep untested host, sign-in and data combinations open. Tool quotas, desktop account sign-ins and WSL have their own open checks. [Tool quotas](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Web and desktop quotas](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [WSL usage](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110)
 
-Run the matrix check with Python 3 and a local checkout containing the reference tag. It compares the published rows and IDs, checks their evidence links and compares the Rust usage IDs and pending quota entries. [Verification script](../scripts/check_provider_coverage.py)
+The Windows package workflow checks the matrix against the pinned Javis commit. Run the same check locally with Python 3 and a checkout containing that commit. It verifies the published rows, fixture links, Rust scanner registry, and quota routes. [Verification script](../scripts/check_provider_coverage.py)
 
 ```powershell
 python scripts/check_provider_coverage.py "../Token Monitor Desktop/token-monitor"
