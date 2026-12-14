@@ -20,7 +20,7 @@ def replay(image, scanner, backend, root):
         env.pop(key, None)
     runtime = root / 'runtime'
     runtime.mkdir(mode=0o700)
-    env['TMPDIR'] = str(runtime)
+    env['TMPDIR'] = str(runtime) + '/'
     prefix = ('--appimage-extract-and-run',)
     home = Path(env['HOME'])
     entry = Path(env['XDG_CONFIG_HOME']) / 'autostart' / 'token-monitor-rust.desktop'

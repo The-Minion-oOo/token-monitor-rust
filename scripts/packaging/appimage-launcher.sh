@@ -2,7 +2,7 @@
 set -eu
 
 directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-if [ "${APPDIR:-}" != "$directory" ]; then
+if [ ! "${APPDIR:-}" -ef "$directory" ]; then
     unset APPIMAGE
 fi
 export APPDIR="$directory"
