@@ -96,15 +96,22 @@ def wait_x11_map(window, visible):
     raise AssertionError(f'X11 window did not become {expected}')
 
 
-def check_launch(command, wait, entry, exe, scanner):
-    assert not entry.exists()
-    command('login-on')
-    wait(start_at_login='on')
+def verify_launch_entry(entry, exe, scanner=None):
     subprocess.run(['desktop-file-validate', str(entry)], check=True)
     key_file = GLib.KeyFile()
     key_file.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
     ok, argv = GLib.shell_parse_argv(key_file.get_string('Desktop Entry', 'Exec'))
-    assert ok and [value.replace('%%', '%') for value in argv] == [str(exe), '--scanner', str(scanner)]
+    expected = [str(exe)]
+    if scanner is not None:
+        expected.extend(('--scanner', str(scanner)))
+    assert ok and [value.replace('%%', '%') for value in argv] == expected
+
+
+def check_launch(command, wait, entry, exe, scanner):
+    assert not entry.exists()
+    command('login-on')
+    wait(start_at_login='on')
+    verify_launch_entry(entry, exe, scanner)
     command('login-off')
     wait(start_at_login='off')
     assert not entry.exists()

@@ -24,19 +24,52 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dbus-x11 desktop-file-utils gnome-keyring libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 python3-dbus python3-gi weston x11-utils xauth xvfb
+            librsvg2-bin libxkbcommon-dev libxkbcommon-x11-0 python3-dbus python3-gi squashfs-tools \
+            weston x11-utils xauth xvfb
       - name: Test and build the Linux desktop
         run: |
           cargo test --locked --features linux-desktop --all-targets
           cargo build --release --locked --features linux-desktop --bin token-monitor-rust --bin token-monitor-hub
+      - name: Build portable Linux AppImage
+        run: bash scripts/packaging/linux-appimage.sh "$RUNNER_TEMP/linux-dist"
       - name: Verify pinned scanner
         run: |
-          scanner="$RUNNER_TEMP/tokscale-linux-x64"
-          curl --fail --location --silent --show-error \
-            https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/tokscale-linux-x64 \
-            --output "$scanner"
-          echo "b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147  $scanner" | sha256sum --check
-          chmod 0755 "$scanner"
+          cd "$RUNNER_TEMP/linux-dist"
+          sha256sum --check ./*.AppImage.sha256
+          image=$(realpath ./*.AppImage)
+          echo "LINUX_APPIMAGE=$image" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/linux-package"
+          cd "$RUNNER_TEMP/linux-package"
+          "$image" --appimage-extract > "$RUNNER_TEMP/appimage-extract.log"
+          bin=squashfs-root/usr/bin
+          docs=squashfs-root/usr/share/doc/token-monitor-rust
+          grep -q '^secret-service ' "$docs/THIRD-PARTY-NOTICES.txt"
+          test -s "$docs/RUST-LIBRARY-NOTICES.html"
+          test -s "$docs/appimage-runtime/libfuse-LGPL2.txt"
+          test -s "$docs/appimage-runtime/type2-runtime-20251108.tar.gz"
+          test -s "$docs/appimage-runtime/fuse-3.15.0.tar.xz"
+          test -x squashfs-root/AppRun && test -x "$bin/token-monitor-rust"
+          desktop-file-validate squashfs-root/token-monitor-rust.desktop
+          file squashfs-root/.DirIcon | grep -q 'PNG image data'
+          (cd "$bin" && sha256sum --check "../share/doc/token-monitor-rust/TOKSCALE.sha256")
+          pinned=b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147
+          echo "$pinned  $bin/tokscale" | sha256sum --check
+          "$bin/tokscale" --version
+          cp -p "$bin/tokscale" "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Compare with Javis AppImage
+        run: |
+          mkdir "$RUNNER_TEMP/javis-package"
+          cd "$RUNNER_TEMP/javis-package"
+          curl --fail --location --silent --show-error --retry 2 --max-time 90 \
+            https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage \
+            --output Javis.AppImage
+          echo '0c4e173ee4aef3c93de983911611c29ff6989b10c17549c12eec4df5a865584c  Javis.AppImage' | sha256sum --check
+          chmod 0755 Javis.AppImage
+          ./Javis.AppImage --appimage-extract > "$RUNNER_TEMP/javis-extract.log"
+          scanner=$(find squashfs-root/resources -type f -name tokscale -print -quit)
+          cmp "$scanner" "$RUNNER_TEMP/tokscale-linux-x64"
+          printf 'Rust AppImage bytes %s\nJavis AppImage bytes %s\n' \
+            "$(stat --format '%s' "$LINUX_APPIMAGE")" "$(stat --format '%s' Javis.AppImage)"
       - name: Replay usage on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -56,6 +89,12 @@ jobs:
             /usr/bin/python3 -B benchmarks/linux_settings.py --backend x11 \
             --exe target/release/token-monitor-rust --hub target/release/token-monitor-hub \
             --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay AppImage on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            /usr/bin/python3 -B benchmarks/linux_appimage.py --backend x11 \
+            --image "$LINUX_APPIMAGE" --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Replay usage on Wayland
         run: |
           unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -85,3 +124,12 @@ jobs:
             /usr/bin/python3 -B benchmarks/linux_settings.py --backend wayland \
             --exe target/release/token-monitor-rust --hub target/release/token-monitor-hub \
             --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            /usr/bin/python3 -B benchmarks/linux_appimage.py --backend wayland \
+            --image "$LINUX_APPIMAGE" --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-x86_64-appimage
+          path: ${{ runner.temp }}/linux-dist/*
+          if-no-files-found: error
+          compression-level: 0

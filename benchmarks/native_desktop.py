@@ -27,8 +27,8 @@ def contains(actual, expected):
 
 
 @contextmanager
-def running(exe, profile, env, log, *, scanner=None, stop_by_command=True, forbidden=()):
-    args = [str(exe), '--benchmark']
+def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_command=True, forbidden=()):
+    args = [str(exe), *launch_args, '--benchmark']
     if profile is not None:
         args.extend(('--profile', str(profile)))
     if scanner is not None:

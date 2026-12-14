@@ -1,3 +1,4 @@
+mod appimage;
 mod credentials;
 mod launch;
 mod settings;
@@ -23,12 +24,18 @@ pub(crate) fn run() -> eframe::Result {
         profile,
         benchmark,
     } = LaunchArgs::parse().map_err(app_error)?;
-    let launch = if profile.is_none() {
-        launch::Entry::open(scanner.as_deref()).ok()
-    } else {
-        None
+    let exe = std::env::current_exe().ok();
+    let image = exe.as_deref().and_then(appimage::AppImage::detect);
+    let program = match &image {
+        Some(image) => image.file.as_deref(),
+        None => exe.as_deref(),
     };
-    let scanner = scanner.unwrap_or_else(|| PathBuf::from("tokscale"));
+    let launch = program
+        .filter(|_| profile.is_none())
+        .and_then(|program| launch::Entry::open(program, scanner.as_deref()).ok());
+    let scanner = scanner
+        .or_else(|| image.map(|image| image.scanner))
+        .unwrap_or_else(|| PathBuf::from("tokscale"));
     let profile = profile.or_else(default_profile).ok_or_else(|| {
         app_error(io::Error::other(
             "The Linux application state folder is unavailable.",
@@ -378,10 +385,10 @@ impl eframe::App for Desktop {
             if self.page == Page::Settings {
                 ui.separator();
                 let state = self.launch_state();
-                let mut enabled = state == launch::State::On;
+                let mut enabled = matches!(state, launch::State::On | launch::State::EarlierEntry);
                 if ui
                     .add_enabled(
-                        matches!(state, launch::State::On | launch::State::Off),
+                        matches!(state, launch::State::On | launch::State::Off | launch::State::EarlierEntry),
                         egui::Checkbox::new(&mut enabled, "Start at Login"),
                     )
                     .changed()
@@ -390,6 +397,8 @@ impl eframe::App for Desktop {
                 }
                 if state == launch::State::OtherEntry {
                     ui.label("A different sign-in entry already exists.");
+                } else if state == launch::State::EarlierEntry {
+                    ui.label("Sign-in uses an earlier launch path. Turn Start at Login off and back on to update it.");
                 } else if self.launch_error {
                     ui.label("Could not update Start at Login.");
                 }

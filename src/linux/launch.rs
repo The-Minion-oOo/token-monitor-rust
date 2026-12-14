@@ -16,6 +16,7 @@ const MARKER: &str = "\nX-TokenMonitorRust-Managed=";
 pub(super) enum State {
     Off,
     On,
+    EarlierEntry,
     OtherEntry,
     Unavailable,
 }
@@ -27,12 +28,12 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn open(scanner: Option<&Path>) -> io::Result<Self> {
+    pub(super) fn open(program: &Path, scanner: Option<&Path>) -> io::Result<Self> {
         let config = xdg_home("XDG_CONFIG_HOME", ".config")
             .ok_or_else(|| io::Error::other("The Linux configuration folder is unavailable."))?;
         let path = config.join("autostart").join(format!("{APP_ID}.desktop"));
         let scanner = scanner.map(scanner_argument).transpose()?;
-        Self::new(path, &std::env::current_exe()?, scanner.as_deref())
+        Self::new(path, program, scanner.as_deref())
     }
 
     fn new(path: PathBuf, program: &Path, scanner: Option<&Path>) -> io::Result<Self> {
@@ -79,8 +80,10 @@ impl Entry {
         File::open(&self.path)?
             .take(MAX_ENTRY + 1)
             .read_to_end(&mut bytes)?;
-        Ok(if owned(&bytes) {
+        Ok(if bytes == self.content.as_bytes() {
             State::On
+        } else if owned(&bytes) {
+            State::EarlierEntry
         } else {
             State::OtherEntry
         })
@@ -91,7 +94,7 @@ impl Entry {
         let _lock = profile_json::lock_directory(folder, ".token-monitor-rust.lock")?;
         let result = match (self.read_state()?, enable) {
             (State::Off, true) => self.install(folder),
-            (State::On, false) => fs::remove_file(&self.path),
+            (State::On | State::EarlierEntry, false) => fs::remove_file(&self.path),
             (State::Off, false) | (State::On, true) => Ok(()),
             _ => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -216,7 +219,7 @@ mod tests {
             Entry::new(file.clone(), program, Some(Path::new("/opt/scanner"))).unwrap();
         original.set(true).unwrap();
         let mut updated = Entry::new(file.clone(), program, None).unwrap();
-        assert!(updated.state == State::On);
+        assert!(updated.state == State::EarlierEntry);
         updated.set(false).unwrap();
         assert!(!file.exists());
 
