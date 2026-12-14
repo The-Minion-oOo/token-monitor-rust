@@ -9,6 +9,7 @@ mod readout;
 mod usage_totals;
 mod widget;
 
+use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{ThemeChoice, icon_pixels};
@@ -42,6 +43,8 @@ struct Options {
     benchmark: bool,
     login_changes: bool,
     benchmark_profile: bool,
+    isolated_profile: bool,
+    scanner_override: Option<PathBuf>,
 }
 
 impl Options {
@@ -51,6 +54,8 @@ impl Options {
             profile,
             benchmark,
         } = LaunchArgs::parse()?;
+        let isolated_profile = profile.is_some();
+        let scanner_override = scanner.clone();
         let scanner = scanner
             .or_else(|| {
                 let exe = std::env::current_exe().ok()?;
@@ -74,12 +79,19 @@ impl Options {
             benchmark,
             login_changes,
             benchmark_profile,
+            isolated_profile,
+            scanner_override,
         })
     }
 }
 
 pub(crate) fn run() -> eframe::Result {
     let options = Options::parse().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let _instance = options
+        .isolated_profile
+        .then(|| crate::profile_json::lock_directory(&options.profile, "app.lock"))
+        .transpose()
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let initial = Preferences::read(&options.profile);
     eframe::run_native(
         TITLE,
@@ -335,6 +347,8 @@ struct Desktop {
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
     language: desktop_locale::Settings,
+    import: desktop_import::Wizard,
+    import_scanner: Option<PathBuf>,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -371,6 +385,7 @@ impl Desktop {
         let discord = crate::discord_presence::Presence::open(&options.profile, options.benchmark);
         let plugins = desktop_plugins::Plugins::open(&options.profile, options.benchmark);
         let language = desktop_locale::Settings::open(&options.profile, ctx, options.benchmark);
+        let import = desktop_import::Wizard::open(&options.profile);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -412,6 +427,8 @@ impl Desktop {
             discord,
             plugins,
             language,
+            import,
+            import_scanner: options.scanner_override,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -599,6 +616,9 @@ impl Desktop {
 
     fn settings(&mut self, ui: &mut Ui) {
         self.pending_report |= self.language.ui(ui);
+        self.import.ui(ui, |profile| {
+            desktop_import::launch(profile, None, self.import_scanner.as_deref())
+        });
         self.preferences.ui(ui, &edge_dock::displays());
         ui.separator();
         ui.heading("Launch");

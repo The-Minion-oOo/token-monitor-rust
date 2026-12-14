@@ -57,7 +57,14 @@ jobs:
           sparse-checkout: |
             plugins/quota-alerts
             plugins/openai-api-credit
+            src/shared
             tests/fixtures/trusted-plugin
+      - name: Compare profile imports with Token Monitor
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'portable preview/token-monitor-rust.exe'
+          python -B benchmarks/desktop_import_replay.py --exe $exe --reference upstream-plugin-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the three plugin manifests
         shell: pwsh
         run: |
