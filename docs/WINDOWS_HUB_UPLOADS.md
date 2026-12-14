@@ -30,6 +30,12 @@ After publishing daily pages, a producer can restore a complete history calendar
 
 I used the pinned Node uploader with a generated summary large enough to trigger compact recovery. Both Hubs recovered the same 31 dates and retained them on the next delta. The packaged Javis desktop also exported the first local total, a peer update and a later local edit from the Rust Hub. [Node interoperability replay](../benchmarks/windows_node_interop.py)
 
+## Cloudflare Worker Hub
+
+I ran the Javis v0.108.0 Worker locally with a SQLite-backed Durable Object. The Rust desktop sent 350 tokens across a 31-date publication. The Worker also served the four named ranges. The headless agent added another 350 tokens. Windows reconnected after a Worker restart, and the daily manifest and detail pages matched their pre-restart contents. A stale upload baseline returned 409. A full retry added 100 tokens, and removing that producer returned the total to 700.
+
+The Javis Node uploader recovered a 31-date calendar with 203,000 tokens and kept it on the next delta. The Worker also preserved usage totals when a producer revoked session title consent. A missing or wrong secret returned 401 on the configured Worker. With no secret configured, private stats returned 503. [Worker replay](../benchmarks/windows_worker_hub.py) · [Pinned Worker](https://github.com/Javis603/token-monitor/tree/v0.108.0/worker)
+
 ## Windows replay
 
 I ran the pinned Javis v0.108.0 producer against the Rust and Javis Node Hubs on loopback. Both returned the same status sequence. Between the second and third requests, I sent a legacy full snapshot to invalidate the last revision. The local Rust Hub continued to report 350 tokens from its own generated logs.
