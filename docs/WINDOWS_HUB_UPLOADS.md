@@ -12,7 +12,13 @@ Send `x-token-monitor-response: minimal` for a small acknowledgment. The default
 
 Start the Windows Hub with `--hub --hub-session-titles` to allow title sharing. A producer can check `GET /api/sync/content`, then enable sharing for its device with `PUT /api/sync/titles/{deviceId}`. Include the returned `generation` as `sessionTitleSyncGeneration` in uploads. The Hub can retain a title of up to 160 characters when the device’s current generation matches. Message text and previews stay private.
 
-Revoking consent, replacing the owner, or removing the device clears retained titles and invalidates the old upload revision. The Hub keeps consent generations across restarts. Paged details and the Windows producer are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Consent replay](../benchmarks/windows_hub_title_privacy.py)
+Revoking consent, replacing the owner, or removing the device clears retained titles and invalidates the old upload revision. The Hub keeps consent generations across restarts. [Consent replay](../benchmarks/windows_hub_title_privacy.py)
+
+## Paged usage ranges
+
+When the upload acknowledgment includes `fixedRanges: 1`, the producer can send pages for Yesterday, This Week, Last 7 Days and Last 30 Days to `PUT /api/fixed-ranges?deviceId=<deviceId>`. Readers can look up the completed revision in `GET /api/stats` and fetch its pages through `GET /api/fixed-ranges`. An incomplete revision stays hidden. Revoking title consent clears retained and unfinished pages so the producer can republish usage with the current consent generation.
+
+The Windows Hub accepts full pages for these four ranges. Daily detail and the Windows sender and reader are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Fixed-range replay](../benchmarks/windows_hub_fixed_ranges.py)
 
 ## Windows replay
 

@@ -1,3 +1,4 @@
+use super::fixed_ranges;
 use super::project_pages::{self, PageQuery, PageRequest};
 use super::titles;
 use super::{ServerState, authorized, devices::Device, reply, unauthorized};
@@ -58,6 +59,7 @@ pub(super) struct Uploads {
     bytes: usize,
     projected_bytes: usize,
     project_pages: project_pages::Store,
+    fixed_ranges: fixed_ranges::Store,
 }
 
 pub(super) fn slots() -> Arc<Semaphore> {
@@ -75,6 +77,7 @@ impl Uploads {
 
     pub(super) fn remove(&mut self, id: &str) -> bool {
         self.project_pages.discard(id);
+        self.fixed_ranges.forget(id);
         self.take(id).is_some()
     }
 
@@ -141,7 +144,24 @@ impl Uploads {
             .ok_or(Fault::Baseline)
     }
 
+    pub(super) fn fixed_ranges(&self) -> &fixed_ranges::Store {
+        &self.fixed_ranges
+    }
+
+    pub(super) fn fixed_ranges_mut(&mut self) -> &mut fixed_ranges::Store {
+        &mut self.fixed_ranges
+    }
+
+    pub(super) fn fixed_observation(&self, id: &str) -> Option<fixed_ranges::Observation> {
+        self.entries
+            .iter()
+            .find(|entry| entry.device.id() == id)?
+            .device
+            .fixed_observation()
+    }
+
     pub(super) fn invalidate_titles(&mut self, id: &str) {
+        self.fixed_ranges.revoke_titles(id);
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -202,6 +222,7 @@ impl Uploads {
             let evicted = self.entries.pop_front().expect("nonempty upload store");
             self.subtract(&evicted);
             self.project_pages.discard(evicted.device.id());
+            self.fixed_ranges.forget(evicted.device.id());
         }
         let revision = prepared.negotiate.then(Uuid::new_v4);
         let mut ack = json!({"ok": true, "deviceId": prepared.device.id()});
@@ -211,6 +232,8 @@ impl Uploads {
         let id = prepared.device.id();
         let claim = prepared.device.project_claim();
         self.project_pages.retain_claim(id, claim);
+        self.fixed_ranges
+            .retain_observation(id, prepared.device.fixed_observation().as_ref());
         if claim.is_some() {
             ack["allTimeProjectPages"] = 1.into();
             ack["allTimeProjectsRevision"] = json!(self.project_pages.readable_revision(id, claim));
@@ -306,6 +329,8 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
         .get("x-token-monitor-response")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("minimal"));
+    let fixed_ranges_enabled = request.headers().get("x-token-monitor-fixed-ranges")
+        == Some(&HeaderValue::from_static("1"));
     let (credential, prepare_titles) = {
         let latest = state.latest.borrow();
         if !authorized(request.headers(), &latest.secret) {
@@ -347,6 +372,19 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
             let Ok(ack) = &mut result else {
                 return false;
             };
+            if fixed_ranges_enabled {
+                ack["fixedRanges"] = 1.into();
+                let available = ack
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| uploads.fixed_ranges.revision(id))
+                    .is_some();
+                // The legacy producer keeps no page baseline. A null hint requests
+                // a replay when the Hub lost its pages. Omit the hint otherwise.
+                if !available {
+                    ack["fixedRangeRevision"] = Value::Null;
+                }
+            }
             let changed = latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
             if !minimal && let Some(frame) = latest.current() {
                 ack["stats"] = frame.published.stats.clone();
@@ -490,7 +528,10 @@ pub(super) fn valid_device(id: &str) -> bool {
 }
 
 fn redact(data: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {
-    let mut stripped = false;
+    let mut stripped = drop_inline_ranges(data);
+    if let Some(periods) = data.get_mut("periods") {
+        stripped |= drop_inline_ranges(periods);
+    }
     if hide_projects && let Some(object) = data.as_object_mut() {
         for key in [
             "allTimeProjectsOmitted",
@@ -513,6 +554,17 @@ fn redact(data: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {
         }
     }
     stripped
+}
+
+fn drop_inline_ranges(value: &mut Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let mut removed = false;
+    for name in ["nativeRanges", "nativeRangeWindows", "dailySessionPeriods"] {
+        removed |= object.remove(name).is_some();
+    }
+    removed
 }
 
 fn redact_period(period: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {
@@ -592,6 +644,38 @@ mod tests {
                 upload_slots: slots(),
             },
         )
+    }
+
+    #[test]
+    fn inline_ranges_are_excluded_from_full_and_delta_baselines() {
+        let store = Mutex::new(Uploads::default());
+        let uploaded = ingest(&store, Kind::Snapshot { negotiate:true }, json!({
+            "deviceId":"fixture",
+            "today":{"totalTokens":7},
+            "nativeRanges":{"last7":{"sessions":{"demo":{"title":"Generated private title"}}}},
+            "periods":{"dailySessionPeriods":{"2026-12-14":{"sessions":{"demo":{"preview":"Generated private preview"}}}}}
+        })).unwrap();
+        let accepted = snapshot(&store, "fixture");
+        assert!(accepted.get("nativeRanges").is_none());
+        assert!(accepted["periods"].get("dailySessionPeriods").is_none());
+
+        ingest(
+            &store,
+            Kind::Delta,
+            json!({
+                "deviceId":"fixture",
+                "baseRevision": revision(&uploaded),
+                "patch":[{"op":"add","path":"/dailySessionPeriods","value":{
+                    "2026-12-14":{"sessions":{"demo":{"title":"Generated private delta title"}}}
+                }}]
+            }),
+        )
+        .unwrap();
+        assert!(
+            snapshot(&store, "fixture")
+                .get("dailySessionPeriods")
+                .is_none()
+        );
     }
 
     #[test]

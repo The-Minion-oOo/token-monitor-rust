@@ -24,6 +24,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
+mod fixed_ranges;
 pub(crate) mod history;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
@@ -220,6 +221,13 @@ impl LatestSnapshot {
             (false, local) => {
                 let mut wire = devices::combined(local.map(Arc::as_ref), peers, now, day);
                 wire.stats["allTimeProjectRevisions"] = uploads.project_revisions();
+                let fixed = uploads.fixed_ranges().revisions();
+                if fixed
+                    .as_object()
+                    .is_some_and(|revisions| !revisions.is_empty())
+                {
+                    wire.stats["fixedRangeRevisions"] = fixed;
+                }
                 Arc::new(wire)
             }
         };
@@ -441,6 +449,10 @@ fn routes(state: ServerState) -> Router {
         .route("/api/history", get(snapshot))
         .route("/api/sync/content", get(shared_settings::capabilities))
         .route("/api/sync/titles/{device}", axum::routing::put(titles::put))
+        .route(
+            "/api/fixed-ranges",
+            get(fixed_ranges::get).put(fixed_ranges::put),
+        )
         .route(
             "/api/sync/settings/{kind}",
             get(shared_settings::get).put(shared_settings::put),

@@ -1,0 +1,285 @@
+use super::{Fault, MAX_PAGES, Observation, PAGE_BYTES};
+use crate::hub::{devices, history, project_pages, titles};
+use chrono::{Days, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+pub(super) const RANGE_ORDER: [Range; 4] =
+    [Range::Yesterday, Range::Week, Range::Last7, Range::Last30];
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Range {
+    Yesterday,
+    Week,
+    Last7,
+    Last30,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    Sessions,
+    Projects,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(super) struct Row(pub Range, pub Kind, pub String, pub Value);
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RangeEntry {
+    pub start: String,
+    pub end: String,
+    pub totals: Value,
+    pub sessions: usize,
+    pub projects: usize,
+    pub first_page: usize,
+    pub page_count: usize,
+}
+
+pub(super) type Index = BTreeMap<Range, RangeEntry>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Page {
+    pub observed_at: String,
+    pub revision: String,
+    pub page: usize,
+    pub rows: Vec<Row>,
+    pub session_title_sync_generation: Option<Value>,
+    pub ranges: Option<Index>,
+    pub total_pages: Option<usize>,
+}
+
+impl Page {
+    pub fn verify(&self) -> Result<(), Fault> {
+        let revision = &self.revision;
+        if !(16..=64).contains(&revision.len())
+            || !revision
+                .bytes()
+                .all(|ch| matches!(ch, b'a'..=b'f' | b'0'..=b'9' | b'-'))
+            || self.page >= MAX_PAGES
+            || self.observed_at.len() > 40
+            || (self.page == 0) != (self.ranges.is_some() && self.total_pages.is_some())
+            || (self.page != 0 && (self.ranges.is_some() || self.total_pages.is_some()))
+        {
+            return Err(Fault::Malformed);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn admit_index(
+    mut ranges: Index,
+    pages: usize,
+    observed: &Observation,
+) -> Result<Index, Fault> {
+    if ranges.is_empty() || pages > MAX_PAGES {
+        return Err(Fault::Malformed);
+    }
+    let mut next = 0_usize;
+    for kind in RANGE_ORDER {
+        let Some(entry) = ranges.get_mut(&kind) else {
+            continue;
+        };
+        if entry.first_page != next
+            || (entry.page_count == 0) != (entry.sessions == 0 && entry.projects == 0)
+            || (!observed.projects && entry.projects != 0)
+            || !matches_day(kind, entry, observed.day)
+        {
+            return Err(Fault::Malformed);
+        }
+        next = next
+            .checked_add(entry.page_count)
+            .filter(|used| *used <= pages)
+            .ok_or(Fault::Malformed)?;
+        entry.totals = safe_totals(std::mem::take(&mut entry.totals))?;
+    }
+    if next != pages {
+        return Err(Fault::Malformed);
+    }
+    Ok(ranges)
+}
+
+fn matches_day(kind: Range, entry: &RangeEntry, today: NaiveDate) -> bool {
+    let (Some(start), Some(end)) = (
+        history::parse_date(&entry.start),
+        history::parse_date(&entry.end),
+    ) else {
+        return false;
+    };
+    let size = (end - start).num_days() + 1;
+    match kind {
+        Range::Yesterday => size == 1 && today.checked_sub_days(Days::new(1)) == Some(end),
+        Range::Week => end == today && (1..=7).contains(&size),
+        Range::Last7 => end == today && size == 7,
+        Range::Last30 => end == today && size == 30,
+    }
+}
+
+pub(super) fn admit_rows(
+    mut rows: Vec<Row>,
+    expected: Option<Range>,
+    projects: bool,
+    preserve_titles: bool,
+) -> Result<(Vec<Row>, usize), Fault> {
+    if rows.is_empty() != expected.is_none() {
+        return Err(Fault::Malformed);
+    }
+    let bytes = serde_json::to_vec(&rows)
+        .map_err(|_| Fault::Malformed)?
+        .len();
+    if bytes > PAGE_BYTES {
+        return Err(Fault::TooLarge);
+    }
+    for Row(range, kind, key, value) in &mut rows {
+        if Some(*range) != expected || !safe_text(key, 1024) {
+            return Err(Fault::Malformed);
+        }
+        match kind {
+            Kind::Sessions => {
+                *value = safe_session(key, std::mem::take(value), projects, preserve_titles)?
+            }
+            Kind::Projects if projects => {
+                let row = (key.clone(), std::mem::take(value));
+                if !project_pages::safe_project_row(&row) {
+                    return Err(Fault::Malformed);
+                }
+                *value = row.1;
+            }
+            Kind::Projects => return Err(Fault::Malformed),
+        }
+    }
+    Ok((rows, bytes))
+}
+
+fn safe_text(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn safe_project_text(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.is_empty() || (safe_text(text, 1024) && !text.contains(['/', '\\']))
+    })
+}
+
+fn numeric_map(value: &Value, cost: bool, nested: bool) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.iter().all(|(key, value)| {
+            safe_text(key, 256)
+                && if nested {
+                    numeric_map(value, cost, false)
+                } else if cost {
+                    devices::cost(value).is_some()
+                } else {
+                    devices::count(value).is_some()
+                }
+        })
+    })
+}
+
+fn safe_totals(mut value: Value) -> Result<Value, Fault> {
+    let map = value.as_object_mut().ok_or(Fault::Malformed)?;
+    if !map
+        .get("totalTokens")
+        .is_some_and(|value| devices::count(value).is_some())
+    {
+        return Err(Fault::Malformed);
+    }
+    map.retain(|name, value| match name.as_str() {
+        "totalTokens" | "cacheReadTokens" | "cacheWriteTokens" | "outputTokens"
+        | "unclassifiedTokens" | "timedTokens" | "timedOutputTokens" | "timedDurationMs"
+        | "unpricedTokens" => devices::count(value).is_some(),
+        "costUsd" => devices::cost(value).is_some(),
+        "clients"
+        | "clientCacheReads"
+        | "clientCacheWrites"
+        | "clientOutputs"
+        | "clientUnclassifiedTokens"
+        | "clientUnpricedTokens"
+        | "models"
+        | "modelCacheReads"
+        | "modelCacheWrites"
+        | "modelOutputs"
+        | "modelUnclassifiedTokens"
+        | "modelUnpricedTokens" => numeric_map(value, false, false),
+        "clientCosts" | "modelCosts" => numeric_map(value, true, false),
+        "clientModels" | "clientModelUnpricedTokens" => numeric_map(value, false, true),
+        "clientModelCosts" => numeric_map(value, true, true),
+        "capabilities" => value.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                matches!(key.as_str(), "tokenComponents" | "throughput") && value.is_boolean()
+            })
+        }),
+        _ => false,
+    });
+    Ok(value)
+}
+
+fn safe_session(
+    key: &str,
+    row: Value,
+    projects: bool,
+    preserve_title: bool,
+) -> Result<Value, Fault> {
+    let Value::Object(source) = row else {
+        return Err(Fault::Malformed);
+    };
+    let client = source
+        .get("client")
+        .and_then(Value::as_str)
+        .filter(|value| safe_text(value, 128))
+        .ok_or(Fault::Malformed)?;
+    let id = source
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|value| safe_text(value, 896))
+        .ok_or(Fault::Malformed)?;
+    if key.len() != client.len() + id.len() + 1
+        || key
+            .strip_prefix(client)
+            .and_then(|rest| rest.strip_prefix(':'))
+            != Some(id)
+        || !source
+            .get("totalTokens")
+            .is_some_and(|value| devices::count(value).is_some())
+    {
+        return Err(Fault::Malformed);
+    }
+    let mut safe = Map::new();
+    for (field, value) in source {
+        if field == "title" {
+            if preserve_title && let Some(title) = titles::canonical_title(&value) {
+                safe.insert(field, title.into());
+            }
+            continue;
+        }
+        let keep = match field.as_str() {
+            "client" | "sessionId" => true,
+            "totalTokens" | "messageCount" | "inputTokens" | "outputTokens" | "cacheReadTokens"
+            | "cacheWriteTokens" | "reasoningTokens" | "timedOutputTokens" | "timedDurationMs"
+            | "contextTokens" | "contextWindow" | "unpricedTokens" => {
+                devices::count(&value).is_some()
+            }
+            "costUsd" => devices::cost(&value).is_some(),
+            "startedAt" | "lastUsedAt" => value
+                .as_str()
+                .is_some_and(|text| text.is_empty() || devices::time(&value).is_some()),
+            "latestModel" | "sessionKind" | "reasoningEffort" | "usageSource" | "usageCoverage"
+            | "parentClient" | "parentSessionId" | "nativeSessionId" | "t3ThreadId" => value
+                .as_str()
+                .is_some_and(|text| text.is_empty() || safe_text(text, 1024)),
+            "projectId" | "projectLabel" => projects && safe_project_text(&value),
+            "models" | "providers" => numeric_map(&value, false, false),
+            "modelCosts" => numeric_map(&value, true, false),
+            "turnEnded" | "waitingForInput" | "archived" | "t3ParentLink" => value.is_boolean(),
+            _ => false,
+        };
+        if keep {
+            safe.insert(field, value);
+        }
+    }
+    Ok(safe.into())
+}

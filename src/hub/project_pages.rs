@@ -70,7 +70,7 @@ fn safe_text(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
-fn safe_project_row((key, value): &Row) -> bool {
+pub(super) fn safe_project_row((key, value): &Row) -> bool {
     let Some(fields) = value.as_object() else {
         return false;
     };
