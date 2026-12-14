@@ -10,11 +10,13 @@ linux-desktop = ["dep:eframe", "dep:ksni", "dep:quick-xml", "dep:raw-window-hand
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 http = "1"
 iana-time-zone = "0.1"
 json-patch = { version = "5.0", default-features = false }
 ryu-js = "1"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.10"

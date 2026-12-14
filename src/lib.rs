@@ -4,6 +4,8 @@ mod hub;
 mod hub_endpoint;
 mod hub_stream;
 mod hub_wire;
+mod js_json;
+pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
 mod standalone;

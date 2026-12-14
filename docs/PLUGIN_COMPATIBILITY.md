@@ -1,0 +1,17 @@
+# Plugin compatibility
+
+I used Quota alerts from Javis v0.108.0 to check how an existing plugin fits the Rust app. It has one Settings view, a JavaScript backend, and its own three-field settings schema. The manifest suggests running in the background. Low quota and recovery alerts start off, with the threshold set to 10%. [Quota alerts source](https://github.com/Javis603/token-monitor/tree/v0.108.0/plugins/quota-alerts)
+
+The Rust package check reads format 2 manifests, verifies declared files, and returns the same package and content hashes as Javis. I checked Quota alerts, OpenAI API Credit, and the upstream placement fixture. I also ran the original Quota alerts UI and backend tests with generated data and test notifications. [Package format](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/plugins/package.js) · [Quota alerts tests](https://github.com/Javis603/token-monitor/tree/v0.108.0/tests/plugin-quota-alerts)
+
+| Package | What carries over | What needs an adapter |
+| --- | --- | --- |
+| Quota alerts | Name, Settings placement, and preferences | The Settings controls, quota events, and desktop notifications |
+| OpenAI API Credit | Manifest settings and the Limits declaration | The credential setup and balance check |
+| Placement fixture | Surface names and replacement declarations | The renderer and host-specific content slots |
+
+I’m starting with a native Settings adapter for Quota alerts. Its backend needs fresh, identified quota readings before it can send an alert. Existing JavaScript views, styles, and backends require a separate compatibility host. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
+
+```sh
+cargo run --locked --example plugin_manifest -- path/to/plugin.tmplugin
+```
