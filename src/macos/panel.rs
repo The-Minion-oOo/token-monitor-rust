@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
     NSWindowOrderingMode, NSWindowStyleMask,
 };
+use objc2_core_graphics::CGEvent;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CACornerMask;
 use std::cell::Cell;
@@ -25,6 +26,14 @@ struct Pointer {
 struct Gesture {
     origin: NSPoint,
     dragged: bool,
+}
+
+fn event_location(event: &NSEvent) -> NSPoint {
+    event
+        .CGEvent()
+        .map_or_else(NSEvent::mouseLocation, |quartz| {
+            CGEvent::unflipped_location(Some(&quartz))
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -99,28 +108,28 @@ define_class!(
         }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &NSEvent) {
+        fn mouse_down(&self, event: &NSEvent) {
             let pointer = self.ivars();
             if pointer.draggable {
-                pointer.down(NSEvent::mouseLocation());
+                pointer.down(event_location(event));
             } else {
                 pointer.click();
             }
         }
 
         #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, _event: &NSEvent) {
+        fn mouse_dragged(&self, event: &NSEvent) {
             let pointer = self.ivars();
             if pointer.gesture.get().is_some() {
-                pointer.move_to(NSEvent::mouseLocation(), false);
+                pointer.move_to(event_location(event), false);
             }
         }
 
         #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, _event: &NSEvent) {
+        fn mouse_up(&self, event: &NSEvent) {
             let pointer = self.ivars();
             if pointer.gesture.get().is_some() {
-                pointer.move_to(NSEvent::mouseLocation(), true);
+                pointer.move_to(event_location(event), true);
             }
         }
     }
