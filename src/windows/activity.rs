@@ -94,17 +94,13 @@ impl ActivityView {
     ) {
         let palette = Palette::workspace(ui);
         let scale = text_size.factor();
-        let first = history::activity_start(today);
+        let (first, mut selected) = calendar_range(today, self.selected);
         let (saved, days) = self.days(first, today, recent, snapshot);
         let [current, longest] = activity_streaks(&days);
         let active = days
             .iter()
             .filter(|day| day.total().unwrap_or(0) > 0)
             .count();
-        let mut selected = self
-            .selected
-            .filter(|day| *day >= first && *day <= today)
-            .unwrap_or(today);
         ui.heading("Activity calendar");
         ui.label(
             RichText::new(format!(
@@ -196,6 +192,15 @@ impl ActivityView {
             });
         }
     }
+}
+
+fn calendar_range(today: NaiveDate, selected: Option<NaiveDate>) -> (NaiveDate, NaiveDate) {
+    let selected = selected
+        .filter(|day| *day >= crate::calendar::activity_scan_start(today) && *day <= today)
+        .unwrap_or(today);
+    // A leading day in Home's first week can fall just outside the regular
+    // calendar range. Keep it visible when Home opens that date.
+    (history::activity_start(today).min(selected), selected)
 }
 
 fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
@@ -304,6 +309,23 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_opens_the_leading_home_day_outside_its_regular_range() {
+        let today = NaiveDate::from_ymd_opt(2024, 8, 31).unwrap();
+        let leading_day = NaiveDate::from_ymd_opt(2023, 8, 27).unwrap();
+        let regular_start = history::activity_start(today);
+        assert!(leading_day < regular_start);
+        assert_eq!(calendar_range(today, None), (regular_start, today));
+        assert_eq!(
+            calendar_range(today, Some(leading_day)),
+            (leading_day, leading_day)
+        );
+        assert_eq!(
+            calendar_range(today, leading_day.pred_opt()),
+            (regular_start, today),
+        );
+    }
 
     #[test]
     fn activity_streaks_break_on_missing_and_zero_days_and_end_today() {
