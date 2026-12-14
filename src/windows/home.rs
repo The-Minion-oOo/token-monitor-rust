@@ -1,77 +1,239 @@
 use super::{
     Period,
     appearance::{Palette, muted},
-    atomic_file, codex_limits, ordered_rows, profile_json,
+    atomic_file, ordered_rows, profile_json,
 };
-use chrono::Utc;
+use crate::tray_quota::{Observation, Window, duration_label};
+use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const FILE_LIMIT: u64 = 8 * 1024;
+const LIMITS_RIGHT_PADDING: f32 = 8.0;
 
-pub(super) fn limits(ui: &mut Ui, quota: Option<crate::tray_quota::Observation>) -> bool {
+pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
     let palette = Palette::workspace(ui);
     let now = Utc::now();
-    ui.separator();
-    let open = ui
-        .horizontal(|ui| {
-            ui.small(RichText::new("LIMITS").strong().monospace());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small_button("Codex limits").clicked()
-            })
-            .inner
-        })
-        .inner;
-    let Some(quota) = quota else {
-        ui.small(RichText::new("No live limit windows yet").color(palette.secondary));
-        return open;
-    };
-    let (mut limits, next) = quota.current(now);
-    if let Some(wait) = next {
-        ui.ctx()
-            .request_repaint_after(wait.min(std::time::Duration::from_secs(60)));
+    let mut rows = [None, None];
+    if let Some(quota) = quota {
+        let (mut windows, next) = quota.current(now);
+        rows = [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, now)));
+        if let Some(wait) = next {
+            ui.ctx()
+                .request_repaint_after(wait.min(Duration::from_secs(30)));
+        }
     }
-    let Some(first) = limits.next() else {
-        ui.small(RichText::new("No live limit windows yet").color(palette.secondary));
-        return open;
-    };
-    ui.small(RichText::new("Codex").strong());
-    let render = |ui: &mut Ui, limit: crate::tray_quota::Window| {
-        let name = match limit.window_minutes {
-            300 => "Session".into(),
-            10080 => "Weekly".into(),
-            minutes => crate::tray_quota::duration_label(minutes),
-        };
-        let percent = 100.0 - limit.used_percent;
+
+    let populated = rows[0].is_some();
+    let small = egui::TextStyle::Small.resolve(ui.style()).size;
+    let font = egui::FontId::monospace(small);
+    let panel = ui.vertical(|ui| {
+        ui.add_space(7.0);
         ui.horizontal(|ui| {
-            ui.small(RichText::new(name).monospace().color(palette.secondary));
+            ui.label(
+                RichText::new("LIMITS")
+                    .font(font.clone())
+                    .color(palette.secondary),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(7.0);
-                ui.small(
-                    RichText::new(format!("{percent:.0}% left"))
-                        .monospace()
-                        .strong(),
+                ui.add_space(LIMITS_RIGHT_PADDING);
+                let (arrow, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                let arrow = arrow.shrink(1.5);
+                let stroke = egui::Stroke::new(0.8, palette.secondary);
+                let paint = ui.painter();
+                paint.line_segment([arrow.left_bottom(), arrow.right_top()], stroke);
+                paint.line_segment([arrow.left_top(), arrow.right_top()], stroke);
+                paint.line_segment([arrow.right_top(), arrow.right_bottom()], stroke);
+                let status = if populated {
+                    "Remaining"
+                } else {
+                    "No live limit windows yet"
+                };
+                ui.label(
+                    RichText::new(status)
+                        .font(font.clone())
+                        .color(palette.secondary),
                 );
             });
         });
-        codex_limits::meter(ui, percent as f32 / 100.0, palette);
-        if let Some(reset) = limit.reset_at() {
-            ui.small(
-                RichText::new(codex_limits::reset_countdown(reset - now)).color(palette.secondary),
+        if populated {
+            ui.label(
+                RichText::new("◈  Codex")
+                    .font(font.clone())
+                    .color(palette.text),
+            );
+            let widths = ui.fonts_mut(|fonts| {
+                let mut measure = |value: &str| {
+                    fonts
+                        .layout_no_wrap(value.to_owned(), font.clone(), palette.text)
+                        .size()
+                        .x
+                };
+                rows.iter().flatten().fold([0.0_f32; 3], |widths, row| {
+                    [
+                        widths[0].max(measure(&row.name)),
+                        widths[1].max(measure(&row.reset)),
+                        widths[2].max(measure(&row.reading)),
+                    ]
+                })
+            });
+            for row in rows.iter().flatten() {
+                row.ui(ui, widths, &font, palette);
+            }
+        } else {
+            quota_placeholders(ui, small, palette);
+        }
+        ui.add_space(5.0);
+    });
+    let open = ui.interact(
+        panel.response.rect,
+        ui.scope_id().with("home-limits-panel"),
+        egui::Sense::click(),
+    );
+    open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open Codex Limits"));
+    if open.has_focus() {
+        ui.painter().rect_stroke(
+            open.rect,
+            4.0,
+            ui.visuals().widgets.active.fg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    open.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+struct LimitRow {
+    name: String,
+    reset: String,
+    reading: String,
+    remaining: f32,
+}
+
+impl LimitRow {
+    fn new(window: Window, now: DateTime<Utc>) -> Self {
+        let percent = 100.0 - window.used_percent;
+        Self {
+            name: match window.window_minutes {
+                300 => "Session".into(),
+                10080 => "Weekly".into(),
+                minutes => duration_label(minutes),
+            },
+            reset: window
+                .reset_at()
+                .map_or_else(String::new, |reset| limit_countdown(reset - now)),
+            reading: format!("{}%", percent.round() as u8),
+            remaining: percent as f32 / 100.0,
+        }
+    }
+
+    fn ui(
+        &self,
+        ui: &mut Ui,
+        [name, reset, reading]: [f32; 3],
+        font: &egui::FontId,
+        palette: Palette,
+    ) {
+        const INDENT: f32 = 17.0;
+        const GAP: f32 = 8.0;
+        let height = (font.size + 4.0).max(16.0);
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        let label = |ui: &mut Ui, x, width, text: &str, color, align| {
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
+            let label = egui::Label::new(RichText::new(text).font(font.clone()).color(color))
+                .halign(align)
+                .truncate();
+            ui.put(rect, label);
+        };
+        let left = row.left() + INDENT;
+        let meter_left = left + name + reset + 2.0 * GAP;
+        let reading_left = row.right() - reading - LIMITS_RIGHT_PADDING;
+        label(
+            ui,
+            left,
+            name,
+            &self.name,
+            palette.secondary,
+            egui::Align::Min,
+        );
+        label(
+            ui,
+            left + name + GAP,
+            reset,
+            &self.reset,
+            palette.secondary,
+            egui::Align::Max,
+        );
+        let track = egui::Rect::from_min_max(
+            egui::pos2(meter_left, row.center().y - 2.0),
+            egui::pos2(reading_left - GAP, row.center().y + 2.0),
+        );
+        if track.is_positive() {
+            ui.painter()
+                .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13));
+            if self.remaining > 0.0 {
+                let fill = egui::Rect::from_min_size(
+                    track.min,
+                    egui::vec2(track.width() * self.remaining, track.height()),
+                );
+                ui.painter()
+                    .rect_filled(fill, 2.0, palette.text.gamma_multiply(0.72));
+            }
+        }
+        label(
+            ui,
+            reading_left,
+            reading,
+            &self.reading,
+            palette.text,
+            egui::Align::Max,
+        );
+    }
+}
+
+fn limit_countdown(remaining: TimeDelta) -> String {
+    let minutes = remaining.num_milliseconds().saturating_add(30_000) / 60_000;
+    if minutes >= 1440 {
+        format!("{}d {}h", minutes / 1440, minutes % 1440 / 60)
+    } else if minutes >= 60 {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    } else if minutes > 0 {
+        format!("{minutes}m")
+    } else {
+        "<1m".into()
+    }
+}
+
+fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
+    for (name_width, opacity) in [(92.0, 0.10), (68.0, 0.05)] {
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), (small + 40.0).max(52.0)),
+            egui::Sense::hover(),
+        );
+        let shade = palette.text.gamma_multiply(opacity);
+        let paint = ui.painter();
+        let right = row.width() - LIMITS_RIGHT_PADDING;
+        for (x, width, height, y) in [
+            (1.0, 6.0, 6.0, 10.0),
+            (17.0, name_width, 7.0, 10.0),
+            (17.0, 48.0, 6.0, 32.0),
+            (81.0, (right - 123.0).max(0.0), 4.0, 33.0),
+            (right - 34.0, 34.0, 6.0, 32.0),
+        ] {
+            paint.rect_filled(
+                egui::Rect::from_min_size(row.min + egui::vec2(x, y), egui::vec2(width, height)),
+                2.0,
+                shade,
             );
         }
-    };
-    if let Some(second) = limits.next() {
-        ui.columns(2, |columns| {
-            render(&mut columns[0], first);
-            render(&mut columns[1], second);
-        });
-    } else {
-        render(ui, first);
     }
-    open
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -272,6 +434,24 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn home_quota_rounds_remaining_and_keeps_short_reset_labels() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let window = serde_json::from_value(serde_json::json!({
+            "used_percent": 35.5,
+            "window_minutes": 300,
+            "resets_at": now.timestamp() + 8_099,
+        }))
+        .unwrap();
+        let row = LimitRow::new(window, now);
+        assert_eq!(row.name, "Session");
+        assert_eq!(row.reading, "65%");
+        assert_eq!(row.reset, "2h 15m");
+        assert_eq!(limit_countdown(TimeDelta::seconds(12)), "<1m");
+        assert_eq!(limit_countdown(TimeDelta::seconds(31)), "1m");
+        assert_eq!(limit_countdown(TimeDelta::days(2)), "2d 0h");
+    }
 
     #[test]
     fn older_profile_starts_with_defaults_and_reopens_a_saved_layout() {

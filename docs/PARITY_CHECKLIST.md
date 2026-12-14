@@ -76,10 +76,10 @@ Each PR records what changed and how I checked it. For benchmark runs I put the 
 
 ### Windows visual parity (open)
 
-I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. The Home limits panel is the next visual check after Desktop Preview 5. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
+I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. Each completed step links to the matched window captures. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
 
 - [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70) · [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
-- [ ] **V2 Home limits panel.** Compare the empty panel and populated quota bars against the same local response, including resets and stale data.
+- [x] **V2 Home limits panel.** Compare the empty panel and aligned quota rows against the same generated quota windows. Check compact size, reset timing, and stale local data. [Issue #218](https://github.com/The-Minion-oOo/token-monitor-rust/issues/218) · [PR #219](https://github.com/The-Minion-oOo/token-monitor-rust/pull/219) · [Results](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
 - [ ] **V3 Home model and session rows.** Compare model shares and current and recent sessions, then check navigation into each detail view.
 - [ ] **V4 Home activity and trend.** Match heatmap order, spacing, month labels, and the compact daily line while checking the same retained days.
 - [ ] **V5 Dashboard Overview.** Match how the Dashboard opens, the token category and velocity rows, and drill-down from device to project to session.

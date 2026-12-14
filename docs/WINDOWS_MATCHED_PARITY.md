@@ -37,6 +37,16 @@ Day, Month, and Total are now next to the title mark. The chevron opens the four
 
 I checked Day, Month, Total and the additional date menu in Windows. Day showed 290, Month and Total showed 530, and Yesterday showed zero. At 340 × 390, Last 30 Days showed 530 and keyboard activation of Month worked. I opened Settings from Home, closed it, and returned to the same Day total. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70)
 
+## Home limits panel
+
+I compared Javis v0.109.0 and Rust in Light mode at 100% scaling. Both opened Home on Day with 290 generated tokens. The same generated quota windows came through a local Codex command fixture in Javis and a local transcript fixture in Rust. Both showed **65%** for Session and **80%** for Weekly, with the reset countdown beside each meter.
+
+| Javis v0.109.0 at 900 × 700 | Rust at 900 × 700 |
+| --- | --- |
+| ![Javis Home with two quota rows](assets/windows-home-limits/reference-populated.jpg) | ![Rust Home with two quota rows](assets/windows-home-limits/after-populated.jpg) |
+
+Both rows fit at 340 × 390. Selecting the panel opened Codex Limits. When Session had already reset, Javis showed **Reset now** and Rust showed only the current Weekly row. Rust also showed both placeholders when the local reading was 16 minutes old. [Compact Rust window](assets/windows-home-limits/after-compact.jpg) · [Empty Rust panel](assets/windows-home-limits/after-empty.jpg) · [Issue #218](https://github.com/The-Minion-oOo/token-monitor-rust/issues/218)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
