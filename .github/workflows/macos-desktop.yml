@@ -11,6 +11,10 @@ on:
         description: Successful macOS desktop run to use for a profile rollback replay
         required: false
         type: string
+      benchmark:
+        description: Compare the packaged build with Javis v0.108.0
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -139,6 +143,40 @@ jobs:
           )
           python3 -B benchmarks/desktop_profile_rollback.py \
             --previous "$previous/Token Monitor Rust.app" --current "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+      - name: Benchmark the packaged app against Javis
+        if: github.event_name == 'workflow_dispatch' && inputs.benchmark
+        env:
+          DESKTOP_ARCH: ${{ matrix.arch }}
+        run: |
+          case "$DESKTOP_ARCH" in
+            arm64) asset=Token-Monitor-0.108.0-arm64.zip; checksum=faa631e3df045097379872703e69d1c04839aef37274ebcf5c2272c603b16135 ;;
+            x86_64) asset=Token-Monitor-0.108.0-x64.zip; checksum=66127f599b05856579b5d837e8f727945756079cd27ab438a1432f594205fcea ;;
+            *) exit 1 ;;
+          esac
+          reference="$RUNNER_TEMP/javis-benchmark"
+          mkdir "$reference"
+          curl --fail --location --silent --show-error --retry 2 --max-time 150 \
+            "https://github.com/Javis603/token-monitor/releases/download/v0.108.0/$asset" \
+            --output "$reference/$asset"
+          printf '%s  %s\n' "$checksum" "$reference/$asset" | shasum -a 256 --check
+          ditto -x -k "$reference/$asset" "$reference"
+          apps=("$reference"/*.app)
+          test "${#apps[@]}" = 1 && test -d "${apps[0]}"
+          codesign --verify --deep --strict "${apps[0]}"
+          executable=$(plutil -extract CFBundleExecutable raw -o - "${apps[0]}/Contents/Info.plist")
+          scanner=$(find "${apps[0]}/Contents/Resources/app.asar.unpacked" -type f -name tokscale)
+          test -x "$scanner"
+          test "$(lipo -archs "$scanner")" = "$DESKTOP_ARCH"
+          archives=("$RUNNER_TEMP/macos"/*.zip)
+          test "${#archives[@]}" = 1
+          python3 -m venv "$RUNNER_TEMP/benchmark-venv"
+          python="$RUNNER_TEMP/benchmark-venv/bin/python"
+          "$python" -m pip install --disable-pip-version-check 'psutil==7.2.2' 'websocket-client==1.9.2'
+          "$python" -B benchmarks/unix_desktop_baseline.py \
+            --rust "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust" \
+            --javis "${apps[0]}/Contents/MacOS/$executable" --scanner "$scanner" \
+            --rust-artifact "${archives[0]}" --javis-artifact "$reference/$asset" \
+            --output "$RUNNER_TEMP/desktop-benchmark.json"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-desktop-${{ matrix.arch }}

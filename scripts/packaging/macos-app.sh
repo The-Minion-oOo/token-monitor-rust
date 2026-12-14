@@ -108,12 +108,18 @@ import sys
 from pathlib import Path
 
 app_path, widget_path, work, version, app_id, group = sys.argv[1:]
+short_version, _, prerelease = version.partition('-')
+major, minor, patch = map(int, short_version.split('.'))
+preview = prerelease.removeprefix('preview.') if prerelease.startswith('preview.') else ''
+if preview and (not preview.isascii() or not preview.isdecimal() or not 1 <= int(preview) <= 98):
+    raise SystemExit('The macOS preview build needs a numeric suffix from 1 to 98')
+build = f'{major * 100 + minor + 1}.{patch}.{int(preview) if preview else 99}'
 base = {
     'CFBundleDevelopmentRegion': 'en',
     'CFBundleDisplayName': 'Token Monitor Rust',
     'CFBundleName': 'Token Monitor Rust',
-    'CFBundleShortVersionString': version.split('-', 1)[0],
-    'CFBundleVersion': '1',
+    'CFBundleShortVersionString': short_version,
+    'CFBundleVersion': build,
 }
 app = dict(base, CFBundleExecutable='token-monitor-rust', CFBundleIdentifier=app_id,
            CFBundlePackageType='APPL', LSMinimumSystemVersion='13.0', NSHighResolutionCapable=True)

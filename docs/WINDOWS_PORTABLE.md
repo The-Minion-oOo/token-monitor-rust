@@ -1,6 +1,6 @@
 # Portable Windows preview
 
-Sign in to GitHub and open a successful **Windows portable preview** run on `main`. Download the **windows-x64-portable-preview** artifact and extract the ZIP inside it. Open `token-monitor-rust.exe` from the extracted folder. Use the **Token Monitor Rust** tray icon to show usage. Keep `tokscale.exe` beside the app. [Windows builds](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain) · [GitHub artifact downloads](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+Download the Windows x64 ZIP and its matching SHA-256 file from Preview 5. Extract the full ZIP and open `token-monitor-rust.exe`. Use the **Token Monitor Rust** tray icon to show usage. Keep `tokscale.exe` beside the app. [Preview 5 download](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) · [Windows builds from main](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)
 
 The preview reads Codex and Claude Code logs and stores its cache and usage history under `%LOCALAPPDATA%\TokenMonitorRust`. It can run alongside Javis’s Token Monitor with its own app data. The routine Windows workflow produces an unsigned build.
 

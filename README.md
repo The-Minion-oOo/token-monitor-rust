@@ -2,7 +2,7 @@
 
 Track Codex and Claude Code token usage and estimated costs from the Windows tray. Pair the optional Hub with the Android companion to check the same totals on your phone.
 
-**[Download a Windows x64 build](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Desktop packages](docs/DESKTOP_PACKAGES.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
+**[Download Desktop Preview 5](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Desktop packages](docs/DESKTOP_PACKAGES.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
 
 ## Try the Windows preview
 
@@ -64,6 +64,8 @@ Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actio
 In **Settings**, choose the theme and zoom, or save a Hub address and token. The token is stored in the desktop keyring. **Test connection** checks the saved token without sharing usage. Unlock the desktop keyring before saving or testing a token. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
 
 ## How the preview compares
+
+Preview 5 includes comparisons on Windows, macOS, and Linux. The table below is the earlier Windows Preview 4 replay. [Preview 5 results](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.
 

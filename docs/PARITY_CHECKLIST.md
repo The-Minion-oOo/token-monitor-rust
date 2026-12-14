@@ -1,8 +1,8 @@
 # Desktop parity checklist
 
-**11 of 18 milestones complete · 77 of 90 development steps verified**
+**11 of 18 milestones complete · 78 of 90 development steps verified**
 
-**Current work is migration and release acceptance.** [Desktop parity matrix](DESKTOP_PARITY.md)
+**Desktop Preview 5 includes the development comparisons.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -195,7 +195,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [ ] **18.3 Installation and signing.** Replay the Windows ZIP, macOS bundles, and Linux AppImage from per-user locations. Publisher-signed packages and macOS notarization still need verification. [Issue #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) · [PR #211](https://github.com/The-Minion-oOo/token-monitor-rust/pull/211)
 - [x] **18.4 Upgrades and rollback.** Test Windows archived history across upgrade, failed launch, and backup restore. Replay earlier and newer profiles on macOS and Linux. [Issue #212](https://github.com/The-Minion-oOo/token-monitor-rust/issues/212) · [PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213)
 - [x] **18.5 Final parity matrix.** Link the verified workflows, replay both Codex switching scopes, and record the remaining platform and provider gaps. [Desktop parity matrix](DESKTOP_PARITY.md) · [Issue #214](https://github.com/The-Minion-oOo/token-monitor-rust/issues/214) · [PR #215](https://github.com/The-Minion-oOo/token-monitor-rust/pull/215)
-- [ ] **18.6 Final performance comparison.** Rerun equivalent workloads on Windows, macOS, and Linux and publish the results with the verified release.
+- [x] **18.6 Final performance comparison.** Replay equivalent workloads against Javis on Windows, macOS, and Linux and publish the results with Preview 5. [Issue #216](https://github.com/The-Minion-oOo/token-monitor-rust/issues/216) · [PR #217](https://github.com/The-Minion-oOo/token-monitor-rust/pull/217) · [Results](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
 ## Testing a preview
 
