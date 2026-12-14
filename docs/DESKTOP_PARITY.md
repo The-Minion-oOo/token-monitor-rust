@@ -29,5 +29,6 @@ I replayed Javis’s system-wide switch with generated auth files. It changed th
 | 14.6 and 15.5 | Physical Mac VoiceOver, keyboard and pointer, sign-in, displays and fullscreen. Physical Linux FUSE launch and sign-in. [macOS #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176) · [Linux #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186) |
 | 16.1, 16.2 and 16.4 | Intel widget rendering and signed gallery refresh, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |
 | 18.3 | Verify publisher-signed packages and macOS notarization. [Package signing #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) |
-| 18.6 | Complete the release build comparisons and publish the verified preview. [Release acceptance](PARITY_CHECKLIST.md#18-migration-and-release-acceptance) |
 | V2–V17 | Compare the remaining Windows screens and overlays using matched inputs and window settings. [Windows visual checks](PARITY_CHECKLIST.md#windows-visual-parity-open) |
+
+Preview 5 packages and Windows, macOS, and Linux measurements are linked in the release notes. [Preview 5 results](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)

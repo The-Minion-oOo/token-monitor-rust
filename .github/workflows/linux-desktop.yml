@@ -11,6 +11,10 @@ on:
         description: Successful Linux desktop run to use for a profile rollback replay
         required: false
         type: string
+      benchmark:
+        description: Compare the packaged build with Javis v0.108.0
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +23,7 @@ permissions:
 jobs:
   desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -213,6 +217,25 @@ jobs:
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_appimage.py --backend wayland \
             --image "$LINUX_APPIMAGE" --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Benchmark the packaged app against Javis
+        if: github.event_name == 'workflow_dispatch' && inputs.benchmark
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            xfce4-panel xfce4-settings xfwm4 xfconf python3-dbus python3-venv \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libatk-bridge2.0-0t64
+          reference="$RUNNER_TEMP/javis-package"
+          scanner=$(find "$reference/squashfs-root/resources/app.asar.unpacked" -type f -name tokscale)
+          test -x "$scanner"
+          extracted="$RUNNER_TEMP/linux-package/squashfs-root/usr/bin/token-monitor-rust"
+          test -x "$extracted"
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/benchmark-venv"
+          python="$RUNNER_TEMP/benchmark-venv/bin/python"
+          "$python" -m pip install --disable-pip-version-check 'psutil==7.2.2' 'websocket-client==1.9.2'
+          unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
+          dbus-run-session -- "$python" -B benchmarks/unix_desktop_baseline.py \
+            --rust "$extracted" --javis "$reference/squashfs-root/token-monitor" --scanner "$scanner" \
+            --rust-artifact "$LINUX_APPIMAGE" --javis-artifact "$reference/Javis.AppImage" \
+            --output "$RUNNER_TEMP/desktop-benchmark.json"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-desktop-x86_64-appimage

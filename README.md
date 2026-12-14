@@ -2,7 +2,7 @@
 
 Track Codex and Claude Code token usage and estimated costs from the Windows tray. Pair the optional Hub with the Android companion to check the same totals on your phone.
 
-**[Download a Windows x64 build](https://github.com/The-Minion-oOo/token-monitor-rust/actions/workflows/windows-portable.yml?query=branch%3Amain)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Desktop packages](docs/DESKTOP_PACKAGES.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
+**[Download Desktop Preview 5](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)** · [Windows setup](docs/WINDOWS_PORTABLE.md) · [Desktop packages](docs/DESKTOP_PACKAGES.md) · [Android pairing](docs/ANDROID_HUB.md#pair-from-windows-settings) · [Parity checklist](docs/PARITY_CHECKLIST.md)
 
 ## Try the Windows preview
 
@@ -10,9 +10,7 @@ Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and 
 
 The Windows build shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from Windows Settings. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](docs/WINDOWS_HISTORY.md) · [Preview 4 benchmark](docs/WINDOWS_PREVIEW_4.md)
 
-## In development on `main`
-
-These features are in the source tree and will be available in a later Windows preview.
+## What you can try
 
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](docs/WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](docs/WINDOWS_DASHBOARD.md) · [Activity calendar](docs/WINDOWS_ACTIVITY.md)
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](docs/WINDOWS_HOME.md) · [Windows Settings](docs/WINDOWS_SETTINGS_LIMITS_VISUAL.md) · [Tray](docs/WINDOWS_TRAY_READOUTS.md) · [Edge Dock](docs/WINDOWS_EDGE_DOCK.md) · [Floating bubble](docs/WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](docs/WINDOWS_SHORTCUTS.md)
@@ -64,6 +62,8 @@ Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actio
 In **Settings**, choose the theme and zoom, or save a Hub address and token. The token is stored in the desktop keyring. **Test connection** checks the saved token without sharing usage. Unlock the desktop keyring before saving or testing a token. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
 
 ## How the preview compares
+
+Preview 5 includes comparisons on Windows, macOS, and Linux. The table below is the earlier Windows Preview 4 replay. [Preview 5 results](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.
 
