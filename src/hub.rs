@@ -508,6 +508,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/health", get(health))
         .route("/api/ingest", post(uploads::full))
         .route("/api/ingest/delta", post(uploads::delta))
+        .route("/api/ingest/compact", post(uploads::compact))
         .route("/api/devices/{device}", delete(remove_device))
         .route("/api/stats", get(snapshot))
         .route("/api/devices", get(snapshot))

@@ -24,6 +24,12 @@ Revoking title consent clears unfinished uploads and retires any named publicati
 
 Windows can read named ranges and share aggregate usage or session counts with either Hub. Windows sends daily pages when the Hub supports them and uses named pages when daily delivery is unavailable. With separate consent on both ends, Windows can include local Codex titles in those pages. [Shared sessions](WINDOWS_DESKTOP_HUB_CLIENT.md#shared-sessions) · [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
 
+## Compact history recovery
+
+After publishing daily pages, a producer can restore a complete history calendar with `POST /api/ingest/compact`. The request uses the current upload baseline and must match the published daily observation. The Hub updates the history calendar and keeps the current usage, session pages, title consent and upload revision. A later upload can reuse the recovered calendar by keeping its revision.
+
+I used the pinned Node uploader with a generated summary large enough to trigger compact recovery. Both Hubs recovered the same 31 dates and retained them on the next delta. The packaged Javis desktop also exported the first local total, a peer update and a later local edit from the Rust Hub. [Node interoperability replay](../benchmarks/windows_node_interop.py)
+
 ## Windows replay
 
 I ran the pinned Javis v0.108.0 producer against the Rust and Javis Node Hubs on loopback. Both returned the same status sequence. Between the second and third requests, I sent a legacy full snapshot to invalidate the last revision. The local Rust Hub continued to report 350 tokens from its own generated logs.

@@ -1,11 +1,12 @@
 use super::fixed_ranges;
+use super::history::{HistoryDocument, parse_date};
 use super::project_pages::{self, PageQuery, PageRequest};
 use super::titles;
 use super::{ServerState, authorized, devices::Device, reply, unauthorized};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request, State};
 use axum::response::Response;
-use chrono::{Local, Utc};
+use chrono::{Local, NaiveDate, Utc};
 use http::{HeaderValue, StatusCode};
 use json_patch::{Patch, PatchOperation, patch_unsafe};
 use serde::Deserialize;
@@ -235,10 +236,7 @@ impl Uploads {
         self.project_pages.retain_claim(id, claim);
         self.fixed_ranges
             .retain_observation(id, prepared.device.fixed_observation().as_ref());
-        if claim.is_some() {
-            ack["allTimeProjectPages"] = 1.into();
-            ack["allTimeProjectsRevision"] = json!(self.project_pages.readable_revision(id, claim));
-        }
+        acknowledge_projects(&mut ack, &self.project_pages, id, claim);
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
         }
@@ -253,12 +251,62 @@ impl Uploads {
         });
         Ok(ack)
     }
+
+    fn recover_compact(&mut self, compact: Compact) -> Result<(Value, bool), Fault> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|item| {
+                item.device.id() == compact.device && item.revision == Some(compact.against)
+            })
+            .ok_or(Fault::Baseline)?;
+        if !self
+            .fixed_ranges
+            .has_published_day(&compact.device, &compact.stamp, compact.day)
+        {
+            return Err(Fault::FixedRangeConflict);
+        }
+        let mut ack = json!({"ok":true, "deviceId":compact.device});
+        acknowledge_projects(
+            &mut ack,
+            &self.project_pages,
+            &compact.device,
+            entry.device.project_claim(),
+        );
+        let Some(history) = compact.history else {
+            return Ok((ack, false));
+        };
+        let Some(projected) = entry.device.recovery_projection_size(&history) else {
+            return Ok((ack, false));
+        };
+        let bytes = self.projected_bytes - entry.projected_bytes + projected;
+        if bytes > PROJECTION_LIMIT {
+            return Err(Fault::BodyTooLarge);
+        }
+        let changed = entry.device.restore_history(history);
+        entry.projected_bytes = projected;
+        self.projected_bytes = bytes;
+        Ok((ack, changed))
+    }
+}
+
+fn acknowledge_projects(
+    ack: &mut Value,
+    project_pages: &project_pages::Store,
+    id: &str,
+    claim: Option<&str>,
+) {
+    if claim.is_some() {
+        ack["allTimeProjectPages"] = 1.into();
+        ack["allTimeProjectsRevision"] = json!(project_pages.readable_revision(id, claim));
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Kind {
     Snapshot { negotiate: bool },
     Delta,
+    Compact,
 }
 
 #[derive(Debug)]
@@ -271,6 +319,7 @@ enum Fault {
     DeviceRequired,
     BadDelta,
     Baseline,
+    FixedRangeConflict,
 }
 
 impl Fault {
@@ -284,6 +333,7 @@ impl Fault {
             Self::DeviceRequired => (StatusCode::BAD_REQUEST, "deviceId_required"),
             Self::BadDelta => (StatusCode::BAD_REQUEST, "invalid_upload_delta"),
             Self::Baseline => (StatusCode::CONFLICT, "upload_baseline_mismatch"),
+            Self::FixedRangeConflict => (StatusCode::CONFLICT, "fixed_range_revision_mismatch"),
         };
         reply(status, json!({"error": error}))
     }
@@ -307,6 +357,20 @@ struct Delta {
     patch: Patch,
 }
 
+struct Compact {
+    device: String,
+    against: Uuid,
+    stamp: String,
+    day: NaiveDate,
+    history: Option<HistoryDocument>,
+}
+
+struct ReplyOptions {
+    minimal: bool,
+    fixed_ranges: bool,
+    report_revision: bool,
+}
+
 pub(super) async fn full(State(state): State<ServerState>, request: Request) -> Response {
     let negotiate =
         request.headers().get("x-token-monitor-upload") == Some(&HeaderValue::from_static("1"));
@@ -315,6 +379,10 @@ pub(super) async fn full(State(state): State<ServerState>, request: Request) -> 
 
 pub(super) async fn delta(State(state): State<ServerState>, request: Request) -> Response {
     handle(state, request, Kind::Delta).await
+}
+
+pub(super) async fn compact(State(state): State<ServerState>, request: Request) -> Response {
+    handle(state, request, Kind::Compact).await
 }
 
 async fn handle(state: ServerState, request: Request, kind: Kind) -> Response {
@@ -357,46 +425,100 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
 
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
-        // Rotate and commit both take the credential lock before the upload lock.
-        // The identity check also rejects A → B → A during a buffered request.
-        let mut result = Err(Fault::Unauthorized);
-        state.latest.send_if_modified(|latest| {
-            if !Arc::ptr_eq(&latest.secret, &credential) {
-                return false;
-            }
-            let mut uploads = state
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            result = uploads.commit(prepared, &latest.titles);
-            let Ok(ack) = &mut result else {
-                return false;
-            };
-            if fixed_ranges_enabled {
-                ack["fixedRanges"] = 1.into();
-                ack["dailySessionRanges"] = 1.into();
-                let available = ack
-                    .get("deviceId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| uploads.fixed_ranges.revision(id))
-                    .is_some();
-                // The legacy producer keeps no page baseline. A null hint requests
-                // a replay when the Hub lost its pages. Omit the hint otherwise.
-                if !available {
-                    ack["fixedRangeRevision"] = Value::Null;
-                }
-            }
-            let changed = latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
-            if !minimal && let Some(frame) = latest.current() {
-                ack["stats"] = frame.published.stats.clone();
-            }
-            changed
-        });
-        result
+        let options = ReplyOptions {
+            minimal,
+            fixed_ranges: fixed_ranges_enabled,
+            report_revision: matches!(kind, Kind::Compact),
+        };
+        if matches!(kind, Kind::Compact) {
+            let recovered = prepare_compact(&body, &state.uploads)?;
+            commit_reply(&state, &credential, options, |uploads, _| {
+                uploads.recover_compact(recovered)
+            })
+        } else {
+            let prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
+            commit_reply(&state, &credential, options, |uploads, titles| {
+                uploads.commit(prepared, titles).map(|ack| (ack, true))
+            })
+        }
     })
     .await
     .map_err(|_| Fault::Busy)?
+}
+
+fn commit_reply(
+    state: &ServerState,
+    credential: &Arc<[u8]>,
+    options: ReplyOptions,
+    commit: impl FnOnce(&mut Uploads, &titles::Store) -> Result<(Value, bool), Fault>,
+) -> Result<Value, Fault> {
+    // Rotate and commit both take the credential lock before the upload lock.
+    // The identity check also rejects A → B → A during a buffered request.
+    let mut result = Err(Fault::Unauthorized);
+    state.latest.send_if_modified(|latest| {
+        if !Arc::ptr_eq(&latest.secret, credential) {
+            return false;
+        }
+        let mut uploads = state
+            .uploads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (mut ack, refresh) = match commit(&mut uploads, &latest.titles) {
+            Ok(committed) => committed,
+            Err(error) => {
+                result = Err(error);
+                return false;
+            }
+        };
+        if options.fixed_ranges {
+            ack["fixedRanges"] = 1.into();
+            ack["dailySessionRanges"] = 1.into();
+            let revision = ack["deviceId"]
+                .as_str()
+                .and_then(|id| uploads.fixed_ranges.revision(id));
+            // Ordinary acknowledgments ask the legacy producer to replay missing pages.
+            if options.report_revision || revision.is_none() {
+                ack["fixedRangeRevision"] = json!(revision);
+            }
+        }
+        let changed = refresh && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+        if !options.minimal
+            && let Some(frame) = latest.current()
+        {
+            ack["stats"] = frame.published.stats.clone();
+        }
+        result = Ok(ack);
+        changed
+    });
+    result
+}
+
+fn prepare_compact(body: &[u8], uploads: &Mutex<Uploads>) -> Result<Compact, Fault> {
+    let (data, device, against) = reconstruct_delta(body, uploads)?;
+    if serde_json::to_vec(&data)
+        .map_err(|_| Fault::BadDelta)?
+        .len()
+        > BODY_LIMIT
+    {
+        return Err(Fault::BodyTooLarge);
+    }
+    let stamp = data["updatedAt"]
+        .as_str()
+        .filter(|stamp| stamp.len() <= 40)
+        .ok_or(Fault::FixedRangeConflict)?
+        .to_owned();
+    let day = data["periodWindows"]["today"]["key"]
+        .as_str()
+        .and_then(parse_date)
+        .ok_or(Fault::FixedRangeConflict)?;
+    let history = HistoryDocument::recovery(&data["history"]);
+    Ok(Compact {
+        device,
+        against,
+        stamp,
+        day,
+        history,
+    })
 }
 
 fn prepare(
@@ -421,31 +543,8 @@ fn prepare(
             let device = name.to_owned();
             (data, device, None, negotiate)
         }
-        Kind::Delta => {
-            if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
-                return Err(Fault::BadDelta);
-            }
-            let Delta {
-                device_id: device,
-                base_revision,
-                patch,
-            } = serde_json::from_slice(body).map_err(|_| Fault::BadDelta)?;
-            if !valid_device(&device) || patch.0.len() > MAX_OPS {
-                return Err(Fault::BadDelta);
-            }
-            let against = Uuid::parse_str(&base_revision).map_err(|_| Fault::Baseline)?;
-            if against.to_string() != base_revision {
-                return Err(Fault::Baseline);
-            }
-            let baseline = uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .baseline(&device, against)?;
-            let mut data: Value = serde_json::from_slice(&baseline).map_err(|_| Fault::BadDelta)?;
-            apply_delta(&mut data, &patch)?;
-            if device_id(&data) != Some(&device) {
-                return Err(Fault::BadDelta);
-            }
+        Kind::Delta | Kind::Compact => {
+            let (data, device, against) = reconstruct_delta(body, uploads)?;
             (data, device, Some(against), true)
         }
     };
@@ -472,6 +571,37 @@ fn prepare(
         title_generation,
         has_title_candidates,
     })
+}
+
+fn reconstruct_delta(
+    body: &[u8],
+    uploads: &Mutex<Uploads>,
+) -> Result<(Value, String, Uuid), Fault> {
+    if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(Fault::BadDelta);
+    }
+    let Delta {
+        device_id: device,
+        base_revision,
+        patch,
+    } = serde_json::from_slice(body).map_err(|_| Fault::BadDelta)?;
+    if !valid_device(&device) || patch.0.len() > MAX_OPS {
+        return Err(Fault::BadDelta);
+    }
+    let against = Uuid::parse_str(&base_revision).map_err(|_| Fault::Baseline)?;
+    if against.to_string() != base_revision {
+        return Err(Fault::Baseline);
+    }
+    let baseline = uploads
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .baseline(&device, against)?;
+    let mut data: Value = serde_json::from_slice(&baseline).map_err(|_| Fault::BadDelta)?;
+    apply_delta(&mut data, &patch)?;
+    if device_id(&data) != Some(&device) {
+        return Err(Fault::BadDelta);
+    }
+    Ok((data, device, against))
 }
 
 fn apply_delta(data: &mut Value, patch: &Patch) -> Result<(), Fault> {

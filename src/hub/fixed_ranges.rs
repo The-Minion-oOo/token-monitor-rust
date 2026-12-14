@@ -175,6 +175,12 @@ impl Store {
         Some(self.current.get(id)?.revision.as_str())
     }
 
+    pub(super) fn has_published_day(&self, id: &str, stamp: &str, day: NaiveDate) -> bool {
+        self.current.get(id).is_some_and(|snapshot| {
+            snapshot.observed.stamp == stamp && snapshot.index.contains_key(&Key::Date(day))
+        })
+    }
+
     pub(super) fn revisions(&self) -> Value {
         self.current
             .iter()
