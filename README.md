@@ -33,6 +33,8 @@ The macOS build reads local Codex and Claude Code usage for Today, This Month, a
 
 In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at Login shows the status reported by macOS.
 
+The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
+
 ## How the preview compares
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.

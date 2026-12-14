@@ -24,6 +24,12 @@ def read_frames(process, frames):
     frames.put(None)
 
 
+def contains(actual, expected):
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(contains(actual.get(key), value) for key, value in expected.items())
+    return actual == expected
+
+
 @contextmanager
 def running(exe, profile, env, log):
     with log.open('w+', encoding='utf-8') as errors, subprocess.Popen(
@@ -48,7 +54,7 @@ def running(exe, profile, env, log):
                 if data is None:
                     errors.seek(0)
                     raise RuntimeError(f'The native app exited early. {errors.read()[-2000:]}')
-                if all(data.get(key) == value for key, value in expected.items()):
+                if contains(data, expected):
                     return data
                 last = data
             raise TimeoutError(f'Expected frame fields {expected}, last frame was {last}')
@@ -68,6 +74,58 @@ def running(exe, profile, env, log):
                     process.wait(timeout=5)
 
 
+def activity_row(path, kind, stamp=None, **fields):
+    record = {'timestamp': (stamp or datetime.now(timezone.utc)).isoformat(),
+              'type': 'response_item' if kind.startswith('function_call') else 'event_msg',
+              'payload': {'type': kind, **fields}}
+    with path.open('a', encoding='utf-8') as output:
+        output.write(json.dumps(record) + '\n')
+
+
+def notch_replay(home, identity, scanner, command, wait):
+    primary, = (home / '.codex/sessions').rglob(f'*{identity}.jsonl')
+    folder = primary.parent
+    running = folder / 'rollout-benchmark-running.jsonl'
+    waiting = folder / 'rollout-benchmark-waiting.jsonl'
+    expired = folder / 'rollout-benchmark-expired.jsonl'
+    activity_row(primary, 'task_complete')
+    activity_row(expired, 'task_started', datetime.now(timezone.utc) - timedelta(minutes=11))
+    activity_row(running, 'task_started')
+    activity_row(waiting, 'task_started')
+    activity_row(waiting, 'function_call', name='request_user_input', call_id='generated-input')
+    command('notch-auto')
+    active = {'running': 1, 'waiting': 1}
+    panel = wait(notch_mode='auto', notch={'activity': active, 'pose': 'closed', 'visible': True, 'key_window': False})
+    assert panel['notch']['frame']['width'] > 0 and panel['notch']['frame']['height'] > 0
+    command('notch-pill')
+    wait(notch_mode='pill', notch={'activity': active, 'attached': False, 'visible': True})
+    command('notch-enter')
+    wait(notch={'pose': 'peek', 'visible': True})
+    command('notch-click')
+    expanded = wait(notch={'pose': 'open', 'visible': True, 'key_window': False, 'today': 490})
+    assert expanded['notch']['frame']['height'] > panel['notch']['frame']['height']
+    disabled = scanner.with_name('tokscale.disabled')
+    scanner.rename(disabled)
+    try:
+        command('refresh')
+        wait(stale=True, notch={'pose': 'open', 'visible': True, 'today': None})
+    finally:
+        disabled.rename(scanner)
+    command('refresh')
+    wait(stale=False, notch={'pose': 'open', 'today': 490})
+    command('notch-leave')
+    wait(notch={'pose': 'closed', 'visible': True})
+    command('toggle')
+    wait(visible=False, notch={'activity': active, 'visible': True, 'key_window': False})
+    activity_row(waiting, 'function_call_output', call_id='unrelated-result')
+    running.unlink()
+    wait(visible=False, notch={'activity': {'running': 0, 'waiting': 1}, 'visible': True})
+    activity_row(waiting, 'function_call_output', call_id='generated-input')
+    wait(visible=False, notch={'activity': {'running': 1, 'waiting': 0}, 'visible': True})
+    activity_row(waiting, 'turn_aborted')
+    wait(visible=False, notch={'activity': {'running': 0, 'waiting': 0}, 'visible': False, 'frame': None})
+
+
 def replay(bundle, root):
     bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
     exe = bundle / 'Contents/MacOS/token-monitor-rust'
@@ -85,6 +143,7 @@ def replay(bundle, root):
         initial = wait(page='Home', period='Today', tokens=350, visible=True, menu=True, stale=False)
         assert 0 < initial['cost'] < 0.01
         assert initial['window']['level'] == 3 and initial['window']['resizable']
+        assert initial['notch_mode'] == 'off' and not initial['notch']['visible']
         command('dashboard')
         dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
         assert dashboard['window']['level'] == 0 and dashboard['window']['movable']
@@ -143,21 +202,26 @@ def replay(bundle, root):
         wait(page='Dashboard', visible=True, shortcut=shortcut)
         command('start-hidden')
         wait(start_hidden=True, shortcut=shortcut)
+        notch_replay(home, codex, scanner, command, wait)
 
     with running(exe, profile, env, root / 'restart.log') as (command, wait):
         persisted = wait(page='Home', visible=False, tokens=490, zoom=110, theme='light', shortcut=shortcut)
         assert persisted['window']['level'] == 0 and not persisted['window']['resizable']
         assert not persisted['window']['visible']
+        assert persisted['notch_mode'] == 'pill' and not persisted['notch']['visible']
         command('dashboard')
         persisted = wait(page='Dashboard', visible=True, tokens=490, settings_error=False)
         assert persisted['window']['level'] == 3
         command('clear-shortcut')
         wait(page='Dashboard', shortcut=None, settings_error=False)
+        command('notch-off')
+        wait(notch_mode='off', notch={'visible': False})
 
     return {'today_first': initial['tokens'], 'month_first': month['tokens'], 'lifetime_first': 490,
             'today_after_edit': 490, 'lifetime_after_edit': 630, 'menu_created': True,
             'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
-            'shortcut_conflict_preserved_binding': True, 'login_status': settings['login']}
+            'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
+            'notch_activity_and_pill_verified': True}
 
 
 def main():
