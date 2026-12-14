@@ -130,10 +130,9 @@ def verify(args, client, root, mode):
         assert (replacement['count'], replacement['titles']) == (2, 0), replacement
         read(client, events, OTHER, 'last7', date_ranges['last7'], 1, 129)
         read(client, events, OTHER, 'yesterday', date_ranges['yesterday'], 0, 0)
-        if mode == 'javis':
-            publish(port, secret, 'daily-session-reader-fixture', today, 1, 6, daily=True)
-            read(client, events, 'daily-session-reader-fixture', 'last7', date_ranges['last7'], 7, 42)
-        else:
+        publish(port, secret, 'daily-session-reader-fixture', today, 1, 6, daily=True)
+        read(client, events, 'daily-session-reader-fixture', 'last7', date_ranges['last7'], 7, 42)
+        if mode == 'rust':
             publish(port, secret, OTHER, today, 0, 600, large=True)
             read(client, events, OTHER, 'last7', date_ranges['last7'], 0, 600)
         mark = time.perf_counter()
@@ -146,7 +145,7 @@ def verify(args, client, root, mode):
     return {'named_ranges': len(date_ranges), 'multipage_sessions': 2, 'named_tokens': 42,
             'other_device_tokens': 129, 'title_revocation_cleared': True, 'empty_range': True,
             'replacement_titles_hidden': True,
-            'local_restored': True, 'daily_through_named_view': mode == 'javis',
+            'local_restored': True, 'daily_through_named_view': True,
             'large_manifest': mode == 'rust'}
 
 

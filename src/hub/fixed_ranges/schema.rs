@@ -1,4 +1,4 @@
-use super::{Fault, MAX_PAGES, Observation, PAGE_BYTES};
+use super::{Fault, MAX_DAILY_PAGES, MAX_PAGES, Observation, PAGE_BYTES};
 use crate::hub::{devices, history, project_pages, titles};
 use chrono::{Days, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,48 @@ impl Range {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Key {
+    Named(Range),
+    Date(NaiveDate),
+}
+
+impl Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Named(range) => range.serialize(serializer),
+            Self::Date(day) => day.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let key = match text.as_str() {
+            "yesterday" => Self::Named(Range::Yesterday),
+            "week" => Self::Named(Range::Week),
+            "last7" => Self::Named(Range::Last7),
+            "last30" => Self::Named(Range::Last30),
+            text => Self::Date(
+                history::parse_date(text)
+                    .ok_or_else(|| serde::de::Error::custom("invalid fixed range key"))?,
+            ),
+        };
+        Ok(key)
+    }
+}
+
+pub(super) fn is_daily(index: &Index) -> bool {
+    matches!(index.first_key_value(), Some((Key::Date(_), _)))
+}
+
+pub(super) fn day_keys(today: NaiveDate) -> impl Iterator<Item = NaiveDate> {
+    (0..31)
+        .rev()
+        .filter_map(move |offset| today.checked_sub_days(Days::new(offset)))
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Kind {
@@ -39,7 +81,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) struct Row(pub Range, pub Kind, pub String, pub Value);
+pub(super) struct Row(pub Key, pub Kind, pub String, pub Value);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,7 +95,7 @@ pub(super) struct RangeEntry {
     pub page_count: usize,
 }
 
-pub(super) type Index = BTreeMap<Range, RangeEntry>;
+pub(super) type Index = BTreeMap<Key, RangeEntry>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -77,7 +119,7 @@ pub(crate) fn valid_revision(revision: &str) -> bool {
 impl Page {
     pub fn verify(&self) -> Result<(), Fault> {
         if !valid_revision(&self.revision)
-            || self.page >= MAX_PAGES
+            || self.page >= MAX_DAILY_PAGES
             || self.observed_at.len() > 40
             || (self.page == 0) != (self.ranges.is_some() && self.total_pages.is_some())
             || (self.page != 0 && (self.ranges.is_some() || self.total_pages.is_some()))
@@ -93,7 +135,12 @@ pub(super) fn admit_index(
     pages: usize,
     observed: &Observation,
 ) -> Result<Index, Fault> {
-    check_index(ranges, pages, observed.day, observed.projects, MAX_PAGES)
+    let limit = if is_daily(&ranges) {
+        MAX_DAILY_PAGES
+    } else {
+        MAX_PAGES
+    };
+    check_index(ranges, pages, observed.day, observed.projects, limit)
 }
 
 pub(super) fn check_index(
@@ -106,15 +153,27 @@ pub(super) fn check_index(
     if ranges.is_empty() || pages > max_pages {
         return Err(Fault::Malformed);
     }
+    let daily = is_daily(&ranges);
+    if daily {
+        if ranges.len() != 31 || !ranges.keys().copied().eq(day_keys(today).map(Key::Date)) {
+            return Err(Fault::Malformed);
+        }
+    } else if ranges.keys().any(|key| matches!(key, Key::Date(_))) {
+        return Err(Fault::Malformed);
+    }
     let mut next = 0_usize;
-    for kind in RANGE_ORDER {
-        let Some(entry) = ranges.get_mut(&kind) else {
-            continue;
+    for (&key, entry) in &mut ranges {
+        let valid_window = match key {
+            Key::Named(range) => matches_day(range, entry, today),
+            Key::Date(date) => {
+                history::parse_date(&entry.start) == Some(date)
+                    && history::parse_date(&entry.end) == Some(date)
+            }
         };
         if entry.first_page != next
             || (entry.page_count == 0) != (entry.sessions == 0 && entry.projects == 0)
             || (!projects && entry.projects != 0)
-            || !matches_day(kind, entry, today)
+            || !valid_window
         {
             return Err(Fault::Malformed);
         }
@@ -148,7 +207,7 @@ fn matches_day(kind: Range, entry: &RangeEntry, today: NaiveDate) -> bool {
 
 pub(super) fn admit_rows(
     mut rows: Vec<Row>,
-    expected: Option<Range>,
+    expected: Option<Key>,
     projects: bool,
     preserve_titles: bool,
 ) -> Result<(Vec<Row>, usize), Fault> {

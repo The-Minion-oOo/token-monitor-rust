@@ -10,11 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod daily;
 pub(crate) mod read;
 mod schema;
-use schema::{Index, Kind, Page, Range, Row};
+use schema::{Index, Key, Kind, Page, Row};
 
 const MAX_PAGES: usize = 32;
+const MAX_DAILY_PAGES: usize = 64;
 const MAX_STAGED: usize = 4;
 const MAX_RETIRED: usize = 32;
 const PAGE_BYTES: usize = 512 * 1024;
@@ -40,6 +42,20 @@ struct Snapshot {
     total_pages: usize,
     title_generation: Option<u64>,
     bytes: usize,
+    legacy: Option<View>,
+}
+
+#[derive(Clone)]
+struct View {
+    index: Arc<Index>,
+    pages: Vec<Arc<[Row]>>,
+    bytes: usize,
+    omitted_sessions: [usize; 2],
+}
+
+enum Admission {
+    Ready(bool),
+    Daily(Snapshot),
 }
 
 struct Staged {
@@ -119,25 +135,36 @@ impl Store {
             .current
             .get(id)
             .is_some_and(|value| value.title_generation.is_some())
-            && let Some(snapshot) = self.current.remove(id)
+            && let Some(mut snapshot) = self.current.remove(id)
         {
-            self.retire(id, snapshot);
+            if let Some(view) = &mut snapshot.legacy {
+                daily::strip_titles(&mut snapshot.pages);
+                daily::strip_titles(&mut view.pages);
+                snapshot.title_generation = None;
+                let old =
+                    std::mem::replace(&mut snapshot.revision, uuid::Uuid::new_v4().to_string());
+                self.retire_revision(id, snapshot.observed.instant, old);
+                self.current.insert(id.to_owned(), snapshot);
+            } else {
+                self.retire(id, snapshot);
+            }
         }
     }
 
     fn retire(&mut self, id: &str, snapshot: Snapshot) {
+        self.retire_revision(id, snapshot.observed.instant, snapshot.revision);
+    }
+
+    fn retire_revision(&mut self, id: &str, instant: DateTime<Utc>, revision: String) {
         let entry = self
             .retired
             .entry(id.to_owned())
-            .or_insert_with(|| (snapshot.observed.instant, Vec::new()));
-        if snapshot.observed.instant > entry.0 {
-            *entry = (snapshot.observed.instant, Vec::new());
+            .or_insert_with(|| (instant, Vec::new()));
+        if instant > entry.0 {
+            *entry = (instant, Vec::new());
         }
-        if snapshot.observed.instant == entry.0
-            && entry.1.len() < MAX_RETIRED
-            && !entry.1.contains(&snapshot.revision)
-        {
-            entry.1.push(snapshot.revision);
+        if instant == entry.0 && entry.1.len() < MAX_RETIRED && !entry.1.contains(&revision) {
+            entry.1.push(revision);
         }
     }
 
@@ -153,14 +180,41 @@ impl Store {
             .into()
     }
 
-    fn accept(
+    pub(super) fn decorate_devices(&self, devices: &mut Value) -> [usize; 2] {
+        let mut total = [0_usize; 2];
+        for device in devices.as_array_mut().into_iter().flatten() {
+            let Some(id) = device["deviceId"].as_str() else {
+                continue;
+            };
+            let Some(view) = self
+                .current
+                .get(id)
+                .and_then(|snapshot| snapshot.legacy.as_ref())
+            else {
+                continue;
+            };
+            for (index, (period, count)) in ["today", "month"]
+                .into_iter()
+                .zip(view.omitted_sessions)
+                .enumerate()
+            {
+                if count > 0 && device["periods"][period].is_object() {
+                    device["sessionDetailsOmitted"][period] = count.into();
+                    total[index] = total[index].saturating_add(count);
+                }
+            }
+        }
+        total
+    }
+
+    fn stage(
         &mut self,
         id: &str,
         observation: &Observation,
         page: Page,
         titled: Option<u64>,
         now: Instant,
-    ) -> Result<bool, Fault> {
+    ) -> Result<Admission, Fault> {
         page.verify()?;
         if observation.stamp != page.observed_at {
             return Err(Fault::Conflict);
@@ -171,7 +225,7 @@ impl Store {
             .filter(|stored| stored.revision == page.revision)
         {
             published.check_retry(observation, page, titled)?;
-            return Ok(true);
+            return Ok(Admission::Ready(true));
         }
         if self.retired.get(id).is_some_and(|(latest, revisions)| {
             *latest > observation.instant
@@ -209,6 +263,7 @@ impl Store {
                         total_pages: total,
                         title_generation: titled,
                         bytes,
+                        legacy: None,
                     },
                     true,
                 )
@@ -217,7 +272,7 @@ impl Store {
         };
         if page.page < candidate.pages.len() {
             candidate.check_retry(observation, page, titled)?;
-            return Ok(false);
+            return Ok(Admission::Ready(false));
         }
         if !starting {
             candidate.check_metadata(observation, &page, titled)?;
@@ -232,46 +287,108 @@ impl Store {
             candidate.pages.push(rows.into());
         }
         candidate.bytes += bytes;
+        if candidate.bytes > STORE_BYTES {
+            return Err(Fault::TooLarge);
+        }
         let complete = candidate.pages.len() == candidate.total_pages;
-        let used = self
-            .stages
-            .values()
-            .map(|stage| stage.snapshot.bytes)
-            .sum::<usize>()
-            + self
-                .current
-                .values()
-                .map(|snapshot| snapshot.bytes)
-                .sum::<usize>()
-            - existing.map_or(0, |stage| stage.snapshot.bytes);
-        let replacing = if complete {
-            self.current.get(id).map_or(0, |snapshot| snapshot.bytes)
+        let daily = schema::is_daily(&candidate.index);
+        let used = self.storage_bytes() - existing.map_or(0, |stage| stage.snapshot.bytes);
+        let replacing = if complete && !daily {
+            self.current.get(id).map_or(0, Snapshot::storage_bytes)
         } else {
             0
         };
         if used + candidate.bytes - replacing > STORE_BYTES {
             return Err(Fault::Busy);
         }
-        if complete {
+        if complete && !daily {
             candidate.check_details()?;
-            self.stages.remove(id);
-            if let Some(previous) = self.current.insert(id.to_owned(), candidate) {
-                self.retire(id, previous);
-            }
-        } else {
-            self.stages.insert(
-                id.to_owned(),
-                Staged {
-                    snapshot: candidate,
-                    expires: now + LEASE,
-                },
-            );
+            self.publish(id, candidate);
+            return Ok(Admission::Ready(true));
         }
-        Ok(complete)
+        let pending = complete.then(|| candidate.clone());
+        self.stages.insert(
+            id.to_owned(),
+            Staged {
+                snapshot: candidate,
+                expires: now + LEASE,
+            },
+        );
+        Ok(pending.map_or(Admission::Ready(false), Admission::Daily))
+    }
+
+    fn publish(&mut self, id: &str, snapshot: Snapshot) {
+        self.stages.remove(id);
+        if let Some(previous) = self.current.insert(id.to_owned(), snapshot) {
+            self.retire(id, previous);
+        }
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.stages
+            .values()
+            .map(|stage| stage.snapshot.storage_bytes())
+            .sum::<usize>()
+            + self
+                .current
+                .values()
+                .map(Snapshot::storage_bytes)
+                .sum::<usize>()
+    }
+
+    fn publish_daily(
+        &mut self,
+        id: &str,
+        mut snapshot: Snapshot,
+        legacy: Result<View, Fault>,
+        now: Instant,
+    ) -> Result<(), Fault> {
+        if !self.stages.get(id).is_some_and(|stage| {
+            stage.expires > now && Arc::ptr_eq(&stage.snapshot.index, &snapshot.index)
+        }) {
+            return Err(Fault::Conflict);
+        }
+        let used = self.storage_bytes()
+            - snapshot.bytes
+            - self.current.get(id).map_or(0, Snapshot::storage_bytes);
+        self.stages.remove(id);
+        let legacy = legacy?;
+        if used + snapshot.bytes + legacy.bytes > STORE_BYTES {
+            return Err(Fault::Busy);
+        }
+        snapshot.legacy = Some(legacy);
+        self.publish(id, snapshot);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn accept(
+        &mut self,
+        id: &str,
+        observation: &Observation,
+        page: Page,
+        titled: Option<u64>,
+        now: Instant,
+    ) -> Result<bool, Fault> {
+        match self.stage(id, observation, page, titled, now)? {
+            Admission::Ready(done) => Ok(done),
+            Admission::Daily(snapshot) => {
+                let legacy = daily::prepare(&snapshot);
+                self.publish_daily(id, snapshot, legacy, now)?;
+                Ok(true)
+            }
+        }
     }
 
     fn get(&self, id: &str, query: &ReadQuery) -> Result<Value, Fault> {
         let snapshot = self.current.get(id).ok_or(Fault::Missing)?;
+        let legacy = snapshot
+            .legacy
+            .as_ref()
+            .filter(|_| query.daily.as_deref() != Some("1"));
+        let (index, pages) = legacy.map_or((&snapshot.index, &snapshot.pages), |view| {
+            (&view.index, &view.pages)
+        });
         if let Some(page) = &query.page {
             if query.revision.as_deref() != Some(&snapshot.revision) {
                 return Err(Fault::Conflict);
@@ -281,18 +398,22 @@ impl Store {
                 .ok()
                 .filter(|number| number.to_string() == *page)
                 .ok_or(Fault::Missing)?;
-            let rows = snapshot.pages.get(page_number).ok_or(Fault::Missing)?;
+            let rows = pages.get(page_number).ok_or(Fault::Missing)?;
             return Ok(json!({"rows":rows.as_ref()}));
         }
         Ok(
             json!({"revision":snapshot.revision,"observedAt":snapshot.observed.stamp,
-                  "ranges":snapshot.index.as_ref(),"titleGeneration":snapshot.title_generation}),
+                  "ranges":index.as_ref(),"titleGeneration":snapshot.title_generation}),
         )
     }
 }
 
 impl Snapshot {
-    fn range_for_page(&self, page: usize) -> Option<Range> {
+    fn storage_bytes(&self) -> usize {
+        self.bytes + self.legacy.as_ref().map_or(0, |view| view.bytes)
+    }
+
+    fn range_for_page(&self, page: usize) -> Option<Key> {
         self.index
             .iter()
             .find(|(_, entry)| {
@@ -386,6 +507,7 @@ pub(super) struct ReadQuery {
     device_id: Option<String>,
     revision: Option<String>,
     page: Option<String>,
+    daily: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -457,6 +579,7 @@ pub(super) async fn put(
             return Fault::Malformed.response();
         };
         let mut response = unauthorized();
+        let mut pending = None;
         state.latest.send_if_modified(|latest| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
@@ -476,11 +599,15 @@ pub(super) async fn put(
                 .filter(|generation| latest.titles.permits(&id, Some(*generation)));
             match uploads
                 .fixed_ranges_mut()
-                .accept(&id, &observation, page, titled, Instant::now())
+                .stage(&id, &observation, page, titled, Instant::now())
             {
-                Ok(complete) => {
+                Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
                     complete && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                }
+                Ok(Admission::Daily(snapshot)) => {
+                    pending = Some(snapshot);
+                    false
                 }
                 Err(error) => {
                     response = error.response();
@@ -488,6 +615,41 @@ pub(super) async fn put(
                 }
             }
         });
+        if let Some(snapshot) = pending {
+            let projection = daily::prepare(&snapshot);
+            state.latest.send_if_modified(|latest| {
+                if !Arc::ptr_eq(&latest.secret, &credential) {
+                    return false;
+                }
+                let mut uploads = state
+                    .uploads
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if uploads.fixed_observation(&id).as_ref() != Some(&snapshot.observed)
+                    || snapshot
+                        .title_generation
+                        .is_some_and(|generation| !latest.titles.permits(&id, Some(generation)))
+                {
+                    response = Fault::Conflict.response();
+                    return false;
+                }
+                match uploads.fixed_ranges_mut().publish_daily(
+                    &id,
+                    snapshot,
+                    projection,
+                    Instant::now(),
+                ) {
+                    Ok(()) => {
+                        response = reply(StatusCode::OK, json!({"complete":true}));
+                        latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                    }
+                    Err(error) => {
+                        response = error.response();
+                        false
+                    }
+                }
+            });
+        }
         response
     })
     .await
@@ -569,6 +731,7 @@ mod tests {
                     device_id: None,
                     revision: Some(REVISION.into()),
                     page: Some("0".into()),
+                    daily: None,
                 },
             )
             .unwrap();

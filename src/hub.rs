@@ -227,6 +227,17 @@ impl LatestSnapshot {
                     .is_some_and(|revisions| !revisions.is_empty())
                 {
                     wire.stats["fixedRangeRevisions"] = fixed;
+                    let omitted = uploads
+                        .fixed_ranges()
+                        .decorate_devices(&mut wire.stats["devices"]);
+                    uploads
+                        .fixed_ranges()
+                        .decorate_devices(&mut wire.devices["devices"]);
+                    for (period, count) in ["today", "month"].into_iter().zip(omitted) {
+                        if count > 0 {
+                            wire.stats["sessionDetailsOmitted"][period] = count.into();
+                        }
+                    }
                 }
                 Arc::new(wire)
             }

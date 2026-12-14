@@ -42,7 +42,10 @@ impl Manifest {
         projects: bool,
         range: NamedRange,
     ) -> Option<RangePages> {
-        if self.revision != revision || self.observed_at != observed_at {
+        if self.revision != revision
+            || self.observed_at != observed_at
+            || schema::is_daily(&self.ranges)
+        {
             return None;
         }
         let page_count = self
@@ -51,7 +54,7 @@ impl Manifest {
             .try_fold(0_usize, |count, entry| count.checked_add(entry.page_count))?;
         let mut ranges =
             schema::check_index(self.ranges, page_count, today, projects, MAX_INDEX_PAGES).ok()?;
-        let entry = ranges.remove(&range)?;
+        let entry = ranges.remove(&schema::Key::Named(range))?;
         if entry.page_count > MAX_RANGE_PAGES {
             return None;
         }
@@ -126,7 +129,13 @@ impl SessionPages {
         projects: bool,
         keep_titles: bool,
     ) -> Option<()> {
-        let (rows, _) = schema::admit_rows(page.rows, Some(range), projects, keep_titles).ok()?;
+        let (rows, _) = schema::admit_rows(
+            page.rows,
+            Some(schema::Key::Named(range)),
+            projects,
+            keep_titles,
+        )
+        .ok()?;
         for schema::Row(_, kind, key, value) in rows {
             match kind {
                 schema::Kind::Sessions => {
