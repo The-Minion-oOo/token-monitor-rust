@@ -9,6 +9,7 @@ mod readout;
 mod usage_totals;
 mod widget;
 
+use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{ThemeChoice, icon_pixels};
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
 use crate::edge_geometry::{Edge, Mode as DockMode};
@@ -94,6 +95,7 @@ enum Page {
     Home,
     Dashboard,
     Status,
+    Plugins,
     Settings,
 }
 
@@ -103,6 +105,7 @@ impl Page {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
             Self::Status => "Status",
+            Self::Plugins => "Plugins",
             Self::Settings => "Settings",
         }
     }
@@ -117,6 +120,7 @@ enum Action {
     Refresh,
     CheckProviderStatus,
     DiscordSharing(bool),
+    PluginCommand(desktop_plugins::Command),
     Quit,
     Zoom(Zoom),
     Theme(ThemeChoice),
@@ -209,6 +213,9 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
 }
 
 fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(command) = desktop_plugins::Command::parse(line) {
+        return Some(Action::PluginCommand(command));
+    }
     if let Some(shortcut) = line.strip_prefix("shortcut ") {
         return shortcut
             .parse()
@@ -223,6 +230,7 @@ fn benchmark_action(line: &str) -> Option<Action> {
     }
     match line {
         "provider-status" => Some(Action::Open(Page::Status)),
+        "plugins" => Some(Action::Open(Page::Plugins)),
         "provider-status-check" => Some(Action::CheckProviderStatus),
         "discord-on" => Some(Action::DiscordSharing(true)),
         "discord-off" => Some(Action::DiscordSharing(false)),
@@ -316,6 +324,7 @@ struct Desktop {
     icloud: Option<icloud::Sync>,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
+    plugins: desktop_plugins::Plugins,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -350,6 +359,7 @@ impl Desktop {
         let provider_status =
             crate::desktop_status::Status::open(&options.profile, options.benchmark);
         let discord = crate::discord_presence::Presence::open(&options.profile, options.benchmark);
+        let plugins = desktop_plugins::Plugins::open(&options.profile, options.benchmark);
         let codex = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -389,6 +399,7 @@ impl Desktop {
             icloud,
             provider_status,
             discord,
+            plugins,
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -421,6 +432,9 @@ impl Desktop {
         match action {
             Action::Open(page) => {
                 self.preferences.cancel_capture();
+                if self.page == Page::Settings && page != Page::Settings {
+                    self.plugins.leave_settings();
+                }
                 self.page = page;
                 self.set_visible(ctx, true);
             }
@@ -444,6 +458,20 @@ impl Desktop {
                 }
             }
             Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
+            Action::PluginCommand(command)
+                if self.visible
+                    && self.page
+                        == if command.edits_settings() {
+                            Page::Settings
+                        } else {
+                            Page::Plugins
+                        } =>
+            {
+                if let Some(PluginPageAction::Settings) = self.plugins.command(command, ctx) {
+                    self.action(ctx, frame, Action::Open(Page::Settings));
+                }
+            }
+            Action::PluginCommand(_) => {}
             Action::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -459,7 +487,7 @@ impl Desktop {
                 match page {
                     Page::Home => next.home_mode = mode,
                     Page::Dashboard => next.dashboard_mode = mode,
-                    Page::Settings | Page::Status => return,
+                    Page::Settings | Page::Status | Page::Plugins => return,
                 }
                 self.preferences.save(ctx, next);
             }
@@ -549,7 +577,7 @@ impl Desktop {
         match self.page {
             Page::Home => self.preferences.saved.home_mode,
             Page::Dashboard => self.preferences.saved.dashboard_mode,
-            Page::Settings | Page::Status => WindowMode::Normal,
+            Page::Settings | Page::Status | Page::Plugins => WindowMode::Normal,
         }
     }
 
@@ -605,6 +633,10 @@ impl Desktop {
         ui.heading("Discord");
         let today = self.discord_today();
         self.discord.settings(ui, today);
+        if self.plugins.installed() {
+            ui.separator();
+            self.plugins.settings(ui);
+        }
     }
 
     fn discord_today(&self) -> Option<crate::discord_presence::Today> {
@@ -667,6 +699,7 @@ impl Desktop {
                     "icloud": self.icloud.as_ref().map(icloud::Sync::evidence),
                     "provider_status": self.provider_status.evidence(),
                     "discord": self.discord.evidence(),
+                    "plugins": self.plugins.evidence(self.visible && self.page == Page::Settings),
                     "window": window,
                     "notch_mode": self.preferences.saved.notch,
                     "notch": self.notch.status(),
@@ -751,6 +784,7 @@ impl eframe::App for Desktop {
             && self.page == Page::Status
             && ctx.input(|input| input.viewport().minimized != Some(true));
         self.pending_report |= self.provider_status.update(ctx, visible_status);
+        self.pending_report |= self.plugins.poll(ctx);
         let discord_today = (self.discord.enabled() && !self.quitting)
             .then(|| self.discord_today())
             .flatten();
@@ -791,6 +825,7 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.plugins.begin_frame();
         if std::mem::take(&mut self.first_frame) && !self.visible {
             // The native renderer shows its window after the first frame.
             self.hide_after_first_frame = true;
@@ -802,17 +837,23 @@ impl eframe::App for Desktop {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let previous = self.page;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.page, Page::Home, Page::Home.label());
                 ui.selectable_value(&mut self.page, Page::Dashboard, Page::Dashboard.label());
                 ui.selectable_value(&mut self.page, Page::Status, Page::Status.label());
+                ui.selectable_value(&mut self.page, Page::Plugins, Page::Plugins.label());
                 ui.selectable_value(&mut self.page, Page::Settings, Page::Settings.label());
-                if self.page != Page::Status && ui.button("Refresh").clicked() {
+                if !matches!(self.page, Page::Status | Page::Plugins)
+                    && ui.button("Refresh").clicked()
+                {
                     self.action(ui.ctx(), frame, Action::Refresh);
                 }
             });
             if previous != self.page {
                 self.preferences.cancel_capture();
+                if previous == Page::Settings {
+                    self.plugins.leave_settings();
+                }
                 ui.ctx().request_repaint();
             }
             if self.page == Page::Settings {
@@ -821,6 +862,20 @@ impl eframe::App for Desktop {
             }
             if self.page == Page::Status {
                 self.provider_status.page(ui);
+                return;
+            }
+            if self.page == Page::Plugins {
+                match self.plugins.page(ui) {
+                    Some(PluginPageAction::Settings) => {
+                        self.action(ui.ctx(), frame, Action::Open(Page::Settings))
+                    }
+                    Some(PluginPageAction::Choose) => {
+                        if let Some(path) = desktop_plugins::choose_mac() {
+                            self.plugins.review(path, ui.ctx());
+                        }
+                    }
+                    None => {}
+                }
                 return;
             }
             usage_view(

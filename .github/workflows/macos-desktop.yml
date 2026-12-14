@@ -80,6 +80,21 @@ jobs:
         run: |
           python3 -B benchmarks/discord_presence_desktop.py \
             --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
+      - name: Check out the pinned plugin fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: Javis603/token-monitor
+          ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
+          path: upstream-plugin-fixtures
+          persist-credentials: false
+          sparse-checkout: |
+            plugins/quota-alerts
+            tests/fixtures/trusted-plugin
+      - name: Replay native plugin placement
+        run: |
+          python3 -B benchmarks/plugin_views_desktop.py \
+            --reference upstream-plugin-fixtures \
+            --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-desktop-${{ matrix.arch }}

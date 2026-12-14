@@ -16,6 +16,8 @@ const PACKAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const MANIFEST_INPUT_LIMIT: usize = 4 * MANIFEST_LIMIT;
 const FILE_LIMIT: usize = 4096;
+pub const QUOTA_ALERTS_DIGEST: &str =
+    "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5";
 
 struct PackageSlices<'a> {
     manifest: &'a [u8],
@@ -218,7 +220,7 @@ struct View {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Surface {
+pub(crate) enum Surface {
     Home,
     Page,
     Notch,
@@ -229,7 +231,7 @@ enum Surface {
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum ViewMode {
+pub(crate) enum ViewMode {
     #[default]
     Append,
     Replace,
@@ -238,13 +240,13 @@ enum ViewMode {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ViewReport {
+pub(crate) struct ViewReport {
     id: String,
-    title: String,
-    surfaces: Vec<Surface>,
+    pub(crate) title: String,
+    pub(crate) surfaces: Vec<Surface>,
     default_surfaces: Vec<Surface>,
-    targets: Vec<String>,
-    mode: ViewMode,
+    pub(crate) targets: Vec<String>,
+    pub(crate) mode: ViewMode,
     has_selector: bool,
 }
 
@@ -269,15 +271,15 @@ struct Setting {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
-    id: String,
-    version: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) name: String,
     tm_api: u8,
     ui: Option<String>,
     backend: Option<String>,
     css: Vec<String>,
     files: usize,
-    views: Vec<ViewReport>,
+    pub(crate) views: Vec<ViewReport>,
     background_capable: bool,
     background_default: bool,
     host_settings: bool,
@@ -286,7 +288,7 @@ pub struct Report {
     skins: usize,
     required_javis_version: Option<String>,
     sha256: String,
-    content_digest: String,
+    pub(crate) content_digest: String,
 }
 
 fn invalid(reason: &'static str) -> io::Error {

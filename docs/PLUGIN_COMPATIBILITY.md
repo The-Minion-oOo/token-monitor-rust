@@ -10,7 +10,9 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 | OpenAI API Credit | Manifest settings and the Limits declaration | The credential setup and balance check |
 | Placement fixture | Surface names and replacement declarations | The renderer and host-specific content slots |
 
-I’m starting with a native Settings adapter for Quota alerts. Its backend needs fresh, identified quota readings before it can send an alert. Existing JavaScript views, styles, and backends require a separate compatibility host. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
+Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts package offers **Add to Settings**. Its three preferences stay local and carry over if you remove and add the view again. Notification delivery needs fresh, identified quota readings and the backend.
+
+Other packages show their declared placements. Existing JavaScript views, styles, and backends require a separate compatibility host. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
 
 ```sh
 cargo run --locked --example plugin_manifest -- path/to/plugin.tmplugin

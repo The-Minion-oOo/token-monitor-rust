@@ -27,6 +27,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
+use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total, usage_row};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
@@ -85,6 +86,8 @@ enum Action {
     ProviderStatus,
     CheckProviderStatus,
     DiscordSharing(bool),
+    Plugins,
+    PluginCommand(desktop_plugins::Command),
     Subscriptions(
         Option<NaiveDate>,
         Option<(Option<usize>, subscriptions::Draft)>,
@@ -383,6 +386,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "provider-status-check" => Action::CheckProviderStatus,
                 "discord-on" => Action::DiscordSharing(true),
                 "discord-off" => Action::DiscordSharing(false),
+                "plugins" => Action::Plugins,
+                line if line.starts_with("plugin-") => {
+                    let Some(command) = desktop_plugins::Command::parse(line) else {
+                        continue;
+                    };
+                    Action::PluginCommand(command)
+                }
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None, None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
@@ -611,6 +621,9 @@ enum BenchmarkEvent {
     },
     Discord {
         status: &'static str,
+    },
+    Plugins {
+        status: serde_json::Value,
     },
     TopUps {
         accounts: Vec<top_ups::LedgerRow>,
@@ -949,6 +962,7 @@ enum Page {
     ClaudeLimits,
     ToolLimits,
     ProviderStatus,
+    Plugins,
     Subscriptions,
     TopUps,
     Dashboard,
@@ -1222,6 +1236,8 @@ struct TrayApp {
     tool_limits: tool_limits::Limits,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
+    plugins: desktop_plugins::Plugins,
+    report_plugins_after_draw: bool,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1352,6 +1368,8 @@ impl TrayApp {
             tool_limits: tool_limits::Limits::default(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
+            plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
+            report_plugins_after_draw: false,
             collector,
             hub,
             android_sync,
@@ -1448,6 +1466,21 @@ impl TrayApp {
         })
     }
 
+    fn open_plugin_settings(&mut self, ctx: &Context) {
+        self.settings.open_plugins();
+        self.set_page(Page::Settings, ctx);
+    }
+
+    fn report_plugins(&self) {
+        if self.benchmark {
+            emit_benchmark(BenchmarkEvent::Plugins {
+                status: self.plugins.evidence(
+                    self.visible && self.page == Page::Settings && self.settings.is_plugins(),
+                ),
+            });
+        }
+    }
+
     fn discord_today(&self) -> Option<crate::discord_presence::Today> {
         let snapshot = self.snapshot.as_ref().filter(|snapshot| {
             !self.snapshot_saved && !self.hub_stale && snapshot.day == Local::now().date_naive()
@@ -1534,12 +1567,16 @@ impl TrayApp {
         if self.page == Page::ToolLimits {
             self.tool_limits.close();
         }
+        if self.page == Page::Settings && page != Page::Settings {
+            self.plugins.leave_settings();
+        }
         if page == Page::Settings && self.page != Page::Settings {
             self.settings.return_to = match self.page {
                 Page::CodexLimits
                 | Page::ClaudeLimits
                 | Page::ToolLimits
                 | Page::ProviderStatus
+                | Page::Plugins
                 | Page::Dashboard
                 | Page::Sessions
                 | Page::Subscriptions
@@ -2278,6 +2315,7 @@ impl TrayApp {
                         (Page::Dashboard, _) => "Dashboard",
                         (Page::Sessions, _) => "Sessions",
                         (Page::ProviderStatus, _) => "Status",
+                        (Page::Plugins, _) => "Plugins",
                         (Page::Subscriptions, _) => "Subscriptions",
                         (Page::TopUps, _) => "Top-ups",
                         _ => "Home",
@@ -2298,6 +2336,7 @@ impl TrayApp {
                                 ("Claude Code limits", Page::ClaudeLimits),
                                 ("Tool quotas", Page::ToolLimits),
                                 ("Status", Page::ProviderStatus),
+                                ("Plugins", Page::Plugins),
                                 ("Subscriptions", Page::Subscriptions),
                                 ("Top-ups", Page::TopUps),
                             ] {
@@ -2369,7 +2408,10 @@ impl TrayApp {
                         if !is_settings
                             && !matches!(
                                 current,
-                                Page::Subscriptions | Page::TopUps | Page::ProviderStatus
+                                Page::Subscriptions
+                                    | Page::TopUps
+                                    | Page::ProviderStatus
+                                    | Page::Plugins
                             )
                             && ui.button("Refresh").clicked()
                         {
@@ -2805,6 +2847,25 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
+                Action::Plugins => {
+                    self.set_page(Page::Plugins, ctx);
+                    self.set_visible(ctx, true);
+                    self.report_plugins_after_draw = true;
+                }
+                Action::PluginCommand(command)
+                    if self.visible
+                        && if command.edits_settings() {
+                            self.page == Page::Settings && self.settings.is_plugins()
+                        } else {
+                            self.page == Page::Plugins
+                        } =>
+                {
+                    if let Some(PluginPageAction::Settings) = self.plugins.command(command, ctx) {
+                        self.open_plugin_settings(ctx);
+                    }
+                    self.report_plugins_after_draw = true;
+                }
+                Action::PluginCommand(_) => {}
                 Action::Subscriptions(day, draft) => {
                     self.subscriptions.benchmark(day, draft);
                     self.set_page(Page::Subscriptions, ctx);
@@ -2917,6 +2978,9 @@ impl eframe::App for TrayApp {
                 status: self.provider_status.evidence(),
             });
         }
+        if self.plugins.poll(ctx) {
+            self.report_plugins_after_draw = true;
+        }
         self.hub_receiver.poll(
             ctx,
             self.visible && self.page == Page::Sessions,
@@ -3009,6 +3073,7 @@ impl eframe::App for TrayApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.plugins.begin_frame();
         if std::mem::take(&mut self.tray_start) {
             // eframe shows the root after its first paint. Hide it on the next pass.
             self.hide_after_frame = true;
@@ -3085,6 +3150,25 @@ impl eframe::App for TrayApp {
                         }
                         return;
                     }
+                    Page::Plugins => {
+                        self.workspace_navigation(ui, Page::Plugins);
+                        if self.page == Page::Plugins {
+                            match self.plugins.page(ui) {
+                                Some(PluginPageAction::Settings) => {
+                                    self.open_plugin_settings(ui.ctx())
+                                }
+                                Some(PluginPageAction::Choose) => {
+                                    if let Some(path) = desktop_plugins::choose_windows(
+                                        frame_window(frame).unwrap_or_default(),
+                                    ) {
+                                        self.plugins.review(path, ui.ctx());
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        return;
+                    }
                     Page::Dashboard => {
                         self.dashboard_ui(ui);
                         return;
@@ -3109,6 +3193,9 @@ impl eframe::App for TrayApp {
                 }
                 self.home_ui(ui);
             });
+        if std::mem::take(&mut self.report_plugins_after_draw) {
+            self.report_plugins();
+        }
     }
 }
 

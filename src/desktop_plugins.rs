@@ -1,0 +1,606 @@
+mod picker;
+
+use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
+use crate::profile_json;
+use eframe::egui::{self, Align, Context, Key, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+
+const CONFIG_LIMIT: u64 = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preferences {
+    low_quota: bool,
+    threshold: u8,
+    recovery: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            low_quota: false,
+            threshold: 10,
+            recovery: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Installation {
+    digest: String,
+    placement: Surface,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved {
+    version: u8,
+    revision: u64,
+    quota_alerts: Option<Installation>,
+    preferences: Preferences,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            revision: 0,
+            quota_alerts: None,
+            preferences: Preferences::default(),
+        }
+    }
+}
+
+fn load(path: &Path) -> io::Result<Saved> {
+    let saved: Saved = match profile_json::read_limited(path, CONFIG_LIMIT) {
+        Ok(saved) => saved,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
+        Err(error) => return Err(error),
+    };
+    if saved.version != 1
+        || !(1..=99).contains(&saved.preferences.threshold)
+        || saved.quota_alerts.as_ref().is_some_and(|installed| {
+            installed.digest != QUOTA_ALERTS_DIGEST || installed.placement != Surface::Settings
+        })
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(saved)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PageAction {
+    Choose,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Command {
+    Review,
+    Add,
+    Settings,
+    Remove,
+    Threshold(u8),
+    LowQuota(bool),
+    Recovery(bool),
+}
+
+impl Command {
+    pub(crate) fn parse(line: &str) -> Option<Self> {
+        Some(match line {
+            "plugin-review" => Self::Review,
+            "plugin-add" => Self::Add,
+            "plugin-settings" => Self::Settings,
+            "plugin-remove" => Self::Remove,
+            "plugin-low-on" => Self::LowQuota(true),
+            "plugin-low-off" => Self::LowQuota(false),
+            "plugin-recovery-on" => Self::Recovery(true),
+            "plugin-recovery-off" => Self::Recovery(false),
+            other => Self::Threshold(other.strip_prefix("plugin-threshold ")?.parse().ok()?),
+        })
+    }
+
+    pub(crate) fn edits_settings(self) -> bool {
+        matches!(
+            self,
+            Self::Threshold(_) | Self::LowQuota(_) | Self::Recovery(_)
+        )
+    }
+}
+
+struct Pending {
+    answers: Receiver<io::Result<Report>>,
+    discarded: bool,
+    next: Option<PathBuf>,
+}
+
+pub(crate) struct Plugins {
+    profile: PathBuf,
+    settings_path: PathBuf,
+    lock: &'static str,
+    benchmark: bool,
+    saved: Saved,
+    valid_settings: bool,
+    path_input: String,
+    pending: Option<Pending>,
+    preview: Option<Report>,
+    review_error: bool,
+    settings_error: Option<&'static str>,
+    threshold_draft: String,
+    focus_settings: bool,
+    settings_drawn: bool,
+}
+
+impl Plugins {
+    pub(crate) fn open(profile: &Path, benchmark: bool) -> Self {
+        let (file, lock) = if benchmark {
+            ("plugins-fixture.json", "plugins-fixture.lock")
+        } else {
+            ("plugins.json", "plugins.lock")
+        };
+        let settings_path = profile.join(file);
+        let result = load(&settings_path);
+        let valid_settings = result.is_ok();
+        let saved = result.unwrap_or_default();
+        let threshold_draft = saved.preferences.threshold.to_string();
+        Self {
+            profile: profile.to_owned(),
+            settings_path,
+            lock,
+            benchmark,
+            saved,
+            valid_settings,
+            path_input: String::new(),
+            pending: None,
+            preview: None,
+            review_error: false,
+            settings_error: (!valid_settings).then_some("Could not read plugin settings."),
+            threshold_draft,
+            focus_settings: false,
+            settings_drawn: false,
+        }
+    }
+
+    pub(crate) fn installed(&self) -> bool {
+        self.valid_settings && self.saved.quota_alerts.is_some()
+    }
+
+    fn adopt(&mut self, saved: Saved) {
+        if saved.preferences.threshold != self.saved.preferences.threshold {
+            self.threshold_draft = saved.preferences.threshold.to_string();
+        }
+        self.saved = saved;
+        self.valid_settings = true;
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut Saved)) -> bool {
+        let Ok(_lock) = profile_json::lock_directory(&self.profile, self.lock) else {
+            self.settings_error = Some("Plugin settings are in use or unavailable.");
+            return false;
+        };
+        let Ok(current) = load(&self.settings_path) else {
+            self.valid_settings = false;
+            self.settings_error = Some("Could not read plugin settings.");
+            return false;
+        };
+        if !self.valid_settings || current != self.saved {
+            self.adopt(current);
+            self.settings_error = Some("Plugin settings changed in another window. Try again.");
+            return false;
+        }
+        let mut next = current;
+        change(&mut next);
+        if next != self.saved {
+            let Some(revision) = next.revision.checked_add(1) else {
+                self.settings_error = Some("Plugin settings cannot be revised.");
+                return false;
+            };
+            next.revision = revision;
+            if profile_json::write(&self.settings_path, &next).is_err() {
+                self.settings_error = Some("Could not save plugin settings.");
+                return false;
+            }
+            self.adopt(next);
+        }
+        self.settings_error = None;
+        true
+    }
+
+    fn clear_preview(&mut self) {
+        self.preview = None;
+        self.review_error = false;
+        if let Some(pending) = &mut self.pending {
+            pending.discarded = true;
+            pending.next = None;
+        }
+    }
+
+    pub(crate) fn review(&mut self, path: PathBuf, ctx: &Context) {
+        self.path_input = path.to_string_lossy().into_owned();
+        self.clear_preview();
+        if let Some(pending) = &mut self.pending {
+            pending.next = Some(path);
+            return;
+        }
+        let (send, answers) = mpsc::channel();
+        let wake = ctx.clone();
+        let started = thread::Builder::new()
+            .name("plugin-package-review".into())
+            .spawn(move || {
+                let result = picker::open_package(&path).and_then(plugin_package::inspect);
+                if send.send(result).is_ok() {
+                    wake.request_repaint();
+                }
+            });
+        if started.is_ok() {
+            self.pending = Some(Pending {
+                answers,
+                discarded: false,
+                next: None,
+            });
+        } else {
+            self.review_error = true;
+        }
+    }
+
+    pub(crate) fn poll(&mut self, ctx: &Context) -> bool {
+        let Some(pending) = &self.pending else {
+            return false;
+        };
+        let result = match pending.answers.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err(io::ErrorKind::Interrupted.into()),
+            Ok(result) => result,
+        };
+        if !pending.discarded {
+            self.review_error = result.is_err();
+            self.preview = result.ok();
+        }
+        if let Some(next) = self.pending.take().and_then(|pending| pending.next) {
+            self.review(next, ctx);
+        }
+        true
+    }
+
+    fn supported(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|report| report.content_digest == QUOTA_ALERTS_DIGEST)
+    }
+
+    fn add(&mut self) {
+        if self.supported() && !self.installed() {
+            self.edit(|saved| {
+                saved.quota_alerts = Some(Installation {
+                    digest: QUOTA_ALERTS_DIGEST.into(),
+                    placement: Surface::Settings,
+                });
+            });
+        }
+    }
+
+    fn remove(&mut self) {
+        if self.installed() && self.edit(|saved| saved.quota_alerts = None) {
+            self.leave_settings();
+        }
+    }
+
+    fn change_preferences(&mut self, change: impl FnOnce(&mut Preferences)) {
+        if self.installed() {
+            self.edit(|saved| change(&mut saved.preferences));
+        }
+    }
+
+    fn threshold(&mut self, threshold: Option<u8>) {
+        if let Some(threshold) = threshold.filter(|value| (1..=99).contains(value)) {
+            self.change_preferences(|preferences| preferences.threshold = threshold);
+        } else {
+            self.settings_error = Some("Enter a whole percentage from 1 to 99.");
+        }
+        self.threshold_draft = self.saved.preferences.threshold.to_string();
+    }
+
+    pub(crate) fn leave_settings(&mut self) {
+        self.threshold_draft = self.saved.preferences.threshold.to_string();
+        self.focus_settings = false;
+        self.settings_drawn = false;
+    }
+
+    pub(crate) fn begin_frame(&mut self) {
+        self.settings_drawn = false;
+    }
+
+    fn settings_action(&mut self) -> Option<PageAction> {
+        if self.installed() {
+            self.focus_settings = true;
+            Some(PageAction::Settings)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn command(&mut self, command: Command, ctx: &Context) -> Option<PageAction> {
+        if !self.benchmark || command.edits_settings() && !self.settings_drawn {
+            return None;
+        }
+        match command {
+            Command::Review => self.review(self.profile.join("plugin-review.tmplugin"), ctx),
+            Command::Add => self.add(),
+            Command::Remove => self.remove(),
+            Command::Settings => return self.settings_action(),
+            Command::Threshold(value) if self.installed() => self.threshold(Some(value)),
+            Command::LowQuota(value) => {
+                self.change_preferences(|preferences| preferences.low_quota = value);
+            }
+            Command::Recovery(value) => {
+                self.change_preferences(|preferences| preferences.recovery = value);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub(crate) fn page(&mut self, ui: &mut Ui) -> Option<PageAction> {
+        let mut action = None;
+        let mut path = None;
+        ui.heading("Plugins");
+        ui.small("Drop a .tmplugin file here or enter its local path.");
+        ui.horizontal(|ui| {
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.path_input)
+                        .desired_width((ui.available_width() - 85.0).max(100.0))
+                        .hint_text("Local package path"),
+                )
+                .accessible_name("Local plugin package path");
+            if field.changed() {
+                self.clear_preview();
+            }
+            if ui
+                .add_enabled(
+                    self.pending.is_none() && !self.path_input.trim().is_empty(),
+                    egui::Button::new("Review"),
+                )
+                .clicked()
+            {
+                path = Some(PathBuf::from(self.path_input.trim()));
+            }
+        });
+        if cfg!(any(windows, target_os = "macos"))
+            && ui
+                .add_enabled(self.pending.is_none(), egui::Button::new("Choose package…"))
+                .clicked()
+        {
+            action = Some(PageAction::Choose);
+        }
+        let dropped = ui.ctx().input(|input| {
+            let files = &input.raw.dropped_files;
+            (files.len() == 1).then(|| files[0].path().to_owned())
+        });
+        if let Some(path) = path.or(dropped) {
+            self.review(path, ui.ctx());
+        }
+        if self.pending.is_some() {
+            ui.spinner();
+        } else if self.review_error {
+            ui.label("Could not review the package. Choose a valid local .tmplugin file.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("plugin-review")
+            .show(ui, |ui| {
+                if let Some(report) = &self.preview {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", report.name, report.version)).strong(),
+                    );
+                    for view in &report.views {
+                        let surfaces = view
+                            .surfaces
+                            .iter()
+                            .map(|surface| surface_label(*surface))
+                            .collect::<Vec<_>>();
+                        if !surfaces.is_empty() {
+                            ui.label(format!("{} · {}", view.title, surfaces.join(", ")));
+                        }
+                        if !view.targets.is_empty() {
+                            let mode = match view.mode {
+                                ViewMode::Append => "Appends",
+                                ViewMode::Replace => "Replaces",
+                                ViewMode::Decorate => "Decorates",
+                            };
+                            ui.small(format!("{mode} {}", view.targets.join(", ")));
+                        }
+                    }
+                    if self.supported() {
+                        if !self.installed() && ui.button("Add to Settings").clicked() {
+                            self.add();
+                        }
+                    } else {
+                        ui.label("This package needs a native adapter.");
+                    }
+                }
+                if self.installed() {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Quota alerts · Settings").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Open Settings").clicked() {
+                            action = self.settings_action();
+                        }
+                        if ui
+                            .button("Remove from Settings")
+                            .on_hover_text("Keep the saved preferences")
+                            .clicked()
+                        {
+                            self.remove();
+                        }
+                    });
+                }
+                if let Some(message) = self.settings_error {
+                    ui.label(message);
+                }
+            });
+        action
+    }
+
+    pub(crate) fn settings(&mut self, ui: &mut Ui) {
+        if !self.installed() {
+            ui.label("Add a supported package from Plugins.");
+            if let Some(message) = self.settings_error {
+                ui.label(message);
+            }
+            return;
+        }
+        let heading = ui.heading("Quota alerts");
+        if std::mem::take(&mut self.focus_settings) {
+            heading.scroll_to_me(Some(Align::TOP));
+        }
+        ui.small(
+            "Preferences are saved here. Alerts will run when the quota backend is available.",
+        );
+        let saved_threshold = self.saved.preferences.threshold.to_string();
+        let save_threshold = ui
+            .horizontal(|ui| {
+                ui.label("Threshold (%)");
+                let field = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.threshold_draft)
+                            .desired_width(55.0)
+                            .char_limit(8),
+                    )
+                    .accessible_name("Quota alert threshold");
+                let changed = self.threshold_draft != saved_threshold;
+                let enter = (field.has_focus() || field.lost_focus())
+                    && ui.input(|input| input.key_pressed(Key::Enter));
+                let save = ui.add_enabled(changed, egui::Button::new("Save threshold"));
+                changed && (save.clicked() || enter)
+            })
+            .inner;
+        if save_threshold {
+            self.threshold(self.threshold_draft.trim().parse().ok());
+            if !self.installed() {
+                return;
+            }
+        }
+        let mut low = self.saved.preferences.low_quota;
+        if ui.checkbox(&mut low, "Low quota alerts").changed() {
+            self.change_preferences(|preferences| preferences.low_quota = low);
+        }
+        let mut recovery = self.saved.preferences.recovery;
+        if ui.checkbox(&mut recovery, "Recovery alerts").changed() {
+            self.change_preferences(|preferences| preferences.recovery = recovery);
+        }
+        if let Some(message) = self.settings_error {
+            ui.label(message);
+        }
+        self.settings_drawn = true;
+    }
+
+    pub(crate) fn evidence(&self, show_settings: bool) -> Value {
+        json!({
+            "package": self.preview.as_ref().map(|report| &report.id),
+            "supported": self.supported(),
+            "placements": self.preview.as_ref().map(|report| report.views.iter()
+                .flat_map(|view| view.surfaces.iter().copied()).collect::<Vec<_>>()),
+            "targetCount": self.preview.as_ref().map(|report| report.views.iter()
+                .map(|view| view.targets.len()).sum::<usize>()),
+            "pending": self.pending.is_some(),
+            "reviewError": self.review_error,
+            "settingsError": self.settings_error.is_some(),
+            "installed": self.installed(),
+            "settingsMounted": show_settings && self.installed() && self.settings_drawn,
+            "preferences": self.saved.preferences,
+            "revision": self.saved.revision,
+        })
+    }
+}
+
+fn surface_label(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Home => "Home",
+        Surface::Page => "Page",
+        Surface::Notch => "Notch",
+        Surface::EdgeDock => "Edge Dock",
+        Surface::Tray => "Tray",
+        Surface::Settings => "Settings",
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use picker::choose as choose_windows;
+#[cfg(target_os = "macos")]
+pub(crate) use picker::choose as choose_mac;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install(plugins: &mut Plugins) {
+        assert!(plugins.edit(|saved| {
+            saved.quota_alerts = Some(Installation {
+                digest: QUOTA_ALERTS_DIGEST.into(),
+                placement: Surface::Settings,
+            });
+        }));
+    }
+
+    #[test]
+    fn a_stale_window_adopts_removal_without_saving_its_edits() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut current = Plugins::open(profile.path(), false);
+        install(&mut current);
+        current.threshold(Some(22));
+        let mut stale = Plugins::open(profile.path(), false);
+        current.remove();
+
+        stale.change_preferences(|preferences| preferences.recovery = true);
+        assert!(!stale.installed());
+        assert!(stale.settings_error.is_some());
+        assert_eq!(stale.saved, current.saved);
+        stale.change_preferences(|preferences| preferences.low_quota = true);
+        assert_eq!(load(&current.settings_path).unwrap(), current.saved);
+
+        install(&mut stale);
+        assert_eq!(stale.saved.preferences.threshold, 22);
+        assert!(!stale.saved.preferences.low_quota);
+        assert!(!stale.saved.preferences.recovery);
+    }
+
+    #[test]
+    fn invalid_threshold_restores_draft_before_the_next_edit() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        install(&mut plugins);
+        plugins.threshold(Some(22));
+        let revision = plugins.saved.revision;
+        plugins.threshold_draft = "100".into();
+        plugins.threshold(Some(100));
+        assert_eq!(plugins.threshold_draft, "22");
+        assert!(plugins.settings_error.is_some());
+        assert_eq!(plugins.saved.revision, revision);
+
+        plugins.change_preferences(|preferences| preferences.low_quota = true);
+        assert_eq!(plugins.saved.preferences.threshold, 22);
+        assert!(plugins.saved.preferences.low_quota);
+        assert!(plugins.settings_error.is_none());
+    }
+
+    #[test]
+    fn invalid_settings_are_preserved() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        install(&mut plugins);
+        std::fs::write(&plugins.settings_path, b"{broken").unwrap();
+
+        plugins.remove();
+        assert!(!plugins.installed());
+        assert!(plugins.settings_error.is_some());
+        assert_eq!(std::fs::read(&plugins.settings_path).unwrap(), b"{broken");
+        assert!(!Plugins::open(profile.path(), false).installed());
+    }
+}

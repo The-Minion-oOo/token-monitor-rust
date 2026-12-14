@@ -4,6 +4,7 @@ mod launch;
 mod settings;
 mod tray;
 
+use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::ThemeChoice;
 use crate::desktop_usage::{Collector, LaunchArgs, PERIODS, Reports, TITLE, usage_view, viewport};
 use eframe::egui::{self, Context, Ui, ViewportCommand};
@@ -53,6 +54,7 @@ pub(crate) fn run() -> eframe::Result {
             let settings = settings::Settings::open(ctx, &profile);
             let provider_status = crate::desktop_status::Status::open(&profile, benchmark);
             let discord = crate::discord_presence::Presence::open(&profile, benchmark);
+            let plugins = desktop_plugins::Plugins::open(&profile, benchmark);
             let (sender, actions) = mpsc::channel();
             let tray = tray::Worker::start(ctx.clone(), sender.clone()).ok();
             if benchmark {
@@ -63,6 +65,7 @@ pub(crate) fn run() -> eframe::Result {
                 settings,
                 provider_status,
                 discord,
+                plugins,
                 page: Page::Home,
                 period: 0,
                 reports: None,
@@ -104,6 +107,7 @@ enum Page {
     Home,
     Dashboard,
     Status,
+    Plugins,
     Settings,
 }
 
@@ -113,6 +117,7 @@ impl Page {
             Self::Home => "Home",
             Self::Dashboard => "Dashboard",
             Self::Status => "Status",
+            Self::Plugins => "Plugins",
             Self::Settings => "Settings",
         }
     }
@@ -124,6 +129,7 @@ enum Action {
     Refresh,
     CheckProviderStatus,
     DiscordSharing(bool),
+    PluginCommand(desktop_plugins::Command),
     Quit,
     Toggle,
     Hide,
@@ -156,6 +162,9 @@ fn listen_for_benchmark(ctx: Context, sender: Sender<Action>) {
 }
 
 fn benchmark_action(line: &str) -> Option<Action> {
+    if let Some(command) = desktop_plugins::Command::parse(line) {
+        return Some(Action::PluginCommand(command));
+    }
     if let Some(address) = line.strip_prefix("hub-draft ") {
         return Some(Action::HubAddressDraft(address.into()));
     }
@@ -172,6 +181,7 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "home" => Some(Action::Open(Page::Home)),
         "dashboard" => Some(Action::Open(Page::Dashboard)),
         "provider-status" => Some(Action::Open(Page::Status)),
+        "plugins" => Some(Action::Open(Page::Plugins)),
         "provider-status-check" => Some(Action::CheckProviderStatus),
         "discord-on" => Some(Action::DiscordSharing(true)),
         "discord-off" => Some(Action::DiscordSharing(false)),
@@ -221,6 +231,7 @@ struct Desktop {
     settings: settings::Settings,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
+    plugins: desktop_plugins::Plugins,
     page: Page,
     period: usize,
     reports: Option<Reports>,
@@ -275,6 +286,20 @@ impl Desktop {
                 }
             }
             Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
+            Action::PluginCommand(command)
+                if self.visible
+                    && self.page
+                        == if command.edits_settings() {
+                            Page::Settings
+                        } else {
+                            Page::Plugins
+                        } =>
+            {
+                if let Some(PluginPageAction::Settings) = self.plugins.command(command, ctx) {
+                    self.action(ctx, Action::Open(Page::Settings));
+                }
+            }
+            Action::PluginCommand(_) => {}
             Action::Open(page) => {
                 self.open_page(page);
                 self.show(ctx);
@@ -314,6 +339,7 @@ impl Desktop {
         }
         if self.page == Page::Settings {
             self.settings.leave();
+            self.plugins.leave_settings();
         }
         self.page = page;
         if page == Page::Settings {
@@ -356,6 +382,7 @@ impl Desktop {
                 "settings": self.settings.status(),
                 "provider_status": self.provider_status.evidence(),
                 "discord": self.discord.evidence(),
+                "plugins": self.plugins.evidence(self.visible && self.page == Page::Settings),
                 "page": self.page.label(),
                 "period": PERIODS[self.period],
                 "generation": self.generation,
@@ -381,6 +408,7 @@ impl eframe::App for Desktop {
             && self.page == Page::Status
             && ctx.input(|input| input.viewport().minimized != Some(true));
         self.pending_report |= self.provider_status.update(ctx, visible_status);
+        self.pending_report |= self.plugins.poll(ctx);
         for result in self.collector.updates.try_iter() {
             match result {
                 Ok(reports) => {
@@ -404,16 +432,17 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.plugins.begin_frame();
         if !self.visible {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut page = self.page;
             ui.horizontal_wrapped(|ui| {
-                for choice in [Page::Home, Page::Dashboard, Page::Status, Page::Settings] {
+                for choice in [Page::Home, Page::Dashboard, Page::Status, Page::Plugins, Page::Settings] {
                     ui.selectable_value(&mut page, choice, choice.label());
                 }
-                if page != Page::Status && ui.button("Refresh").clicked() {
+                if !matches!(page, Page::Status | Page::Plugins) && ui.button("Refresh").clicked() {
                     self.refresh();
                 }
                 if self.can_hide() && ui.button("Hide to tray").clicked() {
@@ -453,11 +482,21 @@ impl eframe::App for Desktop {
                     ui.separator();
                     ui.heading("Discord");
                     self.discord.settings(ui, today);
+                    if self.plugins.installed() {
+                        ui.separator();
+                        self.plugins.settings(ui);
+                    }
                 });
                 return;
             }
             if self.page == Page::Status {
                 self.provider_status.page(ui);
+                return;
+            }
+            if self.page == Page::Plugins {
+                if let Some(PluginPageAction::Settings) = self.plugins.page(ui) {
+                    self.action(ui.ctx(), Action::Open(Page::Settings));
+                }
                 return;
             }
             usage_view(

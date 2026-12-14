@@ -13,6 +13,7 @@ enum Section {
     Limits,
     Status,
     Discord,
+    Plugins,
     Subscriptions,
     Sync,
 }
@@ -47,6 +48,14 @@ impl Navigation {
     pub(super) fn is_general(&self) -> bool {
         self.section == Some(Section::General)
     }
+
+    pub(super) fn is_plugins(&self) -> bool {
+        self.section == Some(Section::Plugins)
+    }
+
+    pub(super) fn open_plugins(&mut self) {
+        self.section = Some(Section::Plugins);
+    }
 }
 
 impl TrayApp {
@@ -78,6 +87,15 @@ impl TrayApp {
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
             (Section::Status, "Status", "Providers and refresh"),
             (Section::Discord, "Discord", "Rich Presence"),
+            (
+                Section::Plugins,
+                "Plugins",
+                if self.plugins.installed() {
+                    "Quota alerts"
+                } else {
+                    "Local packages"
+                },
+            ),
             (
                 Section::Subscriptions,
                 "Subscriptions",
@@ -136,6 +154,9 @@ impl TrayApp {
             self.workspace_total(ui);
         }
         if self.settings.section != previous {
+            if previous == Some(Section::Plugins) {
+                self.plugins.leave_settings();
+            }
             ui.ctx().request_repaint();
         }
     }
@@ -143,6 +164,7 @@ impl TrayApp {
     fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
         match section {
             Section::Status => self.provider_status.settings(ui),
+            Section::Plugins => self.plugins.settings(ui),
             Section::Discord => {
                 let today = self.discord_today();
                 self.discord.settings(ui, today);
