@@ -153,7 +153,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **13.1 Standalone Rust Hub.** Start the Hub without the desktop app and verify authenticated uploads, streams, and restart behavior. [Issue #155](https://github.com/The-Minion-oOo/token-monitor-rust/issues/155) · [Setup](STANDALONE_HUB.md)
 - [x] **13.2 Rust headless agent.** Collect and upload from a server and from WSL. Verify restart and offline recovery. [Issue #157](https://github.com/The-Minion-oOo/token-monitor-rust/issues/157) · [Setup](HEADLESS_AGENT.md)
 - [x] **13.3 Node Hub interoperability.** Verify the packaged desktop, both headless agents and compact history recovery against the two Hubs. [Issue #159](https://github.com/The-Minion-oOo/token-monitor-rust/issues/159) · [Results](WINDOWS_HUB_UPLOADS.md)
-- [ ] **13.4 Cloudflare Worker Hub interoperability.** Test the same supported flows against the Worker.
+- [x] **13.4 Cloudflare Worker Hub interoperability.** Verify Windows and agent sharing, session ranges, compact recovery, and stored history across a restart of the pinned Worker. [Issue #161](https://github.com/The-Minion-oOo/token-monitor-rust/issues/161) · [Results](WINDOWS_HUB_UPLOADS.md#cloudflare-worker-hub)
 - [ ] **13.5 iOS widget route.** Verify the existing Worker-backed widget contract.
 - [ ] **13.6 Android on a physical phone.** Pair the released companion with a separate Rust Hub and verify snapshots, live updates, reconnect, and history over a private route.
 

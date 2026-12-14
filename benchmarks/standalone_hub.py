@@ -22,8 +22,8 @@ STATE_ROUTE = '/api/sync/settings/modelAliases'
 VALUE = {'modelAliases': {'gpt-5.4': 'Generated model'}, 'modelAliasGrouping': 'duplicates'}
 
 
-def request(port, path, secret=None, method='GET', payload=None, duplicate=False):
-    headers = {}
+def request(port, path, secret=None, method='GET', payload=None, duplicate=False, *, headers=None):
+    headers = dict(headers or {})
     if secret:
         headers['Authorization'] = 'Bearer ' + secret
     if payload is not None:
