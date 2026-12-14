@@ -12,11 +12,11 @@ Open **Tool quotas** from the Windows page menu. Web checks take a session for o
 | Notion AI | `token_v2` and the intended workspace ID | Personal allowance for the workspace verified by the session |
 | OpenDesign | Cookie for the OpenDesign API host | Quota for the current workspace returned by that session |
 | Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
-| Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan or Coding Plan usage windows returned by the selected CLI command |
+| Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan usage from the active CLI profile, China or International, plus a separate Coding Plan check |
 | Alibaba Team | Active profile in native Bailian CLI 2.22.0 or later | Combined credits across current Token Plan seats |
 | TypeSafe billing report | Pasted billing response from the selected TypeSafe organization | USD credit balance and reported spend |
 
-The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
+The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The China and International entries send the site and region for the selected console. Sign in with a matching Bailian console profile. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
 ## Fixture replay
 
@@ -43,7 +43,7 @@ For TypeSafe, select the organization in the console and copy the billing respon
 
 ## Account work still open
 
-Live account verification remains open for every connection. TypeSafe automatic billing checks, Alibaba console sessions, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
+Live account verification remains open for every connection. TypeSafe automatic billing checks, Alibaba Team console-only sign-in, desktop session discovery and session renewal remain open. [Issue #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [TypeSafe reference notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/typesafe.md)
 
 
 ## Windows usage regression

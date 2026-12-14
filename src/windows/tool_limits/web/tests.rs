@@ -1142,11 +1142,67 @@ fn notion_drops_invalid_personal_resets_and_rejects_conflicting_legacy_windows()
 }
 
 #[test]
+fn bailian_personal_accepts_zero_and_rejects_malformed_console_usage() {
+    use super::super::{BailianSite, Source};
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/bailian_personal_site_fixtures.json"
+    ))
+    .unwrap();
+    let observed = "2027-01-01T00:02:00Z".parse().unwrap();
+    for (site, name, usage) in [
+        (BailianSite::China, "china", &[50.0][..]),
+        (BailianSite::International, "international", &[25.0, 0.0]),
+    ] {
+        let value = serde_json::to_vec(&fixture[name]).unwrap();
+        let result = parse(Source::AlibabaToken(site), &value, observed).unwrap();
+        expected_meters(&result.rows, usage);
+        if name == "international" {
+            assert_eq!(result.rows[1].resets_at, None);
+        }
+    }
+    for value in [
+        json!({"per1MonthPercentage":1.01}),
+        json!({"per1MonthPercentage":"0.5"}),
+        json!({"per1MonthPercentage":0.5,"per1WeekResetTime":-1}),
+    ] {
+        assert_eq!(
+            parse(
+                Source::AlibabaToken(BailianSite::China),
+                &serde_json::to_vec(&value).unwrap(),
+                observed
+            ),
+            Err(Error::Invalid)
+        );
+    }
+    let reset_only = json!({"hasQuotaData":false,"per1MonthResetTime":1799020800000_i64});
+    assert_eq!(
+        parse(
+            Source::AlibabaToken(BailianSite::China),
+            &serde_json::to_vec(&reset_only).unwrap(),
+            observed
+        ),
+        Err(Error::Unavailable)
+    );
+    let overage = json!({"perBillMonth":{"percentage":1.2}});
+    assert_eq!(
+        parse(
+            Source::AlibabaCoding,
+            &serde_json::to_vec(&overage).unwrap(),
+            observed
+        )
+        .unwrap()
+        .rows[0]
+            .amount,
+        Amount::Used(100.0)
+    );
+}
+
+#[test]
 fn bailian_console_outputs_keep_reset_and_usage_windows() {
     let fixture = fixtures();
     for (source, key, expected) in [
         (
-            super::super::Source::AlibabaToken,
+            super::super::Source::AlibabaToken(super::super::BailianSite::Profile),
             "alibaba_token",
             &[25.0, 50.0][..],
         ),

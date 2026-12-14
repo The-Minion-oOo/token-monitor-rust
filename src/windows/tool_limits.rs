@@ -28,7 +28,7 @@ enum Source {
     OpenRouterCredits,
     Ollama,
     Ark,
-    AlibabaToken,
+    AlibabaToken(BailianSite),
     AlibabaCoding,
     AlibabaTeam,
     Factory,
@@ -50,6 +50,13 @@ enum Source {
     Web(web::Provider),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BailianSite {
+    Profile,
+    China,
+    International,
+}
+
 struct Provider {
     id: &'static str,
     label: &'static str,
@@ -63,7 +70,21 @@ impl Provider {
 }
 
 const PROVIDERS: &[Provider] = &[
-    Provider::new("alibaba-token", "Alibaba Token Plan", Source::AlibabaToken),
+    Provider::new(
+        "alibaba-token",
+        "Alibaba Token Plan",
+        Source::AlibabaToken(BailianSite::Profile),
+    ),
+    Provider::new(
+        "alibaba-token-cn",
+        "Alibaba Token Plan (China)",
+        Source::AlibabaToken(BailianSite::China),
+    ),
+    Provider::new(
+        "alibaba-token-international",
+        "Alibaba Token Plan (International)",
+        Source::AlibabaToken(BailianSite::International),
+    ),
     Provider::new(
         "alibaba-coding",
         "Alibaba Coding Plan",
@@ -329,7 +350,7 @@ impl Source {
             Self::Antigravity => Some("agy usage --json"),
             Self::Muse => Some("muse usage --json"),
             Self::Ark => Some("arkcli usage plan --format json"),
-            Self::AlibabaToken => Some("bl usage token-plan --output json"),
+            Self::AlibabaToken(_) => Some("bl usage token-plan --output json"),
             Self::AlibabaCoding => Some("bl usage coding-plan --output json"),
             Self::AlibabaTeam => Some("bl token-plan list-seats --output json"),
             _ => None,

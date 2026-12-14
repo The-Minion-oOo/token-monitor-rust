@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
     env,
-    path::PathBuf,
     process::Command,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
@@ -37,12 +36,8 @@ const ENVIRONMENT: &[&str] = &[
 ];
 
 pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
-    let executable = executable().ok_or(Error::MissingCli)?;
-    let config_dir = env::var_os("BAILIAN_CONFIG_DIR")
-        .filter(|value| !value.is_empty())
-        .map(std::path::absolute)
-        .transpose()
-        .map_err(|_| Error::Unavailable)?;
+    let executable = cli::bailian_executable().ok_or(Error::MissingCli)?;
+    let config_dir = cli::bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))?;
     let allowed_environment: Vec<_> = ENVIRONMENT
         .iter()
         .filter_map(|name| env::var_os(name).map(|value| (*name, value)))
@@ -91,24 +86,6 @@ pub(super) fn check(cancel: &AtomicBool) -> Result<Snapshot, Error> {
             &profile,
         ])
     })
-}
-
-fn executable() -> Option<PathBuf> {
-    cli::executable("bl")
-        .or_else(|| cli::executable("bailian"))
-        .or_else(|| {
-            [
-                env::var_os("BAILIAN_SHARE_DIR").map(PathBuf::from),
-                env::var_os("LOCALAPPDATA").map(|root| PathBuf::from(root).join("bailian-cli")),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("bin/bl.exe"))
-            .find(|path| path.is_file())
-        })?
-        .canonicalize()
-        .ok()
 }
 
 fn active_profile(bytes: &[u8]) -> Result<String, Error> {

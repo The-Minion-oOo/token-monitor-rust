@@ -14,6 +14,8 @@ USAGE_STEPS = {"7.5", *(f"11.{index}" for index in range(2, 11))}
 QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
 QUOTA_ALIASES = {
     "alibaba-token": "alibaba",
+    "alibaba-token-cn": "alibaba",
+    "alibaba-token-international": "alibaba",
     "alibaba-coding": "alibaba",
     "alibaba-team": "alibaba",
     "trae-web": "trae",

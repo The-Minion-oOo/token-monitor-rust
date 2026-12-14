@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
@@ -10,26 +11,24 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
-use super::{Error, Source};
+use super::{BailianSite, Error, Source};
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
-    if matches!(source, Source::AlibabaToken | Source::AlibabaCoding) {
-        let exe = executable("bl").ok_or(Error::MissingCli)?;
-        let plan = if source == Source::AlibabaToken {
-            "token-plan"
-        } else {
-            "coding-plan"
-        };
-        return run(
-            &exe,
-            &["usage", plan, "--output", "json"],
-            ("DASHSCOPE_QUIET", "1"),
-            Duration::from_secs(15),
-            cancel,
-        );
+    if let Some(args) = bailian_usage_args(source) {
+        let exe = bailian_executable().ok_or(Error::MissingCli)?;
+        let mut command = Command::new(exe);
+        command
+            .args(args)
+            .env("DASHSCOPE_QUIET", "1")
+            .env("NO_UPDATE_NOTIFIER", "1")
+            .env("DO_NOT_TRACK", "1");
+        if let Some(config_dir) = bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))? {
+            command.env("BAILIAN_CONFIG_DIR", config_dir);
+        }
+        return run_command(command, Duration::from_secs(15), cancel);
     }
     if source == Source::Ark {
         let exe = ark_executable().ok_or(Error::MissingCli)?;
@@ -61,6 +60,59 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         return Err(Error::OldCli);
     }
     run(&["usage", "--json"][..], 20)
+}
+
+fn bailian_usage_args(source: Source) -> Option<&'static [&'static str]> {
+    Some(match source {
+        Source::AlibabaToken(BailianSite::Profile) => &["usage", "token-plan", "--output", "json"],
+        Source::AlibabaToken(BailianSite::China) => &[
+            "usage",
+            "token-plan",
+            "--console-region",
+            "cn-beijing",
+            "--console-site",
+            "domestic",
+            "--output",
+            "json",
+        ],
+        Source::AlibabaToken(BailianSite::International) => &[
+            "usage",
+            "token-plan",
+            "--console-region",
+            "ap-southeast-1",
+            "--console-site",
+            "international",
+            "--output",
+            "json",
+        ],
+        Source::AlibabaCoding => &["usage", "coding-plan", "--output", "json"],
+        _ => return None,
+    })
+}
+
+pub(super) fn bailian_executable() -> Option<PathBuf> {
+    executable("bl")
+        .or_else(|| executable("bailian"))
+        .or_else(|| {
+            [
+                env::var_os("BAILIAN_SHARE_DIR").map(PathBuf::from),
+                env::var_os("LOCALAPPDATA").map(|root| PathBuf::from(root).join("bailian-cli")),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join("bin/bl.exe"))
+            .find(|path| path.is_file())
+        })?
+        .canonicalize()
+        .ok()
+}
+
+pub(super) fn bailian_config_dir(path: Option<OsString>) -> Result<Option<PathBuf>, Error> {
+    path.filter(|path| !path.is_empty())
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|_| Error::Unavailable)
 }
 
 fn ark_executable() -> Option<PathBuf> {
@@ -213,7 +265,60 @@ pub(super) fn run_command(
 
 #[cfg(test)]
 mod tests {
-    use super::version;
+    use super::{BailianSite, Source, bailian_config_dir, bailian_usage_args, version};
+
+    #[test]
+    fn bailian_resolves_the_parent_profiles_directory_before_changing_the_child_directory() {
+        let expected = std::env::current_dir().unwrap().join("fixture-profiles");
+        assert_eq!(
+            bailian_config_dir(Some("fixture-profiles".into())).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            bailian_config_dir(Some(expected.clone().into_os_string())).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(bailian_config_dir(Some("".into())).unwrap(), None);
+    }
+
+    #[test]
+    fn bailian_personal_uses_only_the_explicit_console_site_flags() {
+        assert_eq!(
+            bailian_usage_args(Source::AlibabaToken(BailianSite::Profile)).unwrap(),
+            ["usage", "token-plan", "--output", "json"]
+        );
+        assert_eq!(
+            bailian_usage_args(Source::AlibabaToken(BailianSite::China)).unwrap(),
+            [
+                "usage",
+                "token-plan",
+                "--console-region",
+                "cn-beijing",
+                "--console-site",
+                "domestic",
+                "--output",
+                "json"
+            ]
+        );
+        assert_eq!(
+            bailian_usage_args(Source::AlibabaToken(BailianSite::International)).unwrap(),
+            [
+                "usage",
+                "token-plan",
+                "--console-region",
+                "ap-southeast-1",
+                "--console-site",
+                "international",
+                "--output",
+                "json"
+            ]
+        );
+        assert_eq!(
+            bailian_usage_args(Source::AlibabaCoding).unwrap(),
+            ["usage", "coding-plan", "--output", "json"]
+        );
+        assert!(bailian_usage_args(Source::AlibabaTeam).is_none());
+    }
 
     #[test]
     fn rejects_unknown_and_prerelease_cli_versions() {
