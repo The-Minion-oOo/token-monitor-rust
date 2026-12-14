@@ -41,6 +41,8 @@ Use **Menu bar** and **Floating bubble** in Settings to choose an icon, tokens, 
 
 On macOS 14 or later, a signed build can share local usage with the small, medium, and large widgets. Turn on **Share usage with macOS widgets** in Settings, then add **Token Monitor Rust** from the widget gallery. To build with sharing enabled, set `TOKEN_MONITOR_MAC_SIGN_IDENTITY` to your macOS signing identity before running the packaging script. [macOS app groups](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
 
+In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each Mac and turn on **Sync usage between Macs**. Home and Dashboard show combined totals alongside the local totals. Each Mac shares its totals and estimated costs. Turning off sync leaves its last shared totals in the selected folder.
+
 ## Build the Linux app
 
 On Ubuntu 24.04 x64, install `binutils`, `desktop-file-utils`, `librsvg2-bin`, and `squashfs-tools`, then run `bash scripts/packaging/linux-appimage.sh`. The AppImage and SHA-256 file go into `dist`. Run `sha256sum --check *.AppImage.sha256` in that folder, make the AppImage executable with `chmod +x`, and open it. The AppImage uses its bundled Tokscale by default. On a system without FUSE, run it with `--appimage-extract-and-run` as the first argument. [AppImage launch options](https://docs.appimage.org/user-guide/run-appimages.html)

@@ -1,0 +1,356 @@
+mod store;
+
+use crate::desktop_ui::format_tokens;
+use crate::desktop_usage::Reports;
+use crate::profile_json;
+use chrono::Utc;
+use eframe::egui::{self, Context, Ui};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+use objc2_foundation::ns_string;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use tokio::sync::watch;
+
+use store::{Folder, Store, Summary, Usage};
+
+const POLL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Consent {
+    folder: Option<Folder>,
+    enabled: bool,
+}
+
+#[derive(Clone, Default)]
+struct Request {
+    generation: u64,
+    folder: Option<Folder>,
+    usage: Option<Usage>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct View {
+    generation: u64,
+    ready: bool,
+    waiting: bool,
+    summary: Summary,
+}
+
+pub(super) struct Sync {
+    config: Consent,
+    config_path: PathBuf,
+    fixture_folder: Option<PathBuf>,
+    generation: u64,
+    notice: Option<&'static str>,
+    request: Option<watch::Sender<Request>>,
+    result: Arc<Mutex<View>>,
+    current: View,
+    worker: Option<JoinHandle<()>>,
+    _lock: File,
+}
+
+impl Sync {
+    pub(super) fn open(
+        profile: &Path,
+        fixture: bool,
+        default_profile: bool,
+        ctx: &Context,
+    ) -> Option<Self> {
+        let (state, fixture_folder) = if fixture {
+            (
+                profile.join("icloud-fixture-state"),
+                Some(profile.join("icloud-fixture")),
+            )
+        } else if default_profile {
+            (profile.to_owned(), None)
+        } else {
+            return None;
+        };
+        let lock = profile_json::lock_directory(&state, ".icloud-sync.lock").ok()?;
+        let config_path = state.join("icloud-sync.json");
+        let (config, notice) = match profile_json::read::<Consent>(&config_path) {
+            Ok(config) => (config, None),
+            Err(_) => (
+                Consent::default(),
+                Some("Could not read the saved iCloud settings."),
+            ),
+        };
+        let folder = config.folder.clone().filter(|_| config.enabled);
+        let (request, inbox) = watch::channel(Request {
+            folder,
+            ..Request::default()
+        });
+        let result = Arc::new(Mutex::new(View::default()));
+        let output = result.clone();
+        let ctx = ctx.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .ok()?;
+        let worker = thread::Builder::new()
+            .name("iCloud usage".into())
+            .spawn(move || {
+                runtime.block_on(run(state, inbox, output, ctx));
+            })
+            .ok()?;
+        Some(Self {
+            config,
+            config_path,
+            fixture_folder,
+            generation: 0,
+            notice,
+            request: Some(request),
+            result,
+            current: View::default(),
+            worker: Some(worker),
+            _lock: lock,
+        })
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Request)) {
+        if let Some(request) = &self.request {
+            request.send_modify(change);
+        }
+    }
+
+    fn save(&mut self, config: Consent, reports: Option<&Reports>) {
+        if profile_json::write(&self.config_path, &config).is_err() {
+            self.notice = Some("Could not save the iCloud settings.");
+            return;
+        }
+        self.config = config;
+        self.notice = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.current = View {
+            generation: self.generation,
+            ..View::default()
+        };
+        let usage = reports.map(Usage::from);
+        self.update(|request| {
+            *request = Request {
+                generation: self.generation,
+                folder: self.config.folder.clone().filter(|_| self.config.enabled),
+                usage,
+            };
+        });
+    }
+
+    fn choose_folder(&mut self, path: &Path) {
+        match Folder::select(path) {
+            Ok(folder) if self.config.folder.as_ref() == Some(&folder) => self.notice = None,
+            Ok(folder) => self.save(
+                Consent {
+                    folder: Some(folder),
+                    enabled: false,
+                },
+                None,
+            ),
+            Err(_) => self.notice = Some("Could not open the selected folder."),
+        }
+    }
+
+    pub(super) fn choose_fixture(&mut self) {
+        if let Some(path) = self.fixture_folder.clone() {
+            self.choose_folder(&path);
+        }
+    }
+
+    pub(super) fn set_enabled(&mut self, enabled: bool, reports: Option<&Reports>) {
+        if self.config.folder.is_some() && self.config.enabled != enabled {
+            self.save(
+                Consent {
+                    enabled,
+                    ..self.config.clone()
+                },
+                reports,
+            );
+        }
+    }
+
+    pub(super) fn record(&self, reports: Option<&Reports>) {
+        if self.config.enabled {
+            self.update(|request| request.usage = reports.map(Usage::from));
+        }
+    }
+
+    pub(super) fn refresh(&self) {
+        if self.config.enabled {
+            self.update(|_| {});
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        let result = self
+            .result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if result.generation == self.generation && *result != self.current {
+            self.current = result.clone();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn settings(&mut self, ui: &mut Ui, reports: Option<&Reports>) {
+        ui.heading("iCloud Drive");
+        if ui.button("Choose Folder…").clicked()
+            && let Some(path) = select_in_finder()
+        {
+            self.choose_folder(&path);
+        }
+        if let Some(folder) = &self.config.folder {
+            ui.label(folder.name().unwrap_or("Selected folder"));
+            let mut enabled = self.config.enabled;
+            if ui
+                .checkbox(&mut enabled, "Sync usage between Macs")
+                .changed()
+            {
+                self.set_enabled(enabled, reports);
+            }
+        } else {
+            ui.label("Choose a folder in iCloud Drive to share usage totals with your Macs.");
+        }
+        if self.config.enabled {
+            ui.label(self.status());
+            if ui.button("Check for Updates").clicked() {
+                self.refresh();
+            }
+            ui.label("Turning off sync leaves the last shared totals in the folder.");
+        }
+        if let Some(notice) = self.notice {
+            ui.label(notice);
+        }
+    }
+
+    fn status(&self) -> &'static str {
+        if !self.config.enabled {
+            "Off"
+        } else if self.current.waiting {
+            "Waiting for the selected folder"
+        } else if self.current.ready {
+            if self.current.summary.delayed {
+                "Showing the last received totals"
+            } else {
+                "In sync with the selected folder"
+            }
+        } else {
+            "Checking the selected folder"
+        }
+    }
+
+    pub(super) fn show(&self, ui: &mut Ui, period: usize) {
+        if !self.config.enabled || self.current.summary.devices == 0 {
+            return;
+        }
+        let summary = &self.current.summary;
+        let total = &summary.periods[period];
+        ui.separator();
+        ui.label(format!(
+            "All Macs · {} {}",
+            summary.devices,
+            if summary.devices == 1 { "Mac" } else { "Macs" }
+        ));
+        let cost =
+            if !total.cost.is_finite() || (total.tokens > 0 && total.unpriced == total.tokens) {
+                "—".to_owned()
+            } else {
+                let partial = if total.unpriced > 0 { "+" } else { "" };
+                format!("${:.2}{partial}", total.cost)
+            };
+        ui.label(format!("{} tokens · {cost}", format_tokens(total.tokens)));
+        if self.current.waiting || summary.delayed {
+            ui.label("Showing the last received totals");
+        }
+    }
+
+    pub(super) fn evidence(&self) -> Value {
+        let summary = &self.current.summary;
+        json!({"enabled":self.config.enabled,"selected":self.config.folder.is_some(),
+            "ready":self.current.ready,"waiting":self.current.waiting,"delayed":summary.delayed,
+            "devices":summary.devices,"totals":summary.periods.each_ref().map(|period| period.tokens.to_string())})
+    }
+}
+
+impl Drop for Sync {
+    fn drop(&mut self) {
+        self.request.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+async fn run(
+    state: PathBuf,
+    mut input: watch::Receiver<Request>,
+    output: Arc<Mutex<View>>,
+    ctx: Context,
+) {
+    let mut store: Option<Store> = None;
+    let mut view = View::default();
+    loop {
+        let current = input.borrow_and_update().clone();
+        if current.generation != view.generation {
+            store = None;
+            view = View {
+                generation: current.generation,
+                ..View::default()
+            };
+        }
+        if let Some(folder) = current.folder {
+            if store.is_none() {
+                store = Store::open(&state, folder).ok();
+            }
+            if let Some(summary) = store.as_mut().and_then(|store| {
+                store
+                    .sync(current.usage.as_ref(), Utc::now(), || {
+                        let live = input.borrow();
+                        live.folder.is_some() && live.generation == current.generation
+                    })
+                    .ok()
+            }) {
+                view.ready = true;
+                view.waiting = false;
+                view.summary = summary;
+            } else {
+                view.waiting = true;
+            }
+        }
+        {
+            let mut output = output.lock().unwrap_or_else(|error| error.into_inner());
+            if *output != view {
+                *output = view.clone();
+                ctx.request_repaint();
+            }
+        }
+        tokio::select! {
+            biased;
+            change = input.changed() => if change.is_err() { break; },
+            _ = tokio::time::sleep(POLL), if store.is_some() || view.waiting => {},
+        }
+    }
+}
+
+fn select_in_finder() -> Option<PathBuf> {
+    let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(false);
+    panel.setAllowsMultipleSelection(false);
+    panel.setMessage(Some(ns_string!(
+        "Choose a folder in iCloud Drive for Token Monitor Rust."
+    )));
+    panel.setPrompt(Some(ns_string!("Choose")));
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    Some(PathBuf::from(panel.URL()?.path()?.to_string()))
+}

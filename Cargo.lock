@@ -4210,6 +4210,7 @@ dependencies = [
  "quick-xml",
  "raw-window-handle",
  "reqwest",
+ "rustix 1.1.6",
  "ryu-js",
  "secret-service",
  "serde",

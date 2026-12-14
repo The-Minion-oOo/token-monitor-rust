@@ -1,0 +1,476 @@
+use crate::desktop_usage::Reports;
+use crate::hub_wire::usage_window_ends;
+use crate::profile_json;
+use chrono::{DateTime, Duration, Utc};
+use rustix::fd::OwnedFd;
+use rustix::fs::{self as at, AtFlags, Dir, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+use super::super::usage_totals::Totals;
+
+const SCHEMA: u8 = 1;
+const FILE_LIMIT: u64 = 8192;
+const MAX_DOCUMENTS: usize = 256;
+const HEARTBEAT: Duration = Duration::minutes(5);
+const STALE: Duration = Duration::minutes(10);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Folder {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+impl Folder {
+    pub(super) fn select(path: &Path) -> io::Result<Self> {
+        let path = path.canonicalize()?;
+        let folder = File::from(at::open(&path, DIR_FLAGS, Mode::empty())?);
+        let meta = folder.metadata()?;
+        Ok(Self {
+            path,
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+
+    pub(super) fn name(&self) -> Option<&str> {
+        self.path.file_name()?.to_str()
+    }
+
+    fn open(&self) -> io::Result<File> {
+        let root = File::from(at::open(&self.path, DIR_FLAGS, Mode::empty())?);
+        let meta = root.metadata()?;
+        if (meta.dev(), meta.ino()) != (self.device, self.inode) {
+            return Err(io::Error::other("Select the sync folder again."));
+        }
+        let app = subdirectory(&root, "Token Monitor Rust")?;
+        subdirectory(&app, "sync-v1")
+    }
+}
+
+fn subdirectory(parent: &File, name: &str) -> io::Result<File> {
+    match at::openat(parent, name, DIR_FLAGS, Mode::empty()) {
+        Ok(folder) => Ok(folder.into()),
+        Err(rustix::io::Errno::NOENT) => {
+            match at::mkdirat(parent, name, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(at::openat(parent, name, DIR_FLAGS, Mode::empty())?.into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Usage {
+    expires: [Option<DateTime<Utc>>; 2],
+    totals: [Totals; 3],
+}
+
+impl From<&Reports> for Usage {
+    fn from([today, month, all_time]: &Reports) -> Self {
+        Self {
+            expires: usage_window_ends(today.day),
+            totals: [today.into(), month.into(), all_time.into()],
+        }
+    }
+}
+
+impl Usage {
+    fn valid(&self, updated: DateTime<Utc>) -> bool {
+        self.totals.iter().all(|total| total.counts().is_some())
+            && self
+                .expires
+                .iter()
+                .zip([Duration::hours(28), Duration::days(33)])
+                .all(|(end, limit)| {
+                    end.is_none_or(|end| end.signed_duration_since(updated) <= limit)
+                })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    schema_version: u8,
+    writer: Uuid,
+    revision: u64,
+    updated_at: DateTime<Utc>,
+    usage: Usage,
+}
+
+impl Record {
+    fn valid(&self, now: DateTime<Utc>) -> bool {
+        self.schema_version == SCHEMA
+            && !self.writer.is_nil()
+            && self.revision > 0
+            && self.updated_at.timestamp() > 0
+            && self.updated_at.signed_duration_since(now) <= Duration::minutes(5)
+            && self.usage.valid(self.updated_at)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Device {
+    id: Uuid,
+    revision: u64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Cache {
+    folder: Option<Folder>,
+    records: BTreeMap<Uuid, Record>,
+}
+
+pub(super) struct Store {
+    device: Device,
+    device_path: PathBuf,
+    cache_path: PathBuf,
+    cache: Cache,
+    cache_dirty: bool,
+}
+
+impl Store {
+    pub(super) fn open(profile: &Path, folder: Folder) -> io::Result<Self> {
+        let device_path = profile.join("icloud-device.json");
+        let device: Option<Device> = profile_json::read(&device_path)?;
+        let device = match device {
+            Some(device) if !device.id.is_nil() => device,
+            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+            None => {
+                let device = Device {
+                    id: Uuid::new_v4(),
+                    revision: 0,
+                };
+                profile_json::write(&device_path, &device)?;
+                device
+            }
+        };
+        let cache_path = profile.join("icloud-received.json");
+        let mut cache: Cache = profile_json::read(&cache_path).unwrap_or_default();
+        if cache.folder.as_ref() != Some(&folder) || cache.records.len() > MAX_DOCUMENTS {
+            cache = Cache {
+                folder: Some(folder),
+                ..Cache::default()
+            };
+        } else {
+            let now = Utc::now();
+            cache
+                .records
+                .retain(|id, record| *id == record.writer && record.valid(now));
+        }
+        Ok(Self {
+            device,
+            device_path,
+            cache_path,
+            cache,
+            cache_dirty: false,
+        })
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        local: Option<&Usage>,
+        now: DateTime<Utc>,
+        active: impl Fn() -> bool,
+    ) -> io::Result<Summary> {
+        let folder = self.cache.folder.as_ref().expect("sync folder").open()?;
+        let mut files = 0;
+        let mut delayed = false;
+        let mut seen = BTreeSet::new();
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let Some(writer) = writer_from_name(name) else {
+                continue;
+            };
+            files += 1;
+            if files > MAX_DOCUMENTS {
+                return Err(io::Error::other("The sync folder has too many records."));
+            }
+            match read_record(&folder, name) {
+                Ok(record) if record.writer == writer && record.valid(now) => {
+                    delayed |= self.cache.records.get(&writer).is_some_and(|old| {
+                        old.revision > record.revision
+                            || (old.revision == record.revision && old != &record)
+                    });
+                    seen.insert(writer);
+                    self.remember(record);
+                }
+                _ => delayed = true,
+            }
+        }
+        delayed |= self
+            .cache
+            .records
+            .keys()
+            .any(|id| *id != self.device.id && !seen.contains(id));
+
+        if let Some(local) = local {
+            self.publish(&folder, local, now, active)?;
+        }
+        if self.cache_dirty {
+            profile_json::write(&self.cache_path, &self.cache)?;
+            self.cache_dirty = false;
+        }
+        Ok(self.summary(local, now, delayed))
+    }
+
+    fn remember(&mut self, record: Record) {
+        if self
+            .cache
+            .records
+            .get(&record.writer)
+            .is_none_or(|old| preferred(&record, old))
+            && (self.cache.records.contains_key(&record.writer)
+                || self.cache.records.len() < MAX_DOCUMENTS)
+        {
+            self.cache.records.insert(record.writer, record);
+            self.cache_dirty = true;
+        }
+    }
+
+    fn publish(
+        &mut self,
+        folder: &File,
+        usage: &Usage,
+        now: DateTime<Utc>,
+        active: impl Fn() -> bool,
+    ) -> io::Result<()> {
+        let previous = self.cache.records.get(&self.device.id);
+        let name = format!("device-{}.json", self.device.id.simple());
+        let on_disk = read_record(folder, &name)
+            .ok()
+            .filter(|record| record.writer == self.device.id && record.valid(now));
+        if on_disk.as_ref().is_some_and(|record| {
+            &record.usage == usage
+                && now.signed_duration_since(record.updated_at) < HEARTBEAT
+                && previous.is_none_or(|prior| !preferred(prior, record))
+        }) {
+            return Ok(());
+        }
+        if !active() || !usage.valid(now) {
+            return Ok(());
+        }
+        let revision = previous
+            .into_iter()
+            .chain(on_disk.as_ref())
+            .map(|record| record.revision)
+            .fold(self.device.revision, u64::max)
+            .checked_add(1)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.device.revision = revision;
+        profile_json::write(&self.device_path, &Some(&self.device))?;
+        let record = Record {
+            schema_version: SCHEMA,
+            writer: self.device.id,
+            revision,
+            updated_at: now,
+            usage: usage.clone(),
+        };
+        if write_record(folder, &name, &record, active)? {
+            self.remember(record);
+        }
+        Ok(())
+    }
+
+    fn summary(&self, local: Option<&Usage>, now: DateTime<Utc>, delayed: bool) -> Summary {
+        let records = self
+            .cache
+            .records
+            .values()
+            .filter(|record| local.is_none() || record.writer != self.device.id);
+        let mut summary = Summary {
+            delayed,
+            ..Summary::default()
+        };
+        for record in records {
+            summary.add(&record.usage, now);
+            summary.delayed |= now.signed_duration_since(record.updated_at) >= STALE;
+        }
+        if let Some(local) = local {
+            summary.add(local, now);
+        }
+        summary
+    }
+}
+
+fn preferred(candidate: &Record, existing: &Record) -> bool {
+    let primary =
+        (candidate.revision, candidate.updated_at).cmp(&(existing.revision, existing.updated_at));
+    match primary {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal if candidate == existing => false,
+        std::cmp::Ordering::Equal => {
+            let digest =
+                |record: &Record| Sha256::digest(serde_json::to_vec(record).unwrap_or_default());
+            digest(candidate) > digest(existing)
+        }
+    }
+}
+
+fn writer_from_name(name: &str) -> Option<Uuid> {
+    let basename = name.strip_prefix("device-")?.strip_suffix(".json")?;
+    let (id, suffix) = basename.split_at_checked(32)?;
+    if !suffix.is_empty() && !suffix.starts_with(' ') {
+        return None;
+    }
+    Uuid::parse_str(id).ok()
+}
+
+fn read_record(folder: &File, name: &str) -> io::Result<Record> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(at::openat(folder, name, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+fn write_record(
+    folder: &File,
+    name: &str,
+    record: &Record,
+    active: impl Fn() -> bool,
+) -> io::Result<bool> {
+    let temp = format!(".pending-{}", Uuid::new_v4().simple());
+    let fd: OwnedFd = at::openat(
+        folder,
+        temp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let result = (|| {
+        let mut file = File::from(fd);
+        serde_json::to_writer(&mut file, record).map_err(io::Error::other)?;
+        file.sync_all()?;
+        if !active() {
+            return Ok(false);
+        }
+        at::renameat(folder, temp.as_str(), folder, name)?;
+        Ok(true)
+    })();
+    if !matches!(result, Ok(true)) {
+        let _ = at::unlinkat(folder, temp.as_str(), AtFlags::empty());
+    }
+    result
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Summary {
+    pub(super) devices: usize,
+    pub(super) delayed: bool,
+    pub(super) periods: [Sum; 3],
+}
+
+impl Summary {
+    fn add(&mut self, usage: &Usage, now: DateTime<Utc>) {
+        self.devices += 1;
+        for (index, total) in usage.totals.iter().enumerate() {
+            if index == 2 || usage.expires[index].is_some_and(|end| now < end) {
+                self.periods[index].add(total);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Sum {
+    pub(super) tokens: u128,
+    pub(super) unpriced: u128,
+    pub(super) cost: f64,
+}
+
+impl Sum {
+    fn add(&mut self, totals: &Totals) {
+        if let Some((tokens, unpriced)) = totals.counts() {
+            self.tokens += tokens;
+            if let Some(cost) = totals.estimated_usd {
+                self.unpriced += unpriced;
+                self.cost += cost;
+            } else {
+                self.unpriced += tokens;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totals_expire_at_the_producers_day_and_month_boundaries() {
+        let now = Utc::now();
+        let month = now + Duration::days(10);
+        let usage = Usage {
+            expires: [Some(now), Some(month)],
+            totals: [1, 2, 3].map(|n| Totals::new(n, 0.0, 0)),
+        };
+        let mut summary = Summary::default();
+        summary.add(&usage, now - Duration::seconds(1));
+        summary.add(&usage, now);
+        summary.add(&usage, month);
+        assert_eq!(summary.periods.map(|period| period.tokens), [1, 4, 9]);
+    }
+
+    #[test]
+    fn equal_revision_conflicts_have_one_stable_winner() {
+        let now = Utc::now();
+        let initial = Record {
+            schema_version: SCHEMA,
+            writer: Uuid::new_v4(),
+            revision: 3,
+            updated_at: now,
+            usage: Usage {
+                expires: [None, None],
+                totals: [1, 2, 3].map(|n| Totals::new(n, 0.0, 0)),
+            },
+        };
+        let mut conflict = initial.clone();
+        conflict.usage.totals[2] = Totals::new(8, 0.0, 0);
+        assert_ne!(
+            preferred(&initial, &conflict),
+            preferred(&conflict, &initial)
+        );
+        conflict.revision = 4;
+        assert!(preferred(&conflict, &initial));
+        assert!(!preferred(&initial, &conflict));
+    }
+
+    #[test]
+    fn a_selected_folder_cannot_be_redirected_through_a_link() {
+        let work = tempfile::tempdir().unwrap();
+        let original = work.path().join("original");
+        let target = work.path().join("target");
+        fs::create_dir(&original).unwrap();
+        fs::create_dir(&target).unwrap();
+        let folder = Folder::select(&original).unwrap();
+        fs::rename(&original, work.path().join("old")).unwrap();
+        std::os::unix::fs::symlink(&target, &original).unwrap();
+        assert!(folder.open().is_err());
+        assert!(!target.join("Token Monitor Rust").exists());
+    }
+}

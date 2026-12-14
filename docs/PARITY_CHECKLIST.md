@@ -177,7 +177,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 ### 16. Platform and opt-in integrations
 
 - [ ] **16.1 WidgetKit.** Verify the small, medium, and large macOS usage widgets, including sharing and refresh from the gallery on a signed install. [Issue #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188)
-- [ ] **16.2 iCloud sync.** Check updates, delays, and conflict handling between macOS devices.
+- [ ] **16.2 iCloud sync.** Verify combined totals, delayed transfers, and conflict handling, including live delivery between Macs signed into the same iCloud account. [Issue #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190)
 - [ ] **16.3 Provider status view.** Match supported status pages and manual or scheduled checks.
 - [ ] **16.4 Discord Rich Presence.** Verify opt-in, published fields, and behavior after disabling it.
 
