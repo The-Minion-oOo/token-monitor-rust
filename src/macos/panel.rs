@@ -103,12 +103,13 @@ define_class!(
         #[unsafe(method(accessibilityPerformPress))]
         fn accessibility_press(&self) -> bool {
             let pointer = self.ivars();
-            if pointer.gesture.get().is_some() || !self.window().is_some_and(|window| window.isVisible()) {
-                return false;
+            let ready = pointer.gesture.get().is_none()
+                && self.window().is_some_and(|window| window.isVisible());
+            if ready {
+                pointer.pressed.set(true);
+                pointer.ctx.request_repaint();
             }
-            pointer.pressed.set(true);
-            pointer.ctx.request_repaint();
-            true
+            ready
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
