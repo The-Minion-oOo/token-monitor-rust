@@ -377,6 +377,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let action = match line.as_str() {
                 "show" => Action::Show,
+                "settings" => Action::Settings,
                 "sessions" => Action::Sessions,
                 "codex-limits" => Action::CodexLimits,
                 "confirm-codex-profile" => {
