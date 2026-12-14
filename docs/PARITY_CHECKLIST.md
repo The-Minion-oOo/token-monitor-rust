@@ -155,11 +155,11 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **13.3 Node Hub interoperability.** Verify the packaged desktop, both headless agents and compact history recovery against the two Hubs. [Issue #159](https://github.com/The-Minion-oOo/token-monitor-rust/issues/159) · [Results](WINDOWS_HUB_UPLOADS.md)
 - [x] **13.4 Cloudflare Worker Hub interoperability.** Verify Windows and agent sharing, session ranges, compact recovery, and stored history across a restart of the pinned Worker. [Issue #161](https://github.com/The-Minion-oOo/token-monitor-rust/issues/161) · [Results](WINDOWS_HUB_UPLOADS.md#cloudflare-worker-hub)
 - [x] **13.5 iOS widget route.** Verify the Scriptable and Widgy request formats, usage and costs, and authorization against the pinned Worker. [Issue #163](https://github.com/The-Minion-oOo/token-monitor-rust/issues/163) · [Results](WINDOWS_HUB_UPLOADS.md#ios-widget-requests)
-- [ ] **13.6 Android on a physical phone.** Pair the released companion with a separate Rust Hub and verify snapshots, live updates, reconnect, and history over a private route.
+- [ ] **13.6 Android on a physical phone.** Pair the released companion with a separate Rust Hub and verify snapshots, live updates, reconnect, and history over a private route. [Issue #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165)
 
 ### 14. macOS desktop
 
-- [ ] **14.1 Native macOS window and menu bar.** Bring the shared views and collection to Apple silicon and Intel builds.
+- [x] **14.1 Native macOS window and menu bar.** Build the native window and menu bar on Apple silicon and Intel, and replay local usage in Home and Dashboard. [Issue #166](https://github.com/The-Minion-oOo/token-monitor-rust/issues/166) · [Build steps](../README.md#build-the-macos-app)
 - [ ] **14.2 macOS appearance and controls.** Verify window behavior, keyboard controls, and launch settings.
 - [ ] **14.3 Notch Panel.** Test supported notch and pill behavior with active and waiting sessions.
 - [ ] **14.4 macOS Edge Dock.** Verify monitor changes, auto-hide, and fullscreen behavior.

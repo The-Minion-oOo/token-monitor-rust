@@ -1,0 +1,53 @@
+name: macOS desktop
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: macOS desktop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          rustup default stable
+      - name: Test desktop
+        run: cargo test --locked --all-targets
+      - name: Build macOS app
+        run: bash scripts/packaging/macos-app.sh "$RUNNER_TEMP/macos"
+      - name: Verify bundle and scanner
+        run: |
+          cd "$RUNNER_TEMP/macos"
+          shasum -a 256 --check ./*.zip.sha256
+          ditto -x -k ./*.zip "$RUNNER_TEMP/mac-smoke"
+          bundle="$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+          test "$(lipo -archs "$bundle/Contents/MacOS/token-monitor-rust")" = "${{ matrix.arch }}"
+          test "$(lipo -archs "$bundle/Contents/Resources/tokscale")" = "${{ matrix.arch }}"
+          test -s "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+          (cd "$bundle/Contents/Resources" && shasum -a 256 --check TOKSCALE.sha256)
+      - name: Launch app and replay usage
+        run: |
+          python3 -B benchmarks/macos_desktop.py --bundle "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos/
+          retention-days: 7
+          if-no-files-found: error

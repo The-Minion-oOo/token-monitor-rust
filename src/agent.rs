@@ -1,4 +1,4 @@
-mod scan;
+pub(crate) mod scan;
 
 use crate::hub::{DEFAULT_BIND, SECRET_ENV};
 use crate::hub_endpoint::{Endpoint, read_json};
