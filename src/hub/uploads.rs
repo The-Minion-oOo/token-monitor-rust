@@ -1,4 +1,5 @@
 use super::project_pages::{self, PageQuery, PageRequest};
+use super::titles;
 use super::{ServerState, authorized, devices::Device, reply, unauthorized};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request, State};
@@ -36,6 +37,11 @@ const SESSION_TEXT: &[&str] = &[
     "custom_title",
     "aiTitle",
     "ai_title",
+    "message",
+    "messages",
+    "prompt",
+    "content",
+    "response",
 ];
 
 struct Producer {
@@ -43,6 +49,7 @@ struct Producer {
     revision: Option<Uuid>,
     snapshot: Arc<[u8]>,
     projected_bytes: usize,
+    has_titles: bool,
 }
 
 #[derive(Default)]
@@ -134,7 +141,34 @@ impl Uploads {
             .ok_or(Fault::Baseline)
     }
 
-    fn commit(&mut self, mut prepared: Prepared) -> Result<Value, Fault> {
+    pub(super) fn invalidate_titles(&mut self, id: &str) {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.device.id() == id)
+        else {
+            return;
+        };
+        entry.revision = None;
+        if !entry.has_titles {
+            return;
+        }
+        let snapshot = serde_json::from_slice::<Value>(&entry.snapshot)
+            .ok()
+            .and_then(|mut data| {
+                redact(&mut data, false, false);
+                serde_json::to_vec(&data).ok()
+            });
+        if let Some(snapshot) = snapshot {
+            self.bytes = self.bytes - entry.snapshot.len() + snapshot.len();
+            entry.snapshot = snapshot.into();
+            entry.has_titles = false;
+        } else {
+            self.remove(id);
+        }
+    }
+
+    fn commit(&mut self, mut prepared: Prepared, titles: &titles::Store) -> Result<Value, Fault> {
         if let Some(revision) = prepared.against {
             self.baseline(prepared.device.id(), revision)?;
         }
@@ -144,10 +178,15 @@ impl Uploads {
             .find(|item| item.device.id() == prepared.device.id());
         let retained_calendar = prepared.device.carry_usage(prior.map(|item| &item.device));
         prepared.device.received(Utc::now());
-        if !prepared.device.projects_enabled() && !prepared.projects_redacted {
+        let hide_projects = !prepared.device.projects_enabled();
+        let keep_titles = prepared.has_title_candidates
+            && titles.permits(prepared.device.id(), prepared.title_generation);
+        if (hide_projects && !prepared.projects_redacted)
+            || (prepared.has_title_candidates && !keep_titles)
+        {
             let mut raw: Value =
                 serde_json::from_slice(&prepared.snapshot).map_err(|_| Fault::BadRequest)?;
-            if redact(&mut raw, true) {
+            if redact(&mut raw, hide_projects, keep_titles) {
                 prepared.snapshot = serde_json::to_vec(&raw).map_err(|_| Fault::BadRequest)?;
             }
         }
@@ -186,6 +225,7 @@ impl Uploads {
             revision,
             snapshot: prepared.snapshot.into(),
             projected_bytes,
+            has_titles: keep_titles,
         });
         Ok(ack)
     }
@@ -231,6 +271,8 @@ struct Prepared {
     against: Option<Uuid>,
     negotiate: bool,
     projects_redacted: bool,
+    title_generation: Option<u64>,
+    has_title_candidates: bool,
 }
 
 #[derive(Deserialize)]
@@ -264,12 +306,12 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
         .get("x-token-monitor-response")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("minimal"));
-    let credential = {
+    let (credential, prepare_titles) = {
         let latest = state.latest.borrow();
         if !authorized(request.headers(), &latest.secret) {
             return Err(Fault::Unauthorized);
         }
-        Arc::clone(&latest.secret)
+        (Arc::clone(&latest.secret), latest.titles.enabled())
     };
     let permit = state
         .upload_slots
@@ -289,7 +331,7 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
 
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let prepared = prepare(kind, &body, &state.uploads)?;
+        let prepared = prepare(kind, &body, &state.uploads, prepare_titles)?;
         // Rotate and commit both take the credential lock before the upload lock.
         // The identity check also rejects A → B → A during a buffered request.
         let mut result = Err(Fault::Unauthorized);
@@ -301,7 +343,7 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
                 .uploads
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            result = uploads.commit(prepared);
+            result = uploads.commit(prepared, &latest.titles);
             let Ok(ack) = &mut result else {
                 return false;
             };
@@ -317,7 +359,12 @@ async fn receive(state: ServerState, request: Request, kind: Kind) -> Result<Val
     .map_err(|_| Fault::Busy)?
 }
 
-fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared, Fault> {
+fn prepare(
+    kind: Kind,
+    body: &[u8],
+    uploads: &Mutex<Uploads>,
+    prepare_titles: bool,
+) -> Result<Prepared, Fault> {
     if body.len() > BODY_LIMIT {
         return Err(Fault::BodyTooLarge);
     }
@@ -367,7 +414,11 @@ fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared
         return Err(Fault::BodyTooLarge);
     }
     let projects_redacted = data["projectsEnabled"] == false;
-    let snapshot = if redact(&mut data, projects_redacted) {
+    let title_generation = data
+        .get("sessionTitleSyncGeneration")
+        .and_then(titles::claimed_generation);
+    let has_title_candidates = prepare_titles && title_generation.is_some();
+    let snapshot = if redact(&mut data, projects_redacted, has_title_candidates) {
         serde_json::to_vec(&data).map_err(|_| Fault::BadRequest)?
     } else {
         rebuilt
@@ -378,6 +429,8 @@ fn prepare(kind: Kind, body: &[u8], uploads: &Mutex<Uploads>) -> Result<Prepared
         against,
         negotiate,
         projects_redacted,
+        title_generation,
+        has_title_candidates,
     })
 }
 
@@ -429,14 +482,14 @@ fn device_id(data: &Value) -> Option<&str> {
         .or_else(|| data.get("id").and_then(Value::as_str))
 }
 
-fn valid_device(id: &str) -> bool {
+pub(super) fn valid_device(id: &str) -> bool {
     !id.trim().is_empty()
         && id.len() <= DEVICE_ID_LIMIT
         && !id.chars().any(char::is_control)
         && id != crate::hub_wire::LOCAL_DEVICE_ID
 }
 
-fn redact(data: &mut Value, hide_projects: bool) -> bool {
+fn redact(data: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {
     let mut stripped = false;
     if hide_projects && let Some(object) = data.as_object_mut() {
         for key in [
@@ -450,27 +503,33 @@ fn redact(data: &mut Value, hide_projects: bool) -> bool {
     }
     for name in ["today", "month", "allTime"] {
         if let Some(period) = data.get_mut(name) {
-            stripped |= redact_period(period, hide_projects);
+            stripped |= redact_period(period, hide_projects, keep_titles);
         }
         if let Some(period) = data
             .get_mut("periods")
             .and_then(|periods| periods.get_mut(name))
         {
-            stripped |= redact_period(period, hide_projects);
+            stripped |= redact_period(period, hide_projects, keep_titles);
         }
     }
     stripped
 }
 
-fn redact_period(period: &mut Value, hide_projects: bool) -> bool {
+fn redact_period(period: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {
     let mut stripped = false;
     if hide_projects && let Some(object) = period.as_object_mut() {
         stripped |= object.remove("projects").is_some();
     }
     let mut session = |value: &mut Value| {
         if let Some(row) = value.as_object_mut() {
+            let title = keep_titles
+                .then(|| row.get("title").and_then(titles::canonical_title))
+                .flatten();
             for key in SESSION_TEXT {
                 stripped |= row.remove(*key).is_some();
+            }
+            if let Some(title) = title {
+                row.insert("title".into(), title.into());
             }
             if hide_projects {
                 for key in ["projectLabel", "project_label", "projectId", "project_id"] {
@@ -498,8 +557,11 @@ mod tests {
     use tokio_stream::wrappers::ReceiverStream;
 
     fn ingest(store: &Mutex<Uploads>, kind: Kind, payload: Value) -> Result<Value, Fault> {
-        let prepared = prepare(kind, &serde_json::to_vec(&payload).unwrap(), store)?;
-        store.lock().unwrap().commit(prepared)
+        let prepared = prepare(kind, &serde_json::to_vec(&payload).unwrap(), store, false)?;
+        store
+            .lock()
+            .unwrap()
+            .commit(prepared, &titles::Store::default())
     }
 
     fn revision(ack: &Value) -> &Value {
@@ -530,6 +592,73 @@ mod tests {
                 upload_slots: slots(),
             },
         )
+    }
+
+    #[test]
+    fn title_permission_is_checked_again_at_commit_and_revocation_retires_the_baseline() {
+        let root = tempfile::tempdir().unwrap();
+        let save_policy = |enabled, generation| {
+            let policy = json!({"version":1,"devices":{"fixture":{"enabled":enabled,"generation":generation}}});
+            std::fs::write(root.path().join(titles::FILE), policy.to_string()).unwrap();
+            titles::Store::open(Some(root.path()), true)
+        };
+        let allowed = save_policy(true, 1);
+        let store = Mutex::new(Uploads::default());
+        let upload = json!({
+            "deviceId":"fixture",
+            "updatedAt": Utc::now().to_rfc3339(),
+            "sessionTitleSyncGeneration":1,
+            "today":{"totalTokens":7,"sessions":{"demo":{
+                "title":"   Generated   title   ",
+                "sessionTitle":"Compatibility title must be discarded",
+                "message":"Fixture message must be discarded",
+                "totalTokens":7
+            }}}
+        });
+        let source = serde_json::to_vec(&upload).unwrap();
+        let kind = Kind::Snapshot { negotiate: true };
+        let valid = prepare(kind, &source, &store, true).unwrap();
+        let late = prepare(kind, &source, &store, true).unwrap();
+        let acknowledged = store.lock().unwrap().commit(valid, &allowed).unwrap();
+        let admitted = snapshot(&store, "fixture");
+        assert_eq!(
+            admitted["today"]["sessions"]["demo"]["title"],
+            "Generated title"
+        );
+        assert!(
+            admitted["today"]["sessions"]["demo"]
+                .get("message")
+                .is_none()
+        );
+        assert!(
+            admitted["today"]["sessions"]["demo"]
+                .get("sessionTitle")
+                .is_none()
+        );
+
+        let delta = json!({"deviceId":"fixture","baseRevision":revision(&acknowledged),
+                          "patch":[{"op":"replace","path":"/today/sessions/demo/title","value":"Earlier title"}]});
+        let delta = prepare(
+            Kind::Delta,
+            &serde_json::to_vec(&delta).unwrap(),
+            &store,
+            true,
+        )
+        .unwrap();
+
+        let revoked = save_policy(false, 2);
+        store.lock().unwrap().invalidate_titles("fixture");
+        let retained = snapshot(&store, "fixture");
+        assert!(retained["today"]["sessions"]["demo"].get("title").is_none());
+        assert_eq!(retained["today"]["sessions"]["demo"]["totalTokens"], 7);
+        assert!(matches!(
+            store.lock().unwrap().commit(delta, &revoked),
+            Err(Fault::Baseline)
+        ));
+
+        store.lock().unwrap().commit(late, &revoked).unwrap();
+        let stale = snapshot(&store, "fixture");
+        assert!(stale["today"]["sessions"]["demo"].get("title").is_none());
     }
 
     #[tokio::test]
@@ -656,11 +785,15 @@ mod tests {
             "patch":[{"op":"replace","path":"/count","value":2}]
         }))
         .unwrap();
-        let a = prepare(Kind::Delta, &payload, &store).unwrap();
-        let b = prepare(Kind::Delta, &payload, &store).unwrap();
-        let second = store.lock().unwrap().commit(a).unwrap();
+        let a = prepare(Kind::Delta, &payload, &store, false).unwrap();
+        let b = prepare(Kind::Delta, &payload, &store, false).unwrap();
+        let second = store
+            .lock()
+            .unwrap()
+            .commit(a, &titles::Store::default())
+            .unwrap();
         assert!(matches!(
-            store.lock().unwrap().commit(b),
+            store.lock().unwrap().commit(b, &titles::Store::default()),
             Err(Fault::Baseline)
         ));
         assert_eq!(snapshot(&store, "one")["count"], 2);

@@ -483,7 +483,7 @@ pub(super) async fn capabilities(State(state): State<ServerState>, headers: Head
     reply(
         StatusCode::OK,
         json!({"ok":true,"version":1,"sharedSettings":true,
-        "sessionTitles":{"enabled":false,"scopedCleanup":false}}),
+        "sessionTitles":{"enabled":latest.titles.enabled(),"scopedCleanup":true}}),
     )
 }
 

@@ -28,6 +28,7 @@ pub(crate) mod history;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
 pub(crate) mod shared_settings;
+mod titles;
 mod uploads;
 pub(crate) use devices::DeviceSummary;
 
@@ -41,6 +42,7 @@ pub struct HubSettings {
     bind: SocketAddrV4,
     secret: Vec<u8>,
     profile: Option<PathBuf>,
+    share_session_titles: bool,
 }
 
 impl HubSettings {
@@ -68,7 +70,13 @@ impl HubSettings {
             bind,
             secret: secret.into_bytes(),
             profile: None,
+            share_session_titles: false,
         })
+    }
+
+    pub fn with_session_titles(mut self, enabled: bool) -> Self {
+        self.share_session_titles = enabled;
+        self
     }
 
     pub fn in_profile(mut self, root: &std::path::Path) -> Self {
@@ -118,6 +126,7 @@ struct LatestSnapshot {
     frame: Option<Arc<Frame>>,
     secret: Arc<[u8]>,
     shared_settings: shared_settings::Store,
+    titles: titles::Store,
 }
 
 impl LatestSnapshot {
@@ -282,6 +291,13 @@ impl Hub {
             .build()?;
         let (latest, _) = watch::channel(LatestSnapshot {
             secret: settings.secret.into(),
+            titles: titles::Store::open(
+                settings
+                    .profile
+                    .as_deref()
+                    .and_then(std::path::Path::parent),
+                settings.share_session_titles,
+            ),
             shared_settings: shared_settings::Store::open(settings.profile),
             ..LatestSnapshot::default()
         });
@@ -389,6 +405,9 @@ impl Hub {
     pub(crate) fn remove_device(&self, id: &str) {
         if id != hub_wire::LOCAL_DEVICE_ID {
             self.latest.send_if_modified(|latest| {
+                if latest.titles.retire(id).is_err() {
+                    return false;
+                }
                 let mut uploads = self
                     .uploads
                     .lock()
@@ -421,6 +440,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/devices", get(snapshot))
         .route("/api/history", get(snapshot))
         .route("/api/sync/content", get(shared_settings::capabilities))
+        .route("/api/sync/titles/{device}", axum::routing::put(titles::put))
         .route(
             "/api/sync/settings/{kind}",
             get(shared_settings::get).put(shared_settings::put),
@@ -566,6 +586,10 @@ async fn remove_device(
             result = StatusCode::BAD_REQUEST;
             return false;
         }
+        if latest.titles.retire(&device).is_err() {
+            result = StatusCode::SERVICE_UNAVAILABLE;
+            return false;
+        }
         let mut uploads = state
             .uploads
             .lock()
@@ -575,6 +599,9 @@ async fn remove_device(
     match result {
         StatusCode::UNAUTHORIZED => unauthorized(),
         StatusCode::BAD_REQUEST => reply(result, json!({"error":"local_device"})),
+        StatusCode::SERVICE_UNAVAILABLE => {
+            reply(result, json!({"error":"title_policy_unavailable"}))
+        }
         _ => reply(result, json!({"ok":true,"deviceId":device})),
     }
 }

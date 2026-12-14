@@ -117,6 +117,7 @@ fn options() -> io::Result<Options> {
     let mut claude_history_profile = None;
     let mut start_in_tray = false;
     let mut enable_hub = false;
+    let mut share_session_titles = false;
     let mut hub_address = None;
     while let Some(argument) = args.next() {
         match argument.to_str() {
@@ -138,6 +139,7 @@ fn options() -> io::Result<Options> {
             }
             Some("--start-in-tray") => start_in_tray = true,
             Some("--hub") => enable_hub = true,
+            Some("--hub-session-titles") => share_session_titles = true,
             Some("--hub-bind") => {
                 hub_address = Some(
                     args.next()
@@ -223,6 +225,12 @@ fn options() -> io::Result<Options> {
     }))?;
     let antigravity_cache = provider_cache.join("antigravity-cache/sessions");
     let amp_exports = provider_cache.join("amp-cache/threads");
+    if share_session_titles && !enable_hub {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--hub-session-titles requires --hub",
+        ));
+    }
     let hub = if enable_hub {
         let secret = env::var(hub::SECRET_ENV).map_err(|_| {
             io::Error::new(
@@ -230,10 +238,10 @@ fn options() -> io::Result<Options> {
                 format!("Set {} to enable the Hub.", hub::SECRET_ENV),
             )
         })?;
-        Some(HubSettings::new(
-            hub_address.as_deref().unwrap_or(hub::DEFAULT_BIND),
-            secret,
-        )?)
+        Some(
+            HubSettings::new(hub_address.as_deref().unwrap_or(hub::DEFAULT_BIND), secret)?
+                .with_session_titles(share_session_titles),
+        )
     } else {
         if hub_address.is_some() {
             return Err(io::Error::new(
