@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import time
 
@@ -185,11 +186,36 @@ def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     return moved['bubble']['frame'], updated['menu_title']
 
 
-def replay(bundle, root):
+def widget_snapshot(path, today, all_time, stale=False):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        try:
+            contents = path.read_bytes()
+        except FileNotFoundError:
+            if today is None:
+                return None
+        else:
+            assert len(contents) <= 8192
+            snapshot = json.loads(contents)
+            if (snapshot['today']['combined']['tokens'], snapshot['allTime']['combined']['tokens'], snapshot['stale']) == (
+                    str(today), str(all_time), stale):
+                assert set(snapshot) == {'schemaVersion', 'updatedAt', 'day', 'stale', 'today', 'month', 'allTime'}
+                assert snapshot['schemaVersion'] == 1
+                for period in ('today', 'month', 'allTime'):
+                    assert set(snapshot[period]) == {'combined', 'codex', 'claude'}
+                    for total in snapshot[period].values():
+                        assert set(total) == {'tokens', 'estimatedUsd', 'unpricedTokens'}
+                return snapshot
+        time.sleep(0.07)
+    raise AssertionError('The widget did not receive its expected usage state')
+
+
+def replay(bundle, root, widget_fixture=None):
     bundle = Path(shutil.copytree(bundle, root / 'Token Monitor Rust.app', symlinks=True))
     exe = bundle / 'Contents/MacOS/token-monitor-rust'
     scanner = bundle / 'Contents/Resources/tokscale'
     profile = root / 'profile'
+    widget_file = profile / 'widget-usage.json'
     home = root / 'home'
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
@@ -204,6 +230,18 @@ def replay(bundle, root):
         assert initial['window']['level'] == 3 and initial['window']['resizable']
         assert initial['notch_mode'] == 'off' and not initial['notch']['visible']
         assert initial['menu_title'] == '350' and not initial['bubble']['visible']
+        if widget_fixture:
+            assert initial['widgets_available'] and not initial['widget_sharing'] and not widget_file.exists()
+            command('widgets-on')
+            wait(widget_sharing=True)
+            snapshot = widget_snapshot(widget_file, 350, 490)
+            assert snapshot['today']['combined']['estimatedUsd'] == initial['cost']
+            assert snapshot['today']['codex']['tokens'] == '140'
+            assert snapshot['today']['claude']['tokens'] == '210'
+            assert snapshot['month']['combined']['tokens'] == str(350 + month_extra)
+            result = subprocess.check_output([str(widget_fixture), str(widget_file)], env=env, text=True, timeout=30)
+            assert json.loads(result) == {'renderedWidgetSizes': 'small, medium, large',
+                                          'todayTokens': '350', 'allTimeTokens': '490'}
         command('dashboard')
         dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
         assert dashboard['window']['level'] == 0 and dashboard['window']['movable']
@@ -216,6 +254,8 @@ def replay(bundle, root):
         write_codex(home, now, 2, codex)
         command('refresh')
         wait(visible=False, tokens=630, stale=False)
+        if widget_fixture:
+            updated = widget_snapshot(widget_file, 490, 630)
         command('home')
         wait(page='Home', visible=True, period='All Time', tokens=630)
 
@@ -224,12 +264,17 @@ def replay(bundle, root):
         try:
             command('refresh')
             wait(page='Home', visible=True, tokens=630, stale=True)
+            if widget_fixture:
+                retained = widget_snapshot(widget_file, 490, 630, stale=True)
+                assert retained['updatedAt'] == updated['updatedAt']
         finally:
             parked.rename(scanner)
         command('today')
         wait(page='Home', visible=True, period='Today', tokens=490, stale=True)
         command('refresh')
         wait(page='Home', visible=True, period='Today', tokens=490, stale=False)
+        if widget_fixture:
+            widget_snapshot(widget_file, 490, 630)
 
         command('settings')
         settings = wait(page='Settings', visible=True)
@@ -266,6 +311,12 @@ def replay(bundle, root):
 
     with running(exe, profile, env, root / 'restart.log') as (command, wait):
         persisted = wait(page='Home', visible=False, tokens=490, zoom=110, theme='light', shortcut=shortcut)
+        if widget_fixture:
+            assert persisted['widget_sharing']
+            widget_snapshot(widget_file, 490, 630)
+            command('widgets-off')
+            wait(widget_sharing=False)
+            widget_snapshot(widget_file, None, None)
         assert persisted['window']['level'] == 0 and not persisted['window']['resizable']
         assert not persisted['window']['visible']
         assert persisted['notch_mode'] == 'pill' and not persisted['notch']['visible']
@@ -298,18 +349,22 @@ def replay(bundle, root):
             'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
             'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
             'notch_activity_and_pill_verified': True, 'edge_dock_verified': True,
-            'floating_surfaces_verified': True, 'accessible_controls_verified': True}
+            'floating_surfaces_verified': True, 'accessible_controls_verified': True,
+            'widget_sizes_rendered': ['small', 'medium', 'large'] if widget_fixture else [],
+            'widget_retention_and_opt_out_verified': bool(widget_fixture)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--widget-fixture', type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     bundle = args.bundle.resolve(strict=True)
+    widget_fixture = args.widget_fixture.resolve(strict=True) if args.widget_fixture else None
     with tempfile.TemporaryDirectory(prefix='token-monitor-macos-') as directory:
-        result = replay(bundle, Path(directory))
+        result = replay(bundle, Path(directory), widget_fixture)
     print(json.dumps(result))
 
 
