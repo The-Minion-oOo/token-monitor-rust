@@ -1,4 +1,5 @@
 use crate::history::{DailyTotal, History};
+use crate::hub::{LOCAL_DEVICE_ID, Published};
 use crate::usage::{
     ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, empty_tool_counts,
     month_start,
@@ -6,16 +7,6 @@ use crate::usage::{
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate, SecondsFormat, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-
-pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
-
-#[derive(Clone, PartialEq)]
-pub struct Published {
-    pub stats: Value,
-    pub devices: Value,
-    pub history: Value,
-    pub subscriptions: Value,
-}
 
 // The archive retains totals by tool. Only the live observation has component counts.
 struct Breakdown {

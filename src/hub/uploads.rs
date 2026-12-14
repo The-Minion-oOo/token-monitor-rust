@@ -67,6 +67,7 @@ pub(super) fn slots() -> Arc<Semaphore> {
 }
 
 impl Uploads {
+    #[cfg(windows)]
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -525,7 +526,7 @@ pub(super) fn valid_device(id: &str) -> bool {
     !id.trim().is_empty()
         && id.len() <= DEVICE_ID_LIMIT
         && !id.chars().any(char::is_control)
-        && id != crate::hub_wire::LOCAL_DEVICE_ID
+        && id != super::LOCAL_DEVICE_ID
 }
 
 fn redact(data: &mut Value, hide_projects: bool, keep_titles: bool) -> bool {

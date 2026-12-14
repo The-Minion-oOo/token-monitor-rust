@@ -1,6 +1,9 @@
-use super::atomic_file;
+#[cfg(windows)]
+use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs::{self, File};
+#[cfg(not(windows))]
+use std::io::Write;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -30,5 +33,17 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    atomic_file::write(path, &bytes)
+    #[cfg(windows)]
+    {
+        atomic_file::write(path, &bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        let directory = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
 }

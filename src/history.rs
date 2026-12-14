@@ -1,3 +1,4 @@
+pub(crate) use crate::calendar::activity_start;
 use crate::usage::{ByTool, Snapshot, Tokens, Tool, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
@@ -12,14 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RETAIN_DAYS: u64 = 400;
-pub const ACTIVITY_DAYS: u64 = 370;
-
-pub fn activity_start(through: NaiveDate) -> NaiveDate {
-    through
-        .checked_sub_days(Days::new(ACTIVITY_DAYS - 1))
-        .unwrap_or(NaiveDate::MIN)
-}
-
 pub fn window_start(through: NaiveDate) -> NaiveDate {
     let rolling = through
         .checked_sub_days(Days::new(29))

@@ -91,6 +91,7 @@ impl Kind {
         Self::ALL.into_iter().find(|kind| kind.key() == value)
     }
 
+    #[cfg(windows)]
     pub(crate) fn empty(self) -> Value {
         match self {
             Self::ModelAliases => json!({"modelAliases":{},"modelAliasGrouping":"off"}),
@@ -159,7 +160,7 @@ impl Store {
         let Some(path) = path else {
             return Self::default();
         };
-        let loaded = crate::windows::profile_json::read::<BTreeMap<Kind, Document>>(&path)
+        let loaded = crate::profile_json::read::<BTreeMap<Kind, Document>>(&path)
             .ok()
             .filter(|records| {
                 records.iter().all(|(&kind, document)| {
@@ -224,7 +225,7 @@ impl Store {
         let mut records = (*self.records).clone();
         records.insert(kind, next.clone());
         if let Some(path) = self.path.as_deref() {
-            crate::windows::profile_json::write(path, &records).map_err(|_| Fault::SaveFailed)?;
+            crate::profile_json::write(path, &records).map_err(|_| Fault::SaveFailed)?;
         }
         self.records = Arc::new(records);
         Ok(next)

@@ -7,11 +7,10 @@ mod shared_form;
 mod shared_settings_view;
 mod title_sharing;
 
-use crate::hub::{DeviceSummary, Hub};
+use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
 };
-use crate::hub_wire::LOCAL_DEVICE_ID;
 use account_sync::AccountSync;
 use chrono::{Local, NaiveDate};
 use eframe::egui::{ComboBox, Context, TextEdit, Ui};
