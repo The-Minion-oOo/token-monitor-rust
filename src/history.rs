@@ -2,6 +2,7 @@ use crate::usage::{ByTool, Snapshot, Tokens, Tool, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -36,6 +37,56 @@ pub struct DailyTotal {
 pub struct History {
     pub through: NaiveDate,
     pub days: Arc<[DailyTotal]>,
+}
+
+pub(crate) const MAX_SHARED_SESSIONS: usize = 16_384;
+
+pub(crate) enum SessionDayError {
+    Unavailable,
+    TooLarge,
+}
+
+pub(crate) struct SessionDay {
+    pub totals: DailyTotal,
+    pub sessions: Vec<SessionCount>,
+}
+
+pub(crate) struct SessionCount {
+    pub tool: Tool,
+    pub identity: [u8; 32],
+    pub tokens: u64,
+}
+
+impl SessionDay {
+    pub(crate) fn today(snapshot: &Snapshot, room: &mut usize) -> Option<Self> {
+        let totals = DailyTotal {
+            day: snapshot.day,
+            tokens: Tool::ALL
+                .map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total())),
+        };
+        Self::from_scan(snapshot, totals, room, |_| true)
+    }
+
+    fn from_scan(
+        snapshot: &Snapshot,
+        totals: DailyTotal,
+        room: &mut usize,
+        tracks: impl Fn(Tool) -> bool,
+    ) -> Option<Self> {
+        let mut sessions = Vec::new();
+        for session in snapshot.sessions.iter().filter(|row| tracks(row.tool)) {
+            let tokens = session.total();
+            if tokens > 0 {
+                *room = room.checked_sub(1)?;
+                sessions.push(SessionCount {
+                    tool: session.tool,
+                    identity: Sha256::digest(session.id.as_bytes()).into(),
+                    tokens,
+                });
+            }
+        }
+        Some(Self { totals, sessions })
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -411,6 +462,15 @@ impl Store {
 
     pub fn history(&mut self, through: NaiveDate) -> History {
         self.history_since(window_start(through), through)
+    }
+
+    pub(crate) fn session_day(
+        &self,
+        snapshot: &Snapshot,
+        totals: DailyTotal,
+        room: &mut usize,
+    ) -> Option<SessionDay> {
+        SessionDay::from_scan(snapshot, totals, room, |tool| self.sources.tracks(tool))
     }
 
     pub fn activity(&mut self, through: NaiveDate) -> History {

@@ -1,6 +1,6 @@
 use super::{Fault, MAX_DAILY_PAGES, MAX_PAGES, Observation, PAGE_BYTES};
 use crate::hub::{devices, history, project_pages, titles};
-use chrono::{Days, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -28,6 +28,19 @@ impl Range {
             Self::Last7 => "Last 7 Days",
             Self::Last30 => "Last 30 Days",
         }
+    }
+
+    pub(super) fn window(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        let (start, end) = match self {
+            Self::Yesterday => (1, 1),
+            Self::Week => (u64::from(today.weekday().num_days_from_monday()), 0),
+            Self::Last7 => (6, 0),
+            Self::Last30 => (29, 0),
+        };
+        Some((
+            today.checked_sub_days(Days::new(start))?,
+            today.checked_sub_days(Days::new(end))?,
+        ))
     }
 }
 

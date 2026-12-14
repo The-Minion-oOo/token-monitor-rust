@@ -1,9 +1,10 @@
 use super::{Client, Endpoint, read_json};
+use crate::hub::fixed_ranges::outbound::NamedUpload;
 use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use serde::Deserialize;
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -14,11 +15,30 @@ const MIN_BACKOFF: Duration = Duration::from_millis(750);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(12);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct Upload {
     pub device: Arc<str>,
     pub bytes: Bytes,
     pub expires: DateTime<Utc>,
+    pub session_pages: SessionPages,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum SessionPages {
+    #[default]
+    Disabled,
+    Preparing,
+    TooLarge,
+    Ready(Arc<NamedUpload>),
+}
+
+impl SessionPages {
+    fn revision(&self) -> Option<&str> {
+        match self {
+            Self::Ready(ranges) => Some(&ranges.revision),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,13 +50,11 @@ pub(crate) enum UploadStatus {
     Waiting,
     Rejected,
     Unauthorized,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ack {
-    ok: bool,
-    device_id: String,
+    SessionPreparing,
+    SessionTooLarge,
+    SessionShared,
+    SessionUnavailable,
+    SessionWaiting,
 }
 
 pub(super) async fn run(
@@ -47,6 +65,7 @@ pub(super) async fn run(
     wake: &impl Fn(),
 ) {
     let mut wait = MIN_BACKOFF;
+    let mut completed = None::<String>;
     let mut latest = requests.borrow_and_update().clone();
     'uploads: loop {
         let Some(upload) = latest.as_ref().filter(|upload| upload.expires > Utc::now()) else {
@@ -62,7 +81,7 @@ pub(super) async fn run(
         let sent = upload.clone();
         let sending = deliver(client, endpoint, &sent);
         tokio::pin!(sending);
-        let result = loop {
+        let ingest = loop {
             tokio::select! {
                 biased;
                 change = requests.changed() => {
@@ -77,13 +96,59 @@ pub(super) async fn run(
                 result = &mut sending => break result,
             }
         };
+        let result = match ingest {
+            Err(error) => error,
+            Ok(ack) => match &sent.session_pages {
+                SessionPages::Disabled => UploadStatus::Shared,
+                SessionPages::Preparing => UploadStatus::SessionPreparing,
+                SessionPages::TooLarge => UploadStatus::SessionTooLarge,
+                SessionPages::Ready(ranges) => {
+                    if ack["fixedRanges"] != 1 {
+                        UploadStatus::SessionUnavailable
+                    } else if completed.as_deref() == Some(&ranges.revision)
+                        && ack
+                            .get("fixedRangeRevision")
+                            .is_none_or(|revision| revision == &ranges.revision)
+                    {
+                        UploadStatus::SessionShared
+                    } else {
+                        let range_send = send_pages(client, endpoint, &sent, ranges);
+                        tokio::pin!(range_send);
+                        loop {
+                            if latest
+                                .as_ref()
+                                .and_then(|upload| upload.session_pages.revision())
+                                != Some(&ranges.revision)
+                            {
+                                continue 'uploads;
+                            }
+                            tokio::select! {
+                                biased;
+                                change = requests.changed() => {
+                                    if change.is_err() {
+                                        return;
+                                    }
+                                    latest = requests.borrow_and_update().clone();
+                                }
+                                result = &mut range_send => {
+                                    if result == UploadStatus::SessionShared {
+                                        completed = Some(ranges.revision.clone());
+                                    }
+                                    break result;
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        };
         report(&status, result, wake);
         if result == UploadStatus::Unauthorized {
             // Authentication cannot recover without replacing this connection.
             std::future::pending::<()>().await;
             return;
         }
-        if result == UploadStatus::Waiting {
+        if matches!(result, UploadStatus::Waiting | UploadStatus::SessionWaiting) {
             let valid_for = (latest
                 .as_ref()
                 .map_or(sent.expires, |upload| upload.expires)
@@ -133,41 +198,85 @@ fn report(status: &watch::Sender<UploadStatus>, next: UploadStatus, wake: &impl 
     }
 }
 
-async fn deliver(client: &Client, endpoint: &Endpoint, upload: &Upload) -> UploadStatus {
-    let response = client
+async fn deliver(
+    client: &Client,
+    endpoint: &Endpoint,
+    upload: &Upload,
+) -> Result<Value, UploadStatus> {
+    let mut request = client
         .post(endpoint.resource(&["ingest"]))
         .header(AUTHORIZATION, endpoint.authorization.clone())
         .header(ACCEPT, "application/json")
         .header(CONTENT_TYPE, "application/json")
         .header("x-token-monitor-response", "minimal")
         .timeout(SEND_TIMEOUT)
-        .body(upload.bytes.clone())
-        .send()
-        .await;
-    let Ok(mut response) = response else {
-        return UploadStatus::Waiting;
-    };
+        .body(upload.bytes.clone());
+    if upload.session_pages != SessionPages::Disabled {
+        request = request.header("x-token-monitor-fixed-ranges", "1");
+    }
+    let mut response = request.send().await.map_err(|_| UploadStatus::Waiting)?;
     match response.status() {
         StatusCode::OK => {
-            let ack = read_json::<Ack>(&mut response, MAX_ACK_BYTES).await;
-            if ack.is_ok_and(|ack| ack.ok && ack.device_id == upload.device.as_ref()) {
-                UploadStatus::Shared
-            } else {
-                UploadStatus::Rejected
+            let ack = read_json::<Value>(&mut response, MAX_ACK_BYTES)
+                .await
+                .map_err(|_| UploadStatus::Rejected)?;
+            if ack["ok"] == true && ack["deviceId"] == upload.device.as_ref() {
+                return Ok(ack);
             }
+            Err(UploadStatus::Rejected)
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => UploadStatus::Unauthorized,
-        status
-            if status.is_server_error()
-                || matches!(
-                    status,
-                    StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
-                ) =>
-        {
-            UploadStatus::Waiting
-        }
-        _ => UploadStatus::Rejected,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(UploadStatus::Unauthorized),
+        status if retryable(status) => Err(UploadStatus::Waiting),
+        _ => Err(UploadStatus::Rejected),
     }
+}
+
+fn retryable(status: StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        )
+}
+
+async fn send_pages(
+    client: &Client,
+    endpoint: &Endpoint,
+    upload: &Upload,
+    ranges: &NamedUpload,
+) -> UploadStatus {
+    let mut target = endpoint.resource(&["fixed-ranges"]);
+    target
+        .query_pairs_mut()
+        .append_pair("deviceId", &upload.device);
+    for page in &ranges.bodies {
+        if Utc::now() >= upload.expires {
+            return UploadStatus::SessionWaiting;
+        }
+        let response = client
+            .put(target.clone())
+            .header(AUTHORIZATION, endpoint.authorization.clone())
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .timeout(SEND_TIMEOUT)
+            .body(page.clone())
+            .send()
+            .await;
+        let Ok(mut response) = response else {
+            return UploadStatus::SessionWaiting;
+        };
+        match response.status() {
+            StatusCode::OK => match read_json::<Value>(&mut response, MAX_ACK_BYTES).await {
+                Ok(ack) if ack["complete"] == true => return UploadStatus::SessionShared,
+                Ok(ack) if ack["complete"] == false => (),
+                _ => return UploadStatus::SessionWaiting,
+            },
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return UploadStatus::Unauthorized,
+            status if retryable(status) => return UploadStatus::SessionWaiting,
+            _ => return UploadStatus::SessionUnavailable,
+        }
+    }
+    UploadStatus::SessionUnavailable
 }
 
 #[cfg(test)]
@@ -199,6 +308,7 @@ mod tests {
             device: "generated-sender".into(),
             bytes: json!({"totalTokens":count}).to_string().into(),
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
+            session_pages: SessionPages::Disabled,
         }))
     }
 

@@ -12,6 +12,8 @@ Connect to a saved Hub and select **Share local usage with this Hub**. The optio
 
 Disable the option to stop uploads. Use **Remove device** on the receiving Hub to clear usage already shared. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
+With local usage sharing on, choose **Share session usage** to send session token counts for Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. Titles and transcripts stay on this computer. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+
 ## Windows replay
 
 I used separate loopback Rust and Javis v0.108.0 Hubs with different credentials. The saved Rust Hub reported 350 and 560 Today tokens. The Javis Hub reported 100, 210 and 390. The local Windows Hub stayed at 770 tokens while the remote profile changed.
