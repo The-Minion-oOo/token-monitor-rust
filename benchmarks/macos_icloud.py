@@ -41,8 +41,8 @@ def check_record(data):
     return record
 
 
-def check_totals(wait, today, month, all_time, devices, *, delayed=None):
-    expected = {'enabled': True, 'ready': True, 'devices': devices,
+def check_totals(wait, today, month, all_time, devices, *, delayed=None, waiting=False):
+    expected = {'enabled': True, 'ready': True, 'waiting': waiting, 'devices': devices,
                 'totals': [str(today), str(month), str(all_time)]}
     if delayed is not None:
         expected['delayed'] = delayed
@@ -88,8 +88,17 @@ def replay(exe, root):
 
         a_command('toggle')
         a_wait(visible=False)
-        write_codex(a.home, now, 2, codex)
-        a_command('refresh')
+        detached = a.folder.with_name('detached-fixture')
+        a.folder.rename(detached)
+        try:
+            a_command('icloud-refresh')
+            check_totals(a_wait, 560, 560 + prior_month, 700, 2, delayed=True, waiting=True)
+            write_codex(a.home, now, 2, codex)
+            a_command('refresh')
+            check_totals(a_wait, 700, 700 + prior_month, 840, 2, delayed=True, waiting=True)
+        finally:
+            detached.rename(a.folder)
+        a_command('icloud-refresh')
         check_totals(a_wait, 700, 700 + prior_month, 840, 2)
         updated_a = own_a.read_bytes()
         updated = check_record(updated_a)
@@ -101,15 +110,16 @@ def replay(exe, root):
         check_totals(b_wait, 700, 700 + prior_month, 840, 2)
 
         duplicate = into_b.with_stem(into_b.stem + ' (conflicted copy)')
-        deliver(duplicate, updated_a)
-        b_command('icloud-refresh')
-        check_totals(b_wait, 700, 700 + prior_month, 840, 2)
         deliver(into_b, first_a)
         deliver(duplicate, b'{partial')
         b_command('icloud-refresh')
         check_totals(b_wait, 700, 700 + prior_month, 840, 2, delayed=True)
         corrected = dict(first, revision=updated['revision'] + 1, updatedAt=updated['updatedAt'])
-        deliver(into_b, json.dumps(corrected).encode())
+        deliver(into_b, updated_a)
+        deliver(duplicate, json.dumps(corrected).encode())
+        b_command('icloud-refresh')
+        check_totals(b_wait, 560, 560 + prior_month, 700, 2)
+        deliver(into_b, duplicate.read_bytes())
         duplicate.unlink()
         b_command('icloud-refresh')
         check_totals(b_wait, 560, 560 + prior_month, 700, 2, delayed=False)
@@ -120,16 +130,17 @@ def replay(exe, root):
         check_totals(wait, 560, 560 + prior_month, 700, 2, delayed=True)
         command('icloud-off')
         wait(icloud={'enabled': False, 'devices': 0})
-        write_claude(b.home, now)
+        write_codex(b.home, now, 1)
         command('refresh')
-        wait(tokens=420, icloud={'enabled': False, 'devices': 0})
+        wait(tokens=350, icloud={'enabled': False, 'devices': 0})
         deliver(into_b, updated_a)
         command('icloud-refresh')
-        wait(tokens=420, icloud={'enabled': False, 'devices': 0})
+        wait(tokens=350, icloud={'enabled': False, 'devices': 0})
         assert own_b.read_bytes() == previous_b
 
     return {'independent_profiles': 2, 'first_combined_today': 560, 'updated_combined_today': 700,
             'retained_over_restart': True, 'delayed_delivery_verified': True, 'conflict_replay_verified': True,
+            'folder_recovery_verified': True,
             'opt_out_verified': True, 'local_usage_unchanged': True}
 
 

@@ -310,17 +310,23 @@ async fn run(
             if store.is_none() {
                 store = Store::open(&state, folder).ok();
             }
-            if let Some(summary) = store.as_mut().and_then(|store| {
-                store
-                    .sync(current.usage.as_ref(), Utc::now(), || {
-                        let live = input.borrow();
-                        live.folder.is_some() && live.generation == current.generation
-                    })
-                    .ok()
-            }) {
-                view.ready = true;
-                view.waiting = false;
-                view.summary = summary;
+            if let Some(store) = &mut store {
+                let now = Utc::now();
+                let active = || {
+                    let live = input.borrow();
+                    (live.folder.is_some() && live.generation == current.generation).then_some(live)
+                };
+                match store.sync(current.usage.as_ref(), now, active) {
+                    Ok(summary) => {
+                        view.ready = true;
+                        view.waiting = false;
+                        view.summary = summary;
+                    }
+                    Err(_) => {
+                        view.waiting = true;
+                        view.summary = store.summary(current.usage.as_ref(), now, true);
+                    }
+                }
             } else {
                 view.waiting = true;
             }

@@ -182,17 +182,23 @@ impl Store {
         })
     }
 
-    pub(super) fn sync(
+    pub(super) fn sync<Permit>(
         &mut self,
         local: Option<&Usage>,
         now: DateTime<Utc>,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> Option<Permit>,
     ) -> io::Result<Summary> {
+        if active().is_none() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let folder = self.cache.folder.as_ref().expect("sync folder").open()?;
         let mut files = 0;
         let mut delayed = false;
         let mut seen = BTreeSet::new();
         for entry in Dir::read_from(&folder)? {
+            if active().is_none() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
@@ -246,12 +252,12 @@ impl Store {
         }
     }
 
-    fn publish(
+    fn publish<Permit>(
         &mut self,
         folder: &File,
         usage: &Usage,
         now: DateTime<Utc>,
-        active: impl Fn() -> bool,
+        active: impl Fn() -> Option<Permit>,
     ) -> io::Result<()> {
         let previous = self.cache.records.get(&self.device.id);
         let name = format!("device-{}.json", self.device.id.simple());
@@ -265,7 +271,7 @@ impl Store {
         }) {
             return Ok(());
         }
-        if !active() || !usage.valid(now) {
+        if active().is_none() || !usage.valid(now) {
             return Ok(());
         }
         let revision = previous
@@ -290,7 +296,12 @@ impl Store {
         Ok(())
     }
 
-    fn summary(&self, local: Option<&Usage>, now: DateTime<Utc>, delayed: bool) -> Summary {
+    pub(super) fn summary(
+        &self,
+        local: Option<&Usage>,
+        now: DateTime<Utc>,
+        delayed: bool,
+    ) -> Summary {
         let records = self
             .cache
             .records
@@ -349,12 +360,17 @@ fn read_record(folder: &File, name: &str) -> io::Result<Record> {
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-fn write_record(
+fn write_record<Permit>(
     folder: &File,
     name: &str,
     record: &Record,
-    active: impl Fn() -> bool,
+    active: impl Fn() -> Option<Permit>,
 ) -> io::Result<bool> {
+    let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+    // Keep the caller's consent guard through creation and writing, and again through the rename.
+    let Some(permit) = active() else {
+        return Ok(false);
+    };
     let temp = format!(".pending-{}", Uuid::new_v4().simple());
     let fd: OwnedFd = at::openat(
         folder,
@@ -364,11 +380,12 @@ fn write_record(
     )?;
     let result = (|| {
         let mut file = File::from(fd);
-        serde_json::to_writer(&mut file, record).map_err(io::Error::other)?;
+        file.write_all(&bytes)?;
+        drop(permit);
         file.sync_all()?;
-        if !active() {
+        let Some(_permit) = active() else {
             return Ok(false);
-        }
+        };
         at::renameat(folder, temp.as_str(), folder, name)?;
         Ok(true)
     })();
@@ -472,5 +489,30 @@ mod tests {
         std::os::unix::fs::symlink(&target, &original).unwrap();
         assert!(folder.open().is_err());
         assert!(!target.join("Token Monitor Rust").exists());
+    }
+
+    #[test]
+    fn cancellation_leaves_no_shared_record_or_temporary_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = File::open(temp.path()).unwrap();
+        let record = Record {
+            schema_version: SCHEMA,
+            writer: Uuid::new_v4(),
+            revision: 1,
+            updated_at: Utc::now(),
+            usage: Usage {
+                expires: [None, None],
+                totals: [1, 2, 3].map(|n| Totals::new(n, 0.0, 0)),
+            },
+        };
+        assert!(!write_record(&folder, "device.json", &record, || None::<()>).unwrap());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        let calls = std::cell::Cell::new(0);
+        let active = || {
+            let call = calls.replace(calls.get() + 1);
+            (call == 0).then_some(())
+        };
+        assert!(!write_record(&folder, "device.json", &record, active).unwrap());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 }
