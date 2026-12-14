@@ -1,6 +1,6 @@
+use super::Published;
 use super::history::{self, HistoryUpdate, Source};
 use super::projects::{self, ProjectInfo, ProjectReport};
-use crate::hub_wire::Published;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 
@@ -323,6 +323,7 @@ pub(super) fn expired(
     })
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceSummary {
     pub id: String,
@@ -335,6 +336,7 @@ pub(crate) struct DeviceSummary {
     pub shares_projects: bool,
 }
 
+#[cfg(windows)]
 impl DeviceSummary {
     pub(crate) fn read(devices: &Value, now: DateTime<Utc>) -> Vec<Self> {
         let Some(devices) = devices.as_array() else {

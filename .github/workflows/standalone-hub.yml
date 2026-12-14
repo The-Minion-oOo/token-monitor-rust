@@ -1,0 +1,25 @@
+name: Standalone Hub
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup default stable
+      - name: Test Hub
+        run: cargo test --locked --lib
+      - name: Start the standalone Hub
+        run: |
+          cargo build --locked --bin token-monitor-hub
+          python3 -B benchmarks/standalone_hub.py --exe target/debug/token-monitor-hub

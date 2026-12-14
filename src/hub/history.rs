@@ -1,4 +1,4 @@
-use crate::history::activity_start;
+use crate::calendar::activity_start;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -504,12 +504,14 @@ pub(super) fn decorate_device_revision(stats: &mut Value, devices: &Value) {
     stats["deviceHistoryRevision"] = format!("{:016x}", hash.finish()).into();
 }
 
+#[cfg(windows)]
 pub(crate) fn keep_local_preview_attribution(stats: &mut Value, history: &Value) {
     if let Some(daily) = history["daily"].as_array() {
         stats["historyPreview"]["daily"] = json!(daily[daily.len().saturating_sub(30)..]);
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn local(daily: Vec<Value>, today: NaiveDate) -> Value {
     let mut months = BTreeMap::<String, (Map<String, Value>, usize)>::new();
     for row in &daily {
@@ -552,6 +554,7 @@ pub(crate) fn local(daily: Vec<Value>, today: NaiveDate) -> Value {
     )
 }
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 pub(crate) struct RangeHistory {
     daily: Vec<RangeDay>,
@@ -563,6 +566,7 @@ pub(crate) struct RangeHistory {
     summary: RangeHistorySummary,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RangeHistorySummary {
@@ -570,6 +574,7 @@ struct RangeHistorySummary {
     active_days_complete: bool,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RangeDay {
@@ -581,6 +586,7 @@ struct RangeDay {
     unpriced_tokens: u64,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RangeTotal {
@@ -591,6 +597,7 @@ pub(crate) struct RangeTotal {
     pub complete: bool,
 }
 
+#[cfg(any(windows, test))]
 impl RangeHistory {
     pub(crate) fn range(&self, from: NaiveDate, through: NaiveDate) -> Option<RangeTotal> {
         if from > through {

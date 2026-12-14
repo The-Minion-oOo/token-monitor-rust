@@ -1,6 +1,5 @@
 mod activity;
 mod appearance;
-mod atomic_file;
 mod bubble;
 mod chrome;
 mod codex_limits;
@@ -15,7 +14,7 @@ mod hub_receiver;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
-pub(crate) mod profile_json;
+use crate::{atomic_file, profile_json};
 mod proxy;
 mod sessions;
 mod settings;

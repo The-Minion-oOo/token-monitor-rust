@@ -1,0 +1,17 @@
+# Standalone Hub
+
+Build the console app on Linux or Windows. It runs without the desktop window or Tokscale.
+
+```sh
+cargo build --release --locked --bin token-monitor-hub
+```
+
+Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment before starting. Use the same secret when connecting a client. A service manager can supply it to the process.
+
+On Linux, run `./target/release/token-monitor-hub --state-dir ./hub-data`. On Windows, run `target\release\token-monitor-hub.exe --state-dir .\hub-data` from PowerShell. The default listen address is `127.0.0.1:17324`. Use `--bind <IPv4:port>` with a private LAN or Tailscale IPv4 address when another device needs access.
+
+In the Windows app, save the address and secret under **Settings → Multi-device Sync**. The Hub is ready to connect before any device uploads usage. Turn on **Share local usage with this Hub** to send the first observation. [Saved Hubs](WINDOWS_SAVED_HUBS.md)
+
+Use the same state directory after a restart to keep shared settings and title consent. The Hub starts with no producer snapshots and rebuilds them as devices report again. Title sharing starts off and requires `--session-titles` on the Hub and consent on the producer. [Producer uploads](WINDOWS_HUB_UPLOADS.md)
+
+Use Ctrl+C to stop the foreground process. A Linux service manager can also send SIGTERM. [Startup and restart check](../benchmarks/standalone_hub.py)

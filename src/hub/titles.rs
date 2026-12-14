@@ -55,7 +55,7 @@ impl Store {
     pub(super) fn open(directory: Option<&Path>, enabled: bool) -> Self {
         let path = directory.map(|path| path.join(FILE));
         let policies = match &path {
-            Some(path) => crate::windows::profile_json::read::<Policies>(path)
+            Some(path) => crate::profile_json::read::<Policies>(path)
                 .ok()
                 .filter(valid_policies),
             None => Some(Policies::default()),
@@ -129,7 +129,7 @@ impl Store {
 
     fn save(&mut self, next: Policies) -> Result<(), Fault> {
         if let Some(path) = &self.path {
-            crate::windows::profile_json::write(path, &next).map_err(|_| Fault::Unavailable)?;
+            crate::profile_json::write(path, &next).map_err(|_| Fault::Unavailable)?;
         }
         self.policies = Some(Arc::new(next));
         Ok(())

@@ -1,6 +1,9 @@
+#[cfg(windows)]
 use crate::history::History;
 use crate::hub_stream::StreamUpdate;
-use crate::hub_wire::{self, Published};
+#[cfg(windows)]
+use crate::hub_wire;
+#[cfg(windows)]
 use crate::usage::{ModelReport, RecentModelReports, Snapshot};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -17,10 +20,13 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
-use tokio::sync::{Semaphore, oneshot, watch};
+#[cfg(windows)]
+use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
@@ -31,13 +37,24 @@ pub(crate) mod projects;
 pub(crate) mod shared_settings;
 pub(crate) mod titles;
 mod uploads;
+#[cfg(windows)]
 pub(crate) use devices::DeviceSummary;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
+pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
 const MAX_SUBSCRIBERS: usize = 8;
+#[cfg(windows)]
 const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 const HEARTBEAT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Published {
+    pub stats: Value,
+    pub devices: Value,
+    pub history: Value,
+    pub subscriptions: Value,
+}
 
 pub struct HubSettings {
     bind: SocketAddrV4,
@@ -121,6 +138,7 @@ struct Frame {
 
 #[derive(Clone, Default)]
 struct LatestSnapshot {
+    standalone: bool,
     generation: u64,
     checked_at: Option<DateTime<Utc>>,
     local: Option<(NaiveDate, Observation)>,
@@ -137,6 +155,7 @@ impl LatestSnapshot {
             .filter(|frame| frame.day == Local::now().date_naive())
     }
 
+    #[cfg(windows)]
     fn reset_local(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
@@ -171,9 +190,7 @@ impl LatestSnapshot {
                 frame.published.stats["devices"]
                     .as_array()
                     .is_some_and(|devices| {
-                        devices
-                            .iter()
-                            .any(|row| row["deviceId"] != hub_wire::LOCAL_DEVICE_ID)
+                        devices.iter().any(|row| row["deviceId"] != LOCAL_DEVICE_ID)
                     })
             });
             self.generation = self.generation.wrapping_add(1);
@@ -205,14 +222,15 @@ impl LatestSnapshot {
                 // Publish the removal before the local collector finishes. An
                 // empty stream would leave receivers showing the old devices.
                 if !rolled_with_peer {
-                    let Some(frame) = &self.frame else {
+                    if self.frame.is_none() && !self.standalone {
                         return rolled_over;
-                    };
-                    if frame.published.stats["devices"]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
-                        && frame.published.stats["syncSettingsRevisions"] == settings_revisions
-                    {
+                    }
+                    if self.frame.as_ref().is_some_and(|frame| {
+                        frame.published.stats["devices"]
+                            .as_array()
+                            .is_some_and(Vec::is_empty)
+                            && frame.published.stats["syncSettingsRevisions"] == settings_revisions
+                    }) {
                         return false;
                     }
                 }
@@ -291,24 +309,19 @@ struct ServerState {
     upload_slots: Arc<Semaphore>,
 }
 
-pub struct Hub {
-    pub address: SocketAddr,
-    latest: watch::Sender<LatestSnapshot>,
-    uploads: Arc<Mutex<uploads::Uploads>>,
-    shutdown: Option<oneshot::Sender<()>>,
-    worker: Option<JoinHandle<()>>,
-    max_age_ms: i64,
+pub(crate) struct Server {
+    listener: tokio::net::TcpListener,
+    state: ServerState,
 }
 
-impl Hub {
-    pub fn start(settings: HubSettings) -> io::Result<Self> {
+impl Server {
+    pub(crate) fn open(settings: HubSettings, standalone: bool) -> io::Result<Self> {
         let listener = TcpListener::bind(settings.bind)?;
         listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let (latest, _) = watch::channel(LatestSnapshot {
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let uploads = uploads::Uploads::default();
+        let mut initial = LatestSnapshot {
+            standalone,
             secret: settings.secret.into(),
             titles: titles::Store::open(
                 settings
@@ -319,29 +332,69 @@ impl Hub {
             ),
             shared_settings: shared_settings::Store::open(settings.profile),
             ..LatestSnapshot::default()
-        });
-        let aging = latest.clone();
-        let (shutdown, stopping) = oneshot::channel();
-        let uploads = Arc::new(Mutex::new(uploads::Uploads::default()));
-        let aging_uploads = Arc::clone(&uploads);
-        let router = routes(ServerState {
-            latest: latest.clone(),
+        };
+        if standalone {
+            initial.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+        }
+        let (latest, _) = watch::channel(initial);
+        let state = ServerState {
+            latest,
             subscribers: Arc::new(Semaphore::new(MAX_SUBSCRIBERS)),
-            uploads: Arc::clone(&uploads),
+            uploads: Arc::new(Mutex::new(uploads)),
             upload_slots: uploads::slots(),
-        });
+        };
+        Ok(Self { listener, state })
+    }
+
+    pub(crate) fn address(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    pub(crate) async fn serve(
+        self,
+        stopping: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        let aging = self.state.latest.clone();
+        let uploads = Arc::clone(&self.state.uploads);
+        tokio::select! {
+            result = axum::serve(self.listener, routes(self.state)) => result,
+            result = stopping => result,
+            _ = update_staleness(aging, uploads) => Ok(()),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub struct Hub {
+    pub address: SocketAddr,
+    latest: watch::Sender<LatestSnapshot>,
+    uploads: Arc<Mutex<uploads::Uploads>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+    max_age_ms: i64,
+}
+
+#[cfg(windows)]
+impl Hub {
+    pub fn start(settings: HubSettings) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let server = {
+            let _entered = runtime.enter();
+            Server::open(settings, false)?
+        };
+        let address = server.address()?;
+        let latest = server.state.latest.clone();
+        let uploads = Arc::clone(&server.state.uploads);
+        let (shutdown, stopping) = oneshot::channel();
         let worker = thread::Builder::new()
             .name("token-monitor-hub".into())
             .spawn(move || {
-                runtime.block_on(async move {
-                    if let Ok(listener) = tokio::net::TcpListener::from_std(listener) {
-                        tokio::select! {
-                            _ = axum::serve(listener, router) => {},
-                            _ = stopping => {},
-                            _ = update_staleness(aging, aging_uploads) => {},
-                        }
-                    }
-                });
+                let _ = runtime.block_on(server.serve(async {
+                    let _ = stopping.await;
+                    Ok(())
+                }));
             })?;
         Ok(Self {
             address,
@@ -422,7 +475,7 @@ impl Hub {
     }
 
     pub(crate) fn remove_device(&self, id: &str) {
-        if id != hub_wire::LOCAL_DEVICE_ID {
+        if id != LOCAL_DEVICE_ID {
             self.latest.send_if_modified(|latest| {
                 if latest.titles.retire(id).is_err() {
                     return false;
@@ -438,6 +491,7 @@ impl Hub {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Hub {
     fn drop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
@@ -517,9 +571,8 @@ fn unavailable() -> Response {
 }
 
 async fn health(State(state): State<ServerState>) -> Response {
-    let device_count = state
-        .latest
-        .borrow()
+    let latest = state.latest.borrow();
+    let device_count = latest
         .current()
         .and_then(|frame| frame.published.stats["devices"].as_array())
         .map_or(0, Vec::len);
@@ -529,6 +582,7 @@ async fn health(State(state): State<ServerState>) -> Response {
             "ok": true,
             "role": "hub",
             "runtime": "rust-hub",
+            "deployment": if latest.standalone { "standalone" } else { "desktop" },
             "version": 1,
             "secretRequired": true,
             "deviceCount": device_count,
@@ -605,7 +659,7 @@ async fn remove_device(
             result = StatusCode::UNAUTHORIZED;
             return false;
         }
-        if device == hub_wire::LOCAL_DEVICE_ID {
+        if device == LOCAL_DEVICE_ID {
             result = StatusCode::BAD_REQUEST;
             return false;
         }
@@ -630,6 +684,36 @@ async fn remove_device(
 }
 
 #[cfg(test)]
+mod standalone_tests {
+    use super::*;
+
+    #[test]
+    fn empty_standalone_frame_advances_when_the_calendar_changes() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let next = first.succ_opt().unwrap();
+        let at = Utc::now();
+        let uploads = uploads::Uploads::default();
+        let mut latest = LatestSnapshot {
+            standalone: true,
+            ..LatestSnapshot::default()
+        };
+        assert!(latest.refresh(first, at, &uploads));
+        assert_eq!(
+            latest.frame.as_ref().unwrap().published.stats["devices"],
+            json!([])
+        );
+        assert!(latest.tick(next, at, &uploads));
+        let frame = latest.frame.unwrap();
+        assert_eq!(frame.day, next);
+        assert_eq!(frame.published.stats["devices"], json!([]));
+
+        let mut embedded = LatestSnapshot::default();
+        assert!(!embedded.refresh(first, at, &uploads));
+        assert!(embedded.frame.is_none());
+    }
+}
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::usage::{Tokens, Tool};

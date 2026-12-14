@@ -21,6 +21,7 @@ pub(crate) enum Range {
 impl Range {
     pub(crate) const ALL: [Self; 4] = RANGE_ORDER;
 
+    #[cfg(windows)]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Yesterday => "Yesterday",
