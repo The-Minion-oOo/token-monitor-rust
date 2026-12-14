@@ -342,23 +342,6 @@ impl ModelReport {
         self.day == day && self.tool_totals() == totals
     }
 
-    pub fn tool_totals(&self) -> ByTool<u128> {
-        Tool::ALL.map(|tool| {
-            self.tools
-                .get(&tool)
-                .map_or(0, |row| u128::from(row.tokens.total()))
-        })
-    }
-
-    pub fn pricing_totals(&self) -> (f64, u128) {
-        self.tools.values().fold((0.0, 0), |(cost, unpriced), row| {
-            (
-                cost + row.cost_usd,
-                unpriced + u128::from(row.unpriced_tokens),
-            )
-        })
-    }
-
     pub fn covers_today(&self, today: &Snapshot) -> bool {
         self.day == today.day
             && today.tools.iter().all(|(tool, tokens)| {

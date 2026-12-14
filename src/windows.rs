@@ -27,6 +27,7 @@ mod top_ups;
 mod tray;
 
 use crate::android_sync::AndroidSync;
+use crate::desktop_ui::{format_tokens, icon_pixels, token_total, usage_row};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
@@ -359,30 +360,6 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     if sender.send(action).is_ok() {
         ctx.request_repaint();
     }
-}
-
-fn icon_pixels() -> Vec<u8> {
-    let mut rgba = vec![0; 32 * 32 * 4];
-    for y in 3_usize..29 {
-        for x in 3_usize..29 {
-            let corner_x = x.clamp(8, 23);
-            let corner_y = y.clamp(8, 23);
-            if x.abs_diff(corner_x).pow(2) + y.abs_diff(corner_y).pow(2) > 25 {
-                continue;
-            }
-            let bar = ((8..12).contains(&x) && (17..24).contains(&y))
-                || ((14..18).contains(&x) && (13..24).contains(&y))
-                || ((20..24).contains(&x) && (8..24).contains(&y));
-            let pixel = (y * 32 + x) * 4;
-            let color = if bar {
-                [132, 227, 175, 255]
-            } else {
-                [27, 35, 40, 255]
-            };
-            rgba[pixel..pixel + 4].copy_from_slice(&color);
-        }
-    }
-    rgba
 }
 
 fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
@@ -3173,18 +3150,11 @@ fn home_summary(
     cost: Option<(&str, u128, currency::Display)>,
 ) {
     let palette = Palette::workspace(ui);
-    let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
-    ui.label(
-        RichText::new("TOTAL TOKENS")
-            .small()
-            .monospace()
-            .color(palette.secondary),
-    );
-    ui.label(
-        RichText::new(format_tokens(totals.into_iter().sum::<u128>()))
-            .size(size)
-            .strong()
-            .color(palette.text),
+    token_total(
+        ui,
+        totals.into_iter().sum(),
+        palette.text,
+        palette.secondary,
     );
     if let Some(cost) = cost {
         show_cost_metric(ui, cost);
@@ -3222,15 +3192,6 @@ fn show_home_sessions(
     for session in snapshot.sessions.iter().take(40) {
         show_session(ui, session, expanded, aliases);
     }
-}
-
-fn usage_row(ui: &mut Ui, name: &str, tokens: impl std::fmt::Display) {
-    ui.horizontal(|ui| {
-        ui.label(name);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format_tokens(tokens)).strong());
-        });
-    });
 }
 
 fn estimated_cost(report: &ModelReport, currency: currency::Display) -> (String, u128) {
@@ -3608,18 +3569,6 @@ fn compact_tokens(tokens: u64) -> String {
         }
     }
     tokens.to_string()
-}
-
-fn format_tokens(tokens: impl std::fmt::Display) -> String {
-    let digits = tokens.to_string();
-    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, digit) in digits.chars().enumerate() {
-        if i != 0 && (digits.len() - i).is_multiple_of(3) {
-            result.push(',');
-        }
-        result.push(digit);
-    }
-    result
 }
 
 #[cfg(test)]

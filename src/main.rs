@@ -1,11 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn main() -> eframe::Result {
     token_monitor_rust::run_desktop()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("The desktop preview runs on Windows. Use token-monitor-hub for the standalone Hub.");
+    eprintln!(
+        "Desktop builds are available for Windows and macOS. Use token-monitor-hub for the standalone Hub."
+    );
 }

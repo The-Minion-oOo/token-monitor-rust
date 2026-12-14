@@ -8,6 +8,11 @@ mod profile_json;
 mod scanner_report;
 mod standalone;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod desktop_ui;
+#[cfg(target_os = "macos")]
+mod macos;
+
 #[cfg(windows)]
 mod android_sync;
 #[cfg(windows)]
@@ -39,6 +44,11 @@ mod windows;
 #[cfg(windows)]
 pub fn run_desktop() -> eframe::Result {
     windows::run()
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_desktop() -> eframe::Result {
+    macos::run()
 }
 
 pub fn run_hub() -> std::io::Result<()> {

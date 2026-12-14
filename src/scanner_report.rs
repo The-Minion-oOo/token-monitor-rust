@@ -116,6 +116,7 @@ impl Tool {
         Self::OpenCodeReview,
     ];
 
+    #[cfg(windows)]
     pub const fn index(self) -> usize {
         self as usize
     }
@@ -184,7 +185,7 @@ impl Tool {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -385,6 +386,26 @@ pub struct ModelReport {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl ModelReport {
+    pub fn tool_totals(&self) -> ByTool<u128> {
+        Tool::ALL.map(|tool| {
+            self.tools
+                .get(&tool)
+                .map_or(0, |row| u128::from(row.tokens.total()))
+        })
+    }
+
+    pub fn pricing_totals(&self) -> (f64, u128) {
+        self.tools.values().fold((0.0, 0), |(cost, unpriced), row| {
+            (
+                cost + row.cost_usd,
+                unpriced + u128::from(row.unpriced_tokens),
+            )
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]

@@ -1,6 +1,6 @@
 use crate::hub_wire::{model_period, period_windows};
 use crate::scanner_report::{
-    Graph, ScannerClient, ScannerModelReport, Tool, WindowBatch, read_model_report,
+    Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, read_model_report,
 };
 use chrono::{Datelike, Local, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
@@ -100,7 +100,7 @@ pub(super) fn stage_cursor_cache(source: &Path, target: &Path) -> io::Result<()>
     Ok(())
 }
 
-pub(super) struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     executable: &'a Path,
     clients: Vec<ScannerClient>,
     client_argument: String,
@@ -109,7 +109,7 @@ pub(super) struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         executable: &'a Path,
         clients: Vec<ScannerClient>,
         cache: PathBuf,
@@ -146,12 +146,7 @@ impl<'a> Scanner<'a> {
         })
     }
 
-    pub(super) async fn collect(
-        &self,
-        device: &str,
-        name: &str,
-        interval: Duration,
-    ) -> io::Result<Value> {
+    pub(crate) async fn reports(&self) -> io::Result<[ModelReport; 3]> {
         let day = Local::now().date_naive();
         let first = day.with_day(1).expect("every month has a first day");
         let zone = std::env::var("TZ")
@@ -179,12 +174,7 @@ impl<'a> Scanner<'a> {
         }
         let graph = self.read_graph(zone).await;
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
-        let mut periods = Map::new();
-        for (key, range) in [
-            ("today", Some(day..=day)),
-            ("month", Some(first..=day)),
-            ("allTime", None),
-        ] {
+        let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
             let report = windows
                 .remove(key)
                 .ok_or_else(|| io::Error::other("Tokscale omitted a usage range."))?;
@@ -210,6 +200,25 @@ impl<'a> Scanner<'a> {
                     "The local date changed during collection.",
                 ));
             }
+            Ok(models)
+        };
+        Ok([
+            report_for("today", Some(day..=day))?,
+            report_for("month", Some(first..=day))?,
+            report_for("allTime", None)?,
+        ])
+    }
+
+    pub(super) async fn collect(
+        &self,
+        device: &str,
+        name: &str,
+        interval: Duration,
+    ) -> io::Result<Value> {
+        let reports = self.reports().await?;
+        let day = reports[0].day;
+        let mut periods = Map::new();
+        for (key, models) in ["today", "month", "allTime"].into_iter().zip(reports) {
             let period = model_period(&models)
                 .filter(|period| {
                     period["totalTokens"]

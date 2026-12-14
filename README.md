@@ -25,6 +25,12 @@ These features are in the source tree and will be available in a later Windows p
 
 [Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md)
 
+## Build the macOS app
+
+On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.sh` from the repository. Extract the ZIP from `dist` and open **Token Monitor Rust.app**. Use the menu bar item to open Home or Dashboard, refresh usage, or quit.
+
+The macOS build reads local Codex and Claude Code usage for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](docs/PARITY_CHECKLIST.md#14-macos-desktop)
+
 ## How the preview compares
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.
