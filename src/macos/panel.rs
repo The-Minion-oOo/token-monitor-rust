@@ -4,18 +4,21 @@ use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSFont, NSPanel, NSStatusWindowLevel, NSTextAlignment,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
+    NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityFrameInView, NSBackingStoreType,
+    NSColor, NSEvent, NSFont, NSPanel, NSStatusWindowLevel, NSTextAlignment, NSTextField,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
     NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_core_graphics::CGEvent;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CACornerMask;
+use serde::Serialize;
 use std::cell::Cell;
 
 struct Pointer {
     hovering: Cell<bool>,
     clicked: Cell<bool>,
+    pressed: Cell<bool>,
     draggable: bool,
     gesture: Cell<Option<Gesture>>,
     motion: Cell<Option<Motion>>,
@@ -92,6 +95,23 @@ define_class!(
     unsafe impl NSObjectProtocol for OverlayPointerView {}
 
     impl OverlayPointerView {
+        #[unsafe(method(accessibilityFrame))]
+        fn accessibility_frame(&self) -> NSRect {
+            NSAccessibilityFrameInView(self, self.bounds())
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_press(&self) -> bool {
+            let pointer = self.ivars();
+            let ready = pointer.gesture.get().is_none()
+                && self.window().is_some_and(|window| window.isVisible());
+            if ready {
+                pointer.pressed.set(true);
+                pointer.ctx.request_repaint();
+            }
+            ready
+        }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             true
@@ -136,10 +156,11 @@ define_class!(
 );
 
 impl OverlayPointerView {
-    fn new(ctx: &Context, mtm: MainThreadMarker, draggable: bool) -> Retained<Self> {
+    fn new(ctx: &Context, mtm: MainThreadMarker, draggable: bool, label: &str) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Pointer {
             hovering: Cell::new(false),
             clicked: Cell::new(false),
+            pressed: Cell::new(false),
             draggable,
             gesture: Cell::default(),
             motion: Cell::default(),
@@ -148,6 +169,11 @@ impl OverlayPointerView {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0));
         // NSView initializes the superclass while the Rust ivars stay attached.
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        view.setAccessibilityElement(true);
+        // AppKit provides an immutable, process-wide role string.
+        view.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
+        view.setAccessibilityLabel(Some(&NSString::from_str(label)));
+        view.setAccessibilityEnabled(true);
         let options = NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect;
@@ -172,6 +198,15 @@ pub(super) struct NativePanel {
     pointer: Retained<OverlayPointerView>,
 }
 
+#[derive(Serialize)]
+pub(super) struct AccessibleControl {
+    element: bool,
+    enabled: bool,
+    role: Option<String>,
+    label: Option<String>,
+    frame: Rect,
+}
+
 pub(super) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
@@ -186,15 +221,15 @@ pub(super) fn bounds(native: NSRect) -> Rect {
 }
 
 impl NativePanel {
-    pub(super) fn new(ctx: &Context, mtm: MainThreadMarker) -> Self {
-        Self::with_drag(ctx, mtm, false)
+    pub(super) fn new(ctx: &Context, mtm: MainThreadMarker, label: &str) -> Self {
+        Self::with_drag(ctx, mtm, label, false)
     }
 
-    pub(super) fn draggable(ctx: &Context, mtm: MainThreadMarker) -> Self {
-        Self::with_drag(ctx, mtm, true)
+    pub(super) fn draggable(ctx: &Context, mtm: MainThreadMarker, label: &str) -> Self {
+        Self::with_drag(ctx, mtm, label, true)
     }
 
-    fn with_drag(ctx: &Context, mtm: MainThreadMarker, draggable: bool) -> Self {
+    fn with_drag(ctx: &Context, mtm: MainThreadMarker, label: &str, draggable: bool) -> Self {
         let first = rect(0.0, 0.0, 1.0, 1.0);
         let window = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
@@ -216,7 +251,7 @@ impl NativePanel {
         );
         let content = NSView::initWithFrame(NSView::alloc(mtm), first);
         content.setWantsLayer(true);
-        let pointer = OverlayPointerView::new(ctx, mtm, draggable);
+        let pointer = OverlayPointerView::new(ctx, mtm, draggable, label);
         content.addSubview(&pointer);
         window.setContentView(Some(&content));
         Self {
@@ -267,6 +302,26 @@ impl NativePanel {
         self.pointer.ivars().clicked.replace(false)
     }
 
+    pub(super) fn take_press(&self) -> bool {
+        self.pointer.ivars().pressed.replace(false)
+    }
+
+    pub(super) fn test_press(&self) {
+        let view: &NSView = &self.pointer;
+        view.accessibilityPerformPress();
+    }
+
+    pub(super) fn accessible_control(&self) -> Option<AccessibleControl> {
+        let view: &NSView = &self.pointer;
+        self.window.isVisible().then(|| AccessibleControl {
+            element: view.isAccessibilityElement(),
+            enabled: view.isAccessibilityEnabled(),
+            role: view.accessibilityRole().map(|value| value.to_string()),
+            label: view.accessibilityLabel().map(|value| value.to_string()),
+            frame: bounds(view.accessibilityFrame()),
+        })
+    }
+
     pub(super) fn take_motion(&self) -> Option<Motion> {
         self.pointer.ivars().motion.take()
     }
@@ -294,6 +349,7 @@ impl NativePanel {
         }
         self.pointer.ivars().hovering.set(false);
         self.pointer.ivars().clicked.set(false);
+        self.pointer.ivars().pressed.set(false);
         self.pointer.ivars().gesture.set(None);
         self.pointer.ivars().motion.set(None);
         visible

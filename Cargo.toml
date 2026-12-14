@@ -35,7 +35,8 @@ tray-icon = { version = "0.28", default-features = false }
 global-hotkey = { version = "0.11", features = ["serde"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSApplication", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSScreen",
+    "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSApplication",
+    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSScreen",
     "NSText", "NSTextField", "NSTrackingArea", "NSView", "NSWindow",
     "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }

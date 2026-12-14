@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::panel::{NativePanel, bounds, rect};
+use super::panel::{AccessibleControl, NativePanel, bounds, rect};
 use super::platform::active_screen;
 
 const POLL: Duration = Duration::from_secs(2);
@@ -102,7 +102,7 @@ fn screen(native: &NSScreen) -> Screen {
 impl Panel {
     fn new(ctx: &Context) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let surface = NativePanel::new(ctx, mtm);
+        let surface = NativePanel::new(ctx, mtm, "Toggle Codex activity in the Notch Panel");
         let running = surface.label(mtm, 13.0);
         let waiting = surface.label(mtm, 13.0);
         let total = surface.label(mtm, 13.0);
@@ -180,6 +180,7 @@ pub(super) struct NotchStatus {
     visible: bool,
     key_window: bool,
     today: Option<u128>,
+    accessibility: Option<AccessibleControl>,
 }
 
 pub(super) struct Notch {
@@ -188,6 +189,7 @@ pub(super) struct Notch {
     panel: Option<Panel>,
     activity: Activity,
     pose: Pose,
+    accessible_open: bool,
     close_at: Option<Instant>,
 }
 
@@ -199,6 +201,7 @@ impl Notch {
             panel: None,
             activity: Activity::default(),
             pose: Pose::Closed,
+            accessible_open: false,
             close_at: None,
         }
     }
@@ -234,7 +237,17 @@ impl Notch {
         };
         let now = Instant::now();
         let hovering = panel.surface.is_hovered();
-        if panel.surface.take_click() {
+        let clicked = panel.surface.take_click();
+        if panel.surface.take_press() {
+            self.accessible_open = self.pose != Pose::Open;
+            self.pose = if self.accessible_open {
+                Pose::Open
+            } else {
+                Pose::Closed
+            };
+            self.close_at = None;
+        } else if clicked {
+            self.accessible_open = false;
             self.pose = if self.pose == Pose::Open {
                 Pose::Peek
             } else {
@@ -247,7 +260,7 @@ impl Notch {
             if self.pose == Pose::Closed {
                 self.pose = Pose::Peek;
             }
-        } else if self.pose != Pose::Closed {
+        } else if self.pose != Pose::Closed && !self.accessible_open {
             let close_at = *self.close_at.get_or_insert(now + LEAVE_DELAY);
             if close_at <= now {
                 self.pose = Pose::Closed;
@@ -271,6 +284,7 @@ impl Notch {
 
     fn hide(&mut self) -> bool {
         self.pose = Pose::Closed;
+        self.accessible_open = false;
         self.close_at = None;
         self.panel.as_mut().is_some_and(Panel::hide)
     }
@@ -287,12 +301,22 @@ impl Notch {
         }
     }
 
+    pub(super) fn benchmark_press(&self) {
+        if let Some(panel) = &self.panel {
+            panel.surface.test_press();
+        }
+    }
+
     pub(super) fn status(&self) -> NotchStatus {
         let visible = self
             .panel
             .as_ref()
             .is_some_and(|panel| panel.surface.window.isVisible());
         NotchStatus {
+            accessibility: self
+                .panel
+                .as_ref()
+                .and_then(|panel| panel.surface.accessible_control()),
             activity: self.activity,
             pose: self.pose,
             frame: self

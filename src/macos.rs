@@ -218,10 +218,12 @@ enum Action {
     NotchMode(NotchMode),
     NotchHover(bool),
     NotchClick,
+    NotchPress,
     Dock(DockCommand),
     BubbleEnabled(bool),
     BubbleLayout(Layout),
     BubbleTestDrag(f64, f64, bool),
+    BubblePress,
     MenuLayout(Layout),
 }
 
@@ -234,6 +236,7 @@ enum DockCommand {
     Fullscreen(bool),
     Hover(bool),
     Click,
+    Press,
 }
 
 fn menu_action(id: &str) -> Option<Action> {
@@ -326,6 +329,7 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "notch-enter" => Some(Action::NotchHover(true)),
         "notch-leave" => Some(Action::NotchHover(false)),
         "notch-click" => Some(Action::NotchClick),
+        "notch-press" => Some(Action::NotchPress),
         "dock-auto" => Some(Action::Dock(DockCommand::Mode(DockMode::AutoHide))),
         "dock-always" => Some(Action::Dock(DockCommand::Mode(DockMode::Always))),
         "dock-fullscreen-mode" => Some(Action::Dock(DockCommand::Mode(
@@ -342,6 +346,7 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "dock-enter" => Some(Action::Dock(DockCommand::Hover(true))),
         "dock-leave" => Some(Action::Dock(DockCommand::Hover(false))),
         "dock-click" => Some(Action::Dock(DockCommand::Click)),
+        "dock-press" => Some(Action::Dock(DockCommand::Press)),
         "bubble-on" => Some(Action::BubbleEnabled(true)),
         "bubble-off" => Some(Action::BubbleEnabled(false)),
         "bubble-today" => Some(Action::BubbleLayout(Layout {
@@ -351,6 +356,7 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "bubble-drag" => Some(Action::BubbleTestDrag(-120.0, 45.0, false)),
         "bubble-drop" => Some(Action::BubbleTestDrag(-140.0, 50.0, true)),
         "bubble-click" => Some(Action::BubbleTestDrag(1.0, 0.0, true)),
+        "bubble-press" => Some(Action::BubblePress),
         "menu-icon" => Some(Action::MenuLayout(Layout::default())),
         "menu-all-time" => Some(Action::MenuLayout(Layout {
             content: Content::TokensAndCost,
@@ -519,8 +525,10 @@ impl Desktop {
             }
             Action::NotchHover(value) => self.notch.benchmark_hover(value),
             Action::NotchClick => self.notch.benchmark_click(),
+            Action::NotchPress => self.notch.benchmark_press(),
             Action::Dock(command) => self.dock_command(ctx, command),
             Action::BubbleTestDrag(dx, dy, finished) => self.bubble.test_drag(dx, dy, finished),
+            Action::BubblePress => self.bubble.test_press(),
             Action::BubbleEnabled(enabled) => {
                 let mut next = self.preferences.saved;
                 next.bubble.enabled = enabled;
@@ -553,6 +561,7 @@ impl Desktop {
             DockCommand::Fullscreen(fullscreen) => self.dock.test_fullscreen(fullscreen),
             DockCommand::Hover(inside) => self.dock.test_hover(inside),
             DockCommand::Click => self.dock.test_click(),
+            DockCommand::Press => self.dock.test_press(),
         }
         if next != self.preferences.saved {
             self.preferences.save(ctx, next);
