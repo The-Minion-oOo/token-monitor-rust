@@ -59,7 +59,7 @@ jobs:
           test "$(lipo -archs "$bundle/Contents/Frameworks/libTokenMonitorRustWidgetRefresh.dylib")" = "${{ matrix.arch }}"
           test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw -o - "$plist")" = com.apple.widgetkit-extension
           test "$(plutil -extract CFBundlePackageType raw -o - "$plist")" = 'XPC!'
-          codesign --display --entitlements - "$widget" > "$RUNNER_TEMP/widget-entitlements.plist"
+          codesign --display --entitlements - --xml "$widget" > "$RUNNER_TEMP/widget-entitlements.plist"
           python3 - "$RUNNER_TEMP/widget-entitlements.plist" <<'PY'
           import plistlib
           import sys
