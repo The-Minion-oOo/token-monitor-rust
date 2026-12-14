@@ -7,10 +7,12 @@ import WidgetKit
 struct WidgetFixture {
     @MainActor
     static func main() throws {
-        guard CommandLine.arguments.count == 2 else {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        guard arguments.count == 1 || (arguments.count == 2 && arguments[1] == "--render") else {
             throw FixtureError.expectedSnapshot
         }
-        let path = URL(fileURLWithPath: CommandLine.arguments[1])
+        let render = arguments.count == 2
+        let path = URL(fileURLWithPath: arguments[0])
         let now = Date()
         guard let snapshot = WidgetSnapshot.read(path, now: now), !snapshot.needsRefresh(at: now) else {
             throw FixtureError.expectedSnapshot
@@ -30,7 +32,12 @@ struct WidgetFixture {
             (.systemSmall, 170, 170), (.systemMedium, 360, 170), (.systemLarge, 360, 380),
         ]
         for (family, width, height) in layouts {
-            let content = UsageWidgetView(snapshot: snapshot, date: now, family: family)
+            let view = UsageWidgetView(snapshot: snapshot, date: now, family: family)
+            if !render {
+                _ = view.body
+                continue
+            }
+            let content = view
                 .padding(14)
                 .frame(width: CGFloat(width), height: CGFloat(height))
                 .background(Color(nsColor: .windowBackgroundColor))
@@ -42,7 +49,8 @@ struct WidgetFixture {
                 throw FixtureError.missingLayout
             }
         }
-        let result = ["renderedWidgetSizes": "small, medium, large",
+        let result = ["widgetSizesChecked": "small, medium, large",
+                      "renderedWidgetSizes": render ? "small, medium, large" : "",
                       "todayTokens": snapshot.today.combined.tokens,
                       "allTimeTokens": snapshot.allTime.combined.tokens]
         print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))

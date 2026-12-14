@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -216,6 +217,8 @@ def replay(bundle, root, widget_fixture=None):
     scanner = bundle / 'Contents/Resources/tokscale'
     profile = root / 'profile'
     widget_file = profile / 'widget-fixture' / 'widget-usage.json'
+    widget_sizes = ['small', 'medium', 'large'] if widget_fixture else []
+    widget_rendered = widget_sizes if platform.machine() == 'arm64' else []
     home = root / 'home'
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
@@ -239,8 +242,12 @@ def replay(bundle, root, widget_fixture=None):
             assert snapshot['today']['codex']['tokens'] == '140'
             assert snapshot['today']['claude']['tokens'] == '210'
             assert snapshot['month']['combined']['tokens'] == str(350 + month_extra)
-            result = subprocess.check_output([str(widget_fixture), str(widget_file)], env=env, text=True, timeout=30)
-            assert json.loads(result) == {'renderedWidgetSizes': 'small, medium, large',
+            fixture_args = [str(widget_fixture), str(widget_file)]
+            if widget_rendered:
+                fixture_args.append('--render')
+            result = subprocess.check_output(fixture_args, env=env, text=True, timeout=30)
+            assert json.loads(result) == {'widgetSizesChecked': ', '.join(widget_sizes),
+                                          'renderedWidgetSizes': ', '.join(widget_rendered),
                                           'todayTokens': '350', 'allTimeTokens': '490'}
         command('dashboard')
         dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
@@ -356,7 +363,7 @@ def replay(bundle, root, widget_fixture=None):
             'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
             'notch_activity_and_pill_verified': True, 'edge_dock_verified': True,
             'floating_surfaces_verified': True, 'accessible_controls_verified': True,
-            'widget_sizes_rendered': ['small', 'medium', 'large'] if widget_fixture else [],
+            'widget_sizes_checked': widget_sizes, 'widget_sizes_rendered': widget_rendered,
             'widget_retention_and_opt_out_verified': bool(widget_fixture)}
 
 
