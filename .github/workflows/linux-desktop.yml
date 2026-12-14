@@ -94,6 +94,22 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
             python3 -B benchmarks/discord_presence_desktop.py \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Check out the pinned plugin fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: Javis603/token-monitor
+          ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
+          path: upstream-plugin-fixtures
+          persist-credentials: false
+          sparse-checkout: |
+            plugins/quota-alerts
+            tests/fixtures/trusted-plugin
+      - name: Replay native plugin placement on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/plugin_views_desktop.py --reference upstream-plugin-fixtures \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Verify Settings and the desktop keyring on X11
         run: |
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -131,6 +147,9 @@ jobs:
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             python3 -B benchmarks/provider_status_desktop.py \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            python3 -B benchmarks/plugin_views_desktop.py --reference upstream-plugin-fixtures \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
           WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
             /usr/bin/python3 -B benchmarks/linux_tray.py --backend wayland \

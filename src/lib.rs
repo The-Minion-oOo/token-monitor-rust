@@ -15,6 +15,12 @@ mod standalone;
     target_os = "macos",
     all(target_os = "linux", feature = "linux-desktop")
 ))]
+mod desktop_plugins;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
 mod desktop_status;
 #[cfg(any(
     windows,
