@@ -38,6 +38,7 @@ jobs:
           shasum -a 256 --check ./*.zip.sha256
           ditto -x -k ./*.zip "$RUNNER_TEMP/mac-smoke"
           bundle="$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app"
+          codesign --verify --strict "$bundle"
           test "$(lipo -archs "$bundle/Contents/MacOS/token-monitor-rust")" = "${{ matrix.arch }}"
           test "$(lipo -archs "$bundle/Contents/Resources/tokscale")" = "${{ matrix.arch }}"
           test -s "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.txt"

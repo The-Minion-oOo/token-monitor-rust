@@ -65,10 +65,14 @@ with open(path, 'wb') as manifest:
         'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': version.split('-', 1)[0],
         'CFBundleVersion': '1',
+        'LSMinimumSystemVersion': '13.0',
         'NSHighResolutionCapable': True,
     }, manifest)
 PY
 plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign - "$bundle"
+codesign --verify --strict "$bundle"
+(cd "$resource" && shasum -a 256 --check TOKSCALE.sha256)
 archive="token-monitor-rust-v$version-macos-$arch.zip"
 ditto -c -k --keepParent "$bundle" "$work/$archive"
 (cd "$work" && shasum -a 256 "$archive" > "$archive.sha256")

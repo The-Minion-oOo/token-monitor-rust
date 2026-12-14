@@ -1,6 +1,7 @@
 use super::{ordered_rows, profile_json};
+use crate::desktop_ui::ThemeChoice;
 use crate::usage::Tool;
-use eframe::egui::{self, Color32, Context, Theme, ThemePreference, Ui};
+use eframe::egui::{self, Color32, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -227,35 +228,6 @@ pub(super) fn muted(ui: &Ui) -> Color32 {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum ThemeChoice {
-    #[default]
-    Dark,
-    Light,
-    System,
-}
-
-impl ThemeChoice {
-    const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
-            Self::System => "Follow Windows",
-        }
-    }
-
-    fn preference(self) -> ThemePreference {
-        match self {
-            Self::Dark => ThemePreference::Dark,
-            Self::Light => ThemePreference::Light,
-            Self::System => ThemePreference::System,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) enum TextSize {
     #[default]
     Standard,
@@ -388,7 +360,7 @@ impl Settings {
     }
 
     pub(super) fn theme_name(&self) -> &'static str {
-        self.saved.theme.name()
+        self.saved.theme.label("Follow Windows")
     }
 
     fn save(&mut self, ctx: &Context) -> io::Result<()> {
@@ -404,7 +376,7 @@ impl Settings {
         ui.strong("Interface theme");
         ui.horizontal_wrapped(|ui| {
             for theme in ThemeChoice::CHOICES {
-                ui.selectable_value(&mut self.draft.theme, theme, theme.name());
+                ui.selectable_value(&mut self.draft.theme, theme, theme.label("Follow Windows"));
             }
         });
         ui.horizontal_wrapped(|ui| {
