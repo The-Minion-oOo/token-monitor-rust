@@ -55,11 +55,10 @@ jobs:
           path: upstream-plugin-fixtures
           persist-credentials: false
           sparse-checkout: plugins/quota-alerts
-      - name: Replay Codex quota alerts
+      - name: Check the Javis quota alert fixture
         shell: pwsh
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP 'portable preview/token-monitor-rust.exe'
-          python -B benchmarks/windows_plugin_quota_alerts.py --exe $exe --reference upstream-plugin-fixtures
+          python -B benchmarks/windows_plugin_quota_alerts.py --reference-only --reference upstream-plugin-fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:

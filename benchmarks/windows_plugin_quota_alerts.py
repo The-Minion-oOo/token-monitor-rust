@@ -12,6 +12,8 @@ from native_desktop import isolated_usage_profile, running
 from plugin_views_desktop import package
 from windows_quota_history import mock_codex
 
+READINGS = [9, 9, 10, 100, 100]
+
 
 def reference_events(source, values):
     script = """
@@ -34,7 +36,9 @@ console.log(JSON.stringify(events));
         ['node', '-e', script, str(source / 'evaluator.cjs'), json.dumps(values)],
         text=True, timeout=10,
     )
-    return json.loads(output)
+    events = json.loads(output)
+    assert events == [['low'], [], ['restored'], ['full'], []]
+    return events
 
 
 def replay(exe, scanner, root, reference):
@@ -107,10 +111,8 @@ def replay(exe, scanner, root, reference):
             result = read(command, wait, 9, 0, **options)
             assert result['quotaAlerts']['last'] is None and not ledger.exists()
 
-        values = [9, 9, 10, 100, 100]
-        stock = reference_events(source, values)
-        assert stock == [['low'], [], ['restored'], ['full'], []]
-        for count, (remaining, events) in enumerate(zip(values, stock, strict=True), 1):
+        stock = reference_events(source, READINGS)
+        for count, (remaining, events) in enumerate(zip(READINGS, stock, strict=True), 1):
             result = read(command, wait, remaining, count, visible=bool(events))
             if events:
                 assert result['quotaAlerts']['last'] == events[0]
@@ -158,15 +160,22 @@ def replay(exe, scanner, root, reference):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--exe', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--exe', type=Path)
+    mode.add_argument('--reference-only', action='store_true')
     parser.add_argument('--scanner', type=Path)
     parser.add_argument('--reference', type=Path, required=True)
     args = parser.parse_args()
-    if os.name != 'nt' or not __debug__:
-        parser.error('Run on Windows with Python assertions enabled')
+    if not __debug__:
+        parser.error('Run with Python assertions enabled')
+    reference = args.reference.resolve(strict=True)
+    if args.reference_only:
+        print(json.dumps(reference_events(reference / 'plugins' / 'quota-alerts', READINGS)))
+        return
+    if os.name != 'nt':
+        parser.error('The desktop replay requires Windows with OpenGL')
     exe = args.exe.resolve(strict=True)
     scanner = args.scanner.resolve(strict=True) if args.scanner else None
-    reference = args.reference.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='token-monitor-quota-alerts-') as temp:
         print(json.dumps(replay(exe, scanner, Path(temp), reference)))
 
