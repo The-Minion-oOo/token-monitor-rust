@@ -45,6 +45,8 @@ In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each
 
 On Windows, macOS, and Linux, turn on **Provider status** in Settings to check public status pages. Choose which providers to show and use **Check now** or set a refresh interval. Scheduled checks run while the Status page is open.
 
+In **Settings → Discord**, enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
+
 ## Build the Linux app
 
 On Ubuntu 24.04 x64, install `binutils`, `desktop-file-utils`, `librsvg2-bin`, and `squashfs-tools`, then run `bash scripts/packaging/linux-appimage.sh`. The AppImage and SHA-256 file go into `dist`. Run `sha256sum --check *.AppImage.sha256` in that folder, make the AppImage executable with `chmod +x`, and open it. The AppImage uses its bundled Tokscale by default. On a system without FUSE, run it with `--appimage-extract-and-run` as the first argument. [AppImage launch options](https://docs.appimage.org/user-guide/run-appimages.html)

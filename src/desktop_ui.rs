@@ -69,7 +69,6 @@ pub(crate) fn format_tokens(tokens: impl Display) -> String {
     result
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {
     let tokens = tokens.into();
     for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {

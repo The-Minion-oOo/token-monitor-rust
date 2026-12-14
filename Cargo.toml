@@ -6,7 +6,7 @@ rust-version = "1.95"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:eframe", "dep:ksni", "dep:quick-xml", "dep:raw-window-handle", "dep:secret-service", "dep:zbus", "dep:zeroize"]
+linux-desktop = ["dep:eframe", "dep:ksni", "dep:quick-xml", "dep:raw-window-handle", "dep:rustix", "dep:secret-service", "dep:zbus", "dep:zeroize"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -40,6 +40,7 @@ eframe = { version = "0.38", optional = true, default-features = false, features
 ksni = { version = "0.3.9", optional = true }
 quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
+rustix = { version = "1.1", features = ["process"], optional = true }
 secret-service = { version = "5.2", optional = true, default-features = false, features = ["rt-tokio-crypto-rust"] }
 zbus = { version = "5", optional = true, default-features = false, features = ["tokio"] }
 zeroize = { version = "1.9", optional = true }
@@ -59,7 +60,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSFileManager", "NSGeometry", "NSString", "NSURL", "NSValue", "std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 copilot-sdk = { version = "=2.0.12", default-features = false }

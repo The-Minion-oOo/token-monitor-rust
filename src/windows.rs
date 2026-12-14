@@ -84,6 +84,7 @@ enum Action {
     ClaudeLimits,
     ProviderStatus,
     CheckProviderStatus,
+    DiscordSharing(bool),
     Subscriptions(
         Option<NaiveDate>,
         Option<(Option<usize>, subscriptions::Draft)>,
@@ -380,6 +381,8 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "claude-limits" => Action::ClaudeLimits,
                 "provider-status" => Action::ProviderStatus,
                 "provider-status-check" => Action::CheckProviderStatus,
+                "discord-on" => Action::DiscordSharing(true),
+                "discord-off" => Action::DiscordSharing(false),
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None, None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
@@ -605,6 +608,9 @@ enum BenchmarkEvent {
     },
     ProviderStatus {
         status: serde_json::Value,
+    },
+    Discord {
+        status: &'static str,
     },
     TopUps {
         accounts: Vec<top_ups::LedgerRow>,
@@ -1215,6 +1221,7 @@ struct TrayApp {
     claude_limits: codex_limits::Limits,
     tool_limits: tool_limits::Limits,
     provider_status: crate::desktop_status::Status,
+    discord: crate::discord_presence::Presence,
     collector: Collector,
     hub: Option<Hub>,
     android_sync: Option<AndroidSync>,
@@ -1344,6 +1351,7 @@ impl TrayApp {
             claude_limits,
             tool_limits: tool_limits::Limits::default(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
+            discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             collector,
             hub,
             android_sync,
@@ -1438,6 +1446,32 @@ impl TrayApp {
             (row.unpriced_tokens == 0 && row.cost_usd.is_finite() && row.cost_usd >= 0.0)
                 .then_some(row.cost_usd)
         })
+    }
+
+    fn discord_today(&self) -> Option<crate::discord_presence::Today> {
+        let snapshot = self.snapshot.as_ref().filter(|snapshot| {
+            !self.snapshot_saved && !self.hub_stale && snapshot.day == Local::now().date_naive()
+        })?;
+        let estimate = self
+            .recent_models
+            .as_ref()
+            .filter(|_| self.recent_reconciled)
+            .map(|reports| &reports.today)
+            .filter(|report| report.matches_today(snapshot))
+            .and_then(|report| {
+                let (cost, unpriced) = report.pricing_totals();
+                (unpriced == 0 && cost.is_finite() && cost >= 0.0)
+                    .then(|| self.currency.display().cost(cost, snapshot.total.into(), 0))
+            });
+        crate::discord_presence::Today::new(
+            snapshot.day,
+            snapshot.total.into(),
+            snapshot
+                .tools
+                .iter()
+                .map(|(&tool, tokens)| (tool, u128::from(tokens.total()))),
+            estimate,
+        )
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -2770,6 +2804,7 @@ impl eframe::App for TrayApp {
                         self.provider_status.check(ctx);
                     }
                 }
+                Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
                 Action::Subscriptions(day, draft) => {
                     self.subscriptions.benchmark(day, draft);
                     self.set_page(Page::Subscriptions, ctx);
@@ -2934,6 +2969,14 @@ impl eframe::App for TrayApp {
             self.edge_dock.invalidate();
         }
         let currency = self.currency.display();
+        let discord_today = (self.discord.enabled() && !self.quitting)
+            .then(|| self.discord_today())
+            .flatten();
+        if self.discord.update(ctx, discord_today) && self.benchmark {
+            emit_benchmark(BenchmarkEvent::Discord {
+                status: self.discord.evidence(),
+            });
+        }
         let snapshot = self
             .snapshot
             .as_ref()
