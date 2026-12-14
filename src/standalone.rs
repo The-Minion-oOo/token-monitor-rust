@@ -1,6 +1,6 @@
 use crate::hub::{DEFAULT_BIND, HubSettings, SECRET_ENV, Server};
+use crate::profile_json;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::PathBuf;
 
@@ -59,20 +59,7 @@ pub(crate) fn run() -> io::Result<()> {
     let settings = HubSettings::new(&options.bind, secret)?
         .with_session_titles(options.session_titles)
         .in_profile(&options.state);
-    fs::create_dir_all(&options.state)?;
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(options.state.join(".hub.lock"))?;
-    lock.try_lock().map_err(|error| {
-        let source = io::Error::from(error);
-        io::Error::new(
-            source.kind(),
-            format!("Could not lock the Hub state directory. {source}"),
-        )
-    })?;
+    let _lock = profile_json::lock_directory(&options.state, ".hub.lock")?;
     // Keep the directory locked while the runtime finishes pending state writes.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -85,7 +72,7 @@ pub(crate) fn run() -> io::Result<()> {
 }
 
 #[cfg(windows)]
-async fn shutdown() -> io::Result<()> {
+pub(crate) async fn shutdown() -> io::Result<()> {
     let mut breaking = tokio::signal::windows::ctrl_break()?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result,
@@ -94,7 +81,7 @@ async fn shutdown() -> io::Result<()> {
 }
 
 #[cfg(unix)]
-async fn shutdown() -> io::Result<()> {
+pub(crate) async fn shutdown() -> io::Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result,

@@ -1,4 +1,4 @@
-name: Standalone Hub
+name: Standalone Hub and agent
 
 on:
   pull_request:
@@ -23,3 +23,40 @@ jobs:
         run: |
           cargo build --locked --bin token-monitor-hub
           python3 -B benchmarks/standalone_hub.py --exe target/debug/token-monitor-hub
+      - name: Test the agent with pinned Tokscale
+        run: |
+          scanner="$RUNNER_TEMP/tokscale-linux-x64"
+          curl --fail --location --silent --show-error \
+            https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/tokscale-linux-x64 \
+            --output "$scanner"
+          echo "b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147  $scanner" | sha256sum --check
+          chmod 0755 "$scanner"
+          cargo build --locked --bin token-monitor-agent
+          python3 -B benchmarks/headless_agent.py --agent target/debug/token-monitor-agent \
+            --hub target/debug/token-monitor-hub --scanner "$scanner" --hermes
+  musl:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and musl
+        run: |
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build console apps
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl \
+            --bin token-monitor-hub --bin token-monitor-agent
+          mkdir -p "$RUNNER_TEMP/console"
+          cp target/x86_64-unknown-linux-musl/release/{token-monitor-hub,token-monitor-agent} "$RUNNER_TEMP/console/"
+          cd "$RUNNER_TEMP/console"
+          sha256sum token-monitor-hub token-monitor-agent > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-musl-console
+          path: ${{ runner.temp }}/console/
+          retention-days: 7
+          if-no-files-found: error

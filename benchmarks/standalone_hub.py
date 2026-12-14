@@ -80,8 +80,8 @@ def available_port():
 
 
 @contextmanager
-def service(exe, state, secret):
-    port = available_port()
+def service(exe, state, secret, port=None):
+    port = port if port is not None else available_port()
     env = dict(os.environ, TOKEN_MONITOR_RUST_HUB_SECRET=secret)
     argv = [str(exe), '--bind', f'{HOST}:{port}', '--state-dir', str(state), '--session-titles']
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
@@ -139,7 +139,7 @@ def test(exe, directory):
         conflicting = argv.copy()
         conflicting[2] = f'{HOST}:0'
         collision = subprocess.run(conflicting, env=env, capture_output=True, timeout=5, check=False)
-        assert collision.returncode != 0 and b'lock the Hub state directory' in collision.stderr
+        assert collision.returncode != 0 and b'lock the state directory' in collision.stderr
 
         with stream(port, secret) as legacy, stream(port, secret, v4=True) as modern:
             for connection in (legacy, modern):

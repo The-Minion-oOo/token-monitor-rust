@@ -1,13 +1,31 @@
 #[cfg(windows)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 #[cfg(not(windows))]
 use std::io::Write;
 use std::io::{self, Read};
 use std::path::Path;
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<File> {
+    fs::create_dir_all(path)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.join(name))?;
+    lock.try_lock().map_err(|error| {
+        let source = io::Error::from(error);
+        io::Error::new(
+            source.kind(),
+            format!("Could not lock the state directory. {source}"),
+        )
+    })?;
+    Ok(lock)
+}
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match read_limited(path, FILE_LIMIT) {
