@@ -5,6 +5,7 @@ mod rpc;
 
 use super::appearance::Palette;
 use super::{BenchmarkEvent, emit_benchmark, proxy};
+use crate::desktop_plugins::QuotaReading;
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
@@ -203,9 +204,9 @@ impl Limits {
         Ok(Request { result, cancelled })
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self) -> bool {
         let State::Reading(request) = &self.state else {
-            return;
+            return false;
         };
         match request.result.try_recv() {
             Ok(Ok(reading)) => self.state = State::Loaded(reading),
@@ -213,8 +214,9 @@ impl Limits {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.state = State::Failed(rpc::Error::Unavailable)
             }
-            Err(mpsc::TryRecvError::Empty) => (),
+            Err(mpsc::TryRecvError::Empty) => return false,
         }
+        true
     }
 
     fn start_switch(&mut self, action: Action, ctx: &Context) {
@@ -263,20 +265,20 @@ impl Limits {
         }
     }
 
-    fn receive_switch(&mut self, benchmark: bool) {
+    fn receive_switch(&mut self, benchmark: bool) -> bool {
         let Some(switching) = self.switching.take() else {
-            return;
+            return false;
         };
         let outcome = match switching.request.result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
                 self.switching = Some(switching);
-                return;
+                return false;
             }
             Err(mpsc::TryRecvError::Disconnected) => Err(rpc::Error::Unavailable),
             Ok(outcome) => outcome,
         };
         let Some(accounts) = &mut self.accounts else {
-            return;
+            return false;
         };
         let mut status = "failed";
         match outcome {
@@ -315,6 +317,7 @@ impl Limits {
                 selected: accounts.active(),
             });
         }
+        status == "active"
     }
 
     pub fn benchmark_account(&mut self, command: accounts::BenchmarkCommand, ctx: &Context) {
@@ -385,9 +388,35 @@ impl Limits {
             .as_deref()
     }
 
+    pub(super) fn quota_reading(&self, now: DateTime<Utc>) -> Option<QuotaReading<'_>> {
+        if self.source != Source::Codex || self.switching.is_some() {
+            return None;
+        }
+        let State::Loaded(reading) = &self.state else {
+            return None;
+        };
+        let snapshot = &reading.snapshot;
+        if !fresh(snapshot.checked, now) {
+            return None;
+        }
+        let account = snapshot.account.as_ref()?.binding();
+        let session = snapshot.quota_session.as_ref()?;
+        let reset = session.reset.filter(|reset| *reset > now)?;
+        Some(QuotaReading {
+            account,
+            checked: snapshot.checked,
+            reset,
+            remaining: 100.0 - session.used,
+        })
+    }
+
+    pub(super) fn poll(&mut self, benchmark: bool) -> bool {
+        let received = self.receive();
+        let switched = self.receive_switch(benchmark);
+        received || switched
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, benchmark: bool, hub: &mut super::hub_receiver::Receiver) {
-        self.receive();
-        self.receive_switch(benchmark);
         let palette = Palette::workspace(ui);
         let now = Utc::now();
         let mut rows = Vec::new();

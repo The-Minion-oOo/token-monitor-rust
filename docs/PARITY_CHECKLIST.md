@@ -185,7 +185,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 
 - [x] **17.1 Plugin compatibility spike.** Compare Quota alerts and two other Javis packages, verify the package hashes, and record the native adapter approach. [Plugin compatibility](PLUGIN_COMPATIBILITY.md) · [Issue #196](https://github.com/The-Minion-oOo/token-monitor-rust/issues/196)
 - [x] **17.2 Plugin UI and placement.** Review a package on the Plugins page, mount the verified Quota alerts view in Settings, and show the placements declared by other packages. [Issue #198](https://github.com/The-Minion-oOo/token-monitor-rust/issues/198)
-- [ ] **17.3 Optional plugin backends.** Verify startup, configuration, and shutdown for supported backends.
+- [x] **17.3 Optional plugin backends.** Start and stop the Windows Codex alert adapter from the saved settings. Verify low quota, recovery, and restart behavior with a verified session reading. [Issue #200](https://github.com/The-Minion-oOo/token-monitor-rust/issues/200)
 - [ ] **17.4 Plugin acceptance.** Run the representative plugin set and record which existing plugin classes are supported.
 
 ### 18. Migration and release acceptance

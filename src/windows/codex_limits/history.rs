@@ -208,6 +208,7 @@ mod tests {
                     used,
                     reset: None,
                 }],
+                quota_session: None,
                 account: None,
                 credits: None,
             };

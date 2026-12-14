@@ -6,11 +6,13 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 
 | Package | What carries over | What needs an adapter |
 | --- | --- | --- |
-| Quota alerts | Name, Settings placement, and preferences | The Settings controls, quota events, and desktop notifications |
+| Quota alerts | Name, Settings placement, preferences, and Windows Codex session alerts | Background notifications and other verified quota sources |
 | OpenAI API Credit | Manifest settings and the Limits declaration | The credential setup and balance check |
 | Placement fixture | Surface names and replacement declarations | The renderer and host-specific content slots |
 
-Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts package offers **Add to Settings**. Its three preferences stay local and carry over if you remove and add the view again. Notification delivery needs fresh, identified quota readings and the backend.
+Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts package offers **Add to Settings**. Its three preferences stay local and carry over if you remove and add the view again.
+
+On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window. Removing the view turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
 
 Other packages show their declared placements. Existing JavaScript views, styles, and backends require a separate compatibility host. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
 

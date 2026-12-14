@@ -100,6 +100,7 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
     Ok(Snapshot {
         checked: saved.checked,
         windows,
+        quota_session: None,
         account: saved
             .profile
             .as_deref()
