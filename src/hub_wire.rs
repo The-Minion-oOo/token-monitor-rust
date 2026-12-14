@@ -1,10 +1,13 @@
+#[cfg(windows)]
 use crate::history::{DailyTotal, History};
+#[cfg(windows)]
 use crate::hub::{LOCAL_DEVICE_ID, Published};
-use crate::usage::{
-    ByTool, ModelReport, ModelUsage, RecentModelReports, Snapshot, Tokens, Tool, empty_tool_counts,
-    month_start,
-};
-use chrono::{DateTime, Datelike, Local, Months, NaiveDate, SecondsFormat, TimeZone, Utc};
+use crate::scanner_report::{ByTool, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts};
+#[cfg(windows)]
+use crate::usage::{RecentModelReports, Snapshot, month_start};
+#[cfg(windows)]
+use chrono::SecondsFormat;
+use chrono::{DateTime, Datelike, Local, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -65,6 +68,7 @@ impl Breakdown {
         }))
     }
 
+    #[cfg(windows)]
     fn history_point(&self, date: NaiveDate) -> Option<Value> {
         let total = self.total()?;
         let mut point = json!({ "date": date, "tokens": total, "unpricedTokens": total });
@@ -170,7 +174,7 @@ fn add_model_fields(period: &mut Value, report: &ModelReport) {
     period["clientModelUnpricedTokens"] = client_unpriced.into();
 }
 
-fn model_period(report: &ModelReport) -> Option<Value> {
+pub(crate) fn model_period(report: &ModelReport) -> Option<Value> {
     let usage = Tool::ALL.map(|tool| report.tools.get(&tool).copied().unwrap_or_default());
     let components = usage.map(|usage| usage.tokens);
     let counts = Breakdown {
@@ -188,6 +192,7 @@ fn model_period(report: &ModelReport) -> Option<Value> {
     Some(period)
 }
 
+#[cfg(windows)]
 pub fn snapshot(
     snapshot: &Snapshot,
     history: Option<&History>,
@@ -225,6 +230,7 @@ pub fn snapshot(
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn sender_device(
     id: &str,
     snapshot: &Snapshot,
@@ -244,11 +250,13 @@ pub(crate) fn sender_device(
     device
 }
 
+#[cfg(windows)]
 struct LocalReport {
     device: Value,
     days: BTreeMap<NaiveDate, Breakdown>,
 }
 
+#[cfg(windows)]
 fn local_report(
     id: &str,
     snapshot: &Snapshot,
@@ -330,12 +338,19 @@ fn local_report(
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
         "trackedClients": tracked, "updatedAt": updated,
         "projectsEnabled": false, "periods": periods,
-        "periodWindows": {
-            "today": {"key": date, "endsAt": window_end(date.succ_opt())},
-            "month": {"endsAt": window_end(month_start(date).checked_add_months(Months::new(1)))},
-        },
+        "periodWindows": period_windows(date),
     });
     LocalReport { device, days }
+}
+
+pub(crate) fn period_windows(date: NaiveDate) -> Value {
+    let next_month = date
+        .with_day(1)
+        .and_then(|day| day.checked_add_months(Months::new(1)));
+    json!({
+        "today": {"key": date, "endsAt": window_end(date.succ_opt())},
+        "month": {"endsAt": window_end(next_month)},
+    })
 }
 
 fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {
@@ -346,7 +361,7 @@ fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {
         .map(|end| end.with_timezone(&Utc))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::usage::Session;

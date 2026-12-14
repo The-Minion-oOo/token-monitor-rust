@@ -1,7 +1,11 @@
+mod agent;
 mod calendar;
 mod hub;
+mod hub_endpoint;
 mod hub_stream;
+mod hub_wire;
 mod profile_json;
+mod scanner_report;
 mod standalone;
 
 #[cfg(windows)]
@@ -17,8 +21,6 @@ mod dpapi;
 mod history;
 #[cfg(windows)]
 mod hub_client;
-#[cfg(windows)]
-mod hub_wire;
 #[cfg(windows)]
 mod live_rate;
 #[cfg(windows)]
@@ -41,4 +43,8 @@ pub fn run_desktop() -> eframe::Result {
 
 pub fn run_hub() -> std::io::Result<()> {
     standalone::run()
+}
+
+pub fn run_agent() -> std::io::Result<()> {
+    agent::run()
 }

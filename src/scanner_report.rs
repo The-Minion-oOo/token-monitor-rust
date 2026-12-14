@@ -1,0 +1,646 @@
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "lowercase")]
+pub enum Tool {
+    Codex,
+    Claude,
+    OpenCode,
+    Hermes,
+    Goose,
+    Cursor,
+    Copilot,
+    Cline,
+    Kilo,
+    Zed,
+    Kiro,
+    Antigravity,
+    Gemini,
+    Amp,
+    Droid,
+    Kimi,
+    Qwen,
+    Grok,
+    Pi,
+    Omp,
+    Senpi,
+    OpenClaw,
+    CherryStudio,
+    LmStudio,
+    Mimo,
+    Muse,
+    Unsloth,
+    CodeBuddy,
+    WorkBuddy,
+    Qoder,
+    QoderCn,
+    Proma,
+    CatPaw,
+    Zcode,
+    CommandCode,
+    Reasonix,
+    Dsh,
+    Devin,
+    Fx,
+    Mcode,
+    Mistral,
+    #[serde(rename = "prime-agent")]
+    PrimeAgent,
+    Jcode,
+    Junie,
+    OpenCodeReview,
+}
+
+pub type ByTool<T> = [T; Tool::ALL.len()];
+
+pub fn empty_tool_counts<T: Default>() -> ByTool<T> {
+    std::array::from_fn(|_| T::default())
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn core_counts<T: Copy + Default>(codex: T, claude: T) -> ByTool<T> {
+    let mut counts = empty_tool_counts();
+    counts[Tool::Codex.index()] = codex;
+    counts[Tool::Claude.index()] = claude;
+    counts
+}
+
+impl Tool {
+    pub const ALL: [Self; 45] = [
+        Self::Codex,
+        Self::Claude,
+        Self::OpenCode,
+        Self::Hermes,
+        Self::Goose,
+        Self::Cursor,
+        Self::Copilot,
+        Self::Cline,
+        Self::Kilo,
+        Self::Zed,
+        Self::Kiro,
+        Self::Antigravity,
+        Self::Gemini,
+        Self::Amp,
+        Self::Droid,
+        Self::Kimi,
+        Self::Qwen,
+        Self::Grok,
+        Self::Pi,
+        Self::Omp,
+        Self::Senpi,
+        Self::OpenClaw,
+        Self::CherryStudio,
+        Self::LmStudio,
+        Self::Mimo,
+        Self::Muse,
+        Self::Unsloth,
+        Self::CodeBuddy,
+        Self::WorkBuddy,
+        Self::Qoder,
+        Self::QoderCn,
+        Self::Proma,
+        Self::CatPaw,
+        Self::Zcode,
+        Self::CommandCode,
+        Self::Reasonix,
+        Self::Dsh,
+        Self::Devin,
+        Self::Fx,
+        Self::Mcode,
+        Self::Mistral,
+        Self::PrimeAgent,
+        Self::Jcode,
+        Self::Junie,
+        Self::OpenCodeReview,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[cfg(windows)]
+    pub fn is_core(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude)
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+            Self::Hermes => "hermes",
+            Self::Goose => "goose",
+            Self::Cursor => "cursor",
+            Self::Copilot => "copilot",
+            Self::Cline => "cline",
+            Self::Kilo => "kilo",
+            Self::Zed => "zed",
+            Self::Kiro => "kiro",
+            Self::Antigravity => "antigravity",
+            Self::Gemini => "gemini",
+            Self::Amp => "amp",
+            Self::Droid => "droid",
+            Self::Kimi => "kimi",
+            Self::Qwen => "qwen",
+            Self::Grok => "grok",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Senpi => "senpi",
+            Self::OpenClaw => "openclaw",
+            Self::CherryStudio => "cherrystudio",
+            Self::LmStudio => "lmstudio",
+            Self::Mimo => "mimo",
+            Self::Muse => "muse",
+            Self::Unsloth => "unsloth",
+            Self::CodeBuddy => "codebuddy",
+            Self::WorkBuddy => "workbuddy",
+            Self::Qoder => "qoder",
+            Self::QoderCn => "qodercn",
+            Self::Proma => "proma",
+            Self::CatPaw => "catpaw",
+            Self::Zcode => "zcode",
+            Self::CommandCode => "commandcode",
+            Self::Reasonix => "reasonix",
+            Self::Dsh => "dsh",
+            Self::Devin => "devin",
+            Self::Fx => "fx",
+            Self::Mcode => "mcode",
+            Self::Mistral => "mistral",
+            Self::PrimeAgent => "prime-agent",
+            Self::Jcode => "jcode",
+            Self::Junie => "junie",
+            Self::OpenCodeReview => "opencodereview",
+        }
+    }
+
+    pub(crate) fn scanner_id(self) -> &'static str {
+        match self {
+            Self::Mimo => "micode",
+            Self::Devin => "devin-cli",
+            Self::Mistral => "vibe",
+            _ => self.id(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+            Self::Hermes => "Hermes Agent",
+            Self::Goose => "Goose",
+            Self::Cursor => "Cursor",
+            Self::Copilot => "GitHub Copilot",
+            Self::Cline => "Cline",
+            Self::Kilo => "Kilo",
+            Self::Zed => "Zed",
+            Self::Kiro => "Kiro",
+            Self::Antigravity => "Antigravity",
+            Self::Gemini => "Gemini CLI",
+            Self::Amp => "Amp",
+            Self::Droid => "Factory Droid",
+            Self::Kimi => "Kimi",
+            Self::Qwen => "Qwen",
+            Self::Grok => "Grok Build",
+            Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
+            Self::Senpi => "OmO Native",
+            Self::OpenClaw => "OpenClaw",
+            Self::CherryStudio => "Cherry Studio",
+            Self::LmStudio => "LM Studio",
+            Self::Mimo => "MiMo",
+            Self::Muse => "Muse Code",
+            Self::Unsloth => "Unsloth",
+            Self::CodeBuddy => "CodeBuddy",
+            Self::WorkBuddy => "WorkBuddy",
+            Self::Qoder => "Qoder",
+            Self::QoderCn => "Qoder CN",
+            Self::Proma => "Proma",
+            Self::CatPaw => "CatPaw",
+            Self::Zcode => "ZCode",
+            Self::CommandCode => "Command Code",
+            Self::Reasonix => "Reasonix",
+            Self::Dsh => "DeepSeek Harness",
+            Self::Devin => "Devin",
+            Self::Fx => "fx",
+            Self::Mcode => "MiniMax Code",
+            Self::Mistral => "Mistral Vibe",
+            Self::PrimeAgent => "Prime Agent",
+            Self::Jcode => "Jcode",
+            Self::Junie => "Junie",
+            Self::OpenCodeReview => "OpenCodeReview",
+        }
+    }
+
+    pub(crate) fn additive_reasoning(self) -> bool {
+        matches!(
+            self,
+            Self::Codex
+                | Self::OpenCode
+                | Self::Hermes
+                | Self::Antigravity
+                | Self::Gemini
+                | Self::Droid
+                | Self::Qwen
+                | Self::Grok
+                | Self::OpenClaw
+                | Self::CherryStudio
+                | Self::LmStudio
+                | Self::Muse
+                | Self::Unsloth
+                | Self::CodeBuddy
+                | Self::WorkBuddy
+                | Self::Qoder
+                | Self::QoderCn
+                | Self::Zcode
+                | Self::Reasonix
+                | Self::Dsh
+                | Self::Mcode
+                | Self::Mistral
+                | Self::Jcode
+                | Self::Junie
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn uses_pi_transcript(self) -> bool {
+        matches!(self, Self::Pi | Self::Omp | Self::Senpi)
+    }
+
+    pub(crate) fn is_buddy(self) -> bool {
+        matches!(self, Self::CodeBuddy | Self::WorkBuddy)
+    }
+
+    pub(crate) fn model_label(self, model: &str) -> &str {
+        let trimmed = model.trim();
+        if self == Self::Cursor
+            && (trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("default"))
+        {
+            "cursor-auto"
+        } else {
+            model
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn local_model(self, model: String) -> String {
+        let label = self.model_label(&model);
+        if label == model {
+            model
+        } else {
+            label.to_owned()
+        }
+    }
+}
+
+pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [
+    ("kilocode", Tool::Kilo),
+    ("antigravity-cli", Tool::Antigravity),
+    ("antigravity-extension", Tool::Antigravity),
+    ("micode", Tool::Mimo),
+    ("micode-desktop", Tool::Mimo),
+    ("devin-cli", Tool::Devin),
+    ("devin-desktop", Tool::Devin),
+    ("vibe", Tool::Mistral),
+];
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ScannerClient {
+    pub(crate) tool: Tool,
+    pub(crate) id: &'static str,
+}
+
+impl<'de> Deserialize<'de> for ScannerClient {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ClientVisitor;
+        impl<'de> serde::de::Visitor<'de> for ClientVisitor {
+            type Value = ScannerClient;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a supported scanner client ID")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<ScannerClient, E> {
+                if let Some((id, tool)) = SCANNER_ALIASES.into_iter().find(|(id, _)| *id == value) {
+                    return Ok(ScannerClient { tool, id });
+                }
+                let tool = Tool::deserialize(serde::de::value::StrDeserializer::<E>::new(value))?;
+                Ok(ScannerClient {
+                    tool,
+                    id: tool.id(),
+                })
+            }
+        }
+        deserializer.deserialize_str(ClientVisitor)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn scanner_tool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Tool, D::Error> {
+    ScannerClient::deserialize(deserializer).map(|client| client.tool)
+}
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+}
+
+impl Tokens {
+    pub fn total(self) -> u64 {
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.reasoning,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+
+    pub(crate) fn add(&mut self, other: Self) -> Result<(), &'static str> {
+        self.total()
+            .checked_add(other.total())
+            .ok_or("The scanner returned a token total beyond the supported range.")?;
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.reasoning += other.reasoning;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct ModelReport {
+    pub day: NaiveDate,
+    pub tools: BTreeMap<Tool, ModelUsage>,
+    pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ModelUsage {
+    pub tokens: Tokens,
+    pub cost_usd: f64,
+    pub unpriced_tokens: u64,
+}
+
+impl ModelUsage {
+    pub fn add(&mut self, row: Self) -> Result<(), &'static str> {
+        let mut combined = *self;
+        combined.tokens.add(row.tokens)?;
+        add_cost(&mut combined.cost_usd, row.cost_usd)?;
+        combined.unpriced_tokens = self
+            .unpriced_tokens
+            .checked_add(row.unpriced_tokens)
+            .filter(|&n| n <= combined.tokens.total())
+            .ok_or("Invalid unpriced token total.")?;
+        *self = combined;
+        Ok(())
+    }
+}
+
+pub const OTHER_MODELS: &str = "Other models";
+const MAX_NAMED_MODELS: usize = 128;
+
+pub(crate) fn shared_model_label(model: &str) -> &str {
+    if model == "tools/summaries" {
+        return model;
+    }
+    if model.len() > 96 {
+        return OTHER_MODELS;
+    }
+    let id = match model.split_once('/') {
+        Some((
+            "openai" | "anthropic" | "google" | "meta-llama" | "mistralai" | "deepseek"
+            | "deepseek-ai" | "qwen" | "openrouter" | "x-ai" | "nvidia" | "cohere" | "moonshotai"
+            | "z-ai" | "amazon" | "cline-pass" | "cline-free",
+            id,
+        )) => id,
+        Some(_) => return OTHER_MODELS,
+        None => model,
+    };
+    // Keep version dots, while excluding filenames, directory components and
+    // arbitrary text. The scanner's original ID is used only to match prices.
+    let bytes = id.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().enumerate().all(|(i, &c)| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, b'-' | b'_')
+                || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+        })
+        && !matches!(id, "constructor" | "prototype")
+    {
+        model
+    } else {
+        OTHER_MODELS
+    }
+}
+
+fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'static str> {
+    if models.len() <= MAX_NAMED_MODELS {
+        return Ok(());
+    }
+    let mut ranked: Vec<_> = models
+        .iter()
+        .filter(|(id, _)| id.as_str() != OTHER_MODELS)
+        .map(|(id, usage)| (std::cmp::Reverse(usage.tokens.total()), id.clone()))
+        .collect();
+    ranked.sort_unstable();
+    for (_, id) in ranked.into_iter().skip(MAX_NAMED_MODELS) {
+        let usage = models.remove(&id).expect("ranked model exists");
+        models
+            .entry(OTHER_MODELS.to_owned())
+            .or_default()
+            .add(usage)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScannerModelReport {
+    pub(crate) group_by: String,
+    pub(crate) entries: Vec<ScannerModelRow>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ScannerModelRow {
+    pub(crate) client: ScannerClient,
+    pub(crate) model: String,
+    #[serde(flatten)]
+    pub(crate) tokens: ScannerTokens,
+    pub(crate) cost: f64,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScannerTokens {
+    pub(crate) input: i64,
+    pub(crate) output: u64,
+    pub(crate) cache_read: u64,
+    pub(crate) cache_write: u64,
+    pub(crate) reasoning: u64,
+}
+
+impl ScannerTokens {
+    pub(crate) fn counts(self, tool: Tool) -> Result<Tokens, &'static str> {
+        let mut cache_read = self.cache_read;
+        if self.input < 0 {
+            // Buddy can report more cached tokens than inclusive prompt
+            // tokens. Keep its total while exposing unsigned components.
+            cache_read = tool
+                .is_buddy()
+                .then(|| cache_read.checked_sub(self.input.unsigned_abs()))
+                .flatten()
+                .ok_or("The scanner returned invalid input tokens.")?;
+        }
+        let tokens = Tokens {
+            input: self.input.max(0) as u64,
+            output: self.output,
+            cache_read,
+            cache_write: self.cache_write,
+            reasoning: if tool.additive_reasoning() {
+                self.reasoning
+            } else {
+                0
+            },
+        };
+        [
+            tokens.input,
+            tokens.output,
+            tokens.cache_read,
+            tokens.cache_write,
+            tokens.reasoning,
+        ]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or("The model token total is too large.")?;
+        Ok(tokens)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Graph {
+    pub(crate) contributions: Vec<Contribution>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Contribution {
+    pub(crate) date: NaiveDate,
+    pub(crate) clients: Vec<GraphRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GraphRow {
+    pub(crate) client: ScannerClient,
+    pub(crate) model_id: String,
+    pub(crate) tokens: ScannerTokens,
+    pub(crate) cost: f64,
+    pub(crate) cost_provenance: Option<Provenance>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Provenance {
+    pub(crate) kind: String,
+}
+
+pub(crate) fn add_cost(current: &mut f64, cost: f64) -> Result<(), &'static str> {
+    let sum = *current + cost;
+    if !sum.is_finite() || cost < 0.0 {
+        return Err("The scanner returned an invalid model cost.");
+    }
+    *current = sum;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ModelCosts {
+    tokens: Tokens,
+    reported_cost: f64,
+    estimated_cost: f64,
+    unavailable_tokens: u64,
+}
+
+pub(crate) fn read_model_report<'a>(
+    report: ScannerModelReport,
+    dates: impl Iterator<Item = &'a Contribution>,
+    day: NaiveDate,
+) -> Result<ModelReport, &'static str> {
+    if report.group_by != "client,model" {
+        return Err("The scanner did not return usage by model.");
+    }
+    let mut prices = BTreeMap::<_, ModelCosts>::new();
+    for row in dates.flat_map(|day| &day.clients) {
+        let costs = prices
+            .entry((row.client, row.model_id.clone()))
+            .or_default();
+        let tokens = row.tokens.counts(row.client.tool)?;
+        costs.tokens.add(tokens)?;
+        add_cost(&mut costs.reported_cost, row.cost)?;
+        // Mixed contributions do not split unknown from priced usage.
+        match row.cost_provenance.as_ref().map(|p| p.kind.as_str()) {
+            Some("providerReported" | "estimated") => {
+                add_cost(&mut costs.estimated_cost, row.cost)?
+            }
+            _ => costs.unavailable_tokens += tokens.total(),
+        }
+    }
+    let mut tools = BTreeMap::<Tool, ModelUsage>::new();
+    let mut models = BTreeMap::<Tool, BTreeMap<String, ModelUsage>>::new();
+    let mut total = Tokens::default();
+    let mut total_cost = 0.0;
+    for row in report.entries {
+        let tool = row.client.tool;
+        let tokens = row.tokens.counts(tool)?;
+        total.add(tokens)?;
+        add_cost(&mut total_cost, row.cost)?;
+        let label = shared_model_label(tool.model_label(&row.model)).to_owned();
+        // Only align graphs that reproduce this model report. Undated
+        // usage and concurrent rewrites can make a dated graph incomplete.
+        let covered = prices.remove(&(row.client, row.model)).filter(|m| {
+            m.tokens == tokens
+                && (m.reported_cost - row.cost).abs()
+                    <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
+        });
+        let (cost_usd, unpriced_tokens) = match covered {
+            Some(model) if model.unavailable_tokens == 0 => (row.cost, 0),
+            Some(model) => (model.estimated_cost, model.unavailable_tokens),
+            None => (0.0, tokens.total()),
+        };
+        let usage = ModelUsage {
+            tokens,
+            cost_usd,
+            unpriced_tokens,
+        };
+        tools.entry(tool).or_default().add(usage)?;
+        models
+            .entry(tool)
+            .or_default()
+            .entry(label)
+            .or_default()
+            .add(usage)?;
+    }
+    for rows in models.values_mut() {
+        limit_models(rows)?;
+    }
+    Ok(ModelReport { day, tools, models })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowBatch<R> {
+    pub(crate) schema_version: u8,
+    pub(crate) windows: BTreeMap<String, R>,
+}
