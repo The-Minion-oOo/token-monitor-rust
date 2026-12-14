@@ -10,6 +10,7 @@ use crate::scanner_report::{
 };
 mod agent_sources;
 mod amp_cache;
+mod home_sessions;
 mod source_paths;
 pub(crate) mod wsl;
 
@@ -21,6 +22,8 @@ use crate::session_history::SessionIndex;
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
+pub(crate) use home_sessions::HomeSession;
+use home_sessions::HomeSessions;
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -1037,6 +1040,7 @@ enum Request {
     RefreshPrices,
     PricingChanged,
     TrayQuota(bool),
+    HomeSessions,
     HubSessionDays,
     HubTitles,
     Refresh {
@@ -1070,6 +1074,7 @@ pub enum Update {
     TrayQuota(Option<Observation>),
     Cached(Snapshot),
     Data(Snapshot, Option<Box<DailyTotal>>, Option<RateReport>),
+    HomeSessions(NaiveDate, Vec<HomeSession>),
     History {
         history: History,
         reconciled: bool,
@@ -1099,6 +1104,7 @@ pub struct Collector {
     detail_revision: Arc<AtomicU64>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
+    watching_home: Arc<AtomicBool>,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -1135,6 +1141,8 @@ impl Collector {
         let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
         let watch_titles = Arc::clone(&watching_sessions);
+        let watching_home = Arc::new(AtomicBool::new(false));
+        let show_home = Arc::clone(&watching_home);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
@@ -1311,6 +1319,8 @@ impl Collector {
                 let mut next_shared_titles = None;
                 let mut detail = None;
                 let mut titles = TitleCache::default();
+                let mut home = HomeSessions::default();
+                let mut next_home = None;
                 let mut turns_request = None;
                 let mut active_revision = 0;
                 let mut open_detail_scan = false;
@@ -1345,6 +1355,7 @@ impl Collector {
                                     next_lifetime = Some(now);
                                     next_recent = Some(now);
                                 }
+                                Ok(Request::HomeSessions) => next_home = Some(now),
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
                                 Ok(Request::HubTitles) => next_shared_titles = Some(now),
                                 Ok(Request::Detail { revision, view }) => {
@@ -1393,6 +1404,8 @@ impl Collector {
                             history: store.history(calendar.day),
                             reconciled: false,
                         });
+                        home.clear(calendar.day);
+                        next_home = None;
                         active = Some((calendar, store));
                         next_today = now;
                         next_history = Some(now);
@@ -1469,6 +1482,8 @@ impl Collector {
                                     || key.is_some_and(|key| {
                                         store.save_today(&snapshot, &key).is_ok()
                                     });
+                                home.today(&snapshot);
+                                next_home = Some(Instant::now());
                                 send(Update::Data(snapshot, archived.map(Box::new), rate));
                                 if first_today {
                                     send(Update::History {
@@ -1514,6 +1529,24 @@ impl Collector {
                     let detail_changed =
                         || detail_revision_worker.load(Ordering::Relaxed) != active_revision;
                     let background_interrupted = || interrupted() || detail_changed();
+                    if !first_today
+                        && event_limit.is_none()
+                        && show_home.load(Ordering::Relaxed)
+                        && next_home.is_some_and(|due| now >= due)
+                        && !background_interrupted()
+                    {
+                        let cancelled =
+                            || background_interrupted() || !show_home.load(Ordering::Relaxed);
+                        let preview = home.update(&config, Utc::now(), cancelled);
+                        if !cancelled()
+                            && Calendar::read().as_ref().ok() == Some(&*calendar)
+                            && let Some(rows) = preview
+                        {
+                            home.published(&rows);
+                            send(Update::HomeSessions(calendar.day, rows));
+                        }
+                        next_home = home.retry_at();
+                    }
                     if next_shared_titles.is_some_and(|due| now >= due) {
                         let epoch = share_titles.load(Ordering::Relaxed);
                         next_shared_titles = None;
@@ -1696,6 +1729,8 @@ impl Collector {
                         } else {
                             match history {
                                 Ok((days, extra)) => {
+                                    home.history(&days, calendar.day);
+                                    next_home = Some(Instant::now());
                                     let mut saved = true;
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
@@ -1774,6 +1809,9 @@ impl Collector {
                             next_history,
                             next_models,
                             next_detail.filter(|_| detail.is_some()),
+                            next_home.filter(|_| {
+                                show_home.load(Ordering::Relaxed) && !background_interrupted()
+                            }),
                             next_shared_titles,
                         ]
                         .into_iter()
@@ -1788,6 +1826,7 @@ impl Collector {
                             show_quota = enabled;
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
+                        Ok(Request::HomeSessions) => next_home = Some(Instant::now()),
                         Ok(Request::HubSessionDays) => next_history = Some(Instant::now()),
                         Ok(Request::HubTitles) => next_shared_titles = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
@@ -1864,6 +1903,7 @@ impl Collector {
             detail_revision,
             turn_revision,
             watching_sessions,
+            watching_home,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -1892,6 +1932,12 @@ impl Collector {
 
     pub fn refresh(&self) {
         self.request_refresh(false);
+    }
+
+    pub(crate) fn watch_home_sessions(&self, enabled: bool) {
+        if self.watching_home.swap(enabled, Ordering::Relaxed) != enabled {
+            let _ = self.requests.send(Request::HomeSessions);
+        }
     }
 
     pub(crate) fn watch_hub_session_days(&self, enabled: bool) {

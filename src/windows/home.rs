@@ -1,3 +1,6 @@
+pub(super) mod model_rows;
+pub(super) mod session_rows;
+
 use super::{
     Period,
     appearance::{Palette, muted},
@@ -40,13 +43,7 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(LIMITS_RIGHT_PADDING);
-                let (arrow, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                let arrow = arrow.shrink(1.5);
-                let stroke = egui::Stroke::new(0.8, palette.secondary);
-                let paint = ui.painter();
-                paint.line_segment([arrow.left_bottom(), arrow.right_top()], stroke);
-                paint.line_segment([arrow.left_top(), arrow.right_top()], stroke);
-                paint.line_segment([arrow.right_top(), arrow.right_bottom()], stroke);
+                jump_mark(ui, palette.secondary);
                 let status = if populated {
                     "Remaining"
                 } else {
@@ -88,12 +85,22 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
         }
         ui.add_space(5.0);
     });
-    let open = ui.interact(
+    section_open(
+        ui,
         panel.response.rect,
-        ui.scope_id().with("home-limits-panel"),
-        egui::Sense::click(),
-    );
-    open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open Codex Limits"));
+        "home-limits-panel",
+        "Open Codex Limits",
+    )
+}
+
+pub(super) fn section_open(
+    ui: &Ui,
+    rect: egui::Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+) -> bool {
+    let open = ui.interact(rect, ui.scope_id().with(id), egui::Sense::click());
+    open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if open.has_focus() {
         ui.painter().rect_stroke(
             open.rect,
@@ -104,6 +111,63 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
     }
     open.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
+}
+
+fn jump_mark(ui: &mut Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+    let arrow = rect.shrink(1.5);
+    let stroke = egui::Stroke::new(0.8, color);
+    let paint = ui.painter();
+    paint.line_segment([arrow.left_bottom(), arrow.right_top()], stroke);
+    paint.line_segment([arrow.left_top(), arrow.right_top()], stroke);
+    paint.line_segment([arrow.right_top(), arrow.right_bottom()], stroke);
+}
+
+fn text_column(
+    ui: &mut Ui,
+    row: egui::Rect,
+    x: std::ops::Range<f32>,
+    text: &str,
+    font: &egui::FontId,
+    color: egui::Color32,
+    align: egui::Align,
+) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(x.start, row.top()),
+        egui::pos2(x.end, row.bottom()),
+    );
+    let layout = if align == egui::Align::Max {
+        egui::Layout::right_to_left(egui::Align::Center)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center)
+    };
+    let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    cell.set_clip_rect(cell.clip_rect().intersect(rect));
+    cell.add(egui::Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());
+}
+
+fn tool_mark(ui: &Ui, center: egui::Pos2, tool: crate::usage::Tool, color: egui::Color32) {
+    let stroke = egui::Stroke::new(0.85, color);
+    let paint = ui.painter();
+    match tool {
+        crate::usage::Tool::Codex => {
+            paint.circle_stroke(center, 3.45, stroke);
+            paint.circle_stroke(center, 1.55, stroke);
+        }
+        crate::usage::Tool::Claude => {
+            for axis in [
+                egui::vec2(4.0, 0.0),
+                egui::vec2(0.0, 4.0),
+                egui::vec2(2.8, 2.8),
+                egui::vec2(-2.8, 2.8),
+            ] {
+                paint.line_segment([center - axis, center + axis], stroke);
+            }
+        }
+        _ => {
+            paint.circle_filled(center, 2.4, color);
+        }
+    }
 }
 
 struct LimitRow {

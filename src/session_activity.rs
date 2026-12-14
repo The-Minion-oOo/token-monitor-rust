@@ -1,23 +1,37 @@
-use chrono::{DateTime, Local, TimeDelta, Utc};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, Metadata};
+#[cfg(any(target_os = "macos", test))]
+use chrono::Local;
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::Deserialize;
+#[cfg(any(target_os = "macos", test))]
+use serde::Serialize;
+#[cfg(any(target_os = "macos", test))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs::File;
+#[cfg(any(target_os = "macos", test))]
+use std::fs::Metadata;
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", test))]
 use std::time::SystemTime;
 
 const ACTIVE_WINDOW: TimeDelta = TimeDelta::minutes(10);
+#[cfg(any(target_os = "macos", test))]
 const MAX_ENTRIES_PER_DAY: usize = 2048;
+#[cfg(any(target_os = "macos", test))]
 const MAX_ROLLOUTS: usize = 24;
 const TAIL_BYTES: u64 = 256 * 1024;
 const MAX_PENDING: usize = 32;
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 pub(crate) struct Activity {
     pub(crate) running: u8,
     pub(crate) waiting: u8,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Activity {
     pub(crate) fn active(self) -> bool {
         self.running != 0 || self.waiting != 0
@@ -25,7 +39,7 @@ impl Activity {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum State {
+pub(crate) enum State {
     Idle,
     Running,
     Waiting,
@@ -128,17 +142,20 @@ impl Turn {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 struct CachedTurn {
     modified: SystemTime,
     length: u64,
     turn: Turn,
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) struct CodexActivity {
     sessions: PathBuf,
     turns: BTreeMap<PathBuf, CachedTurn>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl CodexActivity {
     pub(crate) fn new(home: &Path) -> Self {
         Self {
@@ -221,32 +238,133 @@ impl CodexActivity {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn read_turn(
     path: &Path,
     metadata: &Metadata,
     modified: SystemTime,
     now: DateTime<Utc>,
 ) -> io::Result<CachedTurn> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let length = metadata.len();
-    let offset = length.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES + 1).read_to_end(&mut bytes)?;
-    let mut turn = Turn::default();
-    for row in bytes
-        .split_inclusive(|&byte| byte == b'\n')
-        .skip(usize::from(offset > 0))
-    {
-        if row.last() == Some(&b'\n') {
-            turn.observe(row, now);
-        }
-    }
     Ok(CachedTurn {
         modified,
         length,
-        turn,
+        turn: read_codex_tail(file, length, now)?,
     })
+}
+
+fn read_codex_tail(file: File, len: u64, now: DateTime<Utc>) -> io::Result<Turn> {
+    let (bytes, partial) = read_tail(file, len)?;
+    let mut turn = Turn::default();
+    for row in complete_lines(&bytes, partial) {
+        turn.observe(row, now);
+    }
+    Ok(turn)
+}
+
+fn read_tail(mut file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
+    let offset = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok((bytes, offset > 0))
+}
+
+fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .skip(usize::from(partial))
+        .filter(|line| line.last() == Some(&b'\n'))
+}
+
+#[cfg(windows)]
+pub(crate) fn transcript_state(
+    file: File,
+    tool: crate::usage::Tool,
+    now: DateTime<Utc>,
+) -> io::Result<State> {
+    let len = file.metadata()?.len();
+    if tool == crate::usage::Tool::Codex {
+        return read_codex_tail(file, len, now).map(|turn| turn.state(now));
+    }
+    if tool != crate::usage::Tool::Claude {
+        return Ok(State::Idle);
+    }
+    let (bytes, partial) = read_tail(file, len)?;
+    Ok(claude_state(complete_lines(&bytes, partial)))
+}
+
+#[cfg(windows)]
+fn claude_state<'a>(rows: impl Iterator<Item = &'a [u8]>) -> State {
+    let mut state = None;
+    let mut local_caveat = false;
+    for row in rows {
+        let Ok(entry) = serde_json::from_slice::<serde_json::Value>(row) else {
+            continue;
+        };
+        if entry["isSidechain"].as_bool() == Some(true) {
+            continue;
+        }
+        let content = &entry["message"]["content"];
+        let meta = entry["isMeta"].as_bool() == Some(true);
+        let was_local = local_caveat;
+        let text = content
+            .as_str()
+            .or_else(|| {
+                content
+                    .as_array()
+                    .and_then(|items| items.first()?.get("text")?.as_str())
+            })
+            .map(str::trim_start)
+            .unwrap_or_default();
+        match entry["type"].as_str() {
+            Some("assistant") => {
+                local_caveat = false;
+                if let Some(reason) = entry["message"]["stop_reason"]
+                    .as_str()
+                    .filter(|reason| !reason.is_empty())
+                {
+                    state = Some(if reason == "tool_use" {
+                        State::Running
+                    } else {
+                        State::Idle
+                    });
+                } else if entry["message"]["role"] == "assistant"
+                    && entry["message"]["usage"].is_object()
+                {
+                    state.get_or_insert(State::Running);
+                }
+            }
+            Some("user") => {
+                local_caveat = meta && text.starts_with("<local-command-caveat>");
+                if meta || entry["isCompactSummary"].as_bool() == Some(true) {
+                    continue;
+                }
+                if text.starts_with("[Request interrupted by user") {
+                    state = Some(State::Idle);
+                } else if !was_local
+                    && !text.starts_with("<local-command-stdout>")
+                    && !text.starts_with("<local-command-stderr>")
+                {
+                    let asked = content
+                        .as_str()
+                        .is_some_and(|value| !value.trim().is_empty())
+                        || content.as_array().is_some_and(|items| {
+                            !items.iter().any(|item| item["type"] == "tool_result")
+                                && items.iter().any(|item| {
+                                    matches!(item["type"].as_str(), Some("text" | "image"))
+                                })
+                        });
+                    if asked {
+                        state = Some(State::Running);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    state.unwrap_or(State::Idle)
 }
 
 #[cfg(test)]
@@ -255,6 +373,41 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::io::Write;
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_activity_requires_a_message_or_prompt() {
+        let malformed = b"partial";
+        let metadata = br#"{"type":"custom-title","customTitle":"Generated title"}"#;
+        let sidechain =
+            br#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","usage":{}}}"#;
+        let live =
+            br#"{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":10}}}"#;
+        assert_eq!(claude_state(std::iter::empty()), State::Idle);
+        assert_eq!(
+            claude_state([malformed.as_slice(), metadata, sidechain].into_iter()),
+            State::Idle
+        );
+        assert_eq!(claude_state([live.as_slice()].into_iter()), State::Running);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_completion_stays_ended_until_a_new_prompt() {
+        let reply = br#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#;
+        let partial = br#"{"type":"assistant","message":{"stop_reason":null}}"#;
+        let prompt = br#"{"type":"user","message":{"content":"Generated prompt"}}"#;
+        let sidechain =
+            br#"{"type":"user","isSidechain":true,"message":{"content":"Generated prompt"}}"#;
+        assert_eq!(
+            claude_state([reply.as_slice(), partial, sidechain].into_iter()),
+            State::Idle
+        );
+        assert_eq!(
+            claude_state([reply.as_slice(), prompt, partial].into_iter()),
+            State::Running
+        );
+    }
 
     #[test]
     fn waiting_requires_an_unanswered_request_in_the_current_turn() {

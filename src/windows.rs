@@ -39,12 +39,12 @@ use crate::session_history::{SessionIndex, SessionRange, SessionTotals};
 use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
-    ByTool, Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
-    RecentModelReports, Session, Snapshot, Tool, Update, month_start,
+    ByTool, Collector, Config, DetailReport, DetailView, HomeSession, ModelReport, ModelTrends,
+    OTHER_MODELS, RecentModelReports, Snapshot, Tool, Update, month_start,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
 use model_settings::{Aliases, label as model_label};
@@ -1015,6 +1015,7 @@ fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Usage,
+    Models,
     Sessions,
     CodexLimits,
     ClaudeLimits,
@@ -1227,6 +1228,8 @@ struct SessionView {
     focus_result: Option<(Tool, String)>,
     reset_scroll: bool,
     select_first: bool,
+    home_target: Option<(Tool, String)>,
+    home_target_missing: bool,
     open_group: Option<usize>,
     replies_oldest: bool,
     turn_source: Option<Transcript>,
@@ -1245,6 +1248,16 @@ impl SessionView {
                         row.session.tool == session.tool && row.session.id == session.id
                     })
                 });
+                if let Some((tool, id)) = self.home_target.take() {
+                    self.selected = index
+                        .rows
+                        .iter()
+                        .position(|row| row.session.tool == tool && row.session.id == id);
+                    self.home_target_missing = self.selected.is_none();
+                    self.focus_details = self.selected.is_some();
+                    self.focus_search = self.selected.is_none();
+                    self.open_group = self.selected.map(|_| 0);
+                }
                 self.index = Some(index);
                 self.filtered_day = None;
                 self.range_total = None;
@@ -1252,7 +1265,23 @@ impl SessionView {
             .err();
     }
 
+    fn open_from_home(&mut self, target: Option<(Tool, String)>) {
+        self.selected = None;
+        self.query.clear();
+        self.tool = None;
+        self.range = SessionRange::AllDates;
+        self.filtered_day = None;
+        self.reset_scroll = true;
+        self.select_first = false;
+        self.focus_result = None;
+        self.turns = None;
+        self.home_target = target;
+        self.home_target_missing = false;
+    }
+
     fn reset(&mut self) {
+        self.home_target = None;
+        self.home_target_missing = false;
         self.index = None;
         self.matches.clear();
         self.selected = None;
@@ -1352,7 +1381,8 @@ struct TrayApp {
     price_message: Option<&'static str>,
     period: Period,
     message: Option<&'static str>,
-    expanded: Option<(Tool, String)>,
+    home_sessions: Vec<HomeSession>,
+    model_period: Period,
     visible: bool,
     quitting: bool,
     benchmark: bool,
@@ -1487,7 +1517,8 @@ impl TrayApp {
             price_message: None,
             period: default_range,
             message: None,
-            expanded: None,
+            home_sessions: Vec::new(),
+            model_period: Period::Today,
             visible: !options.tray_start,
             quitting: false,
             benchmark: options.benchmark,
@@ -1646,6 +1677,7 @@ impl TrayApp {
                 | Page::ProviderStatus
                 | Page::Plugins
                 | Page::Dashboard
+                | Page::Models
                 | Page::Sessions
                 | Page::Subscriptions
                 | Page::TopUps => self.page,
@@ -1668,7 +1700,10 @@ impl TrayApp {
             }
         }
         if page == Page::Sessions {
-            self.session_view.focus_search = true;
+            self.session_view.focus_search = self.session_view.home_target.is_none();
+        } else {
+            self.session_view.home_target = None;
+            self.session_view.home_target_missing = false;
         }
         if page == Page::Dashboard {
             self.reported_dashboard = None;
@@ -1678,11 +1713,13 @@ impl TrayApp {
     }
 
     fn sync_detail_visibility(&mut self, ctx: &Context) {
-        let detail = if self.visible
+        let visible = self.visible
             && !self.tray_start
             && !self.hide_after_frame
-            && ctx.input(|input| input.viewport().minimized != Some(true))
-        {
+            && ctx.input(|input| input.viewport().minimized != Some(true));
+        self.collector
+            .watch_home_sessions(visible && self.page == Page::Usage);
+        let detail = if visible {
             match (self.page, self.dashboard_tab) {
                 (Page::Sessions, _) if !self.hub_receiver.remote_sessions() => {
                     Some(DetailView::Sessions)
@@ -1733,6 +1770,48 @@ impl TrayApp {
             None => (),
         }
         self.detail_revision = self.collector.watch_detail(self.detail_view);
+    }
+
+    fn model_usage_ui(&mut self, ui: &mut Ui) {
+        self.workspace_navigation(ui, Page::Models);
+        if self.page != Page::Models {
+            return;
+        }
+        period_controls(
+            ui,
+            &mut self.model_period,
+            &[Period::Today, Period::Month, Period::AllTime],
+        );
+        let today = Local::now().date_naive();
+        let data = UsageView::current(
+            today,
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let usage = if self.model_period == Period::Month {
+            data.selected_range(self.model_period).1
+        } else {
+            data.range(self.model_period, None)
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("model-usage")
+            .show(ui, |ui| {
+                if let Some(report) = usage.pricing {
+                    show_models(
+                        ui,
+                        report,
+                        &self.model_settings.aliases,
+                        self.currency.display(),
+                    );
+                } else {
+                    ui.label(recent_model_status(
+                        self.recent_models.as_ref(),
+                        self.recent_models_error,
+                    ));
+                }
+            });
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
@@ -2184,6 +2263,16 @@ impl TrayApp {
             self.lifetime.as_ref(),
         );
         let snapshot = data.snapshot;
+        let saved_sessions: Vec<_> = snapshot
+            .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
+            .into_iter()
+            .flat_map(|snapshot| snapshot.sessions.iter().take(5).map(HomeSession::new))
+            .collect();
+        let home_sessions = if saved_sessions.is_empty() {
+            &self.home_sessions
+        } else {
+            &saved_sessions
+        };
         let sections = self.home_settings.sections();
         let limits = self.home_settings.show_limits();
         let has_summary = self
@@ -2221,22 +2310,22 @@ impl TrayApp {
 
         let mut displayed_cost = None;
         let mut destination = None;
+        let mut sessions_destination = None;
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut recent_sessions = snapshot.filter(|_| self.period == Period::Today);
+                let mut show_sessions = true;
                 if limits && !has_summary && home::limits(ui, self.quota) {
                     destination = Some(Page::CodexLimits);
                 }
                 for section in sections {
                     if matches!(section, home::Section::Trends | home::Section::Activity)
-                        && let Some(snapshot) = recent_sessions.take()
+                        && std::mem::take(&mut show_sessions)
                     {
-                        show_home_sessions(
+                        sessions_destination = home::session_rows::show(
                             ui,
-                            snapshot,
-                            &mut self.expanded,
+                            home_sessions,
                             &self.model_settings.aliases,
                         );
                         ui.separator();
@@ -2299,20 +2388,23 @@ impl TrayApp {
                             }
                         }
                         home::Section::Models => {
-                            if let Some(report) = report {
-                                show_models(ui, report, &self.model_settings.aliases, currency);
-                            } else {
-                                ui.heading("Usage by model");
-                                ui.label(match self.period {
-                                    Period::Today | Period::Month => recent_model_status(
-                                        self.recent_models.as_ref(),
-                                        self.recent_models_error,
-                                    ),
-                                    Period::AllTime => {
-                                        self.lifetime_error.unwrap_or("Reading model usage…")
-                                    }
-                                    _ => "Available for Today, This Month, and All Time.",
-                                });
+                            let unavailable = match self.period {
+                                Period::Today | Period::Month => recent_model_status(
+                                    self.recent_models.as_ref(),
+                                    self.recent_models_error,
+                                ),
+                                Period::AllTime => {
+                                    self.lifetime_error.unwrap_or("Reading model usage…")
+                                }
+                                _ => "Available for Today, This Month, and All Time.",
+                            };
+                            if home::model_rows::show(
+                                ui,
+                                report,
+                                &self.model_settings.aliases,
+                                unavailable,
+                            ) {
+                                destination = Some(Page::Models);
                             }
                         }
                         home::Section::Trends => {
@@ -2333,13 +2425,9 @@ impl TrayApp {
                     }
                     ui.separator();
                 }
-                if let Some(snapshot) = recent_sessions {
-                    show_home_sessions(
-                        ui,
-                        snapshot,
-                        &mut self.expanded,
-                        &self.model_settings.aliases,
-                    );
+                if show_sessions {
+                    sessions_destination =
+                        home::session_rows::show(ui, home_sessions, &self.model_settings.aliases);
                 }
                 if !limits && self.home_settings.sections().next().is_none() {
                     ui.label("Choose sections under Settings → Main.");
@@ -2361,9 +2449,22 @@ impl TrayApp {
             self.reported_currency = Some(amount.clone());
             emit_benchmark(BenchmarkEvent::Currency { amount });
         }
-        if let Some(page) = destination {
+        if let Some(target) = sessions_destination {
+            let chosen = match target {
+                home::session_rows::Open::List => None,
+                home::session_rows::Open::Session(tool, id) => Some((tool, id)),
+            };
+            self.hub_receiver.local_sessions();
+            self.session_view.open_from_home(chosen);
+            self.set_page(Page::Sessions, ui.ctx());
+        } else if let Some(page) = destination {
             if page == Page::Dashboard {
                 self.dashboard_tab = DashboardTab::Activity;
+            } else if page == Page::Models {
+                self.model_period = match self.period {
+                    Period::Today | Period::Month | Period::AllTime => self.period,
+                    _ => Period::Today,
+                };
             }
             self.set_page(page, ui.ctx());
         }
@@ -2397,7 +2498,12 @@ impl TrayApp {
                         Page::TopUps => Text::TopUps,
                         _ => Text::Home,
                     };
-                    let button = egui::Button::new(desktop_locale::text(ui, label));
+                    let name = if current == Page::Models {
+                        "Models"
+                    } else {
+                        desktop_locale::text(ui, label)
+                    };
+                    let button = egui::Button::new(name);
                     let button = if is_home {
                         button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
                     } else {
@@ -2604,7 +2710,7 @@ impl TrayApp {
         self.recent_models = None;
         self.recent_models_error = None;
         self.message = None;
-        self.expanded = None;
+        self.home_sessions.clear();
         self.drawn_total = None;
         self.reported_total = None;
         self.reported_history = None;
@@ -2706,6 +2812,11 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Update::TrayQuota(reading) => self.quota = reading,
+                Update::HomeSessions(day, rows) => {
+                    if day == Local::now().date_naive() {
+                        self.home_sessions = rows;
+                    }
+                }
                 Update::Reset => {
                     self.reset_collection();
                     publish_hub = false;
@@ -3217,6 +3328,10 @@ impl eframe::App for TrayApp {
                         self.session_history_ui(ui);
                         return;
                     }
+                    Page::Models => {
+                        self.model_usage_ui(ui);
+                        return;
+                    }
                     page @ (Page::CodexLimits | Page::ClaudeLimits) => {
                         self.workspace_navigation(ui, page);
                         if self.page == page {
@@ -3494,21 +3609,6 @@ fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
             );
         }
     });
-}
-
-fn show_home_sessions(
-    ui: &mut Ui,
-    snapshot: &Snapshot,
-    expanded: &mut Option<(Tool, String)>,
-    aliases: &Aliases,
-) {
-    ui.heading("Recent sessions");
-    if snapshot.sessions.is_empty() {
-        ui.label("No sessions today.");
-    }
-    for session in snapshot.sessions.iter().take(40) {
-        show_session(ui, session, expanded, aliases);
-    }
 }
 
 fn estimated_cost(
@@ -3864,73 +3964,52 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
     }
 }
 
-fn show_session(
-    ui: &mut Ui,
-    session: &Session,
-    expanded: &mut Option<(Tool, String)>,
-    aliases: &Aliases,
-) {
-    let active = session
-        .last_active_ms
-        .and_then(|ms| Local.timestamp_millis_opt(ms).single())
-        .map(|time| time.format("%H:%M").to_string())
-        .unwrap_or_default();
-    let label = format!(
-        "{}  ·  {} tokens  {}",
-        session.provider_name(),
-        format_tokens(session.total()),
-        active
-    );
-    let is_expanded = expanded
-        .as_ref()
-        .is_some_and(|(tool, id)| *tool == session.tool && *id == session.id);
-    let response = ui.add(
-        egui::Button::new(label)
-            .selected(is_expanded)
-            .frame_when_inactive(false),
-    );
-    if response.clicked() {
-        *expanded = if is_expanded {
-            None
-        } else {
-            Some((session.tool, session.id.clone()))
-        };
-    }
-    if expanded
-        .as_ref()
-        .is_some_and(|(tool, id)| *tool == session.tool && *id == session.id)
-    {
-        egui::Frame::new()
-            .fill(Palette::workspace(ui).card)
-            .corner_radius(8)
-            .inner_margin(12)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                session_usage(ui, session, aliases);
-            });
-    }
-}
-
-fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
-    for (model, tokens) in &session.models {
-        usage_row(ui, model_label(aliases, model), tokens.total());
-    }
-    ui.separator();
-    usage_row(ui, "Input", session.tokens.input);
-    usage_row(ui, "Output", session.tokens.output);
-    usage_row(ui, "Cache read", session.tokens.cache_read);
-    usage_row(ui, "Cache write", session.tokens.cache_write);
-    if session.tokens.reasoning != 0 {
-        usage_row(ui, "Reasoning", session.tokens.reasoning);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::history::DailyTotal;
-    use crate::usage::Tokens;
+    use crate::usage::{Session, Tokens};
     use std::sync::Arc;
+
+    #[test]
+    fn home_opens_the_exact_session_even_with_prior_filters_or_a_reused_id() {
+        let session = |tool, id: &str| Session {
+            tool,
+            id: id.to_owned(),
+            last_active_ms: None,
+            tokens: Tokens::default(),
+            models: BTreeMap::new(),
+            projects: std::collections::BTreeSet::new(),
+            local_cost: crate::usage::SessionCost::default(),
+            native_total: None,
+        };
+        let mut view = SessionView {
+            tool: Some(Tool::Claude),
+            query: "another session".into(),
+            range: SessionRange::Today,
+            ..SessionView::default()
+        };
+        view.open_from_home(Some((Tool::Codex, "fixture".into())));
+        assert!(view.query.is_empty() && view.tool.is_none());
+        assert!(view.range == SessionRange::AllDates);
+        view.update(Ok(SessionIndex::new(
+            vec![
+                session(Tool::Claude, "fixture"),
+                session(Tool::Codex, "fixture-old"),
+                session(Tool::Codex, "fixture"),
+            ],
+            BTreeMap::new(),
+        )));
+        assert_eq!(view.selected, Some(2));
+        assert!(view.focus_details);
+        view.open_from_home(Some((Tool::Codex, "gone".into())));
+        view.update(Ok(SessionIndex::new(
+            vec![session(Tool::Claude, "gone")],
+            BTreeMap::new(),
+        )));
+        assert_eq!(view.selected, None);
+        assert!(view.home_target_missing);
+    }
 
     #[test]
     fn refreshing_sessions_keeps_the_selected_identity_when_positions_change() {

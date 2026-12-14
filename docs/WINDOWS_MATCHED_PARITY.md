@@ -47,6 +47,16 @@ I compared Javis v0.109.0 and Rust in Light mode at 100% scaling. Both opened Ho
 
 Both rows fit at 340 × 390. Selecting the panel opened Codex Limits. When Session had already reset, Javis showed **Reset now** and Rust showed only the current Weekly row. Rust also showed both placeholders when the local reading was 16 minutes old. [Compact Rust window](assets/windows-home-limits/after-compact.jpg) · [Empty Rust panel](assets/windows-home-limits/after-empty.jpg) · [Issue #218](https://github.com/The-Minion-oOo/token-monitor-rust/issues/218)
 
+## Home model and session rows
+
+I used the same 430 generated Today tokens in both builds, at 900 × 700 in Light mode and 100% scaling. Claude accounted for 290 tokens (67%) and Codex for 140 (33%). Both Home views showed one running Claude Code session, one Codex session waiting for input, and the same older Codex session under **Recent**.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Home showing model shares and sessions](assets/windows-home-rows/reference-home-rows.jpg) | ![Rust Home showing model shares and sessions](assets/windows-home-rows/rust-home-rows.jpg) |
+
+At 340 × 390 both apps showed the saved **Fixture mini** alias with 140 tokens and 33%. In Rust, selecting Models opened usage and costs, and selecting **Reconcile dispatch counts** opened that session with the same 140 tokens. Home uses the existing Today and month scans. Local Codex and Claude Code activity comes from transcript events and expires after ten minutes. When a session has more than one model and the latest is unknown, Rust shows the model count. [Compact Rust window](assets/windows-home-rows/rust-compact-alias.jpg) · [Issue #221](https://github.com/The-Minion-oOo/token-monitor-rust/issues/221)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
