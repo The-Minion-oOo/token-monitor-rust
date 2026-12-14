@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+signing_key=${TOKEN_MONITOR_LINUX_SIGN_KEY-}
+if [[ -n "${TOKEN_MONITOR_LINUX_SIGN_KEY+x}" && ! "$signing_key" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+  printf '%s\n' 'Set a full OpenPGP signing key fingerprint.' >&2
+  exit 1
+fi
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-"$root/dist"}
 mkdir -p "$out"
@@ -89,6 +95,9 @@ rsvg-convert --width=128 --height=128 "$appdir/token-monitor-rust.svg" --output 
 desktop-file-validate "$appdir/token-monitor-rust.desktop"
 
 archive="token-monitor-rust-v$version-linux-x86_64.AppImage"
+if [[ -n "$signing_key" ]]; then
+  archive="${archive%.AppImage}-signed.AppImage"
+fi
 env -u TARGET_APPIMAGE -u APPIMAGE_EXTRACT_AND_RUN -u NO_CLEANUP \
   TMPDIR="$work" ARCH=x86_64 VERSION="$version" "$tool" --appimage-extract-and-run \
   --no-appstream --runtime-file "$runtime" "$appdir" "$work/$archive"
@@ -112,4 +121,12 @@ if (size != 16 or offset + size > len(original) or prefix[8:11] != b'AI\x02'
 PY
 chmod 0755 "$work/$archive"
 (cd "$work" && sha256sum "$archive" > "$archive.sha256")
-mv -f "$work/$archive" "$work/$archive.sha256" "$out/"
+artifacts=("$work/$archive" "$work/$archive.sha256")
+if [[ -n "$signing_key" ]]; then
+  signature="$work/$archive.asc"
+  gpg --batch --local-user "$signing_key!" --armor --output "$signature" --detach-sign "$work/$archive"
+  gpg --batch --status-fd 1 --verify "$signature" "$work/$archive" > "$work/signature.status"
+  awk -v key="$signing_key" '$2 == "VALIDSIG" && toupper($3) == toupper(key) { valid = 1 } END { exit !valid }' "$work/signature.status"
+  artifacts+=("$signature")
+fi
+mv -f "${artifacts[@]}" "$out/"

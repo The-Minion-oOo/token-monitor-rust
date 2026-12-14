@@ -59,6 +59,12 @@ jobs:
             plugins/openai-api-credit
             src/shared
             tests/fixtures/trusted-plugin
+      - name: Replay the installed archive
+        shell: pwsh
+        run: |
+          $archive = (Get-Item dist/*.zip -ErrorAction Stop).FullName
+          python -B benchmarks/windows_installation.py --archive $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare profile imports with Token Monitor
         shell: pwsh
         run: |

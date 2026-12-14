@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+identity=${TOKEN_MONITOR_MAC_SIGN_IDENTITY--}
+notary_profile=${TOKEN_MONITOR_MAC_NOTARY_PROFILE-}
+if [[ "$identity" =~ ^[[:space:]]*$ ]] ||
+  [[ -n "${TOKEN_MONITOR_MAC_NOTARY_PROFILE+x}" && "$notary_profile" =~ ^[[:space:]]*$ ]]; then
+  printf '%s\n' 'Supply nonempty signing and notarization settings when using them.' >&2
+  exit 1
+fi
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-"$root/dist"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$root"
+if [[ -n "$notary_profile" && "$identity" == '-' ]]; then
+  printf '%s\n' 'Set a Developer ID Application identity for notarization.' >&2
+  exit 1
+fi
 
 arch=$(uname -m)
 case "$arch" in
@@ -51,18 +63,28 @@ cp "$target_dir/$target/release/token-monitor-rust" "$exe"
 test "$(lipo -archs "$exe")" = "$arch"
 
 app_id=io.github.theminionooo.token-monitor-rust
-identity=${TOKEN_MONITOR_MAC_SIGN_IDENTITY:--}
 sign=(codesign --force --sign "$identity")
 group=
 if [[ "$identity" != '-' ]]; then
   sign+=(--options runtime)
+  if [[ -n "$notary_profile" ]]; then
+    sign+=(--timestamp)
+  fi
   "${sign[@]}" "$exe"
-  team=$(codesign --display --verbose=4 "$exe" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  signing_details=$(codesign --display --verbose=4 "$exe" 2>&1)
+  if [[ -n "$notary_profile" ]] &&
+    ! grep -q '^Authority=Developer ID Application:' <<< "$signing_details"; then
+    printf '%s\n' 'The app is not signed with a Developer ID Application identity.' >&2
+    exit 1
+  fi
+  team=$(sed -n 's/^TeamIdentifier=//p' <<< "$signing_details")
   if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
     printf 'Widget sharing needs a macOS signing identity with a Team ID.\n' >&2
     exit 1
   fi
   group="$team.$app_id.widget-data"
+  "${sign[@]}" "$resource/tokscale"
+  (cd "$resource" && shasum -a 256 tokscale > TOKSCALE.sha256)
 fi
 
 widget="$bundle/Contents/PlugIns/TokenMonitorRustWidget.appex"
@@ -121,7 +143,23 @@ else
 fi
 codesign --verify --deep --strict "$bundle"
 (cd "$resource" && shasum -a 256 --check TOKSCALE.sha256)
-archive="token-monitor-rust-v$version-macos-$arch.zip"
+suffix=
+if [[ -n "$notary_profile" ]]; then
+  suffix=-notarized
+elif [[ "$identity" != '-' ]]; then
+  suffix=-signed
+fi
+archive="token-monitor-rust-v$version$suffix-macos-$arch.zip"
 ditto -c -k --keepParent "$bundle" "$work/$archive"
+if [[ -n "$notary_profile" ]]; then
+  xcrun notarytool submit "$work/$archive" --keychain-profile "$notary_profile" \
+    --wait --output-format json > "$work/notary-result.json"
+  python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "Accepted")' "$work/notary-result.json"
+  xcrun stapler staple "$bundle"
+  xcrun stapler validate "$bundle"
+  spctl --assess --type execute "$bundle"
+  rm "$work/$archive"
+  ditto -c -k --keepParent "$bundle" "$work/$archive"
+fi
 (cd "$work" && shasum -a 256 "$archive" > "$archive.sha256")
 mv -f "$work/$archive" "$work/$archive.sha256" "$out/"

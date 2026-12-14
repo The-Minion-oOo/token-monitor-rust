@@ -26,7 +26,9 @@ def replay(image, scanner, backend, root):
     prefix = ('--appimage-extract-and-run',)
     home = Path(env['HOME'])
     entry = Path(env['XDG_CONFIG_HOME']) / 'autostart' / 'token-monitor-rust.desktop'
-    image = Path(shutil.copy2(image, root / 'Token Monitor Rust.AppImage'))
+    applications = home / 'Applications'
+    applications.mkdir(parents=True, exist_ok=True)
+    image = Path(shutil.copy2(image, applications / 'Token Monitor Rust.AppImage'))
     sentinel = root / 'tokscale'
     sentinel.write_text('#!/bin/sh\ntouch "$0.used"\nexit 97\n', encoding='utf-8')
     sentinel.chmod(0o755)

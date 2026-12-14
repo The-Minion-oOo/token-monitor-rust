@@ -1,7 +1,11 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string] $OutputDirectory = (Join-Path $PSScriptRoot '../../dist')
+    [string] $OutputDirectory = (Join-Path $PSScriptRoot '../../dist'),
+    [ValidatePattern('^[0-9A-Fa-f]{40}$')]
+    [string] $SigningThumbprint,
+    [uri] $TimestampServer = 'https://timestamp.digicert.com',
+    [string] $SignTool = 'signtool.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +14,14 @@ $destination = [IO.Path]::GetFullPath($OutputDirectory)
 $scannerCommit = 'f939029b4bc8f48412127890c1b9297b83024a26'
 $scannerTag = 'token-monitor-f939029b'
 $scannerHash = '050ef2bd36af86adc7c135c909bbde3b3a0a1026a43ed3c0acabaf23b2c78b37'
+
+if ($PSBoundParameters.ContainsKey('SigningThumbprint')) {
+    if ([string]::IsNullOrWhiteSpace($SigningThumbprint)) { throw 'Supply the publisher certificate thumbprint.' }
+    if (!$TimestampServer.IsAbsoluteUri -or $TimestampServer.Scheme -ne 'https') {
+        throw 'Use an HTTPS timestamp server when signing.'
+    }
+    $signer = Get-Command $SignTool -CommandType Application -ErrorAction Stop
+}
 
 Push-Location $root
 try {
@@ -21,7 +33,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed.' }
     $version = ($metadata.packages | Where-Object name -eq 'token-monitor-rust').version
     if (!$version) { throw 'Desktop package version missing.' }
-    $name = "token-monitor-rust-v$version-windows-x64"
+    $suffix = if ($SigningThumbprint) { '-signed' } else { '' }
+    $name = "token-monitor-rust-v$version$suffix-windows-x64"
     # Cargo reports the executable path even for a cached build or custom target directory.
     $messages = cargo build --locked --release --bin token-monitor-rust --message-format=json-render-diagnostics
     if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed.' }
@@ -60,6 +73,19 @@ try {
     $notices = Join-Path $stage 'THIRD-PARTY-NOTICES.txt'
     python scripts/windows_notices.py --output $notices --scanner-source $source
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $notices -PathType Leaf)) { throw 'Notice generation failed.' }
+
+    if ($SigningThumbprint) {
+        foreach ($binary in (Join-Path $stage 'token-monitor-rust.exe'), $scanner) {
+            & $signer.Source sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
+            & $signer.Source verify /pa /all /tw $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed.' }
+            $signature = Get-AuthenticodeSignature -LiteralPath $binary
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint -or !$signature.TimeStamperCertificate) {
+                throw 'The binary did not retain the requested publisher signature and timestamp.'
+            }
+        }
+    }
 
     $archive = Join-Path $work "$name.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($stage.FullName, $archive)
