@@ -2,6 +2,7 @@ use crate::dpapi;
 use crate::hub_client::Endpoint;
 use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -97,6 +98,17 @@ impl Profiles {
 
     pub fn hubs(&self) -> &[HubProfile] {
         self.file.as_ref().map_or(&[], |file| file.hubs.as_slice())
+    }
+
+    pub(super) fn presentation_scope(&self, id: u64) -> Option<String> {
+        let profile = self.hubs().iter().find(|profile| profile.id == id)?;
+        let mut digest = Sha256::new();
+        digest.update(b"token-monitor-rust/account-label-destination\0");
+        digest.update(id.to_le_bytes());
+        digest.update(profile.address.as_bytes());
+        digest.update(b"\0");
+        digest.update(&profile.protected_secret);
+        Some(format!("sha256:{:x}", digest.finalize()))
     }
 
     pub fn selected(&self) -> Option<u64> {
@@ -257,6 +269,37 @@ mod tests {
             let _ = fs::remove_dir(self.0.join("blocked"));
             let _ = fs::remove_dir(&self.0);
         }
+    }
+
+    #[test]
+    fn account_label_scope_changes_when_a_saved_destination_changes() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-original-secret")
+            .unwrap();
+        let initial = profiles.presentation_scope(id).unwrap();
+
+        profiles.save(Some(id), "Renamed", FIRST, "").unwrap();
+        assert_eq!(
+            profiles.presentation_scope(id).as_deref(),
+            Some(initial.as_str())
+        );
+        assert_eq!(
+            Profiles::open(&root.0).presentation_scope(id).as_deref(),
+            Some(initial.as_str())
+        );
+
+        profiles
+            .save(Some(id), "Renamed", FIRST, "fixture-rotated-secret")
+            .unwrap();
+        let rotated = profiles.presentation_scope(id).unwrap();
+        assert_ne!(rotated, initial);
+
+        profiles
+            .save(Some(id), "Renamed", SECOND, "fixture-rotated-secret")
+            .unwrap();
+        assert_ne!(profiles.presentation_scope(id).unwrap(), rotated);
     }
 
     #[test]

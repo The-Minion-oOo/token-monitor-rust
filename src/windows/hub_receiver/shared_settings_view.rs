@@ -1,7 +1,8 @@
+use super::account_sync::{AccountSync, Request as AccountRequest};
 use super::shared_form::Form;
 use crate::hub::shared_settings::{Document, Kind};
 use crate::hub_client::{Connection, SettingsOutcome, SettingsRequest, State, Status};
-use eframe::egui::{CollapsingHeader, ComboBox, Ui};
+use eframe::egui::{CollapsingHeader, ComboBox, Context, Ui};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -53,11 +54,17 @@ impl Editor {
     }
 }
 
+enum RequestOwner {
+    Editor { saving: bool },
+    Account(AccountRequest),
+}
+
 pub(super) struct SharedSettingsView {
     kind: Kind,
     active: bool,
     editors: BTreeMap<Kind, Editor>,
-    pending: Option<(Kind, u64, bool)>,
+    pending: Option<(Kind, u64, RequestOwner)>,
+    deferred_editor: Option<(Kind, Option<(u64, Value)>)>,
     next: u64,
     last_read_marker: BTreeMap<Kind, Option<u64>>,
     note: Option<&'static str>,
@@ -70,6 +77,7 @@ impl Default for SharedSettingsView {
             active: false,
             editors: BTreeMap::new(),
             pending: None,
+            deferred_editor: None,
             next: 0,
             last_read_marker: BTreeMap::new(),
             note: None,
@@ -118,7 +126,10 @@ impl SharedSettingsView {
                 self.active = true;
                 self.request(connection, kind, None);
             }
-            let waiting = self.pending.filter(|(pending, _, _)| *pending == kind);
+            let waiting = self
+                .pending
+                .as_ref()
+                .filter(|(pending, _, _)| *pending == kind);
             if waiting.is_some() {
                 ui.label("Waiting for the Hub…");
             }
@@ -161,9 +172,8 @@ impl SharedSettingsView {
                     }
                 }
             }
-            ui.add_enabled_ui(!waiting.is_some_and(|(_, _, saving)| saving), |ui| {
-                editor.form.ui(ui)
-            });
+            let saving = matches!(waiting, Some((_, _, RequestOwner::Editor { saving: true })));
+            ui.add_enabled_ui(!saving, |ui| editor.form.ui(ui));
             let save_allowed = self.pending.is_none() && editor.newer.is_none();
             if kind != Kind::LimitAccountPresentation {
                 ui.horizontal_wrapped(|ui| {
@@ -212,21 +222,39 @@ impl SharedSettingsView {
     }
 
     fn request(&mut self, connection: &Connection, kind: Kind, edit: Option<(u64, Value)>) {
-        if self.pending.is_some() {
+        if let Some((_, _, owner)) = &self.pending {
+            if matches!(owner, RequestOwner::Account(_)) {
+                self.deferred_editor = Some((kind, edit));
+            }
             return;
         }
+        let owner = RequestOwner::Editor {
+            saving: edit.is_some(),
+        };
+        self.note = if self.send(connection, kind, edit, owner) {
+            None
+        } else {
+            Some("Could not send the shared setting request.")
+        };
+    }
+
+    fn send(
+        &mut self,
+        connection: &Connection,
+        kind: Kind,
+        edit: Option<(u64, Value)>,
+        owner: RequestOwner,
+    ) -> bool {
         self.next = self.next.wrapping_add(1);
-        let saving = edit.is_some();
-        if connection.request_setting(SettingsRequest {
+        if !connection.request_setting(SettingsRequest {
             kind,
             tag: self.next,
             edit,
         }) {
-            self.pending = Some((kind, self.next, saving));
-            self.note = None;
-        } else {
-            self.note = Some("Could not send the shared setting request.");
+            return false;
         }
+        self.pending = Some((kind, self.next, owner));
+        true
     }
 
     pub(super) fn benchmark(&mut self, connection: &Connection, command: Command) {
@@ -246,7 +274,14 @@ impl SharedSettingsView {
         }
     }
 
-    pub(super) fn poll(&mut self, connection: &Connection, state: &State, benchmark: bool) {
+    pub(super) fn poll(
+        &mut self,
+        connection: &Connection,
+        state: &State,
+        accounts: &mut AccountSync,
+        ctx: &Context,
+        benchmark: bool,
+    ) {
         let snapshot = state
             .snapshot
             .as_ref()
@@ -254,13 +289,25 @@ impl SharedSettingsView {
         let live_revision =
             |kind| snapshot.and_then(|snapshot| snapshot.settings_revisions[index(kind)]);
         while let Some((kind, tag, outcome)) = connection.setting_reply() {
-            if !self
+            let Some((_, _, owner)) = self
                 .pending
-                .is_some_and(|(pending, request, _)| pending == kind && request == tag)
-            {
+                .take_if(|(pending, request, _)| *pending == kind && *request == tag)
+            else {
+                continue;
+            };
+            if let RequestOwner::Account(request) = owner {
+                accounts.reply(request, outcome, ctx);
                 continue;
             }
-            self.pending = None;
+            if kind == Kind::LimitAccountPresentation
+                && let Ok(
+                    SettingsOutcome::Read(doc)
+                    | SettingsOutcome::Saved(doc)
+                    | SettingsOutcome::Conflict(doc),
+                ) = &outcome
+            {
+                accounts.install(doc.clone());
+            }
             let (status, value) = match outcome {
                 Ok(SettingsOutcome::Read(doc)) => {
                     self.receive_read(kind, doc.clone());
@@ -280,6 +327,14 @@ impl SharedSettingsView {
                     self.note = Some("Someone saved a newer revision. Your draft is still open.");
                     ("conflict", Some(doc))
                 }
+                Ok(SettingsOutcome::Unsupported) => {
+                    self.note = Some("This Hub does not offer this shared setting.");
+                    ("failed", None)
+                }
+                Ok(SettingsOutcome::Denied) => {
+                    self.note = Some("The Hub did not authorize this shared setting.");
+                    ("failed", None)
+                }
                 Err(error) => {
                     self.note = Some(error);
                     ("failed", None)
@@ -294,8 +349,21 @@ impl SharedSettingsView {
             }
         }
         let marker = live_revision(self.kind);
+        if self.pending.is_none()
+            && let Some((kind, edit)) = self.deferred_editor.take()
+        {
+            self.request(connection, kind, edit);
+        }
         if self.active && snapshot.is_some() && self.pending.is_none() && self.needs_read(marker) {
             self.request(connection, self.kind, None);
+        }
+        let kind = Kind::LimitAccountPresentation;
+        if snapshot.is_some()
+            && self.pending.is_none()
+            && let Some((request, edit)) = accounts.next(live_revision(kind), ctx)
+            && !self.send(connection, kind, edit, RequestOwner::Account(request))
+        {
+            accounts.retry_request(ctx);
         }
     }
 

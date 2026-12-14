@@ -75,6 +75,7 @@ enum Action {
     HubHistory(NaiveDate, NaiveDate),
     HubProjects(crate::hub_client::ProjectRange),
     HubSharedSettings(hub_receiver::SharedCommand),
+    HubCodexLabel(String),
     TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
     ClaudeLimits,
     Subscriptions(
@@ -436,6 +437,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::HubHistory(first, through)
                 }
+                line if line.starts_with("hub-codex-label ") => {
+                    let Ok(label) = serde_json::from_str(&line["hub-codex-label ".len()..]) else {
+                        continue;
+                    };
+                    Action::HubCodexLabel(label)
+                }
                 line if line.starts_with("hub-shared-settings ") => {
                     let Ok(command) = serde_json::from_str(&line["hub-shared-settings ".len()..])
                     else {
@@ -564,6 +571,9 @@ enum BenchmarkEvent {
     HubProjects {
         range: crate::hub_client::ProjectRange,
         result: Option<serde_json::Value>,
+    },
+    HubAccountLabel {
+        status: &'static str,
     },
     HubSharedSettings {
         kind: crate::hub::shared_settings::Kind,
@@ -2573,6 +2583,11 @@ impl eframe::App for TrayApp {
                 }
                 Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
                 Action::HubSharedSettings(command) => self.hub_receiver.benchmark_shared(command),
+                Action::HubCodexLabel(label) => {
+                    if let Some(key) = self.codex_limits.verified_presentation_key(Utc::now()) {
+                        self.hub_receiver.benchmark_account_label(key, &label);
+                    }
+                }
                 Action::Dashboard(period) => {
                     self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
@@ -2626,7 +2641,7 @@ impl eframe::App for TrayApp {
                 }
             }
         }
-        self.hub_receiver.poll(self.benchmark);
+        self.hub_receiver.poll(ctx, self.benchmark);
         let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
         if self.quitting && !self.export.in_progress() && !finishing_cli {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2758,10 +2773,12 @@ impl eframe::App for TrayApp {
                             ui.add_space(12.0);
                             self.workspace_total(ui);
                             ui.add_space(10.0);
-                            let benchmark = self.benchmark;
-                            if let Some(limits) = self.limits(page) {
-                                limits.ui(ui, benchmark);
-                            }
+                            let limits = if page == Page::CodexLimits {
+                                &mut self.codex_limits
+                            } else {
+                                &mut self.claude_limits
+                            };
+                            limits.ui(ui, self.benchmark, &mut self.hub_receiver);
                         }
                         return;
                     }

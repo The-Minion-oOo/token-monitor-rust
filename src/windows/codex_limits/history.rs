@@ -20,6 +20,7 @@ pub(super) struct Account {
     key: String,
     pub label: String,
     pub preview_name: Option<String>,
+    pub presentation_key: Option<String>,
 }
 
 impl Account {
@@ -37,6 +38,7 @@ impl Account {
             key,
             label,
             preview_name: None,
+            presentation_key: None,
         })
     }
 
@@ -52,6 +54,7 @@ impl Account {
             key,
             label: format!("Claude Code profile {slot}"),
             preview_name: None,
+            presentation_key: None,
         })
     }
 }

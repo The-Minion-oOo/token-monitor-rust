@@ -1,4 +1,4 @@
-use super::{Client, Endpoint, INITIAL_WAIT, get_json, read_json};
+use super::{Client, Endpoint, INITIAL_WAIT, read_json};
 use crate::hub::shared_settings::{Document, Kind};
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
@@ -15,6 +15,8 @@ pub(crate) enum SettingsOutcome {
     Read(Document),
     Saved(Document),
     Conflict(Document),
+    Unsupported,
+    Denied,
 }
 
 pub(crate) type SettingsReply = (Kind, u64, Result<SettingsOutcome, &'static str>);
@@ -25,29 +27,38 @@ async fn execute(
     request: &SettingsRequest,
 ) -> Result<SettingsOutcome, &'static str> {
     let url = endpoint.resource(&["sync", "settings", request.kind.key()]);
-    let Some((base, value)) = &request.edit else {
-        let report: Document = get_json(client, endpoint, url, LIMIT).await?;
-        return validate(request.kind, report).map(SettingsOutcome::Read);
+    let writing = request.edit.is_some();
+    let outgoing = if let Some((base, value)) = &request.edit {
+        client
+            .put(url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"baseRevision":base,"value":value}).to_string())
+    } else {
+        client.get(url)
     };
-    let mut reply = client
-        .put(url)
+    let mut reply = outgoing
         .header(header::AUTHORIZATION, endpoint.authorization.clone())
         .header(header::ACCEPT, "application/json")
-        .header(header::CONTENT_TYPE, "application/json")
         .timeout(INITIAL_WAIT)
-        .body(json!({"baseRevision":base,"value":value}).to_string())
         .send()
         .await
-        .map_err(|_| "Could not save the shared setting.")?;
-    let conflict = reply.status() == StatusCode::CONFLICT;
-    if !reply.status().is_success() && !conflict {
+        .map_err(|_| "Could not reach the Hub to check the shared setting.")?;
+    let status = reply.status();
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Ok(SettingsOutcome::Denied),
+        StatusCode::NOT_FOUND => return Ok(SettingsOutcome::Unsupported),
+        StatusCode::BAD_REQUEST if !writing => return Ok(SettingsOutcome::Unsupported),
+        _ => (),
+    }
+    let conflict = writing && status == StatusCode::CONFLICT;
+    if !status.is_success() && !conflict {
         return Err("The Hub rejected the shared setting.");
     }
     let document = validate(request.kind, read_json(&mut reply, LIMIT).await?)?;
-    Ok(if conflict {
-        SettingsOutcome::Conflict(document)
-    } else {
-        SettingsOutcome::Saved(document)
+    Ok(match (writing, conflict) {
+        (_, true) => SettingsOutcome::Conflict(document),
+        (true, false) => SettingsOutcome::Saved(document),
+        _ => SettingsOutcome::Read(document),
     })
 }
 

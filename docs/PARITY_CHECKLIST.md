@@ -145,7 +145,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **12.4 Multi-device views and removal.** Show combined and per-device usage, keep stale devices visible and clear their usage on removal. [Issue #120](https://github.com/The-Minion-oOo/token-monitor-rust/issues/120) · [Results](WINDOWS_HUB_DEVICES.md)
 - [x] **12.5 History and date-range requests.** Combine shared history and verify inclusive dates and partial coverage. [Issue #122](https://github.com/The-Minion-oOo/token-monitor-rust/issues/122) · [Results](WINDOWS_HUB_HISTORY.md)
 - [x] **12.6 Project requests.** Combine shared project labels and verify All Time pages, replacement and removal. [Issue #124](https://github.com/The-Minion-oOo/token-monitor-rust/issues/124) · [Results](WINDOWS_HUB_PROJECTS.md)
-- [ ] **12.7 Shared settings and account labels.** Two-client edits, conflicts and restart are verified. Automatic quota-card labels and offline account edits remain open. [Issue #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) · [Results](WINDOWS_HUB_SHARED_SETTINGS.md)
+- [ ] **12.7 Shared settings and account labels.** Two-client edits, conflicts and restart are verified. Codex cards use shared labels and replay saved Hub edits after reconnecting. Other provider cards and shared ordering remain open. [Issue #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) · [Results](WINDOWS_HUB_SHARED_SETTINGS.md)
 - [ ] **12.8 Privacy controls and desktop interoperability.** Verify sharing, revocation, paged session details, and both directions of sync with existing desktop apps and Hubs.
 
 ### 13. Standalone Hub, agent, and mobile interoperability
