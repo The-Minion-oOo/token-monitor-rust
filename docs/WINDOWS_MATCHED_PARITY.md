@@ -81,7 +81,9 @@ I also used two generated workspaces whose Codex and Claude Code sessions shared
 
 Rust Overview measures the live rate while it is open, including when the Home live rate is off. The timed fixture showed 20 tok/s and 4,200 TPM for Codex and 15 tok/s and 3,150 TPM for Claude Code. Each returned to idle after eight seconds. The two units describe output speed and total token consumption, respectively.
 
-Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, and the alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
+
+Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, the extra summary panels, and alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
 
 ## Large Windows replay
 

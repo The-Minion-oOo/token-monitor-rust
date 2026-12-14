@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::{
     DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, data_card, estimated_cost,
-    format_rate,
+    format_rate, home,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::compact_tokens;
@@ -131,6 +131,7 @@ impl TrayApp {
             ui.ctx().request_repaint_after(expiry);
         }
         let mut open = None;
+        let mut open_limits = false;
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
             .auto_shrink([false, false])
@@ -153,11 +154,9 @@ impl TrayApp {
                         running,
                     );
                 };
-                if ui.available_width() > 930.0 {
-                    ui.columns(2, |panes| {
-                        hero(&mut panes[0]);
-                        velocity(&mut panes[1]);
-                    });
+                let wide = ui.available_width() > 930.0;
+                if wide {
+                    overview_columns(ui, hero, velocity);
                 } else {
                     hero(ui);
                     ui.add_space(14.0);
@@ -175,24 +174,49 @@ impl TrayApp {
                 } else {
                     None
                 };
-                data_card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    open = self
-                        .overview
-                        .topology(ui, report, totals, &self.home_sessions, status);
-                });
+                let mut topology = |ui: &mut Ui| {
+                    data_card(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        open =
+                            self.overview
+                                .topology(ui, report, totals, &self.home_sessions, status);
+                    });
+                };
+                if wide {
+                    overview_columns(ui, topology, |ui| {
+                        data_card(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            open_limits = home::limits(ui, self.quota);
+                        });
+                    });
+                } else {
+                    topology(ui);
+                }
             });
         self.report_live_rate(reading);
         if let Some((tool, id)) = open {
             self.session_view.open_from_home(Some((tool, id)));
             self.hub_receiver.local_sessions();
             self.set_page(Page::Sessions, ui.ctx());
+        } else if open_limits {
+            self.set_page(Page::CodexLimits, ui.ctx());
         }
     }
 
     pub(super) fn dashboard_inline_header(&self, ui: &Ui) -> bool {
         ui.ctx().viewport_rect().width() >= 780.0
     }
+}
+
+fn overview_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width() - 14.0;
+    let left_width = width * 0.66;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(egui::vec2(left_width, 0.0), layout, left);
+        ui.allocate_ui_with_layout(egui::vec2(width - left_width, 0.0), layout, right);
+    });
 }
 
 fn token_parts<'a>(tokens: impl IntoIterator<Item = &'a Tokens>) -> [u128; 4] {
