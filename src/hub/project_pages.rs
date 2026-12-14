@@ -1,4 +1,5 @@
 use super::{ServerState, authorized, reply, unauthorized};
+use crate::js_json::{KeyOrder, write as write_js_json, write_string};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::response::Response;
@@ -91,52 +92,6 @@ pub(super) fn safe_project_row((key, value): &Row) -> bool {
         })
 }
 
-fn json_key_index(key: &str) -> Option<u32> {
-    let index = key.parse::<u32>().ok()?;
-    (index != u32::MAX && index.to_string() == key).then_some(index)
-}
-
-fn write_string(value: &str, result: &mut String) {
-    result.push_str(&serde_json::to_string(value).expect("JSON string serializes"));
-}
-
-fn write_js_json(value: &Value, result: &mut String) {
-    match value {
-        Value::Null => result.push_str("null"),
-        Value::Bool(value) => result.push_str(if *value { "true" } else { "false" }),
-        Value::Number(value) => {
-            let number = value.as_f64().expect("finite JSON number");
-            result.push_str(ryu_js::Buffer::new().format_finite(number));
-        }
-        Value::String(value) => write_string(value, result),
-        Value::Array(values) => {
-            result.push('[');
-            for (index, item) in values.iter().enumerate() {
-                if index != 0 {
-                    result.push(',');
-                }
-                write_js_json(item, result);
-            }
-            result.push(']');
-        }
-        Value::Object(values) => {
-            result.push('{');
-            // JavaScript enumerates array-index keys ahead of its insertion-ordered keys.
-            let mut entries: Vec<_> = values.iter().collect();
-            entries.sort_by_key(|(key, _)| json_key_index(key).unwrap_or(u32::MAX));
-            for (index, (key, value)) in entries.into_iter().enumerate() {
-                if index != 0 {
-                    result.push(',');
-                }
-                write_string(key, result);
-                result.push(':');
-                write_js_json(value, result);
-            }
-            result.push('}');
-        }
-    }
-}
-
 fn write_rows<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
     let mut result = String::from("[");
     for (index, row) in rows.into_iter().enumerate() {
@@ -153,7 +108,7 @@ fn write_row((key, value): &Row, result: &mut String) {
     result.push('[');
     write_string(key, result);
     result.push(',');
-    write_js_json(value, result);
+    write_js_json(value, result, KeyOrder::Preserve);
     result.push(']');
 }
 

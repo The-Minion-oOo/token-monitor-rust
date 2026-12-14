@@ -183,7 +183,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 
 ### 17. Existing plugins
 
-- [ ] **17.1 Plugin compatibility spike.** Test a representative Javis plugin with a UI and backend and choose a compatibility approach from the results.
+- [x] **17.1 Plugin compatibility spike.** Compare Quota alerts and two other Javis packages, verify the package hashes, and record the native adapter approach. [Plugin compatibility](PLUGIN_COMPATIBILITY.md) · [Issue #196](https://github.com/The-Minion-oOo/token-monitor-rust/issues/196)
 - [ ] **17.2 Plugin UI and placement.** Verify supported pages, settings placement, and desktop surfaces.
 - [ ] **17.3 Optional plugin backends.** Verify startup, configuration, and shutdown for supported backends.
 - [ ] **17.4 Plugin acceptance.** Run the representative plugin set and record which existing plugin classes are supported.

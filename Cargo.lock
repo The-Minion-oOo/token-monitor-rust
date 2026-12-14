@@ -4191,6 +4191,7 @@ name = "token-monitor-rust"
 version = "0.1.0-preview.4"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
  "copilot-sdk",
  "eframe",
@@ -4214,6 +4215,7 @@ dependencies = [
  "rustix 1.1.6",
  "ryu-js",
  "secret-service",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
