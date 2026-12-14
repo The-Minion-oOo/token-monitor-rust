@@ -1,3 +1,4 @@
+mod account_sync;
 mod history_view;
 mod profiles;
 mod projects_view;
@@ -7,6 +8,7 @@ mod shared_settings_view;
 use crate::hub::{DeviceSummary, Hub};
 use crate::hub_client::{Connection, Endpoint, ProjectRange, State, Status};
 use crate::hub_wire::LOCAL_DEVICE_ID;
+use account_sync::AccountSync;
 use chrono::{Local, NaiveDate};
 use eframe::egui::{ComboBox, Context, TextEdit, Ui};
 use history_view::HistoryView;
@@ -57,6 +59,7 @@ pub(super) struct Receiver {
     history: HistoryView,
     projects: ProjectsView,
     shared: SharedSettingsView,
+    accounts: AccountSync,
 }
 
 impl Receiver {
@@ -80,6 +83,7 @@ impl Receiver {
             history: HistoryView::default(),
             projects: ProjectsView::default(),
             shared: SharedSettingsView::default(),
+            accounts: AccountSync::open(root),
         };
         match receiver.profiles.resume() {
             Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
@@ -309,12 +313,16 @@ impl Receiver {
         });
     }
 
-    pub(super) fn poll(&mut self, benchmark: bool) {
+    pub(super) fn poll(&mut self, ctx: &Context, benchmark: bool) {
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
             self.history.poll(connection, &self.state, benchmark);
             self.projects.poll(connection, &self.state, benchmark);
-            self.shared.poll(connection, &self.state, benchmark);
+            if self.state.status == Status::Reconnecting {
+                self.accounts.reconnecting();
+            }
+            self.shared
+                .poll(connection, &self.state, &mut self.accounts, ctx, benchmark);
             if let Some(result) = connection.removal_result() {
                 self.error = result.err();
             }
@@ -350,6 +358,27 @@ impl Receiver {
                     .map(|snapshot| snapshot.settings_revisions),
             });
         }
+    }
+
+    pub(super) fn account_label(&self, key: &str) -> Option<&str> {
+        if matches!(self.state.status, Status::Connected | Status::Reconnecting) {
+            self.accounts.display(key)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn account_label_ui(&mut self, ui: &mut Ui, key: &str) {
+        self.accounts.editor(ui, key, self.state.status);
+    }
+
+    pub(super) fn benchmark_account_label(&mut self, key: &str, label: &str) {
+        let status = if self.accounts.queue(key, label).is_ok() {
+            "queued"
+        } else {
+            "failed"
+        };
+        emit_benchmark(BenchmarkEvent::HubAccountLabel { status });
     }
 
     pub(super) fn benchmark(&mut self, address: String, secret: String, ctx: &Context) {
@@ -429,6 +458,7 @@ impl Receiver {
         self.history = HistoryView::default();
         self.projects = ProjectsView::default();
         self.shared = SharedSettingsView::default();
+        self.accounts.select(None);
     }
 
     fn connect_once(&mut self, ctx: &Context) {
@@ -491,6 +521,8 @@ impl Receiver {
     fn start(&mut self, endpoint: Endpoint, profile: Option<u64>, ctx: &Context) {
         self.stop();
         self.active = profile;
+        self.accounts
+            .select(profile.and_then(|id| self.profiles.presentation_scope(id)));
         let ctx = ctx.clone();
         match Connection::start(endpoint, move || ctx.request_repaint()) {
             Ok(mut connection) => {

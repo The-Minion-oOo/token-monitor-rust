@@ -3,6 +3,7 @@ use crate::windows::proxy;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -337,12 +338,10 @@ fn account(value: &Value) -> Option<Account> {
     if value.pointer("/account/type")?.as_str()? != "chatgpt" {
         return None;
     }
-    let mut account = Account::codex(
-        value.get("userId")?.as_str()?,
-        value
-            .pointer("/workspaceRouting/chatgptAccountId")?
-            .as_str()?,
-    )?;
+    let workspace_id = value
+        .pointer("/workspaceRouting/chatgptAccountId")?
+        .as_str()?;
+    let mut account = Account::codex(value.get("userId")?.as_str()?, workspace_id)?;
     let clean = |pointer| {
         value
             .pointer(pointer)
@@ -350,7 +349,17 @@ fn account(value: &Value) -> Option<Account> {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 254 && !s.chars().any(char::is_control))
     };
-    account.preview_name = match (clean("/account/email"), clean("/account/workspaceName")) {
+    let email = clean("/account/email");
+    if let Some(email) = email {
+        let mut digest = Sha256::new();
+        digest.update(b"codex\0");
+        digest.update(email.to_lowercase().as_bytes());
+        digest.update(b"\0");
+        digest.update(workspace_id.to_ascii_lowercase().as_bytes());
+        digest.update(b"\0");
+        account.presentation_key = Some(format!("sha256:{:x}", digest.finalize()));
+    }
+    account.preview_name = match (email, clean("/account/workspaceName")) {
         (Some(email), Some(workspace)) => Some(format!("{email} · {workspace}")),
         (Some(email), None) => Some(email.to_owned()),
         _ => None,

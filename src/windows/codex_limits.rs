@@ -370,7 +370,22 @@ impl Limits {
         emit_benchmark(BenchmarkEvent::CodexProxy { status });
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, benchmark: bool) {
+    pub(super) fn verified_presentation_key(&self, now: DateTime<Utc>) -> Option<&str> {
+        let State::Loaded(reading) = &self.state else {
+            return None;
+        };
+        if !fresh(reading.snapshot.checked, now) {
+            return None;
+        }
+        reading
+            .snapshot
+            .account
+            .as_ref()?
+            .presentation_key
+            .as_deref()
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, benchmark: bool, hub: &mut super::hub_receiver::Receiver) {
         self.receive();
         self.receive_switch(benchmark);
         let palette = Palette::workspace(ui);
@@ -389,6 +404,8 @@ impl Limits {
                 State::Loaded(reading) if reading.snapshot.windows.is_empty() && reading.snapshot.credits.is_none() => "empty",
                 State::Loaded(_) => "current",
             };
+            let account_key = self.verified_presentation_key(now);
+            let account_label = account_key.and_then(|key| hub.account_label(key)).map(str::to_owned);
             ui.horizontal(|ui| {
                 let label = match self.source { Source::Codex => "Codex", Source::Claude => "Claude Code" };
                 ui.label(RichText::new(label).strong().monospace());
@@ -399,7 +416,7 @@ impl Limits {
                         "stale" => "Out of date",
                         "empty" => "No quota windows",
                         _ if self.source == Source::Claude => "Latest status line",
-                        _ => "Current account",
+                        _ => account_label.as_deref().unwrap_or("Current account"),
                     };
                     ui.small(RichText::new(label).monospace().color(palette.secondary));
                 });
@@ -453,7 +470,13 @@ impl Limits {
                             }
                         }
                     }
-                    show_history(ui, record);
+                    if let Some(key) = account_key {
+                        hub.account_label_ui(ui, key);
+                    }
+                    show_history(ui, record, account_label.as_deref());
+                    if benchmark && let Some(label) = account_label {
+                        rows.push(label);
+                    }
                 }
             }
             ui.add_space(6.0);
@@ -490,12 +513,12 @@ impl Limits {
     }
 }
 
-fn show_history(ui: &mut Ui, reading: &Reading) {
+fn show_history(ui: &mut Ui, reading: &Reading, label: Option<&str>) {
     let Some(account) = &reading.snapshot.account else {
         return;
     };
     ui.collapsing(
-        format!("Quota history · {}", account.label),
+        format!("Quota history · {}", label.unwrap_or(&account.label)),
         |ui| match &reading.history {
             Some(Ok(samples)) if !samples.is_empty() => {
                 for sample in samples {

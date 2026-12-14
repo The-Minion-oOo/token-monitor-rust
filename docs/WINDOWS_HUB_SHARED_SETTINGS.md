@@ -6,7 +6,13 @@ Make the changes and choose **Save to Hub**. If another client saved a newer rev
 
 Use **Load Windows entries into draft** to start a shared model alias or pricing edit from Windows. Use **Copy saved Hub entries to Windows** to apply the saved entries to the local app. Other local models and tier-specific pricing stay in place.
 
-The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. Automatic account labels on quota cards and offline account edits remain open. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
+The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. A verified Codex account uses its shared label on the Windows Limits card. Other providers’ quota cards still need matching account identities. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
+
+## Codex account labels
+
+Connect to a saved Hub and open the Codex Limits card. Use **Shared account label** to save a name or clear it. The card uses the label for the verified Codex workspace, even when two workspaces use the same sign-in email.
+
+You can save an edit while that Hub reconnects. The app keeps the edit across a restart and sends it when the same saved Hub is available again. Other account names and provider settings stay in place. Changing a saved Hub’s address or secret gives that connection a separate set of pending edits. [Account label replay](../benchmarks/windows_hub_codex_labels.py)
 
 ## Windows replay
 
