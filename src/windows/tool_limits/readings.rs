@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::{Error, Source};
+use crate::windows::hub_receiver::AccountIdentity;
 
 mod cloud;
 mod coding;
@@ -22,6 +23,7 @@ pub(super) struct Reading {
     pub resets_at: Option<DateTime<Utc>>,
     pub minutes: Option<f64>,
     pub detail: Option<String>,
+    pub account: Option<AccountIdentity>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -171,7 +173,17 @@ pub(super) fn meter(
         resets_at,
         minutes: None,
         detail: None,
+        account: None,
     }
+}
+
+pub(super) fn identify(mut rows: Vec<Reading>, account: Option<AccountIdentity>) -> Vec<Reading> {
+    if let Some(account) = account {
+        for row in &mut rows {
+            row.account = Some(account.clone());
+        }
+    }
+    rows
 }
 
 pub(super) fn money(dollars: f64) -> String {

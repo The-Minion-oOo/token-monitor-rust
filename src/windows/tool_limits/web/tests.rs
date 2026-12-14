@@ -984,6 +984,16 @@ fn notion_does_not_request_allowances_for_an_unverified_workspace() {
         .unwrap();
     assert_eq!(calls, 2);
     expected_meters(&valid.rows, &[25.0, 50.0]);
+    assert!(
+        valid
+            .rows
+            .iter()
+            .all(|row| row.account.as_ref().is_some_and(|account| {
+                account.provider == AccountProvider::Notion
+                    && account.key
+                        == "sha256:b80e76cf8aff9663b984d981ad1bdc0fcb8bf468fe6e0e43ef3a26c462a67155"
+            }))
+    );
 
     let other = "d64f17e6-ffe1-4c19-878b-982ed97355b8";
     let invalid = Provider::Notion.check_with(
@@ -1024,6 +1034,16 @@ fn opendesign_checks_the_returned_workspace_and_ollama_keeps_the_wallet_separate
         )
         .unwrap();
     expected_meters(&result.rows, &[30.0, 60.0]);
+    assert!(
+        result
+            .rows
+            .iter()
+            .all(|row| row.account.as_ref().is_some_and(|account| {
+                account.provider == AccountProvider::OpenDesign
+                    && account.key
+                        == "sha256:ed142cfa564087d1979df1d206f57ea0f9b509b95a4b061954b3c9747ed7b707"
+            }))
+    );
     assert_eq!(
         parsers::opendesign(&fixture["opendesign"], "other-workspace"),
         Err(Error::Unavailable)

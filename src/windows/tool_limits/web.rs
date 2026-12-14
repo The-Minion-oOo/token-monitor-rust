@@ -12,7 +12,11 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{Error, http, readings::Snapshot};
+use super::{
+    Error, http,
+    readings::{Snapshot, identify},
+};
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
 const WORKBUDDY_PAGE_SIZE: usize = 100;
@@ -313,7 +317,7 @@ impl Provider {
             Self::Notion => {
                 let workspace = workspace_id(workspace).ok_or(Error::Invalid)?;
                 let map = get("/api/v3/getSpaces", empty, &cookie)?;
-                parsers::notion_workspace(&json(&map)?, workspace)?;
+                let user = parsers::notion_workspace(&json(&map)?, workspace)?;
                 if Instant::now() >= deadline {
                     return Err(Error::Timeout);
                 }
@@ -325,7 +329,15 @@ impl Provider {
                     http::Method::PostJson(&payload),
                     &cookie,
                 )?;
-                parsers::notion(&json(&result)?, observed)?
+                let rows = parsers::notion(&json(&result)?, observed)?;
+                let scope = format!("{}{workspace}", user.hyphenated());
+                identify(
+                    rows,
+                    Some(AccountIdentity::from_verified_parts(
+                        AccountProvider::Notion,
+                        &[&scope],
+                    )),
+                )
             }
             Self::OpenDesign => {
                 let current = get("/api/v1/workspaces/current", http::Method::Get, &cookie)?;
@@ -344,7 +356,14 @@ impl Provider {
                     http::Method::Get,
                     &headers,
                 )?;
-                parsers::opendesign(&json(&result)?, id)?
+                let rows = parsers::opendesign(&json(&result)?, id)?;
+                identify(
+                    rows,
+                    Some(AccountIdentity::from_verified_parts(
+                        AccountProvider::OpenDesign,
+                        &[id],
+                    )),
+                )
             }
             Self::Ollama => {
                 let body = get(

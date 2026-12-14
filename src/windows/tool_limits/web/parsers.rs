@@ -729,7 +729,7 @@ pub(super) fn opendesign(body: &Value, id: &str) -> Result<Vec<Reading>, Error> 
     Ok(rows)
 }
 
-pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<(), Error> {
+pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<Uuid, Error> {
     let map = body
         .as_object()
         .filter(|map| map.len() == 1)
@@ -754,7 +754,7 @@ pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<(), Error
             return Err(Error::Forbidden);
         }
     }
-    Ok(())
+    Ok(user)
 }
 
 pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
