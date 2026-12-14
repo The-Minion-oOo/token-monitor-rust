@@ -1,5 +1,5 @@
 use super::appearance::Palette;
-use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, live_rate, model_settings};
+use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, model_settings};
 use crate::desktop_locale::{self, Text};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
@@ -205,7 +205,6 @@ impl TrayApp {
                 self.shortcuts.ui(ui);
             }
             Section::Main => {
-                let was_live = self.home_settings.show_live_rate();
                 let had_limits = self.home_settings.show_limits();
                 if let Some(range) = self.home_settings.ui(ui) {
                     self.period = range;
@@ -213,12 +212,7 @@ impl TrayApp {
                 if had_limits != self.home_settings.show_limits() {
                     self.sync_quota_sources();
                 }
-                let live = self.home_settings.show_live_rate();
-                if live != was_live {
-                    self.live_rate = live_rate::Tracker::default();
-                    self.reported_rate = None;
-                    self.collector.set_live_rate(live);
-                }
+                self.sync_detail_visibility(ui.ctx());
             }
             Section::Window => {
                 ui.horizontal_wrapped(|ui| {
@@ -324,7 +318,7 @@ impl TrayApp {
             self.reset_collection();
             self.collector.restart(
                 self.collection_settings.config(),
-                self.home_settings.show_live_rate(),
+                self.live_rate_enabled,
                 move || wake.request_repaint(),
             );
             self.quota = None;

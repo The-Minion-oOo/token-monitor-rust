@@ -88,6 +88,10 @@ impl Project {
         Ok(())
     }
 
+    pub fn session_keys(&self) -> impl Iterator<Item = (Tool, &str)> {
+        self.sessions.iter().map(|(tool, id)| (*tool, id.as_str()))
+    }
+
     pub fn session_count(&self) -> usize {
         self.sessions.len()
     }

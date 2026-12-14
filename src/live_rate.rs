@@ -37,6 +37,7 @@ pub type ModelCounters = BTreeMap<Model, Counters>;
 #[derive(Default)]
 pub struct Tracker {
     previous: Option<ModelCounters>,
+    sampled: bool,
     samples: BTreeMap<Model, (Counters, Instant)>,
 }
 
@@ -61,6 +62,7 @@ impl Tracker {
                 .is_none()
         }) {
             self.samples.clear();
+            self.sampled = false;
             return;
         }
         self.samples.retain(|_, (_, expires)| now < *expires);
@@ -72,8 +74,13 @@ impl Tracker {
             {
                 self.samples
                     .insert(model.clone(), (change, now + ACTIVE_FOR));
+                self.sampled = true;
             }
         }
+    }
+
+    pub fn sampled(&self) -> bool {
+        self.sampled
     }
 
     pub fn reading(&self, now: Instant) -> Option<Reading> {

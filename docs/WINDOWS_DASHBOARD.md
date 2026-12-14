@@ -1,14 +1,16 @@
 # Windows dashboard and project views
 
-Open **Home → Dashboard** or choose **Dashboard** from the tray menu. **Trends** shows Codex and Claude Code usage for This Week, Last 7 Days, or Last 30 Days. Switch between **By tool** and **By model**. Hover a bar or open **Daily details** to read the exact counts. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Windows model trends](WINDOWS_MODEL_TRENDS.md)
+Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open **Overview**. **Trends** shows Codex and Claude Code usage for This Week, Last 7 Days, or Last 30 Days. Switch between **By tool** and **By model**. Hover a bar or open **Daily details** to read the exact counts. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Windows model trends](WINDOWS_MODEL_TRENDS.md)
 
 Choose **Projects** to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Today, Last 7 days, This month, Last 30 days, or All time. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
-Overview shows total usage, the token breakdown, and links to the current workspace. Choose **Trends**, **Projects**, or **Activity** to switch views.
+Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Select a workspace, then a session to open its recorded replies. Choose **Trends**, **Projects**, or **Activity** to switch views.
 
-![Dashboard Overview showing totals, token categories, and the local workspace.](assets/windows-final-dashboard.jpg)
+![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
+
+[Matched Dashboard Overview captures](WINDOWS_MATCHED_PARITY.md#dashboard-overview) · [Previous Overview capture](assets/windows-final-dashboard.jpg)
 
 [Earlier window capture](assets/windows-projects.jpg)
 

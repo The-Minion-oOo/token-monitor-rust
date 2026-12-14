@@ -426,6 +426,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 }
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None, None),
+                "overview" => Action::Dashboard(None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30),
@@ -1340,6 +1341,7 @@ struct TrayApp {
     collection_settings: collection_settings::Settings,
     export: export::Settings,
     live_rate: live_rate::Tracker,
+    live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
     subscriptions: subscriptions::Subscriptions,
@@ -1348,6 +1350,7 @@ struct TrayApp {
     session_view: SessionView,
     dashboard_tab: DashboardTab,
     dashboard_overview_period: Period,
+    overview: dashboard::Overview,
     chrome: chrome::Chrome,
     dashboard_period: Period,
     trend_breakdown: TrendBreakdown,
@@ -1440,11 +1443,11 @@ impl TrayApp {
             let (settings, hub) = AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
-        let collector = Collector::start(
-            collection_settings.config(),
-            home_settings.show_live_rate(),
-            move || wake.request_repaint(),
-        );
+        let live_rate_enabled = home_settings.show_live_rate();
+        let collector =
+            Collector::start(collection_settings.config(), live_rate_enabled, move || {
+                wake.request_repaint()
+            });
         if home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled() {
             collector.set_tray_quota(true);
         }
@@ -1476,6 +1479,7 @@ impl TrayApp {
             collection_settings,
             export,
             live_rate: live_rate::Tracker::default(),
+            live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
             subscriptions: subscriptions::Subscriptions::open(&state_root),
@@ -1484,6 +1488,7 @@ impl TrayApp {
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
             dashboard_overview_period: Period::Today,
+            overview: dashboard::Overview::default(),
             chrome: chrome::Chrome::default(),
             dashboard_period: Period::Last30,
             trend_breakdown: TrendBreakdown::Tool,
@@ -1718,8 +1723,16 @@ impl TrayApp {
             && !self.tray_start
             && !self.hide_after_frame
             && ctx.input(|input| input.viewport().minimized != Some(true));
+        let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
         self.collector
-            .watch_home_sessions(visible && self.page == Page::Usage);
+            .watch_home_sessions(visible && (self.page == Page::Usage || overview));
+        let live_rate = self.home_settings.show_live_rate() || (visible && overview);
+        if live_rate != self.live_rate_enabled {
+            self.live_rate_enabled = live_rate;
+            self.live_rate = live_rate::Tracker::default();
+            self.reported_rate = None;
+            self.collector.set_live_rate(live_rate);
+        }
         let detail = if visible {
             match (self.page, self.dashboard_tab) {
                 (Page::Sessions, _) if !self.hub_receiver.remote_sessions() => {
@@ -1729,7 +1742,8 @@ impl TrayApp {
                     Some(DetailView::Projects(self.project_view.range))
                 }
                 (Page::Dashboard, DashboardTab::Overview) => {
-                    Some(DetailView::Projects(ProjectRange::Today))
+                    dashboard::project_range(self.dashboard_overview_period)
+                        .map(DetailView::Projects)
                 }
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
                 (Page::Dashboard, DashboardTab::Trends)
@@ -1850,29 +1864,9 @@ impl TrayApp {
         if self.page != Page::Dashboard {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            for (tab, label) in [
-                (DashboardTab::Overview, Text::Overview),
-                (DashboardTab::Trends, Text::Trends),
-            ] {
-                ui.selectable_value(
-                    &mut self.dashboard_tab,
-                    tab,
-                    desktop_locale::text(ui, label),
-                );
-            }
-            ui.separator();
-            for (tab, label) in [
-                (DashboardTab::Projects, Text::Projects),
-                (DashboardTab::Activity, Text::Activity),
-            ] {
-                ui.selectable_value(
-                    &mut self.dashboard_tab,
-                    tab,
-                    desktop_locale::text(ui, label),
-                );
-            }
-        });
+        if !self.dashboard_inline_header(ui) {
+            dashboard::tabs(ui, &mut self.dashboard_tab);
+        }
         ui.add_space(8.0);
         if self.dashboard_tab == DashboardTab::Overview {
             self.sync_detail_visibility(ui.ctx());
@@ -2221,6 +2215,10 @@ impl TrayApp {
             }
         });
         ui.add_space(6.0);
+        self.report_live_rate(reading);
+    }
+
+    fn report_live_rate(&mut self, reading: Option<live_rate::Reading>) {
         if self.benchmark {
             let (active, speed, burn) = reading.map_or((false, 0.0, 0.0), |reading| {
                 (true, reading.tokens_per_second, reading.tokens_per_minute)
@@ -3138,10 +3136,12 @@ impl eframe::App for TrayApp {
                 }
                 Action::ToolAccounts(_) | Action::HubToolLabel(_, _) => {}
                 Action::Dashboard(period) => {
-                    self.dashboard_tab = DashboardTab::Trends;
                     if let Some(period) = period {
+                        self.dashboard_tab = DashboardTab::Trends;
                         self.dashboard_period = period;
                         self.trend_breakdown = TrendBreakdown::Tool;
+                    } else {
+                        self.dashboard_tab = DashboardTab::Overview;
                     }
                     self.reported_dashboard = None;
                     self.set_page(Page::Dashboard, ctx);
@@ -3316,6 +3316,14 @@ impl eframe::App for TrayApp {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
                     ui.add_space(16.0);
+                } else if self.page == Page::Dashboard && self.dashboard_inline_header(ui) {
+                    self.chrome.dashboard_header(ui, |ui| {
+                        if self.dashboard_tab == DashboardTab::Overview {
+                            dashboard::ranges(ui, &mut self.dashboard_overview_period);
+                        }
+                        dashboard::tabs(ui, &mut self.dashboard_tab);
+                    });
+                    ui.add_space(5.0);
                 } else {
                     self.chrome.header(ui);
                     ui.add_space(5.0);
