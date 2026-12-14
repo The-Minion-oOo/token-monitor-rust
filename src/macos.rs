@@ -610,14 +610,15 @@ impl Desktop {
             self.pending_report = false;
             let report = self.reports.as_ref().map(|reports| &reports[self.period]);
             let tokens = report.map(|report| report.tool_totals().into_iter().sum::<u128>());
-            let cost = report.map(|report| report.pricing_totals().0);
+            let pricing = report.map(ModelReport::pricing_totals);
             println!(
                 "{}",
                 json!({
                     "page": self.page.label(),
                     "period": PERIODS[self.period],
                     "tokens": tokens,
-                    "cost": cost,
+                    "cost": pricing.map(|(cost, _)| cost),
+                    "unpriced": pricing.map(|(_, unpriced)| unpriced),
                     "visible": self.visible,
                     "menu": self.tray.is_some(),
                     "menu_title": self.tray.as_ref().and_then(readout::native_title),

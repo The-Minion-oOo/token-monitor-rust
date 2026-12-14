@@ -175,6 +175,15 @@ def edge_dock_replay(home, identity, stamp, scanner, command, wait):
 
 
 def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
+    def check_menu(frame):
+        tokens, unpriced = frame['tokens'], frame['unpriced']
+        if tokens and unpriced >= tokens:
+            cost = '—'
+        else:
+            cost = f'${frame["cost"]:.2f}' + ('+' if unpriced else '')
+        expected = f'{cost} · {tokens}'
+        assert frame['menu_title'] == expected, (frame['menu_title'], expected, unpriced)
+
     command('bubble-on')
     icon = wait(visible=False, bubble_enabled=True,
                 bubble={'visible': True, 'key_window': False, 'text': '◉'})
@@ -185,7 +194,7 @@ def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     command('menu-all-time')
     command('all-time')
     totals = wait(period='All Time', tokens=770, visible=False)
-    assert totals['menu_title'] == f'${totals["cost"]:.2f} · 770'
+    check_menu(totals)
 
     command('bubble-drag')
     during = wait(visible=False, bubble={'text': '630', 'moving': True})
@@ -197,7 +206,7 @@ def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     write_codex(home, stamp, 4, identity)
     command('refresh')
     updated = wait(visible=False, tokens=910, stale=False, bubble={'text': '770'})
-    assert updated['menu_title'] == f'${updated["cost"]:.2f} · 910'
+    check_menu(updated)
     disabled = scanner.with_name('tokscale.disabled')
     scanner.rename(disabled)
     try:
