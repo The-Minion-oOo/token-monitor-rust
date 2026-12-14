@@ -1,13 +1,10 @@
-#[cfg(any(windows, target_os = "macos"))]
 use eframe::egui::ThemePreference;
 use eframe::egui::{self, Color32, RichText, Ui};
-#[cfg(any(windows, target_os = "macos"))]
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) enum ThemeChoice {
     #[default]
     Dark,
@@ -15,7 +12,6 @@ pub(crate) enum ThemeChoice {
     System,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 impl ThemeChoice {
     pub(crate) const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
