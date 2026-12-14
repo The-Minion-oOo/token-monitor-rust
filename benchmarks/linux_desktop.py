@@ -15,7 +15,8 @@ from native_desktop import running
 def replay(exe, scanner, backend, root):
     home = root / 'home'
     state = root / 'state'
-    profile = state / 'token-monitor-rust'
+    profile = root / 'explicit-profile'
+    default_cache = state / 'token-monitor-rust' / 'tokscale'
     copy = Path(shutil.copy2(scanner, root / 'tokscale'))
     env = dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'),
                CLAUDE_CONFIG_DIR=str(home / '.claude'), TZ='UTC',
@@ -52,11 +53,12 @@ def replay(exe, scanner, backend, root):
         command('refresh')
         wait(page='Dashboard', tokens=490, stale=False)
 
+    assert (profile / 'tokscale').is_dir() and not default_cache.exists()
     with running(exe, None, env, root / 'restart.log') as (command, wait):
         wait(backend=backend, page='Home', period='Today', tokens=490, stale=False)
         command('all-time')
         wait(page='Home', period='All Time', tokens=630)
-    assert (profile / 'tokscale').is_dir()
+    assert default_cache.is_dir()
     return {'backend': backend, 'today_first': 350, 'month_first': month, 'all_time_first': 490,
             'today_after_edit': 490, 'all_time_after_edit': 630, 'model_rows': 2,
             'retained_on_failure': True, 'restart_from_local_logs': True}
