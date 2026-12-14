@@ -79,6 +79,31 @@ impl Chrome {
         });
     }
 
+    pub(super) fn dashboard_header(&mut self, ui: &mut Ui, layout: impl FnOnce(&mut Ui)) {
+        let right = ui.ctx().viewport_rect().right();
+        let start = ui
+            .horizontal(|ui| {
+                mark(ui, 16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.window_buttons(ui, true);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add_space((ui.available_width() - 650.0).max(0.0));
+                            let start = ui.next_widget_position().x;
+                            layout(ui);
+                            start
+                        },
+                    )
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        self.caption_controls(((right - start) * ui.ctx().pixels_per_point()).ceil() as usize);
+    }
+
     pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
         let window_right = ui.ctx().viewport_rect().right();
         let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(

@@ -69,6 +69,22 @@ At 340 × 690, the most recent months were in view on open. In Rust I moved back
 
 Rust uses token intensity. Javis offers cost intensity as a separate setting and can include cost in its tooltip. The captures use the same metrics and chart inputs and show the remaining differences in typography and spacing. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
 
+## Dashboard Overview
+
+I checked the same generated Codex and Claude Code logs on Windows at 900 × 700, 100% scaling, and in Light mode. Both apps showed 290 tokens for Day and 530 for Month. Day had 130 input, 92 cache read, 8 cache write, and 60 output tokens, with a 40% cache hit rate.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Dashboard Overview with matching Day usage](assets/windows-dashboard-overview/javis-dashboard-overview-wide.jpg) | ![Rust Dashboard Overview with matching Day usage](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg) |
+
+I also used two generated workspaces whose Codex and Claude Code sessions shared an ID. Both apps opened **Reconcile dispatch counts** from the Codex workspace and showed 140 tokens, with 100 input and 40 output. Rust opens the actual session view. Javis opens a drawer over its own Dashboard window. [Month in Rust](assets/windows-dashboard-overview/rust-dashboard-overview-month.jpg) · [Rust workspace drill-down](assets/windows-dashboard-overview/rust-dashboard-overview-drill.jpg) · [Javis workspace drill-down](assets/windows-dashboard-overview/javis-dashboard-overview-drill.jpg)
+
+Rust Overview measures the live rate while it is open, including when the Home live rate is off. The timed fixture showed 20 tok/s and 4,200 TPM for Codex and 15 tok/s and 3,150 TPM for Claude Code. Each returned to idle after eight seconds. The two units describe output speed and total token consumption, respectively.
+
+At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
+
+Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, the extra summary panels, and alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
