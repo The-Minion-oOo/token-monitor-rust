@@ -192,6 +192,26 @@ impl Language {
     }
 
     #[cfg(windows)]
+    pub(crate) fn short_month(self, date: NaiveDate) -> String {
+        let month = date.month();
+        match self {
+            Self::Korean => format!("{month}월"),
+            Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => {
+                format!("{month}月")
+            }
+            Self::Portuguese => [
+                "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
+            ][date.month0() as usize]
+                .into(),
+            Self::Spanish => [
+                "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+            ][date.month0() as usize]
+                .into(),
+            _ => date.format("%b").to_string(),
+        }
+    }
+
+    #[cfg(windows)]
     pub(crate) fn short_date(self, date: NaiveDate) -> String {
         match self {
             Self::Portuguese | Self::Spanish => date.format("%-d/%-m").to_string(),

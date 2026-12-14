@@ -1,3 +1,4 @@
+use super::activity_home::HomeActivity;
 use super::appearance::{Palette, TextSize, muted};
 use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
 use crate::desktop_locale::{self, Language, Text};
@@ -9,7 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 #[derive(Default)]
 pub(super) struct ActivityView {
     history: Option<History>,
-    selected: Option<NaiveDate>,
+    pub(super) selected: Option<NaiveDate>,
     today: Option<DailyTotal>,
     loading: bool,
     warning: Option<&'static str>,
@@ -38,13 +39,13 @@ impl ActivityView {
         self.reported = false;
     }
 
-    fn days<'a>(
-        &'a self,
+    fn days(
+        &self,
+        first: NaiveDate,
         today: NaiveDate,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
-    ) -> (NaiveDate, Option<&'a History>, Vec<ChartDay>) {
-        let first = history::activity_start(today);
+    ) -> (bool, Vec<ChartDay>) {
         let saved = self.history.as_ref().filter(|data| data.through == today);
         let today_tokens = self
             .today
@@ -64,38 +65,22 @@ impl ActivityView {
                 },
             })
             .collect();
-        (first, saved, days)
+        (saved.is_some(), days)
     }
 
     pub(super) fn home(
-        &mut self,
-        ui: &mut Ui,
+        &self,
         today: NaiveDate,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
-    ) -> bool {
-        let (_, _, days) = self.days(today, recent, snapshot);
-        let active = days
-            .iter()
-            .filter(|day| day.total().unwrap_or(0) > 0)
-            .count();
-        let mut open = false;
-        ui.horizontal(|ui| {
-            ui.small(RichText::new("ACTIVITY").strong().monospace());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                open = ui
-                    .small_button(format!("{active} active days"))
-                    .on_hover_text("Open activity calendar")
-                    .clicked();
-            });
-        });
-        let mut selected = self.selected.unwrap_or(today);
-        activity_grid(ui, &days, &mut selected, 1.0, true);
-        if selected != self.selected.unwrap_or(today) {
-            self.selected = Some(selected);
-            open = true;
-        }
-        open
+    ) -> HomeActivity {
+        let (ready, days) = self.days(
+            crate::calendar::activity_scan_start(today),
+            today,
+            recent,
+            snapshot,
+        );
+        HomeActivity::new(days, ready, self.loading, self.warning)
     }
 
     pub(super) fn ui(
@@ -109,17 +94,13 @@ impl ActivityView {
     ) {
         let palette = Palette::workspace(ui);
         let scale = text_size.factor();
-        let (first, saved, days) = self.days(today, recent, snapshot);
-        let saved = saved.is_some();
+        let (first, mut selected) = calendar_range(today, self.selected);
+        let (saved, days) = self.days(first, today, recent, snapshot);
         let [current, longest] = activity_streaks(&days);
         let active = days
             .iter()
             .filter(|day| day.total().unwrap_or(0) > 0)
             .count();
-        let mut selected = self
-            .selected
-            .filter(|day| *day >= first && *day <= today)
-            .unwrap_or(today);
         ui.heading("Activity calendar");
         ui.label(
             RichText::new(format!(
@@ -153,7 +134,7 @@ impl ActivityView {
             ui.label(RichText::new("Checking activity…").color(muted(ui)));
         }
         ui.add_space(9.0);
-        activity_grid(ui, &days, &mut selected, scale, false);
+        activity_grid(ui, &days, &mut selected, scale);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Less").small().color(muted(ui)));
             for color in palette.activity {
@@ -213,6 +194,15 @@ impl ActivityView {
     }
 }
 
+fn calendar_range(today: NaiveDate, selected: Option<NaiveDate>) -> (NaiveDate, NaiveDate) {
+    let selected = selected
+        .filter(|day| *day >= crate::calendar::activity_scan_start(today) && *day <= today)
+        .unwrap_or(today);
+    // A leading day in Home's first week can fall just outside the regular
+    // calendar range. Keep it visible when Home opens that date.
+    (history::activity_start(today).min(selected), selected)
+}
+
 fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
     let (mut current, mut longest) = (0, 0);
     for day in days {
@@ -226,19 +216,13 @@ fn activity_streaks(days: &[ChartDay]) -> [usize; 2] {
     [current, longest]
 }
 
-fn activity_grid(
-    ui: &mut Ui,
-    days: &[ChartDay],
-    selected: &mut NaiveDate,
-    scale: f32,
-    compact: bool,
-) {
+fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale: f32) {
     let palette = Palette::workspace(ui);
     let lead = days[0].date.weekday().num_days_from_monday() as usize;
     let weeks = (days.len() + lead).div_ceil(7);
     let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
-    let label_width = if compact { 0.0 } else { 26.0 * scale };
-    let height = if compact { 10.0 } else { 14.0 * scale };
+    let label_width = 26.0 * scale;
+    let height = 14.0 * scale;
     let available = (ui.available_width() - label_width).max(1.0);
     let rows = if available >= height * weeks as f32 {
         1
@@ -257,9 +241,6 @@ fn activity_grid(
         return;
     }
     for row in 0..rows {
-        if compact {
-            break;
-        }
         let y = rect.top() + row as f32 * (row_height + 4.0);
         for (weekday, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri"), (6, "Sun")] {
             ui.painter().text(
@@ -328,6 +309,23 @@ fn activity_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_opens_the_leading_home_day_outside_its_regular_range() {
+        let today = NaiveDate::from_ymd_opt(2024, 8, 31).unwrap();
+        let leading_day = NaiveDate::from_ymd_opt(2023, 8, 27).unwrap();
+        let regular_start = history::activity_start(today);
+        assert!(leading_day < regular_start);
+        assert_eq!(calendar_range(today, None), (regular_start, today));
+        assert_eq!(
+            calendar_range(today, Some(leading_day)),
+            (leading_day, leading_day)
+        );
+        assert_eq!(
+            calendar_range(today, leading_day.pred_opt()),
+            (regular_start, today),
+        );
+    }
 
     #[test]
     fn activity_streaks_break_on_missing_and_zero_days_and_end_today() {

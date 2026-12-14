@@ -4,7 +4,7 @@
 
 [Home header comparison](assets/windows-matched/home-rust-after.jpg) · [Previous visual pass](assets/windows-final-home.jpg) · [Original window capture](assets/windows-home.jpg)
 
-Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. The calendar opens Dashboard Activity, and the chart labels dates and token counts. [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
+Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
 
 Select **Models** to open the model breakdown and costs for the selected usage range. Select a session on Home to open its details. Local Codex and Claude activity labels come from their transcripts. [Home rows comparison](WINDOWS_MATCHED_PARITY.md#home-model-and-session-rows)
 
@@ -16,7 +16,9 @@ Open **Settings → Main** to choose the default usage range and which sections 
 
 [Original test capture](assets/windows-home-settings.jpg)
 
-The usage summary, model breakdown, and trends are enabled on a fresh profile. The activity calendar is optional. Model breakdowns are available for Today, This Month, and All Time. Trends shows the selected date range, with a seven-day chart on Today and All Time. The activity calendar covers the last 370 days.
+Usage summary, model breakdown, activity, and trend are enabled on a fresh profile. Model breakdowns are available for Today, This Month, and All Time.
+
+Home activity shows the current calendar month and the previous 11 months in one row of weeks. Scroll sideways to see older dates. Select a tile or the active-day count to open Dashboard Activity. The trend shows up to 45 days with usage, includes Today, and stays on the same dates when you switch the Home summary range. Focus the line and use the arrow keys, Home, or End to read a date's total. [Latest activity capture](assets/windows-home-activity/rust-home-activity-wide.jpg) · [Home activity comparison](WINDOWS_MATCHED_PARITY.md#home-activity-and-trend)
 
 ## Compare with Javis
 

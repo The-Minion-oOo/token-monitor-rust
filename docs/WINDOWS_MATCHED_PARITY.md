@@ -57,6 +57,18 @@ I used the same 430 generated Today tokens in both builds, at 900 × 700 in Ligh
 
 At 340 × 390 both apps showed the saved **Fixture mini** alias with 140 tokens and 33%. In Rust, selecting Models opened usage and costs, and selecting **Reconcile dispatch counts** opened that session with the same 140 tokens. Home uses the existing Today and month scans. Local Codex and Claude Code activity comes from transcript events and expires after ten minutes. When a session has more than one model and the latest is unknown, Rust shows the model count. [Compact Rust window](assets/windows-home-rows/rust-compact-alias.jpg) · [Issue #221](https://github.com/The-Minion-oOo/token-monitor-rust/issues/221)
 
+## Home activity and trend
+
+I compared the same generated Codex and Claude Code logs in Light mode on Windows at 100% scaling. Both Home views showed 2,100 Today tokens and 170 active days. The calendar ran from Sunday December 28, 2025 to Monday December 14, 2026. The line showed the latest 45 days with usage, including Today. Its labels were 9/14, 10/28, and 12/14, and both views showed a peak of 5.1K tokens. I set Javis to Tokens for the heatmap.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Home activity and daily trend](assets/windows-home-activity/javis-home-activity-wide.jpg) | ![Rust Home activity and daily trend](assets/windows-home-activity/rust-home-activity-wide.jpg) |
+
+At 340 × 690, the most recent months were in view on open. In Rust I moved back to older months with horizontal scrolling and used Home and End to move to the first and last calendar weeks. With the trend focused I checked the first date, the next recorded date, and Today. Clicking a tile opened that date in Dashboard Activity. The separate Dashboard calendar retained all 181 active days, a current streak of 3 and a longest streak of 8 after I removed 293 generated log files and restarted.
+
+Rust uses token intensity. Javis offers cost intensity as a separate setting and can include cost in its tooltip. The captures use the same metrics and chart inputs and show the remaining differences in typography and spacing. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
