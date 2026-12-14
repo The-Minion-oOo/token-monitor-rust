@@ -10,9 +10,7 @@ Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and 
 
 The Windows build shows usage history and estimated costs, including per-model breakdowns for Today, This Month, and All Time. You can pair the Android companion from Windows Settings. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](docs/WINDOWS_HISTORY.md) · [Preview 4 benchmark](docs/WINDOWS_PREVIEW_4.md)
 
-## In development on `main`
-
-These features are in the source tree and will be available in a later Windows preview.
+## What you can try
 
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](docs/WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](docs/WINDOWS_DASHBOARD.md) · [Activity calendar](docs/WINDOWS_ACTIVITY.md)
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](docs/WINDOWS_HOME.md) · [Windows Settings](docs/WINDOWS_SETTINGS_LIMITS_VISUAL.md) · [Tray](docs/WINDOWS_TRAY_READOUTS.md) · [Edge Dock](docs/WINDOWS_EDGE_DOCK.md) · [Floating bubble](docs/WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](docs/WINDOWS_SHORTCUTS.md)

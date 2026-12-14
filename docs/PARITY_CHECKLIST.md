@@ -76,7 +76,7 @@ Each PR records what changed and how I checked it. For benchmark runs I put the 
 
 ### Windows visual parity (open)
 
-I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. I’m finishing the development milestones through 18.6 before returning to the remaining visual work. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
+I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. The Home limits panel is the next visual check after Desktop Preview 5. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
 
 - [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70) · [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
 - [ ] **V2 Home limits panel.** Compare the empty panel and populated quota bars against the same local response, including resets and stale data.

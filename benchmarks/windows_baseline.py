@@ -58,20 +58,31 @@ class DevTools:
                                                   http_no_proxy=['127.0.0.1'])
         self.seq = 0
 
-    def call(self, method, params=None):
+    def call(self, method, params=None, *, read_timeout=None):
         self.seq += 1
         self.socket.send(json.dumps({'id': self.seq, 'method': method, 'params': params or {}}))
-        while True:
-            event = json.loads(self.socket.recv())
-            if event.get('id') == self.seq:
-                if 'error' in event:
-                    raise RuntimeError(event['error'])
-                return event.get('result', {})
+        deadline = None if read_timeout is None else time.perf_counter() + read_timeout
+        previous_timeout = self.socket.gettimeout()
+        try:
+            while True:
+                if deadline is not None:
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        raise websocket.WebSocketTimeoutException(f'Timed out waiting for {method}')
+                    self.socket.settimeout(remaining)
+                event = json.loads(self.socket.recv())
+                if event.get('id') == self.seq:
+                    if 'error' in event:
+                        raise RuntimeError(event['error'])
+                    return event.get('result', {})
+        finally:
+            if deadline is not None:
+                self.socket.settimeout(previous_timeout)
 
-    def evaluate(self, expression):
+    def evaluate(self, expression, *, read_timeout=None):
         result = self.call('Runtime.evaluate', {
             'expression': expression, 'returnByValue': True, 'awaitPromise': True,
-        })
+        }, read_timeout=read_timeout)
         if 'exceptionDetails' in result:
             raise RuntimeError(result['exceptionDetails'].get('text', 'Renderer evaluation failed'))
         return result['result'].get('value')
@@ -305,13 +316,15 @@ def measure_electron(process, port, started, expected, workload, idle_seconds, r
                 lambda: True if main.evaluate('Boolean(window.tokenMonitor?.getSettings)') else None,
                 'renderer preload', process, startup_timeout,
             )
-            profile_id = main.evaluate('window.tokenMonitor.getSettings().then(s => s.deviceId)')
+            profile_id = main.evaluate('window.tokenMonitor.getSettings().then(s => s.deviceId)',
+                                       read_timeout=startup_timeout)
             if profile_id != 'benchmark-windows':
                 raise RuntimeError('The app did not pick up the benchmark profile')
             result['startup_ms'] = round(
                 (wait_total(main, 'totalTokens', expected, process, startup_timeout) - started) * 1000)
             if expected_scanner is not None:
-                status = main.evaluate('window.tokenMonitor.getTokscaleStatus().then(value => value.current)')
+                status = main.evaluate('window.tokenMonitor.getTokscaleStatus().then(value => value.current)',
+                                       read_timeout=startup_timeout)
                 if not status or status['source'] != 'bundled' or Path(status['path']).resolve() != expected_scanner:
                     raise RuntimeError('Javis did not use the expected bundled scanner')
             if workload is not None:
