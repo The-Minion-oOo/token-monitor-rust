@@ -4,9 +4,15 @@ An authorized producer can send a JSON snapshot to `POST /api/ingest`. Send `Aut
 
 Send later changes to `POST /api/ingest/delta` with the device ID, the last acknowledged `baseRevision`, and a JSON Patch array. A valid change returns the next revision. A stale, missing, or evicted base receives `409 upload_baseline_mismatch`. Send a current full snapshot to recover. A malformed patch leaves the last accepted snapshot and revision available. [Javis upload contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/uploadDelta.js) · [JSON Patch operations](https://www.rfc-editor.org/rfc/rfc6902.html)
 
-The Windows Hub keeps up to 32 producer snapshots in memory with a total 32 MiB serialized budget. A request or reconstructed snapshot can be up to 2 MiB. The Hub strips titles, previews and message text fields from the Today, This Month and All Time session records before storing a snapshot. Replacing the Hub secret invalidates the upload baselines. The built-in local collector keeps its own device ID and usage.
+The Windows Hub keeps up to 32 producer snapshots in memory with a total 32 MiB serialized budget. A request or reconstructed snapshot can be up to 2 MiB. The Hub starts with session title sharing off and strips titles, previews and message text from the Today, This Month and All Time session records. Replacing the Hub secret invalidates the upload baselines. The built-in local collector keeps its own device ID and usage.
 
 Send `x-token-monitor-response: minimal` for a small acknowledgment. The default acknowledgment includes the current combined stats. The Hub also limits retained producer summaries to 12 MiB, evicting the oldest accepted entries first. [Windows Hub devices](WINDOWS_HUB_DEVICES.md)
+
+## Session title sharing
+
+Start the Windows Hub with `--hub --hub-session-titles` to allow title sharing. A producer can check `GET /api/sync/content`, then enable sharing for its device with `PUT /api/sync/titles/{deviceId}`. Include the returned `generation` as `sessionTitleSyncGeneration` in uploads. The Hub can retain a title of up to 160 characters when the device’s current generation matches. Message text and previews stay private.
+
+Revoking consent, replacing the owner, or removing the device clears retained titles and invalidates the old upload revision. The Hub keeps consent generations across restarts. Paged details and the Windows producer are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Consent replay](../benchmarks/windows_hub_title_privacy.py)
 
 ## Windows replay
 
