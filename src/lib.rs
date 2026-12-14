@@ -12,6 +12,10 @@ mod standalone;
 mod desktop_ui;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod notch_geometry;
+#[cfg(any(target_os = "macos", test))]
+mod session_activity;
 
 #[cfg(windows)]
 mod android_sync;

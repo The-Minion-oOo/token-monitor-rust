@@ -1,7 +1,7 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow, NSWindowStyleMask,
+    NSFloatingWindowLevel, NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -18,6 +18,12 @@ fn window(frame: &eframe::Frame) -> Option<Retained<NSWindow>> {
     // The borrowed frame handle supplies a live AppKit view on the main thread.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     view.window()
+}
+
+pub(super) fn active_screen(frame: &eframe::Frame) -> Option<Retained<NSScreen>> {
+    window(frame)
+        .and_then(|window| window.screen())
+        .or_else(|| MainThreadMarker::new().and_then(NSScreen::mainScreen))
 }
 
 pub(super) fn apply_window_mode(frame: &eframe::Frame, mode: WindowMode) -> bool {

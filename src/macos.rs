@@ -1,11 +1,14 @@
+mod notch;
 mod platform;
 mod preferences;
 
 use crate::agent::scan::Scanner;
 use crate::desktop_ui::{ThemeChoice, format_tokens, icon_pixels, token_total, usage_row};
+use crate::notch_geometry::NotchMode;
 use crate::scanner_report::{ModelReport, ScannerClient, Tool, shared_model_label};
 use eframe::egui::{self, Context, Key, Ui, ViewportCommand};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState, hotkey::HotKey};
+use notch::Notch;
 use platform::{LoginItem, LoginStatus, apply_window_mode, set_window_alpha, window_state};
 use preferences::{Preferences, Saved, WindowMode, Zoom};
 use serde_json::json;
@@ -204,6 +207,9 @@ enum Action {
     StartHidden(bool),
     SetShortcut(Option<HotKey>),
     TestShortcutConflict(HotKey),
+    NotchMode(NotchMode),
+    NotchHover(bool),
+    NotchClick,
 }
 
 fn menu_action(id: &str) -> Option<Action> {
@@ -290,6 +296,12 @@ fn benchmark_action(line: &str) -> Option<Action> {
         "dashboard-floating" => Some(Action::Mode(Page::Dashboard, WindowMode::Floating)),
         "start-hidden" => Some(Action::StartHidden(true)),
         "clear-shortcut" => Some(Action::SetShortcut(None)),
+        "notch-auto" => Some(Action::NotchMode(NotchMode::Auto)),
+        "notch-pill" => Some(Action::NotchMode(NotchMode::Pill)),
+        "notch-off" => Some(Action::NotchMode(NotchMode::Off)),
+        "notch-enter" => Some(Action::NotchHover(true)),
+        "notch-leave" => Some(Action::NotchHover(false)),
+        "notch-click" => Some(Action::NotchClick),
         name => menu_action(name),
     }
 }
@@ -311,6 +323,7 @@ struct Desktop {
     page: Page,
     period: usize,
     preferences: Preferences,
+    notch: Notch,
     applied_mode: Option<WindowMode>,
     login: LoginItem,
     login_error: Option<String>,
@@ -330,6 +343,11 @@ impl Desktop {
     fn new(ctx: &Context, options: Options, initial: io::Result<Saved>) -> io::Result<Self> {
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let preferences = Preferences::open(&options.profile, ctx, initial);
+        let codex = std::env::var_os("CODEX_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+            .unwrap_or_else(|| options.profile.join("codex"));
         let collector = Collector::new(ctx.clone(), options.scanner, options.profile)?;
         let (sender, actions) = mpsc::channel();
         let tray = tray(&sender, ctx)
@@ -355,6 +373,7 @@ impl Desktop {
             page: Page::Home,
             period: 0,
             preferences,
+            notch: Notch::new(codex),
             applied_mode: None,
             login: LoginItem::open(options.login_changes),
             login_error: None,
@@ -432,6 +451,13 @@ impl Desktop {
             Action::TestShortcutConflict(shortcut) => {
                 self.preferences.test_shortcut_conflict(ctx, shortcut);
             }
+            Action::NotchMode(mode) => {
+                let mut next = self.preferences.saved;
+                next.notch = mode;
+                self.preferences.save(ctx, next);
+            }
+            Action::NotchHover(value) => self.notch.benchmark_hover(value),
+            Action::NotchClick => self.notch.benchmark_click(),
         }
         self.pending_report = true;
     }
@@ -508,6 +534,8 @@ impl Desktop {
                     "login": self.login.status(),
                     "login_changes_allowed": self.login.can_change(),
                     "window": window,
+                    "notch_mode": self.preferences.saved.notch,
+                    "notch": self.notch.status(),
                 })
             );
         }
@@ -561,6 +589,17 @@ impl eframe::App for Desktop {
             }
             self.pending_report = true;
         }
+        let mode = self.preferences.saved.notch;
+        let today = if mode != NotchMode::Off && self.error.is_none() {
+            self.reports.as_ref().and_then(|reports| {
+                let report = &reports[0];
+                (report.day == chrono::Local::now().date_naive())
+                    .then(|| report.tool_totals().into_iter().sum::<u128>())
+            })
+        } else {
+            None
+        };
+        self.pending_report |= self.notch.update(ctx, frame, mode, today);
         if !self.visible {
             self.emit(ctx, frame);
         }

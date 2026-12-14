@@ -1,4 +1,5 @@
 use crate::desktop_ui::ThemeChoice;
+use crate::notch_geometry::NotchMode;
 use crate::profile_json;
 use eframe::egui::{Context, Event, Key, Ui};
 use global_hotkey::{
@@ -39,6 +40,7 @@ pub(super) struct Saved {
     pub(super) home_mode: WindowMode,
     pub(super) dashboard_mode: WindowMode,
     pub(super) start_hidden: bool,
+    pub(super) notch: NotchMode,
     shortcut: Option<HotKey>,
 }
 
@@ -50,6 +52,7 @@ impl Default for Saved {
             home_mode: WindowMode::Floating,
             dashboard_mode: WindowMode::Normal,
             start_hidden: false,
+            notch: NotchMode::Off,
             shortcut: None,
         }
     }
@@ -174,6 +177,7 @@ impl Preferences {
         }
         self.saved = next;
         self.notice = None;
+        ctx.request_repaint();
     }
 
     pub(super) fn zoom(&mut self, ctx: &Context, action: Zoom) {
@@ -310,6 +314,12 @@ impl Preferences {
         window_modes(ui, "Home", &mut next.home_mode);
         window_modes(ui, "Dashboard", &mut next.dashboard_mode);
         ui.checkbox(&mut next.start_hidden, "Start with the window hidden");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Notch Panel");
+            for mode in NotchMode::CHOICES {
+                ui.selectable_value(&mut next.notch, mode, mode.label());
+            }
+        });
         ui.separator();
         ui.heading("Keyboard shortcut");
         ui.horizontal_wrapped(|ui| {
