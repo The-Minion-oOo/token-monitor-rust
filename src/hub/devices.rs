@@ -41,6 +41,8 @@ pub(super) struct Device {
     platform: Option<String>,
     kind: Option<String>,
     updated: Option<DateTime<Utc>>,
+    fixed_stamp: Option<String>,
+    fixed_watermark: Option<DateTime<Utc>>,
     received: DateTime<Utc>,
     interval_ms: i64,
     limits_only: bool,
@@ -79,12 +81,19 @@ impl Device {
         let period_bytes = serde_json::to_vec(&periods)
             .expect("JSON periods serialize")
             .len();
+        let updated = time(&raw["updatedAt"]);
         Self {
             id: id.to_owned(),
             name: display_text(&raw["hostname"], 120),
             platform: display_text(&raw["platform"], 24),
             kind: display_text(&raw["deviceKind"], 24),
-            updated: time(&raw["updatedAt"]),
+            updated,
+            fixed_stamp: raw["updatedAt"]
+                .as_str()
+                .filter(|stamp| stamp.len() <= 40)
+                .filter(|_| updated.is_some())
+                .map(str::to_owned),
+            fixed_watermark: updated,
             received: now,
             interval_ms,
             limits_only,
@@ -108,6 +117,7 @@ impl Device {
         let retained_calendar = self.history.retain(previous.map(|device| &device.history));
         if let Some(previous) = previous {
             self.project_info.preserve_disabled(&previous.project_info);
+            self.fixed_watermark = self.fixed_watermark.max(previous.fixed_watermark);
         }
         if self.limits_only
             && let Some(previous) = previous
@@ -122,6 +132,8 @@ impl Device {
                 self.kind.clone_from(&previous.kind);
             }
             self.updated = Some(previous.updated.unwrap_or(previous.received));
+            self.fixed_stamp.clone_from(&previous.fixed_stamp);
+            self.fixed_watermark = previous.fixed_watermark;
             self.ends_at = previous.ends_at;
             self.periods.clone_from(&previous.periods);
             self.period_bytes = previous.period_bytes;
@@ -150,6 +162,19 @@ impl Device {
 
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn fixed_observation(&self) -> Option<super::fixed_ranges::Observation> {
+        let instant = self.updated?;
+        if Some(instant) != self.fixed_watermark {
+            return None;
+        }
+        Some(super::fixed_ranges::Observation {
+            stamp: self.fixed_stamp.clone()?,
+            instant,
+            day: self.history_day?,
+            projects: self.project_info.enabled(),
+        })
     }
 
     pub(super) fn project_claim(&self) -> Option<&str> {
