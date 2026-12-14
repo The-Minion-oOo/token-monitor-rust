@@ -1,0 +1,30 @@
+This AppImage contains AppImage Type 2 Runtime 20251108 (MIT). The runtime
+source archive includes the copyright notices in src/runtime/runtime.c.
+https://github.com/AppImage/type2-runtime/tree/20251108
+
+The runtime uses libfuse 3.15.0 under LGPL 2.1. The upstream AppImage build
+applies patches/libfuse/mount.c.diff before compiling libfuse. The libfuse
+source, the patch, and the build scripts are included here. See
+libfuse-LGPL2.txt. You may modify and relink this runtime for your own use
+and reverse engineer it for debugging those modifications.
+
+The runtime also includes squashfuse, musl, zlib, zstd, and mimalloc. Their
+notices are included in this directory. The upstream Docker build uses
+the Alpine 3.21 packages for musl, zlib, zstd, and mimalloc.
+https://github.com/vasi/squashfuse/tree/0.5.2
+https://musl.libc.org/
+https://github.com/madler/zlib/tree/v1.3.1
+https://github.com/facebook/zstd/tree/v1.5.6
+https://github.com/microsoft/mimalloc/tree/v2.1.7
+
+For a modified runtime, extract type2-runtime-20251108.tar.gz. Follow
+its BUILD.md to rebuild with Docker and ARCH=x86_64. Its build scripts
+specify the libfuse and squashfuse archives and the Alpine base image.
+The build uses Alpine package repositories and is not a bitwise rebuild.
+
+Run the AppImage with --appimage-extract in an empty directory to get
+squashfs-root. Run appimagetool with ARCH=x86_64, --no-appstream, and
+--runtime-file pointing to the rebuilt x86_64 runtime, followed by
+squashfs-root and a new output filename. This replaces the runtime while
+keeping the application payload. Appimagetool itself can run with
+--appimage-extract-and-run as its first argument.

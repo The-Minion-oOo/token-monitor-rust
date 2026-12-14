@@ -12,10 +12,12 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = "x86_64-pc-windows-msvc"
+LINUX = "x86_64-unknown-linux-gnu"
 PLATFORMS = {
     TARGET: "Windows x64",
     "aarch64-apple-darwin": "macOS Apple silicon",
     "x86_64-apple-darwin": "macOS Intel",
+    LINUX: "Linux x64",
 }
 FALLBACK = ROOT / "scripts/packaging/licenses"
 SCANNER_COMMIT = "f939029b4bc8f48412127890c1b9297b83024a26"
@@ -38,10 +40,12 @@ def command(*args, cwd):
 
 
 def registry_packages(directory, package, target):
+    features = ("--features", "linux-desktop") if target == LINUX and directory == ROOT else ()
     metadata = json.loads(command("cargo", "metadata", "--locked", "--format-version", "1",
-                                  "--filter-platform", target, cwd=directory))
+                                  "--filter-platform", target, *features, cwd=directory))
     tree = command("cargo", "tree", "--locked", "--target", target, "-p", package,
-                   "--edges", "normal,build", "--prefix", "none", "--format", "{p}", cwd=directory)
+                   "--edges", "normal,build", "--prefix", "none", "--format", "{p}",
+                   *features, cwd=directory)
     versions = {tuple(line.split()[:2]) for line in tree.splitlines()}
     return [p for p in metadata["packages"] if p["source"] and (p["name"], "v" + p["version"]) in versions]
 
