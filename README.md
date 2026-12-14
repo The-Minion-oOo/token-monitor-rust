@@ -35,6 +35,8 @@ In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard.
 
 The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
 
+The optional Edge Dock shows Today’s usage and estimated cost along either edge of the selected display. It can stay expanded, auto-hide, or auto-hide when the active app is fullscreen. It moves to the primary display if the preferred display disconnects.
+
 ## How the preview compares
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.

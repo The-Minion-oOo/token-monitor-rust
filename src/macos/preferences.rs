@@ -1,4 +1,5 @@
 use crate::desktop_ui::ThemeChoice;
+use crate::edge_geometry::{DockSettings, Edge, Mode as DockMode};
 use crate::notch_geometry::NotchMode;
 use crate::profile_json;
 use eframe::egui::{Context, Event, Key, Ui};
@@ -8,6 +9,8 @@ use global_hotkey::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+use super::edge_dock::Screen;
 
 const DEFAULT_ZOOM: u8 = 100;
 const MIN_ZOOM: u8 = 70;
@@ -41,6 +44,7 @@ pub(super) struct Saved {
     pub(super) dashboard_mode: WindowMode,
     pub(super) start_hidden: bool,
     pub(super) notch: NotchMode,
+    pub(super) edge_dock: DockSettings,
     shortcut: Option<HotKey>,
 }
 
@@ -53,6 +57,7 @@ impl Default for Saved {
             dashboard_mode: WindowMode::Normal,
             start_hidden: false,
             notch: NotchMode::Off,
+            edge_dock: DockSettings::default(),
             shortcut: None,
         }
     }
@@ -290,7 +295,7 @@ impl Preferences {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, screens: &[Screen]) {
         let mut next = self.saved;
         ui.heading("Appearance");
         ui.horizontal_wrapped(|ui| {
@@ -321,6 +326,8 @@ impl Preferences {
             }
         });
         ui.separator();
+        edge_dock_settings(ui, &mut next.edge_dock, screens);
+        ui.separator();
         ui.heading("Keyboard shortcut");
         ui.horizontal_wrapped(|ui| {
             let label = if self.capture {
@@ -345,6 +352,43 @@ impl Preferences {
             ui.label(notice);
         }
     }
+}
+
+fn edge_dock_settings(ui: &mut Ui, settings: &mut DockSettings, screens: &[Screen]) {
+    ui.heading("Edge Dock");
+    ui.horizontal_wrapped(|ui| {
+        for mode in DockMode::CHOICES {
+            ui.selectable_value(&mut settings.mode, mode, mode.label());
+        }
+    });
+    if settings.mode == DockMode::Off {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Screen edge");
+        for edge in [Edge::Left, Edge::Right] {
+            ui.selectable_value(&mut settings.edge, edge, edge.label());
+        }
+    });
+    let selected = settings.display.map_or("Primary display", |id| {
+        screens
+            .iter()
+            .find(|screen| screen.display.id == Some(id))
+            .map_or("Saved display unavailable", |screen| screen.name.as_str())
+    });
+    eframe::egui::ComboBox::from_id_salt("edge-dock-display")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut settings.display, None, "Primary display");
+            for screen in screens.iter().filter(|screen| screen.display.id.is_some()) {
+                ui.selectable_value(&mut settings.display, screen.display.id, &screen.name);
+            }
+        });
+    ui.add(
+        eframe::egui::Slider::new(&mut settings.offset, 0..=100)
+            .suffix("%")
+            .text("Offset from top"),
+    );
 }
 
 fn window_modes(ui: &mut Ui, name: &str, mode: &mut WindowMode) {

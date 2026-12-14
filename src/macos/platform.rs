@@ -1,7 +1,8 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSApplicationPresentationOptions, NSFloatingWindowLevel, NSNormalWindowLevel,
+    NSScreen, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,6 +25,14 @@ pub(super) fn active_screen(frame: &eframe::Frame) -> Option<Retained<NSScreen>>
     window(frame)
         .and_then(|window| window.screen())
         .or_else(|| MainThreadMarker::new().and_then(NSScreen::mainScreen))
+}
+
+pub(super) fn active_app_fullscreen() -> bool {
+    MainThreadMarker::new().is_some_and(|mtm| {
+        NSApplication::sharedApplication(mtm)
+            .currentSystemPresentationOptions()
+            .contains(NSApplicationPresentationOptions::FullScreen)
+    })
 }
 
 pub(super) fn apply_window_mode(frame: &eframe::Frame, mode: WindowMode) -> bool {

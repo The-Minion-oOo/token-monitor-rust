@@ -1,22 +1,5 @@
+pub(super) use crate::edge_geometry::Edge;
 use crate::windows::surface::{Rect, px};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Edge {
-    Left,
-    #[default]
-    Right,
-}
-
-impl Edge {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left",
-            Self::Right => "Right",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Card {

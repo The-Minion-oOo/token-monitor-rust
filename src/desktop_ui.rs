@@ -68,6 +68,16 @@ pub(crate) fn format_tokens(tokens: impl Display) -> String {
     result
 }
 
+pub(crate) fn compact_tokens(tokens: impl Into<u128>) -> String {
+    let tokens = tokens.into();
+    for (unit, size) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("K", 1e3)] {
+        if tokens as f64 >= size {
+            return format!("{:.1}{unit}", tokens as f64 / size);
+        }
+    }
+    tokens.to_string()
+}
+
 pub(crate) fn icon_pixels() -> Vec<u8> {
     let mut rgba = vec![0; 32 * 32 * 4];
     for y in 3_usize..29 {

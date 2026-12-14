@@ -1,3 +1,4 @@
+use crate::screen_geometry::{Rect, snap};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -21,32 +22,6 @@ impl NotchMode {
             Self::Notch => "Notch",
             Self::Pill => "Pill",
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub(crate) struct Rect {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
-}
-
-impl Rect {
-    fn right(self) -> f64 {
-        self.x + self.width
-    }
-
-    fn top(self) -> f64 {
-        self.y + self.height
-    }
-
-    fn valid(self) -> bool {
-        [self.x, self.y, self.width, self.height]
-            .into_iter()
-            .all(f64::is_finite)
-            && self.width > 0.0
-            && self.height > 0.0
     }
 }
 
@@ -120,15 +95,10 @@ pub(crate) fn layout(screen: Screen, mode: NotchMode, pose: Pose) -> Option<Layo
         Pose::Peek => (closed_width + 20.0, band + 5.0),
         Pose::Open => (closed_width.max(380.0), band + 54.0),
     };
-    let scale = if screen.scale.is_finite() && screen.scale > 0.0 {
-        screen.scale
-    } else {
-        1.0
-    };
     let width = width.min(screen.bounds.width);
     let inset = inset.min((screen.bounds.height - 1.0).max(0.0));
     let height = height.min(screen.bounds.height - inset).max(1.0);
-    let x = ((center - width / 2.0) * scale).round() / scale;
+    let x = snap(center - width / 2.0, screen.scale);
     Some(Layout {
         frame: Rect {
             x: x.clamp(screen.bounds.x, screen.bounds.right() - width),
