@@ -1,5 +1,5 @@
-use std::fs::{self, Metadata};
-use std::io::{ErrorKind, Read};
+use std::fs::{self, DirEntry, Metadata};
+use std::io::{self, ErrorKind, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
@@ -23,6 +23,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_LIMIT: u64 = 16_384;
 const MAX_DISTROS: usize = 24;
 const MAX_HOMES: usize = 32;
+const MAX_SENPI_PROJECTS: usize = 128;
 
 const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Codex, ".codex/sessions"),
@@ -39,6 +40,16 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Qwen, ".qwen/projects"),
     (Tool::Grok, ".grok"),
     (Tool::Gemini, ".gemini/tmp"),
+    (Tool::Copilot, ".copilot/otel"),
+    (Tool::Amp, ".local/share/amp/threads"),
+    (
+        Tool::Kilo,
+        ".config/Code/User/globalStorage/kilocode.kilo-code/tasks",
+    ),
+    (
+        Tool::Kilo,
+        ".vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks",
+    ),
     (
         Tool::Cline,
         ".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks",
@@ -52,6 +63,7 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Senpi, ".omo/agent/sessions"),
     (Tool::Senpi, ".omo/memory"),
     (Tool::Senpi, ".senpi/agent/sessions"),
+    (Tool::Senpi, ".omo/senpi-task/children"),
     (Tool::CommandCode, ".commandcode/projects"),
     (Tool::Dsh, ".dsh/sessions"),
     (Tool::Droid, ".factory/sessions"),
@@ -125,6 +137,9 @@ impl Sources {
             }
             let mount = PathBuf::from(format!(r"\\wsl$\{distribution}"));
             for home in homes(mount) {
+                if cancelled() {
+                    return Roots::default();
+                }
                 roots.roots.extend(file_roots(&home));
                 if let Some(path) = snapshots::published(&home) {
                     published.push(path);
@@ -314,17 +329,24 @@ pub(crate) fn path_is_available(path: &Path) -> bool {
     })
 }
 
-fn homes(mount: PathBuf) -> impl Iterator<Item = PathBuf> {
-    let root = mount.join("home");
-    let users = safe_dir(&root)
-        .then(|| root.read_dir().ok())
-        .flatten()
-        .into_iter()
-        .flatten()
+fn child_directories<I: Iterator<Item = io::Result<DirEntry>>>(
+    entries: I,
+    max_entries: usize,
+) -> impl Iterator<Item = PathBuf> + use<I> {
+    entries
+        .take(max_entries)
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_str().is_some_and(component))
         .map(|entry| entry.path())
         .filter(|path| safe_dir(path))
+}
+
+fn homes(mount: PathBuf) -> impl Iterator<Item = PathBuf> {
+    let root = mount.join("home");
+    let users = safe_dir(&root)
+        .then(|| child_directories(root.read_dir().into_iter().flatten(), usize::MAX))
+        .into_iter()
+        .flatten()
         .take(MAX_HOMES);
     users.chain(
         [mount.join("root")]
@@ -351,7 +373,26 @@ fn file_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
             }
             Some((tool, candidate))
         })
+        .chain(senpi_project_children(home))
         .collect()
+}
+
+fn senpi_project_children(home: &Path) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {
+    let projects = home.join(".omo/agent/projects");
+    safe_ancestors(&projects)
+        .then(|| {
+            child_directories(
+                projects.read_dir().into_iter().flatten(),
+                MAX_SENPI_PROJECTS,
+            )
+        })
+        .into_iter()
+        .flatten()
+        .filter_map(|project| {
+            let tasks = project.join("senpi-task");
+            let children = tasks.join("children");
+            (safe_dir(&tasks) && safe_dir(&children)).then_some((Tool::Senpi, children))
+        })
 }
 
 fn cached_root_available(tool: Tool, path: &Path) -> bool {
@@ -422,6 +463,23 @@ mod tests {
         fs::create_dir(&unified).unwrap();
         assert!(file_roots(home).is_empty());
         assert!(!cached_root_available(roots[0].0, &roots[0].1));
+    }
+
+    #[test]
+    fn applies_the_child_entry_limit_before_filtering() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("00-unrelated"), b"").unwrap();
+        let project = root.join("10-project");
+        fs::create_dir(&project).unwrap();
+        let mut entries = fs::read_dir(root)
+            .unwrap()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+        entries.sort_by_key(DirEntry::file_name);
+        let mut entries = entries.into_iter().map(Ok);
+        assert!(child_directories(entries.by_ref(), 1).next().is_none());
+        assert_eq!(child_directories(entries, 1).collect::<Vec<_>>(), [project]);
     }
 
     #[test]

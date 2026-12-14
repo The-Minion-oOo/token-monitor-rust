@@ -56,13 +56,17 @@ def instant(mark):
     return mark.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def copilot(home, vscode, today):
+def copilot_otel(home, today):
     span = {'type': 'span', 'traceId': 'fixture-cli-trace', 'spanId': 'fixture-cli-span',
             'name': 'chat gpt-5.4', 'endTime': [int(today.timestamp()), 9000000],
             'attributes': {'gen_ai.operation.name': 'chat', 'gen_ai.response.model': 'gpt-5.4',
                            'gen_ai.usage.input_tokens': 40, 'gen_ai.usage.output_tokens': 9,
                            'gen_ai.usage.cache_read.input_tokens': 10}}
     write(home / '.copilot/otel/fixture.jsonl', [span, span], lines=True)
+
+
+def copilot(home, vscode, today):
+    copilot_otel(home, today)
     session = '6d45d621-c8fc-4bde-85fa-0dc9be44af61.jsonl'
     request = {'requestId': 'fixture-vscode', 'timestamp': ticks(today), 'modelId': 'copilot/auto',
                'completionTokens': 11, 'promptTokens': 61,
