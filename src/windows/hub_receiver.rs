@@ -7,7 +7,9 @@ mod shared_form;
 mod shared_settings_view;
 
 use crate::hub::{DeviceSummary, Hub};
-use crate::hub_client::{Connection, Endpoint, NamedRange, ProjectRange, State, Status};
+use crate::hub_client::{
+    Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
+};
 use crate::hub_wire::LOCAL_DEVICE_ID;
 use account_sync::AccountSync;
 use chrono::{Local, NaiveDate};
@@ -19,7 +21,9 @@ use serde::Deserialize;
 use sessions_view::SessionsView;
 pub(super) use shared_settings_view::Command as SharedCommand;
 use shared_settings_view::SharedSettingsView;
+use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -39,6 +43,9 @@ pub(super) enum Command {
     },
     Remove {
         id: u64,
+    },
+    ShareUsage {
+        enabled: bool,
     },
     Inspect,
 }
@@ -71,6 +78,8 @@ pub(super) struct Receiver {
     sessions: SessionsView,
     shared: SharedSettingsView,
     accounts: AccountSync,
+    outbound: Option<(u64, u64)>,
+    own_hub: Option<SocketAddr>,
 }
 
 impl Receiver {
@@ -96,6 +105,8 @@ impl Receiver {
             sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
             accounts: AccountSync::open(root),
+            outbound: None,
+            own_hub: None,
         };
         match receiver.profiles.resume() {
             Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
@@ -159,6 +170,7 @@ impl Receiver {
             Status::Unauthorized => "Hub rejected the secret. Check it and connect again.",
             Status::Rejected => "Could not open a stats stream at this Hub address.",
         });
+        self.sharing_ui(ui);
         if let Some(error) = self.error {
             ui.label(error);
         }
@@ -194,6 +206,87 @@ impl Receiver {
             }
         }
         change
+    }
+
+    fn sharing_ui(&mut self, ui: &mut Ui) {
+        let Some(id) = self.active else {
+            return;
+        };
+        let mut enabled = self.profiles.usage_device(id).is_some();
+        let same_hub = self.sending_to_own_hub();
+        if ui.add_enabled(
+            enabled || !same_hub,
+            eframe::egui::Checkbox::new(&mut enabled, "Share local usage with this Hub"),
+        ).on_hover_text("Stopping uploads leaves previously shared usage on the Hub. Use Remove device to clear it.").changed() {
+            self.share_usage(enabled);
+        }
+        if same_hub {
+            ui.small("This app already publishes local usage to its own Hub.");
+        } else if enabled {
+            let status = self
+                .connection
+                .as_ref()
+                .map_or(UploadStatus::Idle, Connection::upload_status);
+            ui.small(match status {
+                UploadStatus::Idle | UploadStatus::Waiting => "Waiting to share local usage",
+                UploadStatus::Sending => "Sharing local usage…",
+                UploadStatus::Shared => "Local usage shared",
+                UploadStatus::Rejected => "The Hub did not accept the local usage summary.",
+                UploadStatus::Unauthorized => "The Hub rejected the upload secret.",
+            });
+        }
+    }
+
+    fn sending_to_own_hub(&self) -> bool {
+        self.own_hub.is_some_and(|address| {
+            self.connection
+                .as_ref()
+                .is_some_and(|connection| connection.sends_to(address))
+        })
+    }
+
+    fn share_usage(&mut self, enabled: bool) {
+        let Some(id) = self.active else {
+            return;
+        };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_usage(id, enabled) {
+            self.error = Some(error);
+        } else if !enabled {
+            self.outbound = None;
+            if let Some(connection) = &self.connection {
+                connection.offer_usage(None);
+            }
+        }
+    }
+
+    pub(super) fn offer_usage(
+        &mut self,
+        version: Option<u64>,
+        own_hub: Option<SocketAddr>,
+        build: impl FnOnce(&str) -> Option<Upload>,
+    ) {
+        self.own_hub = own_hub;
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let eligible = || {
+            if self.state.status != Status::Connected || self.sending_to_own_hub() {
+                return None;
+            }
+            let epoch = self.state.snapshot.as_ref()?.connection_epoch;
+            let id = self.profiles.usage_device(self.active?)?;
+            Some(((version?, epoch), id))
+        };
+        let scope = eligible();
+        let next = scope.map(|(key, _)| key);
+        if next != self.outbound {
+            let upload = scope.and_then(|(_, id)| build(id)).map(Arc::new);
+            connection.offer_usage(upload);
+            self.outbound = next;
+        }
     }
 
     pub(super) fn hosted_devices(&mut self, ui: &mut Ui, hub: &Hub) {
@@ -463,6 +556,7 @@ impl Receiver {
             }
             Command::Select { id } => self.select(id, ctx),
             Command::Remove { id } => self.remove(id),
+            Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::Inspect => (),
         }
         emit_benchmark(BenchmarkEvent::HubProfiles {
@@ -502,6 +596,7 @@ impl Receiver {
         self.remote_removal = None;
         self.history = HistoryView::default();
         self.projects = ProjectsView::default();
+        self.outbound = None;
         self.sessions.new_connection();
         self.shared = SharedSettingsView::default();
         self.accounts.select(None);

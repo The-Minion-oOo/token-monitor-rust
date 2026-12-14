@@ -204,6 +204,68 @@ pub fn snapshot(
     recent: Option<&RecentModelReports>,
     observed: DateTime<Utc>,
 ) -> Published {
+    let LocalReport { mut device, days } = local_report(
+        LOCAL_DEVICE_ID,
+        snapshot,
+        history,
+        lifetime,
+        recent,
+        observed,
+    );
+    let daily = days
+        .iter()
+        .filter_map(|(&day, d)| d.history_point(day))
+        .collect();
+    let history = crate::hub::history::local(daily, snapshot.day);
+    device["receivedAt"] = device["updatedAt"].clone();
+    device["historyAvailable"] = (!history["daily"].as_array().is_none_or(Vec::is_empty)).into();
+    let mut stats = json!({
+        "updatedAt": device["updatedAt"], "periods": device["periods"], "devices": [&device],
+        "projectsIncomplete": true,
+    });
+    crate::hub::history::decorate_stats(&mut stats, &history);
+    crate::hub::history::keep_local_preview_attribution(&mut stats, &history);
+    device["history"] = history.clone();
+    Published {
+        stats,
+        devices: json!({ "devices": [device] }),
+        history,
+        subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
+    }
+}
+
+pub(crate) fn sender_device(
+    id: &str,
+    snapshot: &Snapshot,
+    history: Option<&History>,
+    lifetime: Option<&ModelReport>,
+    recent: Option<&RecentModelReports>,
+    observed: DateTime<Utc>,
+    interval: std::time::Duration,
+) -> Value {
+    let mut device = local_report(id, snapshot, history, lifetime, recent, observed).device;
+    device["syncUploadIntervalMs"] = json!(match interval.as_secs() {
+        0..=300 => 0,
+        301..=600 => 600_000,
+        601..=1200 => 1_200_000,
+        _ => 1_800_000,
+    });
+    device
+}
+
+struct LocalReport {
+    device: Value,
+    days: BTreeMap<NaiveDate, Breakdown>,
+}
+
+fn local_report(
+    id: &str,
+    snapshot: &Snapshot,
+    history: Option<&History>,
+    lifetime: Option<&ModelReport>,
+    recent: Option<&RecentModelReports>,
+    observed: DateTime<Utc>,
+) -> LocalReport {
     let date = snapshot.day;
     let mut days = BTreeMap::new();
     if let Some(history) = history.filter(|h| h.through == date) {
@@ -262,11 +324,6 @@ pub fn snapshot(
         }
     }
 
-    let daily: Vec<_> = days
-        .iter()
-        .filter_map(|(&day, d)| d.history_point(day))
-        .collect();
-    let history = crate::hub::history::local(daily, date);
     let updated = observed.to_rfc3339_opts(SecondsFormat::Millis, true);
     let tracked: Vec<_> = Tool::ALL
         .into_iter()
@@ -277,29 +334,17 @@ pub fn snapshot(
         })
         .map(Tool::id)
         .collect();
-    let mut device = json!({
-        "deviceId": LOCAL_DEVICE_ID, "hostname": "Token Monitor Rust",
+    let device = json!({
+        "deviceId": id, "hostname": "Token Monitor Rust",
         "platform": "win32", "osName": "Windows", "deviceKind": "desktop",
-        "trackedClients": tracked, "updatedAt": updated, "receivedAt": updated,
-        "historyAvailable": !history["daily"].as_array().is_none_or(Vec::is_empty), "projectsEnabled": false, "periods": periods,
+        "trackedClients": tracked, "updatedAt": updated,
+        "projectsEnabled": false, "periods": periods,
         "periodWindows": {
             "today": {"key": date, "endsAt": window_end(date.succ_opt())},
             "month": {"endsAt": window_end(month_start(date).checked_add_months(Months::new(1)))},
         },
     });
-    let mut stats = json!({
-        "updatedAt": updated, "periods": periods, "devices": [&device],
-        "projectsIncomplete": true,
-    });
-    crate::hub::history::decorate_stats(&mut stats, &history);
-    crate::hub::history::keep_local_preview_attribution(&mut stats, &history);
-    device["history"] = history.clone();
-    Published {
-        stats,
-        devices: json!({ "devices": [device] }),
-        history,
-        subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
-    }
+    LocalReport { device, days }
 }
 
 fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {
@@ -315,7 +360,7 @@ mod tests {
     use super::*;
     use crate::usage::Session;
 
-    fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&ModelReport>) -> Published {
+    fn sample() -> Snapshot {
         let day = "2026-12-03".parse().unwrap();
         let tokens = Tokens {
             input: 4,
@@ -324,7 +369,7 @@ mod tests {
             cache_read: 1,
             cache_write: 1,
         };
-        let today = Snapshot {
+        Snapshot {
             day,
             total: tokens.total(),
             tools: BTreeMap::from([(Tool::Codex, tokens)]),
@@ -338,7 +383,12 @@ mod tests {
                 local_cost: Default::default(),
                 native_total: None,
             }],
-        };
+        }
+    }
+
+    fn publish(prior: &[(&str, u64, u64)], lifetime: Option<&ModelReport>) -> Published {
+        let today = sample();
+        let day = today.day;
         let history = History {
             through: day,
             days: prior
@@ -356,6 +406,30 @@ mod tests {
             None,
             "2026-12-03T22:10:00Z".parse().unwrap(),
         )
+    }
+
+    #[test]
+    fn sender_includes_fresh_aggregate_periods_without_local_detail() {
+        let today = sample();
+        let reading = "2026-12-03T22:10:00Z".parse().unwrap();
+        let wire = sender_device(
+            "generated-sender",
+            &today,
+            None,
+            None,
+            None,
+            reading,
+            std::time::Duration::from_secs(15 * 60),
+        );
+        assert_eq!(wire["deviceId"], "generated-sender");
+        assert_eq!(wire["syncUploadIntervalMs"], 1_200_000);
+        assert_eq!(wire["projectsEnabled"], false);
+        assert_eq!(wire["periods"]["today"]["totalTokens"], today.total);
+        assert!(wire["periods"]["month"].is_null());
+        assert!(wire["periods"]["allTime"].is_null());
+        assert!(wire["history"].is_null());
+        assert!(wire["receivedAt"].is_null());
+        assert!(!wire.to_string().contains("private-"));
     }
 
     #[test]

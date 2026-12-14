@@ -18,7 +18,7 @@ Revoking consent, replacing the owner, or removing the device clears retained ti
 
 When the upload acknowledgment includes `fixedRanges: 1`, the producer can send pages for Yesterday, This Week, Last 7 Days and Last 30 Days to `PUT /api/fixed-ranges?deviceId=<deviceId>`. Readers can look up the completed revision in `GET /api/stats` and fetch its pages through `GET /api/fixed-ranges`. An incomplete revision stays hidden. Revoking title consent clears retained and unfinished pages so the producer can republish usage with the current consent generation.
 
-The Windows Hub accepts full pages for these four ranges. Windows can read named ranges from either Hub. Daily uploads and the Windows desktop sender are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Shared sessions](WINDOWS_DESKTOP_HUB_CLIENT.md#shared-sessions) · [Fixed-range replay](../benchmarks/windows_hub_fixed_ranges.py)
+The Windows Hub accepts full pages for these four ranges. Windows can read named ranges and send aggregate usage to either Hub. Outbound session ranges and daily uploads to the Windows Hub are tracked in [issue #146](https://github.com/The-Minion-oOo/token-monitor-rust/issues/146). [Shared sessions](WINDOWS_DESKTOP_HUB_CLIENT.md#shared-sessions) · [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage) · [Fixed-range replay](../benchmarks/windows_hub_fixed_ranges.py)
 
 ## Windows replay
 

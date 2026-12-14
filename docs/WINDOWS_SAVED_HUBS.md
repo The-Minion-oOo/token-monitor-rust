@@ -6,6 +6,12 @@ Choose a row under **Saved Hubs**, then choose **Connect saved Hub**, **Edit sav
 
 The receiver clears the old usage when a switch succeeds. Removing the active saved Hub leaves the receiver disconnected and selects a remaining entry for the next manual connection. Javis v0.108.0 switches to its first remaining profile on removal. A saved secret rejected by the Hub pauses automatic reconnect until the next manual connection. [Javis profile behavior](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/hubProfiles.js)
 
+## Share local usage
+
+Connect to a saved Hub and select **Share local usage with this Hub**. The option starts off for each saved Hub. It sends the available Today, This Month and All Time totals collected on this computer. Changing the saved address or secret turns sharing off for that profile.
+
+Disable the option to stop uploads. Use **Remove device** on the receiving Hub to clear usage already shared. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
+
 ## Windows replay
 
 I used separate loopback Rust and Javis v0.108.0 Hubs with different credentials. The saved Rust Hub reported 350 and 560 Today tokens. The Javis Hub reported 100, 210 and 390. The local Windows Hub stayed at 770 tokens while the remote profile changed.

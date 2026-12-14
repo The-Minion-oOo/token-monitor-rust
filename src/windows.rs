@@ -1259,6 +1259,7 @@ struct TrayApp {
     reported_dashboard: Option<(usize, ByTool<u128>)>,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
+    hub_usage_version: u64,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
     snapshot_saved: bool,
@@ -1382,6 +1383,7 @@ impl TrayApp {
             reported_dashboard: None,
             hub_observed_at: None,
             hub_stale: false,
+            hub_usage_version: 0,
             actions,
             snapshot: None,
             snapshot_saved: false,
@@ -1793,6 +1795,7 @@ impl TrayApp {
     }
 
     fn publish_hub(&mut self) {
+        self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
         if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
@@ -1807,6 +1810,49 @@ impl TrayApp {
                 self.hub_stale,
             );
         }
+    }
+
+    fn share_hub_usage(&mut self) {
+        let freshness = self.usage_freshness();
+        let observed = self
+            .snapshot
+            .as_ref()
+            .zip(self.hub_observed_at)
+            .filter(|_| freshness.snapshot && !self.quitting);
+        self.hub_receiver.offer_usage(
+            observed.map(|_| self.hub_usage_version),
+            self.hub.as_ref().map(|hub| hub.address),
+            |id| {
+                let (snapshot, stamp) = observed?;
+                if snapshot.day != Local::now().date_naive() {
+                    return None;
+                }
+                let interval = self.collection_settings.interval();
+                let summary = crate::hub_wire::sender_device(
+                    id,
+                    snapshot,
+                    self.history.as_ref().filter(|_| freshness.history),
+                    self.lifetime.as_ref().filter(|_| freshness.lifetime),
+                    self.recent_models.as_ref().filter(|_| freshness.recent),
+                    stamp,
+                    interval,
+                );
+                let day_end = summary["periodWindows"]["today"]["endsAt"]
+                    .as_str()?
+                    .parse::<DateTime<Utc>>()
+                    .ok()?;
+                let expiration = chrono::TimeDelta::from_std(interval * 3).ok()?;
+                let expires = day_end.min(stamp.checked_add_signed(expiration)?);
+                let bytes = serde_json::to_vec(&summary).ok()?;
+                (bytes.len() <= crate::hub_client::MAX_UPLOAD_BYTES).then(|| {
+                    crate::hub_client::Upload {
+                        device: id.into(),
+                        bytes: bytes.into(),
+                        expires,
+                    }
+                })
+            },
+        );
     }
 
     fn live_rate_ui(&mut self, ui: &mut Ui) {
@@ -2691,6 +2737,7 @@ impl eframe::App for TrayApp {
             self.visible && self.page == Page::Sessions,
             self.benchmark,
         );
+        self.share_hub_usage();
         let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
         if self.quitting && !self.export.in_progress() && !finishing_cli {
             ctx.send_viewport_cmd(ViewportCommand::Close);
