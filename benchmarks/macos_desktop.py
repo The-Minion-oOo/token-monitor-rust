@@ -1,77 +1,16 @@
 """Check the native app bundle against isolated Codex and Claude Code logs."""
 
 import argparse
-from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import shutil
-import signal
-import subprocess
 import tempfile
-from threading import Thread
 import time
 
 from headless_agent import write_claude, write_codex
-
-
-def read_frames(process, frames):
-    for line in process.stdout:
-        if line.startswith('{'):
-            frames.put(json.loads(line))
-    frames.put(None)
-
-
-def contains(actual, expected):
-    if isinstance(expected, dict):
-        return isinstance(actual, dict) and all(contains(actual.get(key), value) for key, value in expected.items())
-    return actual == expected
-
-
-@contextmanager
-def running(exe, profile, env, log):
-    with log.open('w+', encoding='utf-8') as errors, subprocess.Popen(
-            [str(exe), '--benchmark', '--profile', str(profile)],
-            env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-            start_new_session=True) as process:
-        frames = Queue()
-        Thread(target=read_frames, args=(process, frames), daemon=True).start()
-
-        def command(value):
-            process.stdin.write(value + '\n')
-            process.stdin.flush()
-
-        def wait(**expected):
-            deadline = time.monotonic() + 55
-            last = None
-            while time.monotonic() < deadline:
-                try:
-                    data = frames.get(timeout=max(0, deadline - time.monotonic()))
-                except Empty:
-                    break
-                if data is None:
-                    errors.seek(0)
-                    raise RuntimeError(f'The native app exited early. {errors.read()[-2000:]}')
-                if contains(data, expected):
-                    return data
-                last = data
-            raise TimeoutError(f'Expected frame fields {expected}, last frame was {last}')
-
-        try:
-            yield command, wait
-            command('quit')
-            assert process.wait(timeout=12) == 0
-        finally:
-            if process.poll() is None:
-                try:
-                    command('quit')
-                    process.wait(timeout=2)
-                except (BrokenPipeError, subprocess.TimeoutExpired):
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=5)
+from native_desktop import running
 
 
 def activity_row(path, kind, stamp=None, **fields):

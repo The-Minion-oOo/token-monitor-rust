@@ -39,6 +39,12 @@ The optional Edge Dock shows Today’s usage and estimated cost along either edg
 
 Use **Menu bar** and **Floating bubble** in Settings to choose an icon, tokens, cost, or both. Each surface can show Today, This Month, or All Time. Drag the bubble to move it and click it to open Home.
 
+## Build the Linux app
+
+On Linux x64, build the desktop app with `cargo build --release --locked --features linux-desktop --bin token-monitor-rust`. Make the pinned Linux Tokscale binary executable, then run `target/release/token-monitor-rust --scanner /path/to/tokscale`. With `tokscale` on `PATH`, you can omit `--scanner`. [Pinned Tokscale release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-f939029b)
+
+The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from local Codex and Claude Code logs. The scanner cache lives under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](docs/PARITY_CHECKLIST.md#15-linux-desktop)
+
 ## How the preview compares
 
 I compared the published Preview 4 ZIP with Javis’s Token Monitor v0.108.0 on the same Windows machine using the same Tokscale binary and 3,160 generated sessions. Both apps showed the same totals on all 16 live updates.

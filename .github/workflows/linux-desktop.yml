@@ -1,0 +1,67 @@
+name: Linux desktop
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and display servers
+        run: |
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 weston xauth xvfb
+      - name: Test and build the Linux desktop
+        run: |
+          cargo test --locked --features linux-desktop --all-targets
+          cargo build --release --locked --features linux-desktop --bin token-monitor-rust
+      - name: Verify pinned scanner
+        run: |
+          scanner="$RUNNER_TEMP/tokscale-linux-x64"
+          curl --fail --location --silent --show-error \
+            https://github.com/Javis603/tokscale/releases/download/token-monitor-f939029b/tokscale-linux-x64 \
+            --output "$scanner"
+          echo "b3e99e0c0cc5441afb79a8c0425dfbb45c53f1214205bb85fd25f54e76fe9147  $scanner" | sha256sum --check
+          chmod 0755 "$scanner"
+      - name: Replay usage on X11
+        run: |
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+            python3 -B benchmarks/linux_desktop.py --backend x11 \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
+      - name: Replay usage on Wayland
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 0700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --use-gl --socket=wayland-test \
+            --idle-time=0 --no-config > "$RUNNER_TEMP/weston.log" 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            [[ -S "$XDG_RUNTIME_DIR/wayland-test" ]] && break
+            if ! kill -0 "$compositor" 2>/dev/null; then
+              cat "$RUNNER_TEMP/weston.log"
+              exit 1
+            fi
+            sleep 0.25
+          done
+          [[ -S "$XDG_RUNTIME_DIR/wayland-test" ]] || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+          WAYLAND_DISPLAY=wayland-test dbus-run-session -- \
+            python3 -B benchmarks/linux_desktop.py --backend wayland \
+            --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
