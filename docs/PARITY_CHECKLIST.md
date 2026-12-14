@@ -172,7 +172,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **15.2 Linux tray and launch behavior.** Replay tray actions, host reconnect, X11 window restoration, and the opt-in sign-in entry. Physical desktop and sign-in checks are part of Linux acceptance. [Issue #180](https://github.com/The-Minion-oOo/token-monitor-rust/issues/180) · [Linux setup](../README.md#build-the-linux-app)
 - [x] **15.3 Settings and credential storage.** Verify theme and zoom, keyring-backed Hub tokens, restart, replacement, removal, and the unavailable-keyring path. [Issue #182](https://github.com/The-Minion-oOo/token-monitor-rust/issues/182) · [Linux setup](../README.md#build-the-linux-app)
 - [x] **15.4 AppImage packaging.** Build and test the Linux x64 AppImage and verify its bundled scanner. [Issue #184](https://github.com/The-Minion-oOo/token-monitor-rust/issues/184) · [Linux setup](../README.md#build-the-linux-app)
-- [ ] **15.5 Linux desktop acceptance.** Test window and tray behavior on the supported display servers and desktop environments.
+- [ ] **15.5 Linux desktop acceptance.** Check the Xfce X11 and Sway Wayland desktop sessions, then verify native FUSE launch and sign-in on physical Linux. [Issue #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186)
 
 ### 16. Platform and opt-in integrations
 

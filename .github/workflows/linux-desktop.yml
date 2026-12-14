@@ -133,3 +133,40 @@ jobs:
           path: ${{ runner.temp }}/linux-dist/*
           if-no-files-found: error
           compression-level: 0
+
+  acceptance:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [x11, wayland]
+    env:
+      BACKEND: ${{ matrix.backend }}
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-desktop-x86_64-appimage
+          path: ${{ runner.temp }}/desktop-acceptance
+      - name: Install desktop and tray panel
+        run: |
+          if [[ "$BACKEND" == x11 ]]; then
+            packages=(wmctrl x11-utils xfce4-panel xfconf xfwm4 xvfb)
+          else
+            packages=(sway waybar)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 \
+            python3-dbus python3-gi "${packages[@]}"
+      - name: Replay the packaged app with the desktop tray
+        run: |
+          cd "$RUNNER_TEMP/desktop-acceptance"
+          sha256sum --check ./*.AppImage.sha256
+          chmod 0755 ./*.AppImage
+          appimage=$(realpath ./*.AppImage)
+          cd "$GITHUB_WORKSPACE"
+          /usr/bin/python3 -B benchmarks/linux_acceptance.py --backend "$BACKEND" --image "$appimage"
