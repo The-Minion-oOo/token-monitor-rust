@@ -893,12 +893,14 @@ fn add_tool(names: &mut Vec<String>, name: Option<String>) {
     }
 }
 
+pub(crate) const WSL_STOPPED: &str = "The WSL distribution is stopped.";
+
 pub fn read_turns(
     source: &Transcript,
     cancelled: impl Fn() -> bool,
 ) -> Result<Turns, &'static str> {
     if !crate::usage::wsl::path_is_available(&source.path) {
-        return Err("The WSL distribution is stopped.");
+        return Err(WSL_STOPPED);
     }
     match &source.backing {
         Backing::Dsh => return dsh::read_turns(source, cancelled),

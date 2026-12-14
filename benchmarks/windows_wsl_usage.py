@@ -1,12 +1,15 @@
 """Replay mirrored files and an exported SQLite database in a disposable WSL distro."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+from queue import Empty
 import re
 import secrets
 import shutil
@@ -20,26 +23,28 @@ from windows_baseline import (
     RenderEvents, codex_turn, iso, json_lines, port_for_run, repeat_until, roots_and_settings,
     send_command, write_fixture,
 )
+from windows_cli_sources import droid, gemini, grok, qwen
 from windows_database_sources import SCANNER_SHA256, write_hermes
+from windows_extra_cli_sources import jcode, junie
 from windows_model_pricing import fetch, periods
+from windows_session_details import usage_rows
 
 
 REFERENCE = """
 const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
-const [ref, scanner, distribution] = process.argv.slice(1);
+const [ref, scanner, distribution, clients] = process.argv.slice(1);
 const { collectWslUsage } = require(path.join(ref, 'src/shared/wslUsage.js'));
 const { extractUsageFromTokscale, mergePeriods } = require(path.join(ref, 'src/shared/usage.js'));
 const scannerEnv = JSON.parse(fs.readFileSync(0, 'utf8'));
 function run({ clients, flags }) {
     return JSON.parse(cp.execFileSync(scanner,
-        ['--offline', '--json', '--no-spinner', '--client', clients, ...flags],
+        ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
         { env: scannerEnv, windowsHide: true, timeout: 15000 }
     ));
 }
 (async () => {
-    const clients = 'codex,claude';
     const native = extractUsageFromTokscale(run({ clients, flags: ['--today'] }));
     const { bundle } = await collectWslUsage({ clients, allTimeSince: '2020-01-01', runTokscale: run }, {
         platform: 'win32',
@@ -51,7 +56,7 @@ function run({ clients, flags }) {
     });
     console.log(JSON.stringify({
         windows: native.totalTokens, wsl: bundle.today.totalTokens,
-        merged: mergePeriods(native, bundle.today).totalTokens
+        merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients
     }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -69,6 +74,50 @@ def running():
             output.decode('utf-16-le' if b'\x00' in output else 'utf-8-sig').splitlines()]
 
 
+def observe_stopped(distro, *, already_stopped=False, action=None):
+    start = time.monotonic()
+    samples = []
+    consecutive_absent = 0
+    confirmed = already_stopped
+    reappeared = False
+    while time.monotonic() - start < 5 or (action is not None and not action.done()):
+        names = running()
+        if set(names) - {distro}:
+            raise RuntimeError('An unrelated distribution started during the replay')
+        present = distro in names
+        consecutive_absent = 0 if present else consecutive_absent + 1
+        reappeared |= confirmed and present
+        confirmed |= consecutive_absent >= 3
+        samples.append({'elapsed_ms': round((time.monotonic() - start) * 1000), 'running': present})
+        time.sleep(0.2)
+    return {'confirmed_stopped': confirmed, 'reappeared': reappeared, 'samples': samples}
+
+
+def require_stopped(observation):
+    if not observation['confirmed_stopped'] or observation['reappeared'] or observation['samples'][-1]['running']:
+        raise RuntimeError(f'Fixture stop was not stable: {observation}')
+
+
+def open_live_session(process, events, session):
+    mark = time.perf_counter()
+    send_command(process, f'open-session {session}')
+    deadline = mark + 30
+    while time.perf_counter() < deadline:
+        try:
+            item = events.events.get(timeout=max(0, deadline - time.perf_counter()))
+        except Empty:
+            break
+        if isinstance(item, Exception):
+            raise item
+        received, event = item
+        if received < mark or event['event'] != 'turns' or not event['complete']:
+            continue
+        rows = usage_rows(event['rows'])
+        if rows == [[100, 40, 0, 0, 0]] * 3:
+            return sum(sum(row) for row in rows)
+    raise TimeoutError('Rust did not show all three generated WSL turns')
+
+
 def write_codex(home, stamp, seed, count):
     session = str(uuid.uuid5(uuid.NAMESPACE_URL, 'token-monitor/wsl/' + seed))
     path = (home / '.codex/sessions' / stamp.strftime('%Y/%m/%d') /
@@ -80,7 +129,7 @@ def write_codex(home, stamp, seed, count):
         {'timestamp': iso(stamp), 'type': 'turn_context', 'payload': {'model': 'gpt-5.4', 'cwd': work}},
         *(codex_turn(stamp, turn) for turn in range(1, count + 1)),
     ])
-    return path
+    return path, session
 
 
 def host_compare(exe, scanner, env, root, expected, check):
@@ -90,14 +139,25 @@ def host_compare(exe, scanner, env, root, expected, check):
                '--hub-bind', f'127.0.0.1:{port}']
 
     def collect(process):
-        RenderEvents(process)
+        events = RenderEvents(process)
+
         def ready(total):
+            snapshot = {}
+
             def read():
+                nonlocal snapshot
                 snapshot = periods(port, secret).get('today', {})
                 return snapshot if snapshot.get('totalTokens') == total else None
-            return repeat_until(read, f'Today usage {total}', process, timeout=45)
+
+            try:
+                return repeat_until(read, f'Today usage {total}', process, timeout=45)
+            except TimeoutError as error:
+                raise TimeoutError(
+                    f"{root.name}: expected {total} tokens, received {snapshot.get('totalTokens')} "
+                    f"with clients {snapshot.get('clients')}"
+                ) from error
         first = ready(expected)
-        evidence = check(process, ready, port, secret)
+        evidence = check(process, events, ready, port, secret)
         send_command(process, 'quit')
         if process.wait(timeout=20) != 0:
             raise RuntimeError('Rust did not close cleanly')
@@ -113,6 +173,28 @@ def fixture_name(receipt):
     if not re.fullmatch(r'TokenMonitor-Test-[a-f0-9]{12}', distro):
         raise ValueError('The receipt must identify a generated Token Monitor fixture distribution')
     return distro
+
+
+def reference_report(args, env, distro, clients):
+    command = ['node', '-e', REFERENCE, str(args.reference), str(args.scanner), distro, clients]
+    return json.loads(subprocess.run(command, input=json.dumps(env), text=True,
+                                     capture_output=True, check=True, timeout=65).stdout)
+
+
+@contextmanager
+def start_fixture(distro):
+    command = ['wsl.exe', '--distribution', distro, '--exec', '/bin/sleep', '300']
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as keepalive:
+        try:
+            repeat_until(lambda: distro if running() == [distro] else None,
+                         'fixture WSL startup', keepalive, timeout=15)
+            yield keepalive
+        finally:
+            if distro in running():
+                subprocess.run(['wsl.exe', '--terminate', distro],
+                               capture_output=True, check=True, timeout=15)
+            if keepalive.poll() is None:
+                keepalive.terminate()
 
 
 def stopped_profile(args, root):
@@ -147,23 +229,22 @@ def replay(args, root, distro, keepalive):
         shutil.copyfile(path, destination)
     now = datetime.now().astimezone()
     mark = max(now.replace(hour=0, minute=0, second=0, microsecond=0), now - timedelta(minutes=3))
-    active = write_codex(home, mark, 'today', 2)
+    active, session = write_codex(home, mark, 'today', 2)
     yesterday = mark - timedelta(days=1)
     write_codex(home, yesterday, 'yesterday', 1)
     local_db = root / 'hermes-closed.db'
     write_hermes(local_db, mark)
 
-    ref_args = ['node', '-e', REFERENCE, str(args.reference), str(args.scanner), distro]
-    reference = json.loads(subprocess.run(ref_args, input=json.dumps(env), text=True,
-                                         capture_output=True, check=True, timeout=65).stdout)
-    assert reference == {'windows': 350, 'wsl': 630, 'merged': 980}, reference
+    reference = reference_report(args, env, distro, 'codex,claude')
+    assert reference == {'windows': 350, 'wsl': 630, 'merged': 980,
+                         'clients': {'codex': 420, 'claude': 210}}, reference
     off = host_compare(args.exe, args.scanner, env, root, 350, lambda *_: {})
 
     config = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'collection.json'
     config.parent.mkdir(exist_ok=True)
     config.write_text(json.dumps({'scan_wsl': True}), encoding='utf-8')
 
-    def enabled(process, ready, port, secret):
+    def enabled(process, events, ready, port, secret):
         def history():
             for row in fetch(port, secret, '/api/history').get('daily', []):
                 if row['date'] == str(yesterday.date()) and row['tokens'] == 140:
@@ -188,34 +269,94 @@ def replay(args, root, distro, keepalive):
         updated = ready(2420)
         refresh = round((time.perf_counter() - start) * 1000, 1)
         assert updated['clients'].get('codex') == 560
+        turn_tokens = open_live_session(process, events, session)
+
+        # Leave the cached index in place and clear its selected transcript.
+        stamp = time.perf_counter()
+        send_command(process, f'search {session}')
+        events.wait(stamp, sessions={'matches': 1})
+        subprocess.run(['wsl.exe', '--terminate', distro], capture_output=True, check=True, timeout=15)
+        keepalive.wait(timeout=15)
+        before_open = observe_stopped(distro)
+        require_stopped(before_open)
+
+        def open_and_refresh():
+            stamp = time.perf_counter()
+            send_command(process, f'open-session {session}')
+            events.wait(stamp, turnsstopped={})
+            send_command(process, 'refresh')
+            return ready(350)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            action = executor.submit(open_and_refresh)
+            through_refresh = observe_stopped(distro, already_stopped=True, action=action)
+            require_stopped(through_refresh)
+            windows_only = action.result()
         return {'yesterday': prior, 'hermes_after_export': 1650,
                 'export_refresh_ms': elapsed, 'today_after_update': updated['totalTokens'],
-                'file_refresh_ms': refresh}
+                'file_refresh_ms': refresh, 'live_turn_tokens': turn_tokens,
+                'cached_turn_state': 'distribution stopped',
+                'windows_only_after_refresh': windows_only['totalTokens'],
+                'before_cached_open': before_open, 'through_refresh': through_refresh}
 
     on = host_compare(args.exe, args.scanner, env, root, 630, enabled)
-
-    subprocess.run(['wsl.exe', '--terminate', distro], capture_output=True, check=True, timeout=15)
-    keepalive.wait(timeout=15)
-    # Sample WSL after termination before starting a fresh Windows process.
-    # Prior UNC access may still affect this check after the reader exits.
-    deadline = time.monotonic() + 3
-    samples = []
-    while time.monotonic() < deadline:
-        samples.append(bool(running()))
-        time.sleep(0.2)
-    followup = None if any(samples) else stopped_profile(args, root / 'stopped-after-live')
+    after_exit = observe_stopped(distro, already_stopped=True)
+    require_stopped(after_exit)
+    followup = stopped_profile(args, root / 'stopped-after-live')
+    assert not followup['any_running_after_first_report'] and not followup['any_running_after_exit']
     return {'reference': reference, 'disabled': off, 'enabled': on,
-            'after_live': {'any_running_without_app': any(samples),
-                           'no_app_samples': len(samples), 'fresh_app': followup}}
+            'after_live': {'after_exit': after_exit, 'fresh_app': followup}}
+
+
+def extended_replay(args, root, distro):
+    home = Path(rf'\\wsl$\{distro}\home\fixture')
+    if home.exists():
+        raise RuntimeError('Use a fresh fixture distribution')
+    mark = datetime.now().astimezone()
+    gemini(home / '.gemini', mark)
+    qwen(home, mark)
+    droid(home, mark)
+    grok(home / '.grok', mark)
+    jcode(home / '.jcode', mark)
+    junie(home, mark)
+
+    legacy = home / '.grok/sessions'
+    unified = home / '.grok/logs/unified.jsonl'
+    hidden_legacy, hidden_unified = home / 'inactive-legacy', home / 'inactive-unified'
+    expected = {'gemini': 37, 'qwen': 10300, 'droid': 135, 'grok': 250, 'jcode': 38, 'junie': 37}
+    comparisons = {}
+    for mode in ('both', 'legacy', 'unified'):
+        if mode == 'legacy':
+            unified.rename(hidden_unified)
+        if mode == 'unified':
+            hidden_unified.rename(unified)
+            legacy.rename(hidden_legacy)
+        folder = root / mode
+        _, env = roots_and_settings(folder)
+        config = folder / 'usage/collection.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps({'scan_wsl': True}), encoding='utf-8')
+        rust_expected = {**expected, 'grok': 250 if mode == 'both' else 125}
+        # The reference excludes the 120 reasoning tokens in the generated Qwen row.
+        javis_expected = {**rust_expected, 'qwen': 10180}
+        reference = reference_report(args, env, distro, ','.join(expected))
+        assert reference['windows'] == 0 and reference['clients'] == javis_expected, reference
+        result = host_compare(args.exe, args.scanner, env, folder, sum(rust_expected.values()), lambda *_: {})
+        assert {tool: tokens for tool, tokens in result['clients'].items() if tokens} == rust_expected, result
+        comparisons[mode] = {'reference': reference, 'rust': result}
+    return comparisons
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if not __debug__:
+        parser.error("Run with Python assertions enabled to verify the fixture results")
     parser.add_argument('--exe', type=Path, required=True)
     parser.add_argument('--scanner', type=Path, required=True)
     parser.add_argument('--reference', type=Path, required=True)
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--extended', action='store_true', help='Replay six sources in a non-root home')
     args = parser.parse_args()
     args.exe = args.exe.resolve()
     args.scanner = args.scanner.resolve()
@@ -226,21 +367,15 @@ def main():
         raise RuntimeError('Start this replay with all distributions stopped')
     with tempfile.TemporaryDirectory(prefix='token-monitor-wsl-replay-') as directory:
         root = Path(directory)
-        stopped = stopped_profile(args, root / 'stopped-before-live')
-        assert not stopped['any_running_after_first_report'] and not stopped['any_running_after_exit']
-        command = ['wsl.exe', '--distribution', distro, '--exec', '/bin/sleep', '300']
-        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as keepalive:
-            try:
-                repeat_until(lambda: distro if running() == [distro] else None,
-                             'fixture WSL startup', keepalive, timeout=15)
+        if args.extended:
+            with start_fixture(distro):
+                data = {'extended': extended_replay(args, root, distro)}
+        else:
+            stopped = stopped_profile(args, root / 'stopped-before-live')
+            assert not stopped['any_running_after_first_report'] and not stopped['any_running_after_exit']
+            with start_fixture(distro) as keepalive:
                 data = replay(args, root, distro, keepalive)
-            finally:
-                if keepalive.poll() is None:
-                    keepalive.terminate()
-                if distro in running():
-                    subprocess.run(['wsl.exe', '--terminate', distro],
-                                   capture_output=True, check=True, timeout=15)
-    data['stopped_before_live'] = stopped
+            data['stopped_before_live'] = stopped
     data['app_exe_sha256'] = scanner_hash(args.exe)
     data['scanner_sha256'] = SCANNER_SHA256
     data['windows_build'] = platform.version()

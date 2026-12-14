@@ -33,7 +33,7 @@ use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
 use crate::projects::{ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange, SessionTotals};
-use crate::transcripts::{Transcript, Turn, Turns};
+use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, Collector, Config, DetailReport, DetailView, ModelReport, ModelTrends, OTHER_MODELS,
@@ -694,6 +694,7 @@ enum BenchmarkEvent {
         reply_counts: Vec<usize>,
         complete: bool,
     },
+    TurnsStopped,
     Dashboard {
         days: usize,
         codex: u128,
@@ -2413,23 +2414,25 @@ impl eframe::App for TrayApp {
                 }
                 Update::Turns { revision, result } => {
                     if self.session_view.turn_revision == revision {
-                        if self.benchmark
-                            && let Ok(turns) = &result
-                        {
-                            emit_benchmark(BenchmarkEvent::Turns {
-                                rows: turns.rows.clone(),
-                                groups: turns
-                                    .groups
-                                    .iter()
-                                    .map(|group| group.replies.len())
-                                    .collect(),
-                                reply_counts: turns
-                                    .groups
-                                    .iter()
-                                    .map(|group| group.reply_count)
-                                    .collect(),
-                                complete: turns.complete,
-                            });
+                        if self.benchmark {
+                            match &result {
+                                Ok(turns) => emit_benchmark(BenchmarkEvent::Turns {
+                                    rows: turns.rows.clone(),
+                                    groups: turns
+                                        .groups
+                                        .iter()
+                                        .map(|group| group.replies.len())
+                                        .collect(),
+                                    reply_counts: turns
+                                        .groups
+                                        .iter()
+                                        .map(|group| group.reply_count)
+                                        .collect(),
+                                    complete: turns.complete,
+                                }),
+                                Err(WSL_STOPPED) => emit_benchmark(BenchmarkEvent::TurnsStopped),
+                                Err(_) => (),
+                            }
                         }
                         self.session_view.turns = Some(result);
                     }
