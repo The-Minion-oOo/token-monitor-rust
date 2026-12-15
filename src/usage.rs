@@ -401,7 +401,7 @@ impl OverviewDay {
 
 pub struct LifetimeReport {
     pub models: ModelReport,
-    pub(crate) overview: Option<LifetimeOverview>,
+    pub(crate) overview: Option<Box<LifetimeOverview>>,
 }
 
 pub(crate) struct LifetimeOverview {
@@ -504,7 +504,8 @@ fn parse_lifetime(
     let models = read_model_report(report, graph.iter().flat_map(|g| &g.contributions), day)?;
     let overview = graph
         .as_ref()
-        .and_then(|graph| lifetime_overview(graph, &models));
+        .and_then(|graph| lifetime_overview(graph, &models))
+        .map(Box::new);
     Ok(LifetimeReport { models, overview })
 }
 

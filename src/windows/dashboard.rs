@@ -116,7 +116,7 @@ impl TrayApp {
             &days,
             self.usage_freshness(),
             range_usage.pricing.is_some(),
-            self.lifetime_overview.as_ref(),
+            self.lifetime_overview.as_deref(),
         );
         if self.benchmark && self.overview.reported_metrics != Some((period, totals, metrics)) {
             self.overview.reported_metrics = Some((period, totals, metrics));

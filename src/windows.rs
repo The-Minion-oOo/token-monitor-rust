@@ -1539,7 +1539,7 @@ struct TrayApp {
     recent_reconciled: bool,
     lifetime_reconciled: bool,
     lifetime: Option<ModelReport>,
-    lifetime_overview: Option<crate::usage::LifetimeOverview>,
+    lifetime_overview: Option<Box<crate::usage::LifetimeOverview>>,
     lifetime_error: Option<&'static str>,
     recent_models: Option<RecentModelReports>,
     recent_models_error: Option<&'static str>,
