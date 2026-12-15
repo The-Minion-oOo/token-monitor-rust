@@ -24,12 +24,13 @@ def compare(rows):
     expected = [('claude', 260, 0.00176, CLAUDE), ('codex', 140, 0.00124, CODEX)]
     if len(rows) != len(expected):
         raise ValueError(f'Expected two Tools rows: {rows}')
+    total_tokens = sum(row['tokens'] for row in rows)
     for row, (tool, tokens, cost, model) in zip(rows, expected):
         if (row['tool'], row['tokens'], row['unpriced'], row['models']) != (tool, tokens, 0, [[model, tokens]]):
             raise ValueError(f'Tool or model totals differ from the fixture: {row}')
         if not math.isclose(row['cost'], cost, rel_tol=0, abs_tol=1e-9):
             raise ValueError(f'Tool cost differs from the fixture: {row}')
-        row['sharePercent'] = tokens / 4
+        row['sharePercent'] = 100 * tokens / total_tokens
     return rows
 
 
