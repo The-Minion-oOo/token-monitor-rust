@@ -214,6 +214,12 @@ I checked the cache labels from Javis v0.109.0 against the Rust Sessions row wit
 
 The Rust row check covered source and retained sessions and verified that their totals stayed the same. Javis can also show 0% when a provider explicitly reports a cache miss. Rust leaves the share blank when a native total does not include an input denominator. Call counts, live activity, and a matched window capture remain open. [Rust row checks](../src/windows/sessions.rs)
 
+## Session call counts
+
+With repeated usage rows in the generated Codex and Claude Code sessions, both pinned Tokscale builds returned two recorded calls for each tool. Rust shows those counts beside cache share when all grouped rows provide a count. Date filters keep the whole-session count. The call count stays blank for incomplete reports and older retained rows.
+
+Matched window captures and native keyboard checks remain open.
+
 ## Retained Sessions after source logs are removed
 
 I removed the generated Codex transcript after both apps had read it, then restarted both apps with their existing profiles. At 900 × 700 in Light mode and 100% Windows scaling, the retained Codex row still showed 240 tokens. Day showed the current 290-token Claude Code session. Total showed both sessions and 530 tokens.
