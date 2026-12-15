@@ -1285,6 +1285,53 @@ mod tests {
     }
 
     #[test]
+    fn unpriced_reply_label_fits_compact_and_wide_in_both_themes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(fixture.path()).display();
+        let mut turn = crate::transcripts::Turn::default();
+        turn.input = 100;
+        turn.model = Some("generated-unpriced-model".into());
+        let expected = "— (100 unpriced tokens)";
+        let label = detail_price_text(currency, None, turn.total()).unwrap();
+        for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            for width in [340.0, 900.0] {
+                let ctx = egui::Context::default();
+                ctx.set_theme(theme);
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let palette = Palette::workspace(ui);
+                        reply_ui(
+                            ui,
+                            &turn,
+                            1,
+                            Some((label.clone(), "A rate was unavailable for this reply.")),
+                            palette,
+                            &Aliases::default(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                assert!(
+                    output.shapes.iter().any(|draw| {
+                        matches!(&draw.shape, egui::epaint::Shape::Text(text)
+                        if text.galley.text() == expected
+                            && viewport.intersect(draw.clip_rect).contains_rect(
+                                text.galley.rect.translate(text.pos.to_vec2())
+                            ))
+                    }),
+                    "{theme:?} at {width} points"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn escape_clears_search_then_returns_focus_to_the_toggle() {
         let ctx = egui::Context::default();
         let mut view = SessionView {
