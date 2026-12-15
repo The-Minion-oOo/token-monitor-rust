@@ -22,6 +22,27 @@ The Windows scanner reads a closed Hermes export from its local staging folder. 
 
 Rust accepts closed exports up to 128 MiB and removes its staged files after a normal exit. Other live SQLite databases will need separate checks. Javis documents a Linux headless agent for SQLite collection in WSL. [Javis’s WSL SQLite guide](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/wsl-sqlite-setup.md)
 
+### Closed Hermes database after restart
+
+I put identical generated database copies in the standard Hermes location and the Rust export location in a disposable Alpine 3.22.8 WSL2 distribution. The local Windows scanner control read 1,650 Hermes tokens from the same database.
+
+```mermaid
+flowchart LR
+    Export["Closed Hermes database"] --> Stage["Local scanner copy"]
+    Stage --> Running["WSL running · 1,650 Hermes tokens"]
+    Running --> Stopped["WSL stopped · Windows usage only"]
+    Stopped --> Running
+```
+
+| Rust collection state | Hermes tokens | Today tokens |
+| --- | ---: | ---: |
+| WSL collection off | 0 | 350 |
+| WSL collection on | 1,650 | 2,000 |
+| Distribution stopped and refreshed | 0 | 350 |
+| Fixture distribution restarted | 1,650 | 2,000 |
+
+Javis v0.109.0 recognized the Hermes marker. The first scanner call reached the 15-second limit. A repeat with a 45-second limit completed with zero adapter failures and returned no Hermes usage. The reason for the missing usage remains open. Both disposable runs restored the original distribution inventory after cleanup. [Replay with `--hermes-database`](../benchmarks/windows_wsl_usage.py) · [Javis WSL adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/wslUsage.js)
+
 ## WSL2 replay
 
 I used generated logs and a generated Hermes database in a disposable Alpine 3.22.8 distribution on Windows build 26300. The reference side ran Javis v0.108.0’s WSL collection adapter and the same pinned Tokscale executable with the fixture paths.

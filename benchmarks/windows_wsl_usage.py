@@ -40,15 +40,32 @@ const [ref, scanner, distribution, clients] = process.argv.slice(1);
 const { collectWslUsage } = require(path.join(ref, 'src/shared/wslUsage.js'));
 const { extractUsageFromTokscale, mergePeriods } = require(path.join(ref, 'src/shared/usage.js'));
 const scannerEnv = JSON.parse(fs.readFileSync(0, 'utf8'));
+const scannerFailures = [];
+const timeout = clients === 'hermes' && distribution ? 45000 : 15000;
 function run({ clients, flags }) {
-    return JSON.parse(cp.execFileSync(scanner,
-        ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
-        { env: scannerEnv, windowsHide: true, timeout: 15000 }
-    ));
+    try {
+        return JSON.parse(cp.execFileSync(scanner,
+            ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
+            { env: scannerEnv, windowsHide: true, timeout }
+        ));
+    } catch (error) {
+        scannerFailures.push({
+            timedOut: error.code === 'ETIMEDOUT',
+            exitCode: Number.isInteger(error.status) ? error.status : null
+        });
+        throw error;
+    }
 }
 (async () => {
     const native = extractUsageFromTokscale(run({ clients, flags: ['--today'] }));
-    const { bundle } = await collectWslUsage({ clients, allTimeSince: '2020-01-01', runTokscale: run }, {
+    if (!distribution) {
+        console.log(JSON.stringify({ windows: native.totalTokens, clients: native.clients }));
+        return;
+    }
+    let scanFailures = 0;
+    const { bundle, detected } = await collectWslUsage({
+        clients, allTimeSince: '2020-01-01', runTokscale: run, logger() { scanFailures += 1; }
+    }, {
         platform: 'win32',
         exec(cmd, args) {
             if (cmd === 'reg') return Buffer.from('test fixture');
@@ -58,7 +75,8 @@ function run({ clients, flags }) {
     });
     console.log(JSON.stringify({
         windows: native.totalTokens, wsl: bundle.today.totalTokens,
-        merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients
+        merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients,
+        ...(clients === 'hermes' ? { detected, scanFailures, scannerFailures, timeoutSeconds: timeout / 1000 } : {})
     }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -179,8 +197,9 @@ def fixture_name(receipt):
 
 def reference_report(args, env, distro, clients):
     command = ['node', '-e', REFERENCE, str(args.reference), str(args.scanner), distro, clients]
+    timeout = 165 if clients == 'hermes' and distro else 65
     return json.loads(subprocess.run(command, input=json.dumps(env), text=True,
-                                     capture_output=True, check=True, timeout=65).stdout)
+                                     capture_output=True, check=True, timeout=timeout).stdout)
 
 
 @contextmanager
@@ -385,11 +404,7 @@ def workspace_replay(args, root, distro):
     return {'reference': reference, 'rust': rust}
 
 
-def minimax_replay(args, root, distro):
-    now = datetime.now().astimezone()
-    home = Path(rf'\\wsl$\{distro}\home\fixture')
-    store = home / '.mavis-fixture/v2/sessions' / f'{now:%Y/%m/%d}' / 'fixture'
-
+def restart_replay(args, root, distro, source, expected, prepare):
     def collect(name, enabled, total, check=lambda *_: {}):
         folder = root / name
         _, env = roots_and_settings(folder)
@@ -414,6 +429,22 @@ def minimax_replay(args, root, distro):
         return {'after_stop': refreshed['totalTokens'], 'stayed_stopped': True}
 
     with start_fixture(distro):
+        comparison = prepare()
+        disabled = collect('disabled', False, 350)
+        enabled = collect('enabled', True, 350 + expected, after_stop)
+    with start_fixture(distro):
+        restarted = collect('restarted', True, 350 + expected)
+    assert source not in disabled['clients'] or disabled['clients'][source] == 0
+    assert enabled['clients'][source] == restarted['clients'][source] == expected
+    return {**comparison, 'disabled': disabled, 'enabled': enabled, 'restarted': restarted}
+
+
+def minimax_replay(args, root, distro):
+    now = datetime.now().astimezone()
+    home = Path(rf'\\wsl$\{distro}\home\fixture')
+    store = home / '.mavis-fixture/v2/sessions' / f'{now:%Y/%m/%d}' / 'fixture'
+
+    def prepare():
         store.mkdir(parents=True)
         (store / 'manifest.json').write_text('{"sessionId":"mvs_fixture"}', encoding='utf-8')
         row = {'message_id': 'first', 'turn_id': 'fixture:turn', 'message': {
@@ -427,12 +458,40 @@ def minimax_replay(args, root, distro):
         _, env = roots_and_settings(root / 'reference')
         reference = reference_report(args, env, distro, 'mcode')
         assert reference['clients'] == {'mcode': 60}, reference
-        disabled = collect('disabled', False, 350)
-        enabled = collect('enabled', True, 413, after_stop)
-    with start_fixture(distro):
-        restarted = collect('restarted', True, 413)
-    assert enabled['clients']['mcode'] == restarted['clients']['mcode'] == 63
-    return {'reference': reference, 'disabled': disabled, 'enabled': enabled, 'restarted': restarted}
+        return {'reference': reference}
+
+    return restart_replay(args, root, distro, 'mcode', 63, prepare)
+
+
+def hermes_database_replay(args, root, distro):
+    home = Path(rf'\\wsl$\{distro}\home\fixture')
+
+    def prepare():
+        if not home.is_dir():
+            raise RuntimeError('Create the fixture user in the disposable distribution before the replay')
+        database = root / 'hermes-control/state.db'
+        write_hermes(database, datetime.now().astimezone())
+        stock = home / '.hermes/state.db'
+        export = home / '.local/share/token-monitor-rust/sqlite-export/hermes/state.db'
+        for copy in (stock, export):
+            copy.parent.mkdir(parents=True)
+            shutil.copyfile(database, copy)
+            assert scanner_hash(copy) == scanner_hash(database)
+
+        _, env = roots_and_settings(root / 'reference')
+        direct = reference_report(args, {**env, 'HERMES_HOME': str(database.parent)}, '', 'hermes')
+        assert direct == {'windows': 1650, 'clients': {'hermes': 1650}}, direct
+        reference = reference_report(args, env, distro, 'hermes')
+        assert reference['windows'] == 0 and reference['merged'] == reference['wsl'], reference
+        assert 'hermes' in reference['detected'], reference
+        status = 'scan failed'
+        if reference['scanFailures'] == 0:
+            assert reference['clients'].get('hermes', 0) == reference['wsl'] in (0, 1650), reference
+            status = 'matched' if reference['wsl'] == 1650 else 'no usage returned'
+        return {'reference': reference, 'reference_status': status, 'local_control': direct,
+                'database_sha256': scanner_hash(database)}
+
+    return restart_replay(args, root, distro, 'hermes', 1650, prepare)
 
 
 
@@ -449,6 +508,7 @@ def main():
     modes.add_argument('--extended', action='store_true', help='Replay six sources in a non-root home')
     modes.add_argument('--workspace-tools', action='store_true', help='Replay WSL workspace and CLI files')
     modes.add_argument('--minimax', action='store_true', help='Replay a MiniMax Code store with the v0.109.0 adapter')
+    modes.add_argument('--hermes-database', action='store_true', help='Compare a closed Hermes database after WSL restart')
     args = parser.parse_args()
     args.exe = args.exe.resolve()
     args.scanner = args.scanner.resolve()
@@ -467,6 +527,8 @@ def main():
                 data = {'workspace': workspace_replay(args, root, distro)}
         elif args.minimax:
             data = {'minimax': minimax_replay(args, root, distro)}
+        elif args.hermes_database:
+            data = {'hermes': hermes_database_replay(args, root, distro)}
         else:
             stopped = stopped_profile(args, root / 'stopped-before-live')
             assert not stopped['any_running_after_first_report'] and not stopped['any_running_after_exit']
