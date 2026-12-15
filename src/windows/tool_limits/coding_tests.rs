@@ -412,6 +412,76 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     )
     .unwrap();
     assert_eq!(used(&actual), [20.0]);
+    let account = actual.rows[0].account.as_ref().unwrap();
+    assert_eq!(account.provider, AccountProvider::ZaiTeam);
+    assert_eq!(
+        account,
+        &AccountIdentity::from_verified_parts(
+            AccountProvider::ZaiTeam,
+            &["fixture-org", "fixture-project"]
+        )
+    );
+    let payload = serde_json::to_vec(&fixture["glm_team"]).unwrap();
+    let rotated = check_api_with(
+        Source::ZaiTeam,
+        "rotated-fixture-key",
+        &team,
+        &cancel,
+        |_, _, _| Ok(payload.clone()),
+    )
+    .unwrap();
+    assert_eq!(rotated.rows[0].account.as_ref(), Some(account));
+    for changed in [
+        Team {
+            project: "fixture-other-project".into(),
+            ..team.clone()
+        },
+        Team {
+            organization: "fixture-other-org".into(),
+            ..team.clone()
+        },
+    ] {
+        let scoped = check_api_with(
+            Source::ZaiTeam,
+            "fixture-team",
+            &changed,
+            &cancel,
+            |_, _, _| Ok(payload.clone()),
+        )
+        .unwrap();
+        assert_ne!(scoped.rows[0].account.as_ref(), Some(account));
+    }
+    assert!(
+        parse(Source::ZaiTeam, &fixture["glm_team"]).unwrap().rows[0]
+            .account
+            .is_none()
+    );
+    let mut denied = fixture["glm_team"].clone();
+    denied["code"] = json!(401);
+    assert!(matches!(
+        check_api_with(
+            Source::ZaiTeam,
+            "fixture-team",
+            &team,
+            &cancel,
+            |_, _, _| { Ok(serde_json::to_vec(&denied).unwrap()) }
+        ),
+        Err(Error::Unauthorized)
+    ));
+    assert!(
+        check_api_with(
+            Source::ZaiTeam,
+            "fixture-team",
+            &team,
+            &cancel,
+            |_, _, _| {
+                cancel.store(true, Ordering::Relaxed);
+                Ok(payload)
+            }
+        )
+        .is_err()
+    );
+    cancel.store(false, Ordering::Relaxed);
     assert!(matches!(
         check_api_with(
             Source::ZaiTeam,

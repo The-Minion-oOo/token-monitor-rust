@@ -19,7 +19,7 @@ use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
-use super::hub_receiver::{AccountIdentity, Receiver as HubReceiver};
+use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
 use super::{BenchmarkEvent, emit_benchmark};
 use readings::{Amount, Reading, Snapshot};
 
@@ -498,12 +498,21 @@ impl Limits {
 
     pub(super) fn benchmark_accounts(&mut self, fixture: &str) {
         self.close();
+        let team = serde_json::from_str::<TeamAccountsFixture>(fixture).ok();
+        let source = if team.is_some() {
+            Source::ZaiTeam
+        } else {
+            Source::Ark
+        };
         if let Some(index) = PROVIDERS
             .iter()
-            .position(|provider| provider.source == Source::Ark)
+            .position(|provider| provider.source == source)
         {
             self.selected = index;
-            self.result = Some(readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()));
+            self.result = Some(match team {
+                Some(team) => team.read(),
+                None => readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
+            });
         }
     }
 
@@ -713,6 +722,41 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
     })
 }
 
+#[derive(serde::Deserialize)]
+struct TeamAccountsFixture {
+    projects: [TeamProjectFixture; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct TeamProjectFixture {
+    organization: String,
+    project: String,
+    quota: serde_json::Value,
+}
+
+impl TeamAccountsFixture {
+    fn read(self) -> Result<Snapshot, Error> {
+        let [first, second] = self.projects;
+        let check = |fixture: TeamProjectFixture| {
+            let team = Team {
+                organization: fixture.organization,
+                project: fixture.project,
+            };
+            let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
+            check_api_with(
+                Source::ZaiTeam,
+                "fixture-key",
+                &team,
+                &AtomicBool::new(false),
+                |_, _, _| Ok(payload),
+            )
+        };
+        let mut snapshot = check(first)?;
+        snapshot.rows.extend(check(second)?.rows);
+        Ok(snapshot)
+    }
+}
+
 fn check_api_with(
     source: Source,
     key: &str,
@@ -723,7 +767,7 @@ fn check_api_with(
     if source == Source::ZaiTeam && !team.valid() {
         return Err(Error::Invalid);
     }
-    check_with(
+    let mut snapshot = check_with(
         source,
         key,
         cancel,
@@ -742,7 +786,18 @@ fn check_api_with(
             request(host, route, &headers)
         },
         cli::check,
-    )
+    )?;
+    if source == Source::ZaiTeam {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Unavailable);
+        }
+        let account = AccountIdentity::from_verified_parts(
+            AccountProvider::ZaiTeam,
+            &[&team.organization, &team.project],
+        );
+        snapshot.rows = readings::identify(snapshot.rows, Some(account));
+    }
+    Ok(snapshot)
 }
 
 fn check_with(

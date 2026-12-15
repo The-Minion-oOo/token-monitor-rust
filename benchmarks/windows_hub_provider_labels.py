@@ -1,4 +1,4 @@
-"""Replay shared account labels and order for two generated Ark plans."""
+"""Replay shared labels and order for generated Ark plans or Z.ai Team projects."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -17,33 +17,36 @@ from windows_hub_codex_labels import HubFixture
 from windows_saved_hubs import after_event, quit_client, saved
 
 
-def fixture_keys(reference, viewer):
+def fixture_keys(reference, provider, inputs):
     program = """
 const { hashKey } = require(process.argv[1]);
-const viewer = JSON.parse(process.argv[2]);
-const keys = ['coding-plan', 'agent-plan'].map((product) =>
-  hashKey('volcengine', 'arkcli', viewer.account_id, viewer.user_id, viewer.region, product));
-console.log(JSON.stringify(keys));
+const inputs = JSON.parse(process.argv[3]);
+console.log(JSON.stringify(inputs.map((args) => hashKey(process.argv[2], ...args))));
 """
     return json.loads(subprocess.check_output(
-        ['node', '-e', program, str(reference / 'src/shared/hashKey.js'), json.dumps(viewer)],
+        ['node', '-e', program, str(reference / 'src/shared/hashKey.js'), provider, json.dumps(inputs)],
         encoding='utf-8', timeout=10,
     ))
 
 
-def replay(args, root, mode, fixture, keys):
+def replay(args, root, mode, fixture, keys, private):
     hub = HubFixture(args, root / 'hub', mode)
     client_root = root / 'client'
     _, env = roots_and_settings(client_root)
     launch = [str(args.exe), '--benchmark', '--scanner', str(args.scanner)]
     journal = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage') / 'hub-account-label-edits.json'
-    coding, agent = keys
+    first_key, second_key = keys
+    first_label, second_label, edited_label, position = (
+        ('Coding workspace', 'Agent workspace', 'Agent desktop', 2)
+        if args.provider == 'volcengine'
+        else ('East workspace', 'West workspace', 'West desktop', 1)
+    )
     untouched = {'labels': {'fixture-other-account': 'Other workspace'}, 'order': []}
 
-    def hub_value(order):
+    def hub_value(order, label=second_label):
         return {
             'notion': untouched,
-            'volcengine': {'labels': {coding: 'Coding workspace', agent: 'Agent workspace'}, 'order': order},
+            args.provider: {'labels': {first_key: first_label, second_key: label}, 'order': order},
         }
 
     def load_cards(client, events, labels):
@@ -54,71 +57,91 @@ def replay(args, root, mode, fixture, keys):
     def first(client):
         events = RenderEvents(client)
         with hub.running():
-            hub.write(hub_value([agent, coding]))
+            hub.write(hub_value([second_key, first_key]))
             mark, _, _ = saved(client, events, 'save', id=None, name='Shared accounts',
                                 address=hub.address, secret=hub.secret)
             after_event(events, mark, 'hubclient', {'status': 'connected', 'profile': 1})
-            load_cards(client, events, ['Agent workspace', 'Coding workspace'])
+            load_cards(client, events, [second_label, first_label])
             subprocess.run(launch, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=5, check=True)
 
             mark = time.perf_counter()
-            hub.write(hub_value([coding, agent]))
-            after_event(events, mark, 'toolaccountcards', {'cards': ['Coding workspace', 'Agent workspace']})
+            hub.write(hub_value([first_key, second_key]))
+            after_event(events, mark, 'toolaccountcards', {'cards': [first_label, second_label]})
             mark = time.perf_counter()
         after_event(events, mark, 'hubclient', {'status': 'reconnecting', 'profile': 1})
         mark = time.perf_counter()
-        send_command(client, 'hub-tool-label ' + json.dumps([2, 'Agent desktop']))
+        send_command(client, 'hub-tool-label ' + json.dumps([position, edited_label]))
         after_event(events, mark, 'hubaccountlabel', {'status': 'queued'})
         raw = journal.read_text(encoding='utf-8')
-        assert 'volcengine/' + agent in raw
-        for private in (fixture['viewer']['account_id'], fixture['viewer']['user_id'], hub.secret, hub.address):
-            assert private not in raw
+        assert f'{args.provider}/{second_key}' in raw
+        for value in (*private, hub.secret, hub.address):
+            assert value not in raw
         quit_client(client)
 
     def restarted(client):
         events = RenderEvents(client)
-        def saved_label():
-            document = hub.document()
-            return document if document['value']['volcengine']['labels'][agent] == 'Agent desktop' else None
-
-        document = repeat_until(saved_label, 'the scoped offline label', client, timeout=30)
-        assert document['value']['notion'] == untouched
-        assert document['value']['volcengine']['labels'][coding] == 'Coding workspace'
-        assert document['value']['volcengine']['order'] == [coding, agent]
-        assert 'codex' not in document['value']
-        load_cards(client, events, ['Coding workspace', 'Agent desktop'])
+        order = [first_key, second_key]
+        repeat_until(lambda: (hub.document()['value'] == hub_value(order, edited_label)) or None,
+                     'the scoped offline label', client, timeout=30)
+        load_cards(client, events, [first_label, edited_label])
+        if args.provider == 'zaiteam':
+            send_command(client, 'hub-tool-label ' + json.dumps([position, '']))
+            repeat_until(lambda: (hub.document()['value'] == hub_value(order, '')) or None,
+                         'the explicit label clear', client, timeout=30)
         quit_client(client)
 
     run_app(client_root, env, launch, first, rust=True)
     with hub.running():
         run_app(client_root, env, launch, restarted, rust=True)
-    return {'stock_keys_matched': True, 'live_plan_order_applied': True,
-            'scoped_label_replayed_after_restart': True, 'other_provider_preserved': True,
-            'shared_profile_has_one_writer': True}
+    report = {'stock_keys_matched': True, 'live_plan_order_applied': True,
+              'scoped_label_replayed_after_restart': True, 'other_provider_preserved': True,
+              'shared_profile_has_one_writer': True}
+    if args.provider == 'zaiteam':
+        report['explicit_clear'] = True
+    return report
+
+
+def provider_fixture(provider):
+    if provider == 'zaiteam':
+        source = Path(__file__).with_name('coding_plan_quota_fixtures.json')
+        quota = json.loads(source.read_text(encoding='utf-8'))['glm_team']
+        inputs = [('fixture-organization', f'fixture-{project}') for project in ('east', 'west')]
+        projects = [dict(organization=org, project=project, quota=quota) for org, project in inputs]
+        return {'projects': projects}, inputs, {value for pair in inputs for value in pair}
+    source = Path(__file__).with_name('cloud_quota_fixtures.json')
+    fixture = json.loads(source.read_text(encoding='utf-8'))['volcengine']
+    reset = datetime.now(timezone.utc) + timedelta(days=1)
+    for item in fixture['items']:
+        for period in item['periods']:
+            if 'reset_at' in period:
+                period['reset_at'] = reset.isoformat()
+    viewer = fixture['viewer']
+    account, user, region = (viewer[key] for key in ('account_id', 'user_id', 'region'))
+    inputs = [('arkcli', account, user, region, plan) for plan in ('coding-plan', 'agent-plan')]
+    return fixture, inputs, (account, user)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam'), default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     args = parser.parse_args()
     for option in ('exe', 'scanner', 'reference'):
         setattr(args, option, getattr(args, option).resolve(strict=True))
     assert sha(args.scanner) == SCANNER_SHA256
-    fixtures = Path(__file__).with_name('cloud_quota_fixtures.json')
-    fixture = json.loads(fixtures.read_text(encoding='utf-8'))['volcengine']
-    reset = datetime.now(timezone.utc) + timedelta(days=1)
-    for item in fixture['items']:
-        for period in item['periods']:
-            if 'reset_at' in period:
-                period['reset_at'] = reset.isoformat()
-    keys = fixture_keys(args.reference, fixture['viewer'])
+    fixture, inputs, private = provider_fixture(args.provider)
+    keys = fixture_keys(args.reference, args.provider, inputs)
+    assert len(set(keys)) == 2
     with tempfile.TemporaryDirectory(prefix='token-monitor-provider-labels-') as temp:
         root = Path(temp)
-        results = {mode: replay(args, root / mode, mode, fixture, keys) for mode in ('rust', 'javis')}
+        results = {
+            mode: replay(args, root / mode, mode, fixture, keys, private)
+            for mode in ('rust', 'javis')
+        }
     assert results['rust'] == results['javis']
     proof = {**results, 'app_exe_sha256': sha(args.exe), 'scanner_sha256': sha(args.scanner),
              'reference_hub_sha256': sha(args.reference / 'src/hub/server.js'),

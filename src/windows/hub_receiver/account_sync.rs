@@ -22,6 +22,7 @@ pub(in crate::windows) enum Provider {
     Notion,
     OpenDesign,
     Volcengine,
+    ZaiTeam,
 }
 
 impl Provider {
@@ -31,6 +32,7 @@ impl Provider {
             Self::Notion => "notion",
             Self::OpenDesign => "opendesign",
             Self::Volcengine => "volcengine",
+            Self::ZaiTeam => "zaiteam",
         }
     }
 }
@@ -67,6 +69,7 @@ impl Edit {
             Some(("notion", key)) => (Provider::Notion, key),
             Some(("opendesign", key)) => (Provider::OpenDesign, key),
             Some(("volcengine", key)) => (Provider::Volcengine, key),
+            Some(("zaiteam", key)) => (Provider::ZaiTeam, key),
             Some(_) => return None,
             None => (Provider::Codex, self.key.as_str()),
         };
