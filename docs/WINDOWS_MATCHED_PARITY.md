@@ -197,10 +197,10 @@ I checked the cache labels from Javis v0.109.0 against the Rust Sessions row wit
 | Two fifths of the input came from cache | 40% |
 | A positive share below one percent | <1% |
 | Cache writes are present and no input came from cache | 0% |
-| There is no recorded cache traffic | No share shown |
+| No cache reads, writes, or explicit miss report | No share shown |
 | All input came from cache | 100% |
 
-The Rust row check covered source and retained sessions and verified that their totals stayed the same. Call counts, live activity, and a matched window capture remain open. [Rust row checks](../src/windows/sessions.rs)
+The Rust row check covered source and retained sessions and verified that their totals stayed the same. Javis can also show 0% when a provider explicitly reports a cache miss. Rust leaves the share blank when a native total does not include an input denominator. Call counts, live activity, and a matched window capture remain open. [Rust row checks](../src/windows/sessions.rs)
 
 ## Retained Sessions after source logs are removed
 
