@@ -92,9 +92,11 @@ fn credits(value: &Value) -> Option<Credits> {
 fn reset_credits(value: &Value) -> Option<NonZeroU64> {
     let reading = value
         .get("rateLimitResetCredits")
+        .filter(|value| !value.is_null())
         .or_else(|| value.get("rate_limit_reset_credits"))?;
     let count = reading
         .get("availableCount")
+        .filter(|value| !value.is_null())
         .or_else(|| reading.get("available_count"))?;
     let count = count
         .as_f64()
@@ -632,6 +634,22 @@ mod tests {
             let reading = replay(malformed).unwrap();
             assert_eq!(reading.reset_credits, None);
             assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
+        }
+        for fallback in [
+            json!({
+                "rateLimits": payload["rateLimits"],
+                "rateLimitResetCredits": null,
+                "rate_limit_reset_credits": {"availableCount": 2}
+            }),
+            json!({
+                "rateLimits": payload["rateLimits"],
+                "rateLimitResetCredits": {"availableCount": null, "available_count": 2}
+            }),
+        ] {
+            assert_eq!(
+                replay(fallback).unwrap().reset_credits.map(NonZeroU64::get),
+                Some(2)
+            );
         }
         assert!(replay(json!({"rateLimitResetCredits": {"availableCount": 2}})).is_err());
         assert!(
