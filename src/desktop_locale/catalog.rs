@@ -118,6 +118,8 @@ catalog! {
     DashboardActivityFlow => ["Live Flow", "即時流量", "实时流量", "실시간 흐름", "ライブフロー", "Fluxo ao vivo", "Flujo en vivo"],
     DashboardActivityTitle => ["Token Activity", "權杖活動", "令牌活动", "토큰 활동", "トークンのアクティビティ", "Atividade de tokens", "Actividad de tokens"],
     DashboardActivity2d => ["2D", "2D", "2D", "2D", "2D", "2D", "2D"],
+    DashboardAttribution => ["Attribution", "用量歸屬", "用量归属", "사용량 분류", "利用内訳", "Distribuição do uso", "Distribución del uso"],
+    DashboardAttributionAll => ["All", "全部", "全部", "전체", "すべて", "Tudo", "Todo"],
     DashboardHistoryScope => ["Available local history", "可用的本機記錄", "可用的本地历史", "사용 가능한 로컬 기록", "利用できるローカル履歴", "Histórico local disponível", "Historial local disponible"],
     DashboardHistoryTokens => ["Total tokens", "權杖總數", "令牌总数", "총 토큰", "合計トークン", "Total de tokens", "Total de tokens"],
     DashboardHistoryCost => ["Total cost", "總費用", "总费用", "총비용", "合計費用", "Custo total", "Coste total"],
