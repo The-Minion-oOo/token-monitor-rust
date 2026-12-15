@@ -16,6 +16,8 @@ Choose **3D** to view the same history as a skyline. Drag to orbit, Shift-drag t
 
 In the separate Dashboard's **Tokens** usage bar, saved input, cache, and output counts stay available after a source log disappears. Older totals without saved category counts appear under **Unclassified**.
 
+The separate Dashboard’s history summary shows total tokens, estimated cost, active days, current streak, active time, peak-day tokens, top model, and messages. It stays on the same history when you change the Overview date filter. The cards use available local logs, and the top model uses the last 370 calendar days.
+
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 
 [Matched Dashboard Overview captures](WINDOWS_MATCHED_PARITY.md#dashboard-overview) · [Previous Overview capture](assets/windows-final-dashboard.jpg)

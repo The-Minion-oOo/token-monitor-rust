@@ -1,5 +1,6 @@
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
+use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
 use super::{
@@ -31,6 +32,7 @@ pub(super) struct Overview {
     reported_velocity: Option<(bool, usize, bool)>,
     reported_limits: Option<dashboard_limits::Presentation>,
     reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
+    reported_summary: Option<Summary>,
     activity: activity_stage::View,
     requested_stage: Option<Stage>,
     requested_metric: Option<Metric>,
@@ -238,13 +240,23 @@ impl TrayApp {
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
         let freshness = self.usage_freshness();
+        let lifetime =
+            verified_lifetime_overview(usage, freshness, self.lifetime_overview.as_deref());
+        let history_summary = standalone.then(|| {
+            lifetime
+                .zip(usage.lifetime)
+                .map(|(overview, report)| {
+                    Summary::new(overview, report, &self.model_settings.aliases)
+                })
+                .unwrap_or_default()
+        });
         let metrics = overview_metrics(
             usage,
             period,
             &days,
             freshness,
             range_usage.pricing.is_some(),
-            self.lifetime_overview.as_deref(),
+            lifetime,
         );
         let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
             report
@@ -302,6 +314,7 @@ impl TrayApp {
             sampled: self.live_rate.sampled(),
             home_sessions: Arc::clone(&self.home_sessions),
             quota: self.quota,
+            history_summary,
             activity: None,
         }
     }
@@ -324,6 +337,7 @@ pub(super) struct OverviewFrame {
     sampled: bool,
     home_sessions: Arc<[HomeSession]>,
     quota: Option<crate::tray_quota::Observation>,
+    history_summary: Option<Summary>,
     pub(super) activity: Option<Arc<activity_stage::Frame>>,
 }
 
@@ -511,6 +525,16 @@ impl OverviewFrame {
                         draw_limits(ui);
                     }
                 }
+                if let Some(summary) = &self.history_summary {
+                    ui.add_space(14.0);
+                    data_card(ui, |ui| summary.draw(ui, self.currency));
+                    if benchmark && overview.reported_summary.as_ref() != Some(summary) {
+                        super::emit_benchmark(super::BenchmarkEvent::DashboardHistorySummary {
+                            summary: summary.clone(),
+                        });
+                        overview.reported_summary = Some(summary.clone());
+                    }
+                }
             });
         open.map(|(tool, id)| Destination::Session(tool, id))
             .or(open_limits.then_some(Destination::Limits))
@@ -586,6 +610,21 @@ fn token_anatomy(total: u128, [input, read, write, output]: [u128; 4]) -> [u128;
         })
 }
 
+fn verified_lifetime_overview<'a>(
+    usage: UsageView<'_>,
+    fresh: super::export::Freshness,
+    lifetime: Option<&'a crate::usage::LifetimeOverview>,
+) -> Option<&'a crate::usage::LifetimeOverview> {
+    lifetime.filter(|report| {
+        fresh.snapshot
+            && fresh.lifetime
+            && usage.lifetime.is_some()
+            && usage
+                .snapshot
+                .is_some_and(|snapshot| report.today == super::snapshot_totals(snapshot))
+    })
+}
+
 fn overview_metrics(
     usage: UsageView<'_>,
     period: Period,
@@ -595,16 +634,7 @@ fn overview_metrics(
     lifetime: Option<&crate::usage::LifetimeOverview>,
 ) -> OverviewCounts {
     if period == Period::AllTime {
-        return lifetime
-            .filter(|report| {
-                fresh.snapshot
-                    && fresh.lifetime
-                    && usage.lifetime.is_some()
-                    && usage
-                        .snapshot
-                        .is_some_and(|snapshot| report.today == super::snapshot_totals(snapshot))
-            })
-            .map_or_else(OverviewCounts::default, |report| report.counts);
+        return lifetime.map_or_else(OverviewCounts::default, |report| report.counts);
     }
     let Some(recent) = usage.recent.filter(|_| fresh.snapshot && fresh.recent) else {
         return OverviewCounts::default();
@@ -643,7 +673,7 @@ fn overview_counts(
     }
 }
 
-fn duration_label(milliseconds: u64) -> String {
+pub(super) fn duration_label(milliseconds: u64) -> String {
     let minutes = milliseconds / 60_000 + u64::from(milliseconds % 60_000 >= 30_000);
     if minutes < 60 {
         format!("{minutes}m")

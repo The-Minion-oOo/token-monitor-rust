@@ -174,6 +174,18 @@ impl Display {
         )
     }
 
+    pub(super) fn compact_dashboard_cost(
+        self,
+        language: Language,
+        usd: f64,
+        units: super::detail_tokens::Mode,
+    ) -> String {
+        units.compact_amount(usd * self.rate, language).map_or_else(
+            || self.dashboard_cost(language, usd),
+            |cost| format!("{}{cost}", self.currency.symbol),
+        )
+    }
+
     pub(super) fn localized_cost(
         self,
         language: Language,
