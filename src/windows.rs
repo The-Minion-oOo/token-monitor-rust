@@ -44,11 +44,13 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, Collector, Config, DetailReport, DetailView, HomeSession, ModelReport, ModelTrends,
-    RecentModelReports, Snapshot, Tool, Update, month_start,
+    RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc};
+#[cfg(test)]
+use chrono::Days;
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
 use model_settings::{Aliases, label as model_label};
@@ -915,26 +917,15 @@ impl Period {
     }
 
     fn dates(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
-        Some(match self {
-            Self::Today => (today, today),
-            Self::Yesterday => {
-                let yesterday = today - Days::new(1);
-                (yesterday, yesterday)
-            }
-            Self::Month => (month_start(today), today),
-            Self::Last7 => (today - Days::new(6), today),
-            Self::Week => (
-                today - Days::new(today.weekday().num_days_from_sunday().into()),
-                today,
-            ),
-            Self::Last30 => (today - Days::new(29), today),
-            Self::AllTime => return None,
-        })
+        self.session_range().bounds(today)
     }
-}
 
-fn snapshot_totals(snapshot: &Snapshot) -> ByTool<u64> {
-    Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |t| t.total()))
+    fn recent_tools_range(self) -> Option<SessionRange> {
+        match self {
+            Self::Yesterday | Self::Week | Self::Last7 | Self::Last30 => Some(self.session_range()),
+            _ => None,
+        }
+    }
 }
 
 fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64>> {
@@ -996,6 +987,38 @@ impl<'a> UsageView<'a> {
                 self.range(period, totals)
             }
         }
+    }
+
+    fn tools_for_period(
+        self,
+        period: Period,
+        fresh: export::Freshness,
+        retained_days: &[NaiveDate],
+    ) -> RangeUsage<'a> {
+        let mut usage = self.for_period(period);
+        let Some(range) = period.recent_tools_range() else {
+            return usage;
+        };
+        if fresh.snapshot
+            && fresh.history
+            && fresh.recent
+            && let Some(recent) = self.recent
+            && let Some(report) = recent.range(range)
+            && usage
+                .totals
+                .is_some_and(|totals| report.matches_totals(self.today, totals))
+            && chart_rows(period, self.today, self.history, self.snapshot).all(|day| {
+                !retained_days.contains(&day.date)
+                    && match (recent.overview.get(&day.date), day.tokens) {
+                        (Some(row), Some(tokens)) => row.tokens == tokens,
+                        (None, Some(tokens)) => tokens.iter().all(|&count| count == 0),
+                        (_, None) => false,
+                    }
+            })
+        {
+            usage.pricing = Some(report);
+        }
+        usage
     }
 
     fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
@@ -1537,6 +1560,7 @@ struct TrayApp {
     history: Option<History>,
     history_error: Option<&'static str>,
     history_reconciled: bool,
+    retained_history_days: Vec<NaiveDate>,
     recent_reconciled: bool,
     lifetime_reconciled: bool,
     lifetime: Option<ModelReport>,
@@ -1681,6 +1705,7 @@ impl TrayApp {
             history: None,
             history_error: None,
             history_reconciled: false,
+            retained_history_days: Vec::new(),
             recent_reconciled: false,
             lifetime_reconciled: false,
             lifetime: None,
@@ -1909,11 +1934,15 @@ impl TrayApp {
         ctx.request_repaint();
     }
 
-    fn sync_detail_visibility(&mut self, ctx: &Context) {
-        let visible = self.visible
+    fn view_visible(&self, ctx: &Context) -> bool {
+        self.visible
             && !self.tray_start
             && !self.hide_after_frame
-            && ctx.input(|input| input.viewport().minimized != Some(true));
+            && ctx.input(|input| input.viewport().minimized != Some(true))
+    }
+
+    fn sync_detail_visibility(&mut self, ctx: &Context) {
+        let visible = self.view_visible(ctx);
         let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
         let local_session_list = self.page == Page::Sessions
             && self.session_view.selected.is_none()
@@ -3004,18 +3033,17 @@ impl TrayApp {
     }
 
     fn period_total(&self, ui: &mut Ui, period: Period) {
-        self.show_period_total(ui, &self.usage_for_period(period), false);
+        self.show_period_total(ui, &self.current_usage().for_period(period), false);
     }
 
-    fn usage_for_period(&self, period: Period) -> RangeUsage<'_> {
-        let current = UsageView::current(
+    fn current_usage(&self) -> UsageView<'_> {
+        UsageView::current(
             Local::now().date_naive(),
             self.snapshot.as_ref(),
             self.history.as_ref(),
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
-        );
-        current.for_period(period)
+        )
     }
 
     fn show_period_total(&self, ui: &mut Ui, usage: &RangeUsage<'_>, include_cost_breakdown: bool) {
@@ -3244,11 +3272,13 @@ impl eframe::App for TrayApp {
                 Update::History {
                     history,
                     reconciled,
+                    retained_days,
                 } => {
                     publish_hub = true;
                     self.history = Some(history);
                     self.history_error = None;
                     self.history_reconciled = reconciled;
+                    self.retained_history_days = retained_days;
                     self.hub_session_days = None;
                     self.reported_models = None;
                 }
@@ -3735,13 +3765,21 @@ impl eframe::App for TrayApp {
         .then_some(self.dashboard_overview_period);
         let overview_history = overview_period
             .is_some_and(|period| !matches!(period, Period::Today | Period::AllTime));
+        let tools_history = self.page == Page::Tools
+            && self.period.recent_tools_range().is_some()
+            && self.view_visible(ctx);
         self.collector.watch_history_readout(
-            self.bubble.shows_month() || self.tray.shows_month() || overview_history,
+            self.bubble.shows_month()
+                || self.tray.shows_month()
+                || overview_history
+                || tools_history,
         );
         let model_watch = self
             .bubble
             .cost_watch()
-            .with_recent(overview_period.is_some_and(|period| period != Period::AllTime))
+            .with_recent(
+                tools_history || overview_period.is_some_and(|period| period != Period::AllTime),
+            )
             .with_lifetime(overview_period == Some(Period::AllTime));
         let models_missing = (model_watch.includes(crate::usage::ModelWatch::Recent)
             && !self.recent_reconciled)
@@ -4942,6 +4980,110 @@ mod tests {
         assert_eq!(last7.len(), 7);
         assert_eq!(last7[5].tokens, Some(crate::usage::core_counts(140, 0)));
         assert_eq!(last7[6].tokens, Some(crate::usage::core_counts(0, 210)));
+    }
+
+    #[test]
+    fn recent_tool_prices_require_current_source_totals_on_each_day() {
+        use crate::usage::{ModelUsage, OverviewDay, core_counts};
+
+        let today = NaiveDate::from_ymd_opt(2027, 1, 9).unwrap(); // Saturday
+        let yesterday = today.pred_opt().unwrap();
+        let previous = yesterday.pred_opt().unwrap();
+        let mut history = History {
+            through: today,
+            days: (1..=6)
+                .rev()
+                .map(|offset| {
+                    let day = today - Days::new(offset);
+                    let tokens = match day {
+                        day if day == yesterday => 220,
+                        day if day == previous => 110,
+                        _ => 0,
+                    };
+                    DailyTotal {
+                        day,
+                        tokens: core_counts(tokens, 0),
+                    }
+                })
+                .collect(),
+        };
+        let snapshot = Snapshot {
+            day: today,
+            total: 0,
+            tools: Default::default(),
+            sessions: Vec::new(),
+        };
+        let empty = || ModelReport {
+            day: today,
+            tools: Default::default(),
+            models: Default::default(),
+        };
+        let report = ModelReport {
+            tools: [(
+                Tool::Codex,
+                ModelUsage {
+                    tokens: Tokens {
+                        input: 330,
+                        ..Tokens::default()
+                    },
+                    cost_usd: 0.25,
+                    unpriced_tokens: 0,
+                },
+            )]
+            .into(),
+            ..empty()
+        };
+        let recent = RecentModelReports {
+            today: empty(),
+            month: empty(),
+            overview: [(previous, 110), (yesterday, 220)]
+                .into_iter()
+                .map(|(day, tokens)| {
+                    (
+                        day,
+                        OverviewDay {
+                            tokens: core_counts(tokens, 0),
+                            counts: Default::default(),
+                        },
+                    )
+                })
+                .collect(),
+            ranges: vec![(SessionRange::Last7Days, report)],
+        };
+        let freshness = || export::Freshness {
+            snapshot: true,
+            history: true,
+            recent: true,
+            lifetime: false,
+        };
+        let view = UsageView::current(today, Some(&snapshot), Some(&history), Some(&recent), None);
+        let known = view.tools_for_period(Period::Last7, freshness(), &[]);
+        assert_eq!(known.pricing.unwrap().pricing_totals(), (0.25, 0));
+        let retained = view.tools_for_period(Period::Last7, freshness(), &[yesterday]);
+        assert_eq!(retained.totals, Some(core_counts(330, 0)));
+        assert!(retained.pricing.is_none());
+        let stale = view.tools_for_period(
+            Period::Last7,
+            export::Freshness {
+                recent: false,
+                ..freshness()
+            },
+            &[],
+        );
+        assert!(stale.pricing.is_none());
+
+        for day in Arc::make_mut(&mut history.days) {
+            day.tokens = match day.day {
+                date if date == yesterday => core_counts(110, 0),
+                date if date == previous => core_counts(220, 0),
+                _ => day.tokens,
+            };
+        }
+        let swapped =
+            UsageView::current(today, Some(&snapshot), Some(&history), Some(&recent), None)
+                .tools_for_period(Period::Last7, freshness(), &[]);
+        assert_eq!(swapped.totals, known.totals);
+        assert!(swapped.pricing.is_none());
     }
 
     #[test]

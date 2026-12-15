@@ -661,6 +661,7 @@ mod tests {
         };
         let observed = "2027-01-01T15:00:00Z".parse().unwrap();
         let stale = RecentModelReports {
+            ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(previous_day, "old-model", 50, 9.0),
             month: make_report(previous_day, "old-model", 900, 9.0),
@@ -674,6 +675,7 @@ mod tests {
         assert_eq!(fallback.history["daily"][0]["tokens"], 900);
 
         let mut recent = RecentModelReports {
+            ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(day, "new-model", 50, 0.5),
             month: make_report(day, "new-model", 50, 0.5),
