@@ -7,6 +7,7 @@ mod codex_limits;
 mod collection_settings;
 mod currency;
 mod dashboard;
+mod dashboard_trend_costs;
 mod dashboard_trends;
 mod edge_dock;
 mod export;
@@ -1655,6 +1656,9 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = Some("Refreshing usage…");
         self.collector.refresh();
+        if self.detail_view == Some(DetailView::ModelTrends { pricing: true }) {
+            self.refresh_detail();
+        }
     }
 
     fn open_home(&mut self, ctx: &Context) {
@@ -1757,9 +1761,11 @@ impl TrayApp {
                     Some(DetailView::Activity)
                 }
                 (Page::Dashboard, DashboardTab::Trends)
-                    if self.trend_breakdown == TrendBreakdown::Model =>
+                    if self.trend_breakdown == TrendBreakdown::Model || self.trends.pricing =>
                 {
-                    Some(DetailView::ModelTrends)
+                    Some(DetailView::ModelTrends {
+                        pricing: self.trends.pricing,
+                    })
                 }
                 (Page::Usage, _)
                     if self
@@ -1788,9 +1794,12 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends) => {
+            Some(DetailView::ModelTrends { pricing }) => {
                 self.model_trends_error = None;
                 self.reported_models = None;
+                if pricing && let Some(report) = &mut self.model_trends {
+                    report.pricing = None;
+                }
             }
             None => (),
         }
@@ -1937,6 +1946,7 @@ impl TrayApp {
             self.dashboard_period,
             self.trend_breakdown,
             self.trends.long_days,
+            self.trends.pricing,
         );
         self.trends
             .dates(ui, &mut self.dashboard_period, self.trend_breakdown);
@@ -1978,6 +1988,7 @@ impl TrayApp {
                 self.dashboard_period,
                 self.trend_breakdown,
                 self.trends.long_days,
+                self.trends.pricing,
             )
         {
             self.sync_detail_visibility(ui.ctx());
@@ -1997,6 +2008,34 @@ impl TrayApp {
                     && let Some(status) = self.activity_view.trend_status(today)
                 {
                     ui.label(status);
+                }
+                if self.trends.pricing {
+                    let pricing = self
+                        .model_trends
+                        .as_ref()
+                        .filter(|report| report.through == today)
+                        .and_then(|report| report.pricing.as_ref());
+                    if let Some(error) = self.model_trends_error {
+                        ui.label(error);
+                    }
+                    if let Some(pricing) = pricing {
+                        let filtered = chart
+                            .as_ref()
+                            .filter(|_| !self.trends.models.is_empty())
+                            .map(|chart| chart.filtered(&self.trends.models, palette));
+                        dashboard_trend_costs::draw(
+                            ui,
+                            &days,
+                            pricing,
+                            filtered.as_ref().or(chart.as_ref()),
+                            &self.trends,
+                            self.trend_breakdown,
+                            (&self.model_settings.aliases, self.currency.display()),
+                        );
+                    } else if self.model_trends_error.is_none() {
+                        ui.label("Reading daily cost…");
+                    }
+                    return;
                 }
                 match self.trend_breakdown {
                     TrendBreakdown::Tool => {
@@ -2677,7 +2716,11 @@ impl TrayApp {
                                 if self.dashboard_tab != DashboardTab::Projects {
                                     self.refresh();
                                 }
-                                self.refresh_detail();
+                                if self.detail_view
+                                    != Some(DetailView::ModelTrends { pricing: true })
+                                {
+                                    self.refresh_detail();
+                                }
                             } else {
                                 self.refresh();
                                 if self.detail_view == Some(DetailView::Activity) {
@@ -2742,7 +2785,16 @@ impl TrayApp {
         self.recent_models = None;
         self.lifetime_error = None;
         self.recent_models_error = None;
+        self.invalidate_trend_pricing();
         self.publish_hub();
+    }
+
+    fn invalidate_trend_pricing(&mut self) {
+        if self.detail_view == Some(DetailView::ModelTrends { pricing: true }) {
+            self.refresh_detail();
+        } else if let Some(report) = &mut self.model_trends {
+            report.pricing = None;
+        }
     }
 
     fn reset_collection(&mut self) {
@@ -2788,7 +2840,7 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends) | None => (),
+            Some(DetailView::ModelTrends { .. }) | None => (),
         }
     }
 
@@ -2962,8 +3014,11 @@ impl eframe::App for TrayApp {
                                 Some(DetailView::Activity) => {
                                     self.activity_view.fail(error);
                                 }
-                                Some(DetailView::ModelTrends) => {
-                                    self.model_trends_error = Some(error)
+                                Some(DetailView::ModelTrends { .. }) => {
+                                    self.model_trends_error = Some(error);
+                                    if let Some(report) = &mut self.model_trends {
+                                        report.pricing = None;
+                                    }
                                 }
                                 None => (),
                             },
@@ -3016,6 +3071,9 @@ impl eframe::App for TrayApp {
                 Update::Lifetime(..) | Update::RecentModels(..) => {}
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
+                    if result.is_ok() {
+                        self.invalidate_trend_pricing();
+                    }
                     self.price_message = Some(match result {
                         Ok(()) => "Pricing catalogs refreshed.",
                         Err(message) => message,

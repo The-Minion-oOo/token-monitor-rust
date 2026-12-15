@@ -95,7 +95,17 @@ I used the same generated Codex and Claude Code logs on Windows at 900 × 700, 1
 
 With GPT-5.4 selected, both K-line windows showed 280 tokens on December 14 and 0 for that model on December 13. In Rust I switched to the Codex tool filter, returned to the saved model selection, and cleared it. The tool selection stayed in place. [Javis K-line](assets/windows-dashboard-trends/javis-dashboard-trends-kline.jpg) · [Rust K-line](assets/windows-dashboard-trends/rust-dashboard-trends-kline.jpg)
 
-On a separate year-long fixture, both views had 43 recorded days in the 90-day range and 176 recorded days in the 365-day range. Rust flags calendar days whose totals are unavailable. Daily costs, longer model ranges, and the All Time chart are still open. [Rust 365-day window](assets/windows-dashboard-trends/rust-dashboard-trends-year.jpg) · [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227)
+On a separate year-long fixture, both views had 43 recorded days in the 90-day range and 176 recorded days in the 365-day range. Rust flags calendar days whose totals are unavailable. Longer model ranges and the All Time chart are still open. [Rust 365-day window](assets/windows-dashboard-trends/rust-dashboard-trends-year.jpg) · [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227)
+
+## Dashboard Trends daily cost
+
+I used the same generated Codex and Claude Code logs and custom rates in both apps. Both windows ran in Light at 900 × 700 and 100% scaling. The current day had 400 tokens and $0.00300 in estimated cost. The prior day had 260 tokens and $0.00176. Javis rounds the prior day to $0.0018 in its daily breakdown.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Trends daily cost by model](assets/windows-dashboard-trend-costs/javis-dashboard-cost-models.jpg) | ![Rust Trends daily cost by model](assets/windows-dashboard-trend-costs/rust-dashboard-cost-models.jpg) |
+
+The Rust Codex model filter showed 140 tokens and $0.00124 for the current day. I removed the generated Claude Code log for the prior day and refreshed. The ledger kept its 260 tokens, and the cost disappeared from the chart and ledger. The current day's cost stayed at $0.00300. [Rust cost K-line](assets/windows-dashboard-trend-costs/rust-dashboard-cost-kline.jpg) · [Retained day with unavailable cost](assets/windows-dashboard-trend-costs/rust-dashboard-cost-retained.jpg) · [Issue #230](https://github.com/The-Minion-oOo/token-monitor-rust/issues/230)
 
 ## Large Windows replay
 

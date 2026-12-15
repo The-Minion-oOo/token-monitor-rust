@@ -358,6 +358,7 @@ pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
 pub struct ModelTrends {
     pub through: NaiveDate,
     pub days: BTreeMap<NaiveDate, DailyModels>,
+    pub pricing: Option<BTreeMap<NaiveDate, ModelReport>>,
 }
 
 fn parse_lifetime(
@@ -803,6 +804,7 @@ fn scan_recent_models(
 fn scan_model_trends(
     config: &Config,
     calendar: &Calendar,
+    include_pricing: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<ModelTrends, &'static str> {
     let first = history::window_start(calendar.day);
@@ -813,9 +815,12 @@ fn scan_model_trends(
         "--until",
         &calendar.day.to_string(),
     ]);
-    let bytes = scan_with_sources(config, graph, cancelled)?;
+    let bytes = scan_with_sources(config, graph, &cancelled)?;
     let graph: Graph = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable model trends.")?;
+    let pricing = include_pricing
+        .then(|| daily_model_prices(config, calendar, first, &graph, &cancelled))
+        .transpose()?;
     let mut days = BTreeMap::<_, DailyModels>::new();
     for day in graph.contributions {
         if !(first..=calendar.day).contains(&day.date) {
@@ -841,7 +846,59 @@ fn scan_model_trends(
     Ok(ModelTrends {
         through: calendar.day,
         days,
+        pricing,
     })
+}
+
+fn daily_model_prices(
+    config: &Config,
+    calendar: &Calendar,
+    first: NaiveDate,
+    graph: &Graph,
+    cancelled: impl Fn() -> bool,
+) -> Result<BTreeMap<NaiveDate, ModelReport>, &'static str> {
+    let dates: Vec<_> = first
+        .iter_days()
+        .take_while(|day| *day <= calendar.day)
+        .collect();
+    let args = dates
+        .iter()
+        .enumerate()
+        .flat_map(|(i, day)| ["--window".to_owned(), format!("d{i}:{day}:{day}")]);
+    let bytes = run_report(config, &calendar.zone, "client,model", args, &cancelled)?;
+    parse_daily_model_prices(&bytes, graph, &dates, cancelled)
+}
+
+fn parse_daily_model_prices(
+    bytes: &[u8],
+    graph: &Graph,
+    dates: &[NaiveDate],
+    cancelled: impl Fn() -> bool,
+) -> Result<BTreeMap<NaiveDate, ModelReport>, &'static str> {
+    let mut batch: WindowBatch<ScannerModelReport> = serde_json::from_slice(bytes)
+        .map_err(|_| "The scanner returned unreadable daily cost totals.")?;
+    if batch.schema_version != 1 || dates.len() != batch.windows.len() {
+        return Err("The scanner did not return all daily cost totals.");
+    }
+    dates
+        .iter()
+        .enumerate()
+        .map(|(i, &day)| {
+            if cancelled() {
+                return Err("Daily cost check stopped.");
+            }
+            let report = batch
+                .windows
+                .remove(&format!("d{i}"))
+                .ok_or("A daily cost date is missing from the scanner report.")?;
+            let contributors = graph
+                .contributions
+                .iter()
+                .filter(|bucket| bucket.date == day);
+            let priced = read_model_report(report, contributors, day)?;
+            Ok((day, priced))
+        })
+        .collect()
 }
 
 fn graph_command(config: &Config, calendar: &Calendar) -> Command {
@@ -989,7 +1046,7 @@ pub enum DetailView {
     Sessions,
     Projects(ProjectRange),
     Activity,
-    ModelTrends,
+    ModelTrends { pricing: bool },
 }
 
 pub enum DetailReport {
@@ -1617,8 +1674,8 @@ impl Collector {
                             DetailView::Activity => {
                                 scan_activity(&config, calendar, store, cancelled)
                             }
-                            DetailView::ModelTrends => {
-                                scan_model_trends(&config, calendar, cancelled)
+                            DetailView::ModelTrends { pricing } => {
+                                scan_model_trends(&config, calendar, pricing, cancelled)
                                     .map(DetailReport::ModelTrends)
                             }
                         };
@@ -2142,6 +2199,46 @@ mod tests {
             Some(&serde_json::to_vec(graph).unwrap()),
             NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
         )
+    }
+
+    #[test]
+    fn daily_price_windows_require_exact_keys_and_use_each_dates_provenance() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let second = first.succ_opt().unwrap();
+        let dates = [first, second];
+        let (known_report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let (mixed_report, mut second_day) = sample_cost(0.75, json!({"kind":"mixed"}));
+        second_day["contributions"][0]["date"] = json!(second);
+        graph["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_day["contributions"][0].clone());
+        let graph: Graph = serde_json::from_value(graph).unwrap();
+        let bytes = serde_json::to_vec(&json!({
+            "schemaVersion": 1, "windows": {"d0": known_report, "d1": mixed_report}
+        }))
+        .unwrap();
+        let pricing = parse_daily_model_prices(&bytes, &graph, &dates, || false).unwrap();
+        assert_eq!(pricing[&first].pricing_totals(), (0.25, 0));
+        assert_eq!(pricing[&second].pricing_totals(), (0.0, 11));
+        assert!(parse_daily_model_prices(&bytes, &graph, &dates, || true).is_err());
+
+        let mut wrong: Value = serde_json::from_slice(&bytes).unwrap();
+        wrong["windows"].as_object_mut().unwrap().remove("d1");
+        wrong["windows"]["wrong-date"] = json!({"groupBy":"client,model","entries":[]});
+        assert!(
+            parse_daily_model_prices(&serde_json::to_vec(&wrong).unwrap(), &graph, &dates, || {
+                false
+            })
+            .is_err()
+        );
+        wrong["schemaVersion"] = json!(2);
+        assert!(
+            parse_daily_model_prices(&serde_json::to_vec(&wrong).unwrap(), &graph, &dates, || {
+                false
+            })
+            .is_err()
+        );
     }
 
     #[test]

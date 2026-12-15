@@ -203,6 +203,7 @@ mod tests {
         let date = "2026-12-12".parse().unwrap();
         let report = ModelTrends {
             through: date,
+            pricing: None,
             days: [(date, [(Tool::Codex, [("gpt".into(), 30)].into())].into())].into(),
         };
         let chart = ModelChart::new(
@@ -239,6 +240,7 @@ mod tests {
         .collect();
         let report = ModelTrends {
             through: date,
+            pricing: None,
             days: [(date, [(Tool::Codex, rows)].into())].into(),
         };
         let chart = ModelChart::new(

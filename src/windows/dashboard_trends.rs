@@ -20,7 +20,8 @@ pub(super) struct Controls {
     pub(super) long_days: Option<u64>,
     pub(super) tools: BTreeSet<Tool>,
     pub(super) models: BTreeSet<String>,
-    graph: Graph,
+    pub(super) graph: Graph,
+    pub(super) pricing: bool,
     tool_query: String,
     model_query: String,
 }
@@ -48,6 +49,7 @@ impl Controls {
                     .clicked()
                 {
                     self.long_days = Some(days);
+                    self.pricing = false;
                 }
             }
             if ui
@@ -71,6 +73,16 @@ impl Controls {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.graph, Graph::Bars, "Bars");
             ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
+            ui.separator();
+            ui.selectable_value(&mut self.pricing, false, "Tokens");
+            if ui
+                .selectable_label(self.pricing, "Cost")
+                .on_hover_text("Daily cost is available for Week, 7D, and 30D.")
+                .clicked()
+            {
+                self.pricing = true;
+                self.long_days = None;
+            }
             ui.separator();
             ui.selectable_value(breakdown, TrendBreakdown::Tool, "By tool");
             ui.selectable_value(breakdown, TrendBreakdown::Model, "By model");
@@ -214,16 +226,16 @@ fn selection<T: Ord>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Candle {
-    start: usize,
-    end: usize,
-    open: u128,
-    close: u128,
-    low: u128,
-    high: u128,
+pub(super) struct Candle<T> {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) open: T,
+    pub(super) close: T,
+    pub(super) low: T,
+    pub(super) high: T,
 }
 
-fn candles(values: &[Option<u128>], stride: usize) -> Vec<Candle> {
+pub(super) fn candles<T: Copy + PartialOrd>(values: &[Option<T>], stride: usize) -> Vec<Candle<T>> {
     let mut candles = Vec::new();
     let mut end = values.len();
     while end > 0 {
@@ -231,7 +243,11 @@ fn candles(values: &[Option<u128>], stride: usize) -> Vec<Candle> {
         let mut readings = values[start..end].iter().flatten().copied();
         if let Some(open) = readings.next() {
             let (close, low, high) = readings.fold((open, open, open), |(_, low, high), count| {
-                (count, low.min(count), high.max(count))
+                (
+                    count,
+                    if count < low { count } else { low },
+                    if count > high { count } else { high },
+                )
             });
             candles.push(Candle {
                 start,
@@ -393,26 +409,42 @@ fn legend(ui: &mut Ui, days: &[ChartDay], mode: BarMode<'_>) {
         return;
     }
     entries.sort_by_key(|(_, _, count)| std::cmp::Reverse(*count));
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|(label, color, count)| {
+            (
+                label,
+                color,
+                compact_tokens(count),
+                count as f64 / total as f64,
+            )
+        })
+        .collect();
+    legend_rows(ui, &entries);
+}
+
+pub(super) fn legend_rows(ui: &mut Ui, entries: &[(&str, Color32, String, f64)]) {
+    let palette = Palette::workspace(ui);
     let columns = (ui.available_width() / 225.0).floor().clamp(1.0, 3.0) as usize;
     for row in entries.chunks(columns) {
         ui.columns(columns, |columns| {
-            for (column, &(label, color, count)) in columns.iter_mut().zip(row) {
+            for (column, (label, color, value, share)) in columns.iter_mut().zip(row) {
                 column.horizontal(|ui| {
                     let (dot, _) =
                         ui.allocate_exact_size(egui::Vec2::splat(7.0), egui::Sense::hover());
-                    ui.painter().rect_filled(dot, 2.0, color);
+                    ui.painter().rect_filled(dot, 2.0, *color);
                     let label_width = (ui.available_width() - 90.0).max(30.0);
                     ui.add_sized(
                         egui::vec2(label_width, 16.0),
-                        egui::Label::new(RichText::new(label).small()).truncate(),
+                        egui::Label::new(RichText::new(*label).small()).truncate(),
                     )
-                    .on_hover_text(label);
+                    .on_hover_text(*label);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small(
-                            RichText::new(format!("{:.1}%", count as f64 * 100.0 / total as f64))
+                            RichText::new(format!("{:.1}%", share * 100.0))
                                 .color(palette.secondary),
                         );
-                        ui.small(compact_tokens(count));
+                        ui.small(value);
                     });
                 });
             }
