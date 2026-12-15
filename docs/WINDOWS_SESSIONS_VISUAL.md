@@ -1,6 +1,6 @@
 # Windows Sessions visual pass
 
-[Latest matched Sessions list](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search) · [Earlier Windows screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+[Latest matched Sessions list](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search) · [Latest matched prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Earlier Windows screenshots and replay](WINDOWS_FINAL_VISUAL.md)
 
 I opened Javis v0.108.0 and Rust with the same Codex archive and live Claude Code fixture. I compared both Windows views at 900 × 700 content size and 100% scaling. I also checked compact Rust at 430 × 580 in light mode with the largest text setting.
 
@@ -12,7 +12,7 @@ Opening a row shows a single-session view with a back breadcrumb and expandable 
 
 [Expanded replies](assets/windows-session-details.jpg) · [Compact light mode](assets/windows-sessions-light.jpg) · [Keyboard focus](assets/windows-sessions-keyboard.jpg)
 
-Rust shows recorded replies in one session-start group. The final Windows comparison still covers reference differences such as window chrome, prompt-level grouping, and per-reply cost. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+In this earlier build, Rust showed recorded replies in one session-start group. The current comparison covers the prompt groups, recorded reply categories, and per-reply cost. [Current prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
 
 ## Session search and replies
 
