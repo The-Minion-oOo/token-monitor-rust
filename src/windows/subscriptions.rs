@@ -1,9 +1,16 @@
-use super::{BenchmarkEvent, currency, emit_benchmark, profile_json};
+use super::{
+    BenchmarkEvent,
+    billing_calendar::{Entry, Kind, Origin},
+    currency, emit_benchmark, profile_json,
+};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, Months, NaiveDate};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+mod schedule;
+use schedule::{RenewalMove, Schedule};
 
 const MAX_PLANS: usize = 64;
 pub(super) const MAX_PRICE: u64 = 999_999_999;
@@ -39,6 +46,8 @@ struct Plan {
     first_charge: NaiveDate,
     auto_renew: bool,
     custom_date: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "RenewalMove::is_one_off")]
+    renewal_move: RenewalMove,
 }
 
 impl Plan {
@@ -49,8 +58,10 @@ impl Plan {
             && currency::price_digits(&self.currency)
                 .is_some_and(|digits| digits != 0 || self.hundredths.is_multiple_of(100))
             && (1..=24).contains(&self.count)
-            && self.first_charge.year() > 0
-            && self.custom_date.is_none_or(|date| date > self.first_charge)
+            && (1..=9999).contains(&self.first_charge.year())
+            && self
+                .custom_date
+                .is_none_or(|date| date > self.first_charge && date.year() <= 9999)
     }
 
     fn months(&self) -> u32 {
@@ -70,22 +81,17 @@ impl Plan {
         if !self.auto_renew {
             return None;
         }
-        if let Some(date) = self
-            .custom_date
-            .filter(|&override_date| override_date >= today)
-        {
-            return Some(date);
-        }
-        let months = (today.year() - self.first_charge.year()) * 12 + today.month() as i32
-            - self.first_charge.month() as i32;
-        let step = self.months();
-        let elapsed = months.max(0) as u32 / step * step;
-        let candidate = self.anchored(elapsed)?;
-        if candidate >= today {
-            Some(candidate)
-        } else {
-            self.anchored(elapsed + step)
-        }
+        self.schedule().first_on_or_after(today)
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule::new(
+            self.first_charge,
+            self.months(),
+            self.coverage_end(),
+            self.custom_date.filter(|_| self.auto_renew),
+            self.renewal_move,
+        )
     }
 
     fn coverage_end(&self) -> Option<NaiveDate> {
@@ -171,6 +177,8 @@ pub(super) struct Draft {
     first_charge: String,
     auto_renew: bool,
     custom_date: String,
+    #[serde(default)]
+    renewal_move: RenewalMove,
 }
 
 impl Draft {
@@ -186,6 +194,7 @@ impl Draft {
             first_charge: today.to_string(),
             auto_renew: true,
             custom_date: String::new(),
+            renewal_move: RenewalMove::Reanchor,
         }
     }
 
@@ -208,6 +217,10 @@ impl Draft {
             custom_date: plan
                 .custom_date
                 .map_or_else(String::new, |date| date.to_string()),
+            renewal_move: plan
+                .custom_date
+                .filter(|_| plan.auto_renew)
+                .map_or(RenewalMove::Reanchor, |_| plan.renewal_move),
         }
     }
 
@@ -241,6 +254,11 @@ impl Draft {
             first_charge,
             auto_renew: self.auto_renew,
             custom_date,
+            renewal_move: if self.auto_renew && custom_date.is_some() {
+                self.renewal_move
+            } else {
+                RenewalMove::OneOff
+            },
         };
         if !plan.valid() {
             return Err("Enter an account label and a billing interval from 1 to 24.");
@@ -280,11 +298,24 @@ impl Draft {
             self.custom_date.clear();
         }
         let label = if self.auto_renew {
-            "One-off renewal date (optional)"
+            "Moved renewal date (optional)"
         } else {
             "End date (optional)"
         };
         text(ui, label, &mut self.custom_date, 10);
+        if self.auto_renew && !self.custom_date.trim().is_empty() {
+            let mut reanchor = self.renewal_move == RenewalMove::Reanchor;
+            if ui
+                .checkbox(&mut reanchor, "Use this date for later renewals")
+                .changed()
+            {
+                self.renewal_move = if reanchor {
+                    RenewalMove::Reanchor
+                } else {
+                    RenewalMove::OneOff
+                };
+            }
+        }
     }
 }
 
@@ -418,6 +449,76 @@ impl Subscriptions {
                         / f64::from(plan.months());
                 next.is_finite().then_some(next)
             })
+    }
+
+    pub(super) fn calendar_entries(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+        today: NaiveDate,
+        upcoming: bool,
+    ) -> Option<Vec<Entry<'_>>> {
+        if !self.readable || self.reload_needed {
+            return None;
+        }
+        let mut entries = Vec::new();
+        for (index, plan) in self.plans.iter().enumerate() {
+            let current = plan.active(today) || plan.first_charge > today;
+            let last = if current { end } else { end.min(today) };
+            let entry = |day, kind| Entry {
+                day,
+                kind,
+                origin: Origin::Plan(index),
+                tool: plan.tool,
+                label: if plan.name.is_empty() {
+                    &plan.account
+                } else {
+                    &plan.name
+                },
+                currency: &plan.currency,
+                amount: if kind == Kind::Ends {
+                    0
+                } else {
+                    plan.hundredths
+                },
+                projected: day > today,
+            };
+            let mut charges = plan
+                .schedule()
+                .between(start, last)
+                .map(|day| entry(day, Kind::Charge));
+            let stop = plan
+                .coverage_end()
+                .filter(|&stop| current && stop > today && (start..=end).contains(&stop));
+            if upcoming {
+                entries.extend(
+                    charges
+                        .next()
+                        .or_else(|| stop.map(|day| entry(day, Kind::Ends))),
+                );
+            } else {
+                entries.extend(charges);
+                entries.extend(stop.map(|day| entry(day, Kind::Ends)));
+            }
+        }
+        Some(entries)
+    }
+
+    pub(super) fn edit_calendar_entry(&mut self, index: usize, ctx: &egui::Context) -> bool {
+        let viewport = ctx.viewport_id();
+        let Some(plan) = self
+            .plans
+            .get(index)
+            .filter(|_| self.owner.is_none_or(|owner| owner == viewport))
+        else {
+            return false;
+        };
+        self.owner = Some(viewport);
+        self.editor = Some((Some(index), Draft::from_plan(plan)));
+        self.remove = None;
+        self.message = None;
+        super::billing::repaint(ctx);
+        true
     }
 
     pub fn benchmark(&mut self, day: Option<NaiveDate>, item: Option<(Option<usize>, Draft)>) {
@@ -651,15 +752,20 @@ mod tests {
     }
 
     #[test]
-    fn short_months_and_a_stale_override_keep_the_original_billing_anchor() {
+    fn a_legacy_one_off_replaces_the_nearest_renewal_but_keeps_the_later_anchor() {
         let feb = date("2026-02-28").unwrap();
         let mut draft = Draft::new(feb);
         draft.first_charge = "2025-01-31".to_owned();
         draft.custom_date = "2026-02-25".to_owned();
+        draft.renewal_move = RenewalMove::OneOff;
         draft.account = "Personal".to_owned();
         draft.price = "20".to_owned();
         let plan = draft.plan(feb).unwrap();
-        assert_eq!(plan.renewal(feb), Some(feb));
+        assert_eq!(
+            plan.renewal(date("2026-02-24").unwrap()),
+            date("2026-02-25")
+        );
+        assert_eq!(plan.renewal(feb), date("2026-03-31"));
         assert_eq!(
             plan.renewal(date("2026-03-01").unwrap()),
             date("2026-03-31")

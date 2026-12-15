@@ -1,6 +1,7 @@
 use super::activity::ActivityView;
 use super::appearance::Palette;
 use super::billing::{self, Billing};
+use super::billing_calendar;
 use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_limits::{Provider, claude_source};
@@ -170,8 +171,7 @@ struct WindowContent {
     reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
     trends: dashboard_trends::View,
     overview: Overview,
-    billing_list: billing::List,
-    reported_billing: Option<billing::Summary>,
+    billing_view: billing::DashboardView,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
 }
@@ -188,8 +188,7 @@ impl WindowContent {
             reported_ranges: None,
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
-            billing_list: billing::List::default(),
-            reported_billing: None,
+            billing_view: billing::DashboardView::default(),
             frame: None,
             observation: None,
         }
@@ -540,8 +539,7 @@ impl Window {
                         frame,
                         overview,
                         trends,
-                        billing_list,
-                        reported_billing,
+                        billing_view,
                         period: previous_period,
                         ..
                     } = &mut *content;
@@ -573,9 +571,8 @@ impl Window {
                                 billing.lock().expect("Billing").dashboard(
                                     ui,
                                     *frame,
-                                    billing_list,
+                                    billing_view,
                                     benchmark,
-                                    reported_billing,
                                 );
                             } else {
                                 ui.small("Reading subscriptions…");
@@ -822,6 +819,19 @@ impl Window {
 
     pub(super) fn showing_subscriptions(&self) -> bool {
         self.reading() && self.pane == Pane::Subscriptions
+    }
+
+    pub(super) fn calendar_control(
+        &mut self,
+        ctx: &Context,
+        today: chrono::NaiveDate,
+        control: billing_calendar::Control,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.billing_view.calendar.apply(today, control);
+        if self.shown() {
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn publish_subscriptions(&self, ctx: &Context, frame: billing::Frame) {

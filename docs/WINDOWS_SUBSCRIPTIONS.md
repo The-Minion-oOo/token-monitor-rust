@@ -2,7 +2,9 @@
 
 Open **Home → Subscriptions** or **Settings → Subscriptions**. Add a Codex or Claude Code plan, enter a local account label, and save the price in its billing currency. The account label keeps plans for different accounts separate in this list.
 
-Use the first date you were charged as the billing anchor. Plans can recur every 1–24 months or years. A plan anchored on January 31 shows February 28 in a short year and returns to March 31 the following month. A one-off renewal date applies through that date, then the original billing anchor takes over again.
+Use the first date you were charged as the billing anchor. Plans can recur every 1–24 months or years. A moved date replaces the nearest renewal, including a renewal later than the moved date. Turn on **Use this date for later renewals** to anchor future charges to the moved date. Saved one-off moves keep their original billing anchor for later renewals. On a January 31 plan in a short year, a saved move to February 25 replaces February 28 and the next charge is March 31.
+
+The separate Dashboard’s **Subscriptions** tab shows charges, top-ups, and upcoming coverage ends on the payment calendar. Select a marked date to see its entries. Select the date again to return to the upcoming list.
 
 When auto-renew is off, enter the date coverage ends. With the end date blank, coverage ends after the first billing period. An ended plan still appears in the list. The monthly equivalent includes active plans and uses the existing display currency rates. Each row keeps its original billing price and currency.
 

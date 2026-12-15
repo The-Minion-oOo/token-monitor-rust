@@ -1,4 +1,6 @@
-use super::{BenchmarkEvent, currency, emit_benchmark, profile_json, subscriptions};
+use super::{
+    BenchmarkEvent, billing_calendar, currency, emit_benchmark, profile_json, subscriptions,
+};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::{self, Ui};
@@ -290,6 +292,49 @@ impl Ledger {
         costs: [Option<f64>; 2],
     ) -> [Expense; 2] {
         self.expenses(today, plans, settings, costs, &self.summaries(today))
+    }
+
+    pub(super) fn calendar_entries(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Option<impl Iterator<Item = billing_calendar::Entry<'_>>> {
+        (self.readable && !self.reload_needed).then(|| {
+            self.records
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, record)| {
+                    (record.kind == Kind::TopUp && (start..=end).contains(&record.day)).then_some(
+                        billing_calendar::Entry {
+                            day: record.day,
+                            kind: billing_calendar::Kind::TopUp,
+                            origin: billing_calendar::Origin::Record(index),
+                            tool: record.tool,
+                            label: &record.account,
+                            currency: &record.currency,
+                            amount: record.hundredths,
+                            projected: false,
+                        },
+                    )
+                })
+        })
+    }
+
+    pub(super) fn edit_calendar_entry(&mut self, index: usize, ctx: &egui::Context) -> bool {
+        let viewport = ctx.viewport_id();
+        let Some(record) = self
+            .records
+            .get(index)
+            .filter(|_| self.owner.is_none_or(|owner| owner == viewport))
+        else {
+            return false;
+        };
+        self.owner = Some(viewport);
+        self.editor = Some((Some(index), Draft::from_record(record)));
+        self.remove = None;
+        self.message = None;
+        super::billing::repaint(ctx);
+        true
     }
 
     fn expenses(

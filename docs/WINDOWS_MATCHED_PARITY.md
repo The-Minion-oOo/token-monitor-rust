@@ -579,3 +579,15 @@ The Dashboard can show five-hour and weekly windows from Claude Code’s configu
 | Restart with a saved order | Saved order | Saved order |
 
 The Windows replay also checked malformed, deleted, empty, stale and future-dated snapshots, and recovery after the configured directory was recreated. Both builds used generated readings. Native layout and providers beyond Codex and Claude Code remain on the visual checklist.
+
+### Separate Windows Dashboard payment calendar
+
+I compared a generated February 2028 with a monthly Codex plan, an annual Claude Code plan, a non-renewing plan and two top-ups on February 15. Both calendars showed the same marked dates and a February total of $165 USD.
+
+| Date | Payments and coverage |
+| --- | --- |
+| February 15 | $5 USD and HK$156.00 HKD recorded top-ups |
+| February 20 | Coverage ends with no payment |
+| February 29 | $120 USD annual and $20 USD monthly projected charges |
+
+The matched replay covered month and year navigation, selecting a marked day and clearing it, two payments on one day, projecting and recording the same charge before and after month roll, and moving a renewal to a new billing anchor. The February total includes projected charges. Cashflow and native layout captures remain on the visual checklist.
