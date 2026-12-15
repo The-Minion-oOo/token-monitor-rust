@@ -19,7 +19,7 @@ use std::thread;
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
 struct Request {
-    result: Receiver<Result<Reading, rpc::Error>>,
+    result: Receiver<Result<Box<Reading>, rpc::Error>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -34,7 +34,7 @@ enum State {
     #[default]
     Idle,
     Reading(Request),
-    Loaded(Reading),
+    Loaded(Box<Reading>),
     Failed(rpc::Error),
 }
 
@@ -192,10 +192,10 @@ impl Limits {
                             ReadMode::Confirm(_) => Some(history::load(&path, account, Utc::now())),
                         }
                     });
-                    Ok(Reading {
+                    Ok(Box::new(Reading {
                         snapshot,
                         history: saved,
-                    })
+                    }))
                 });
                 if send.send(reading).is_ok() {
                     ctx.request_repaint();
