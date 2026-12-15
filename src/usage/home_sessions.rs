@@ -254,6 +254,29 @@ mod tests {
     use crate::usage::Tokens;
 
     #[test]
+    fn activity_expires_and_rejects_future_session_dates() {
+        let now = Utc::now();
+        let mut row = HomeSession {
+            key: (Tool::Codex, "generated".into()),
+            tokens: 140,
+            last_active_ms: Some(now.timestamp_millis() - ACTIVITY_MS),
+            model: None,
+            model_count: 0,
+            title: None,
+            state: State::Waiting,
+        };
+        assert_eq!(row.state(now), State::Waiting);
+        assert_eq!(row.expires_after(now), Some(Duration::from_millis(1)));
+        let elapsed = now + chrono::TimeDelta::milliseconds(1);
+        assert_eq!(row.state(elapsed), State::Idle);
+        assert_eq!(row.expires_after(elapsed), None);
+
+        row.last_active_ms = Some(now.timestamp_millis() + 1);
+        assert_eq!(row.state(now), State::Idle);
+        assert_eq!(row.expires_after(now), None);
+    }
+
+    #[test]
     fn month_history_counts_sessions_by_tool_and_uses_latest_date() {
         let make = |tool, id: &str, input, last_active_ms| Session {
             tool,
