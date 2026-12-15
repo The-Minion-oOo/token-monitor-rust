@@ -421,3 +421,11 @@ The fixture uses the existing Windows Tools pricing example plus one further Cla
 After I removed yesterday's Claude Code log, Rust kept the 920 archived tokens in Last 30 Days and left costs and model rows unavailable. Restoring the file and refreshing brought the same rows and prices back. The scanner's existing recent model scan reads the four additional windows in the same batch. A range needs matching dated source data before Tools shows its details.
 
 The remembered middle date tab, native layout, and keyboard checks still need work.
+
+## Shared usage date tabs
+
+I checked Javis v0.109.0 with the generated Tools fixture. Last 30 Days stayed selected while switching between Models, Home, and Tools. On reopening after selecting Day, the middle button still showed 30D.
+
+Rust uses the same date selection across those three views. The running fixture kept 920 tokens and two model rows when moving between Tools and Models. With Day set as the startup range, the reopened profile showed 400 tokens and kept 30D in the middle. Rust applies the saved default range at startup and when opening Home from the tray. [Default range](WINDOWS_HOME.md)
+
+The middle button selects its range on the first click and opens the menu when clicked again. The egui test exercised mouse clicks, Arrow Up and Down, Enter, Escape, Tab, and Shift-Tab. The profile test kept unsaved layout edits separate from the date preference and retried a failed save. Native keyboard checks and matched window captures remain open.
