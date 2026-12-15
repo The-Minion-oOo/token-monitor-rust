@@ -1,4 +1,4 @@
-use crate::usage::{ByTool, Tokens, Tool, month_start};
+use crate::usage::{ByTool, SessionCost, Tokens, Tool, month_start};
 use chrono::{Days, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,6 +52,7 @@ pub struct Project {
     pub tokens: Tokens,
     pub tools: BTreeMap<Tool, Tokens>,
     pub models: BTreeMap<Tool, BTreeMap<String, Tokens>>,
+    pub cost: SessionCost,
     sessions: BTreeSet<(Tool, String)>,
 }
 
@@ -63,6 +64,7 @@ impl Project {
             tokens: Tokens::default(),
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            cost: SessionCost::default(),
             sessions: BTreeSet::new(),
         }
     }

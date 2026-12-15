@@ -130,6 +130,19 @@ pub struct SessionCost {
     pub unpriced: u64,
 }
 
+impl SessionCost {
+    fn record(&mut self, tool: Tool, cost: Option<f64>, tokens: u64) {
+        // Grouped rows omit pricing provenance for zeroes.
+        let priced = cost.is_some_and(|value| {
+            (value > 0.0 || (value == 0.0 && tool == Tool::LmStudio))
+                && add_cost(&mut self.usd, value).is_ok()
+        });
+        if !priced {
+            self.unpriced += tokens;
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Snapshot {
     pub day: NaiveDate,
@@ -287,14 +300,9 @@ fn read_usage(
             });
             session.tokens.add(tokens)?;
             if expected_group == SESSION_WORKSPACE_GROUP {
-                // Session reports give the amount but omit pricing provenance for zeroes.
-                let priced = row.cost.is_some_and(|cost| {
-                    (cost > 0.0 || (cost == 0.0 && row.client == Tool::LmStudio))
-                        && add_cost(&mut session.local_cost.usd, cost).is_ok()
-                });
-                if !priced {
-                    session.local_cost.unpriced += tokens.total();
-                }
+                session
+                    .local_cost
+                    .record(row.client, row.cost, tokens.total());
             }
             session
                 .models
@@ -683,6 +691,7 @@ fn read_projects(
             row.session_id.filter(|_| row.client != Tool::Reasonix),
             tokens,
         )?;
+        project.cost.record(row.client, row.cost, tokens.total());
     }
     let mut rows: Vec<_> = projects.into_values().collect();
     rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
@@ -2592,11 +2601,11 @@ mod tests {
         let data = br#"{
           "groupBy":"client,workspace,session,model",
           "entries":[
-            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one/work","workspaceLabel":"work","input":20,"output":1,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one/work","workspaceLabel":"work","input":20,"output":1,"cacheRead":0,"cacheWrite":0,"cost":0.21},
             {"client":"codex","sessionId":"same","model":"b","workspaceKey":"C:/one/work","workspaceLabel":"work","input":9,"output":0,"cacheRead":0,"cacheWrite":0},
-            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/work","workspaceLabel":"work","input":40,"output":2,"cacheRead":0,"cacheWrite":0},
-            {"client":"claude","sessionId":"same","model":"c","workspaceKey":"C:/one/work","workspaceLabel":"work","input":50,"output":0,"cacheRead":0,"cacheWrite":0},
-            {"client":"claude","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0}
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/work","workspaceLabel":"work","input":40,"output":2,"cacheRead":0,"cacheWrite":0,"cost":0.42},
+            {"client":"claude","sessionId":"same","model":"c","workspaceKey":"C:/one/work","workspaceLabel":"work","input":50,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.50},
+            {"client":"claude","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0,"cost":0}
           ]
         }"#;
         let report = read_projects(
@@ -2610,15 +2619,21 @@ mod tests {
         let first = &report.rows[0];
         assert_eq!(first.key.as_deref(), Some("C:/one/work"));
         assert_eq!(first.tokens.total(), 80);
+        assert!((first.cost.usd - 0.71).abs() < f64::EPSILON);
+        assert_eq!(first.cost.unpriced, 9);
         assert_eq!(first.models[&Tool::Codex]["a"].total(), 21);
         assert_eq!(first.session_count(), 2);
         assert!(first.matches("one work"));
         let unassigned = &report.rows[1];
         assert_eq!(unassigned.name, "Unassigned");
         assert_eq!(unassigned.tokens.total(), 73);
+        assert_eq!(unassigned.cost.usd, 0.0);
+        assert_eq!(unassigned.cost.unpriced, 73);
         assert_eq!(unassigned.session_count(), 0);
         assert_eq!(report.rows[2].name, first.name);
         assert_eq!(report.rows[2].tokens.total(), 42);
+        assert_eq!(report.rows[2].cost.usd, 0.42);
+        assert_eq!(report.rows[2].cost.unpriced, 0);
         assert_eq!(
             ProjectRange::Month.start(day).unwrap().to_string(),
             "2027-01-01"
@@ -2628,5 +2643,17 @@ mod tests {
             "2026-12-27"
         );
         assert_eq!(ProjectRange::AllTime.start(day), None);
+    }
+
+    #[test]
+    fn grouped_costs_distinguish_free_local_usage_and_missing_prices() {
+        let mut cost = SessionCost::default();
+        cost.record(Tool::LmStudio, Some(0.0), 4);
+        cost.record(Tool::Codex, Some(0.0), 8);
+        cost.record(Tool::Claude, Some(-2.0), 16);
+        cost.record(Tool::Claude, Some(f64::INFINITY), 32);
+        cost.record(Tool::Claude, Some(0.25), 64);
+        assert_eq!(cost.unpriced, 56);
+        assert_eq!(cost.usd, 0.25);
     }
 }
