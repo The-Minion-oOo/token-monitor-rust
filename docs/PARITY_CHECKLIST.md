@@ -114,6 +114,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare the Tray Display presets, native selection state, saved layouts, and the Custom route. [Issue #253](https://github.com/The-Minion-oOo/token-monitor-rust/issues/253) · [PR #254](https://github.com/The-Minion-oOo/token-monitor-rust/pull/254) · [Results](WINDOWS_TRAY_READOUTS.md#tray-display-presets)
   - [ ] Compare the remaining display and window controls, then verify native taskbar placement, hover, and keyboard delivery.
 - [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.
+  - [x] Match the 64 DIP rail and default placement, then compare both edges and run two extended display placement cases. [Issue #259](https://github.com/The-Minion-oOo/token-monitor-rust/issues/259) · [PR #260](https://github.com/The-Minion-oOo/token-monitor-rust/pull/260) · [Results](WINDOWS_EDGE_DOCK.md#rail-placement)
+  - [ ] Compare the reveal timing, card controls, and direct pointer movement on matching displays.
 - [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.
 - [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.
 - [ ] **V16 Models view.** Compare the standalone model list, usage shares, and range controls using the same model aliases and totals.
