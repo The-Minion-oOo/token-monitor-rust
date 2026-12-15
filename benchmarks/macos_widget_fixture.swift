@@ -31,11 +31,16 @@ struct WidgetFixture {
             throw FixtureError.invalidRefresh
         }
 
-        let layouts: [(WidgetFamily, Int, Int)] = [
-            (.systemSmall, 170, 170), (.systemMedium, 360, 170), (.systemLarge, 360, 380),
+        let layouts: [(String, WidgetFamily, Int, Int)] = [
+            ("small", .systemSmall, 170, 170),
+            ("medium", .systemMedium, 360, 170),
+            ("large", .systemLarge, 360, 380),
         ]
-        for (family, width, height) in layouts {
+        var checkedSizes: [String] = []
+        var renderedSizes: [String] = []
+        for (name, family, width, height) in layouts {
             let view = UsageWidgetView(snapshot: snapshot, date: now, family: family)
+            checkedSizes.append(name)
             if !render {
                 _ = view.body
                 continue
@@ -56,9 +61,10 @@ struct WidgetFixture {
                   png.count > 500 else {
                 throw FixtureError.missingLayout
             }
+            renderedSizes.append(name)
         }
-        let result = ["widgetSizesChecked": "small, medium, large",
-                      "renderedWidgetSizes": render ? "small, medium, large" : "",
+        let result = ["widgetSizesChecked": checkedSizes.joined(separator: ", "),
+                      "renderedWidgetSizes": renderedSizes.joined(separator: ", "),
                       "todayTokens": snapshot.today.combined.tokens,
                       "allTimeTokens": snapshot.allTime.combined.tokens]
         print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
@@ -86,9 +92,15 @@ struct WidgetFixture {
             draw(context)
             drewWidget = true
         }
+        let pixelCount = width * height
         guard drewWidget,
-              let pixels = context.data?.bindMemory(to: UInt32.self, capacity: width * height),
-              (1..<(width * height)).contains(where: { pixels[$0] != pixels[0] }) else { return nil }
+              let pixels = context.data?.bindMemory(to: UInt32.self, capacity: pixelCount) else { return nil }
+        let minimumVariedPixels = max(32, pixelCount / 200)
+        let variedPixels = (1..<pixelCount).lazy
+            .filter { pixels[$0] != pixels[0] }
+            .prefix(minimumVariedPixels)
+            .count
+        guard variedPixels == minimumVariedPixels else { return nil }
         return context.makeImage()
     }
 }
