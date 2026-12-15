@@ -783,6 +783,7 @@ enum BenchmarkEvent {
         period: Option<Period>,
         tokens: Option<u128>,
         cost: Option<String>,
+        label: String,
     },
     BubblePlacement {
         bounds: [i32; 4],

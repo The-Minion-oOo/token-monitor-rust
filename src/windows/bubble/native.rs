@@ -97,8 +97,8 @@ impl Window {
             content_changed || state.layout.position != layout.position || state.data.is_none();
         let changed = content_changed || state.data.as_ref() != Some(&data);
         if changed {
-            let label = data.text();
-            state.price_size_pending |= content == Content::Cost && state.label != label;
+            let label = data.text(content);
+            state.price_size_pending |= content.shows_cost() && state.label != label;
             state.data = Some(data);
             state.label = label;
             invalidate(window);
@@ -113,11 +113,12 @@ impl Window {
             && let Some(data) = &state.data
         {
             emit_benchmark(BenchmarkEvent::BubbleReadout {
-                show_tokens: content == Content::Tokens,
-                show_cost: content == Content::Cost,
+                show_tokens: content.shows_tokens(),
+                show_cost: content.shows_cost(),
                 period: data.period,
                 tokens: data.tokens,
-                cost: data.cost.as_ref().map(|_| state.label.clone()),
+                cost: data.cost_text(),
+                label: state.label.clone(),
             });
         }
     }
@@ -148,7 +149,7 @@ impl State {
         };
         self.dpi = dpi(window);
         let content = self.layout.content();
-        self.cost_width = if content == Content::Cost {
+        self.cost_width = if content.shows_cost() {
             measured_cost_width(&self.label, self.dpi).map(|width| (self.dpi, width))
         } else {
             None
@@ -179,7 +180,7 @@ impl State {
     }
 
     fn needs_price_resize(&self) -> bool {
-        self.layout.content() == Content::Cost
+        self.layout.content().shows_cost()
             && (self.price_size_pending || self.cost_width.is_some_and(|(dpi, _)| dpi != self.dpi))
     }
 
