@@ -20,17 +20,7 @@ const LIMITS_RIGHT_PADDING: f32 = 8.0;
 
 pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
     let palette = Palette::workspace(ui);
-    let now = Utc::now();
-    let mut rows = [None, None];
-    if let Some(quota) = quota {
-        let (mut windows, next) = quota.current(now);
-        rows = [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, now)));
-        if let Some(wait) = next {
-            ui.ctx()
-                .request_repaint_after(wait.min(Duration::from_secs(30)));
-        }
-    }
-
+    let rows = limit_rows(ui, quota);
     let populated = rows[0].is_some();
     let small = egui::TextStyle::Small.resolve(ui.style()).size;
     let font = egui::FontId::monospace(small);
@@ -63,24 +53,11 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
                     .font(font.clone())
                     .color(palette.text),
             );
-            let widths = ui.fonts_mut(|fonts| {
-                let mut measure = |value: &str| {
-                    fonts
-                        .layout_no_wrap(value.to_owned(), font.clone(), palette.text)
-                        .size()
-                        .x
-                };
-                rows.iter().flatten().fold([0.0_f32; 3], |widths, row| {
-                    [
-                        widths[0].max(measure(&row.name)),
-                        widths[1].max(measure(&row.reset)),
-                        widths[2].max(measure(&row.reading)),
-                    ]
-                })
+            draw_limit_rows(ui, &rows, &font, palette, |_| LimitPaint {
+                color: palette.text,
+                untouched: false,
+                pace: None,
             });
-            for row in rows.iter().flatten() {
-                row.ui(ui, widths, &font, palette);
-            }
         } else {
             quota_placeholders(ui, small, palette);
         }
@@ -92,6 +69,47 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
         "home-limits-panel",
         "Open Codex Limits",
     )
+}
+
+pub(super) fn limit_rows(ui: &Ui, quota: Option<Observation>) -> [Option<LimitRow>; 2] {
+    let Some(quota) = quota else {
+        return [None, None];
+    };
+    let now = Utc::now();
+    let (mut windows, next) = quota.current(now);
+    if let Some(wait) = next {
+        ui.ctx()
+            .request_repaint_after(wait.min(Duration::from_secs(30)));
+    }
+    [windows.next(), windows.next()].map(|window| window.map(|w| LimitRow::new(w, now)))
+}
+
+pub(super) fn draw_limit_rows(
+    ui: &mut Ui,
+    rows: &[Option<LimitRow>; 2],
+    font: &egui::FontId,
+    palette: Palette,
+    paint: impl Fn(&LimitRow) -> LimitPaint,
+) -> [Option<LimitMarker>; 2] {
+    let widths = ui.fonts_mut(|fonts| {
+        let mut measure = |value: &str| {
+            fonts
+                .layout_no_wrap(value.to_owned(), font.clone(), palette.text)
+                .size()
+                .x
+        };
+        rows.iter().flatten().fold([0.0_f32; 3], |widths, row| {
+            [
+                widths[0].max(measure(&row.name)),
+                widths[1].max(measure(&row.reset)),
+                widths[2].max(measure(&row.reading)),
+            ]
+        })
+    });
+    rows.each_ref().map(|row| {
+        row.as_ref()
+            .and_then(|row| row.ui(ui, widths, font, palette, paint(row)))
+    })
 }
 
 pub(super) fn section_open(
@@ -176,27 +194,48 @@ pub(super) fn tool_mark(
     }
 }
 
-struct LimitRow {
+pub(super) struct LimitRow {
     name: String,
     reset: String,
     reading: String,
-    remaining: f32,
+    pub(super) window_minutes: u32,
+    pub(super) remaining_percent: f64,
+    pub(super) pace: Option<f32>,
+}
+
+pub(super) struct LimitPaint {
+    pub(super) color: egui::Color32,
+    pub(super) untouched: bool,
+    pub(super) pace: Option<f32>,
+}
+
+pub(super) struct LimitMarker {
+    pub(super) line: [egui::Pos2; 2],
+    pub(super) focused: bool,
 }
 
 impl LimitRow {
     fn new(window: Window, now: DateTime<Utc>) -> Self {
         let percent = 100.0 - window.used_percent;
+        let until = window.reset_at().map(|reset| reset - now);
+        let duration = i64::from(window.window_minutes) * 60_000;
+        let pace = until
+            .map(|until| until.num_milliseconds())
+            .and_then(|left| {
+                (duration > 0 && (0..=duration).contains(&left))
+                    .then(|| left as f32 / duration as f32)
+            });
         Self {
             name: match window.window_minutes {
                 300 => "Session".into(),
                 10080 => "Weekly".into(),
                 minutes => duration_label(minutes),
             },
-            reset: window
-                .reset_at()
-                .map_or_else(String::new, |reset| limit_countdown(reset - now)),
+            reset: until.map_or_else(String::new, limit_countdown),
             reading: format!("{}%", percent.round() as u8),
-            remaining: percent as f32 / 100.0,
+            window_minutes: window.window_minutes,
+            remaining_percent: percent,
+            pace,
         }
     }
 
@@ -206,14 +245,32 @@ impl LimitRow {
         [name, reset, reading]: [f32; 3],
         font: &egui::FontId,
         palette: Palette,
-    ) {
+        paint: LimitPaint,
+    ) -> Option<LimitMarker> {
         const INDENT: f32 = 17.0;
         const GAP: f32 = 8.0;
         let height = (font.size + 4.0).max(16.0);
-        let (row, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
-            egui::Sense::hover(),
-        );
+        let sense = if paint.pace.is_some() {
+            egui::Sense::focusable_noninteractive()
+        } else {
+            egui::Sense::hover()
+        };
+        let (row, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+        if let Some(pace) = paint.pace {
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Group,
+                    true,
+                    format!(
+                        "{} {} · {}% pace",
+                        self.name,
+                        self.reading,
+                        (pace * 100.0).round()
+                    ),
+                )
+            });
+        }
         let label = |ui: &mut Ui, x, width, text: &str, color, align| {
             let rect =
                 egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
@@ -246,15 +303,19 @@ impl LimitRow {
             egui::pos2(reading_left - GAP, row.center().y + 2.0),
         );
         if track.is_positive() {
+            let opacity = if paint.untouched { 0.72 } else { 1.0 };
             ui.painter()
-                .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13));
-            if self.remaining > 0.0 {
+                .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13 * opacity));
+            if self.remaining_percent > 0.0 {
                 let fill = egui::Rect::from_min_size(
                     track.min,
-                    egui::vec2(track.width() * self.remaining, track.height()),
+                    egui::vec2(
+                        track.width() * (self.remaining_percent as f32 / 100.0),
+                        track.height(),
+                    ),
                 );
                 ui.painter()
-                    .rect_filled(fill, 2.0, palette.text.gamma_multiply(0.72));
+                    .rect_filled(fill, 2.0, paint.color.gamma_multiply(0.72 * opacity));
             }
         }
         label(
@@ -262,9 +323,19 @@ impl LimitRow {
             reading_left,
             reading,
             &self.reading,
-            palette.text,
+            paint.color,
             egui::Align::Max,
         );
+        paint.pace.filter(|_| track.is_positive()).map(|pace| {
+            let x = track.left() + track.width() * pace;
+            LimitMarker {
+                line: [
+                    egui::pos2(x, track.top() - 3.0),
+                    egui::pos2(x, track.bottom()),
+                ],
+                focused: response.has_focus(),
+            }
+        })
     }
 }
 
@@ -281,7 +352,7 @@ fn limit_countdown(remaining: TimeDelta) -> String {
     }
 }
 
-fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
+pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
     for (name_width, opacity) in [(92.0, 0.10), (68.0, 0.05)] {
         let (row, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), (small + 40.0).max(52.0)),

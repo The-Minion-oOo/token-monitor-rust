@@ -538,3 +538,29 @@ The Dashboard can keep its own date buttons or follow the buttons saved in Home.
 | 30 days | 400 | 400 |
 
 Both builds carried a selected date through a reorder, used the saved default when available, fell back to the first remaining button, kept the last independent button enabled, and restored the saved set after restart. The fixture also checked date buttons on Overview, Trends, and Subscriptions. Native matched screenshots remain on the visual checklist.
+
+## Separate Windows Dashboard Limits
+
+The Dashboard uses the current Codex readings from local rollout logs. Its Limits card stays visible in a narrow window and its two settings are saved independently of Home. The card shows a pace marker when a live rolling window has a valid reset time.
+
+~~~mermaid
+flowchart LR
+    Log["Local Codex quota reading"] --> Live{"Window still current?"}
+    Live -->|Yes| Meter["Remaining and reset time"]
+    Live -->|No| Empty["Empty card"]
+    Meter --> Highlight{"Low-limit highlights enabled?"}
+    Highlight -->|Under 20%| Warning["Show low or exhausted state"]
+~~~
+
+| Generated reading | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| 19.9% remaining | Low | Low |
+| 20% remaining | Normal | Normal |
+| 0% remaining | Exhausted | Exhausted |
+| 99.5% remaining | Untouched | Untouched |
+| Highlights off | Same remaining values | Same remaining values |
+| Limits hidden after restart | Hidden | Hidden |
+
+The Rust replay also checked expiry with Home hidden, quota collection when only Dashboard needed it, pausing collection when Dashboard changed tabs or was minimized, and recovery after restarting the collector.
+
+Provider ordering, other providers’ live readings, and native screenshot, pointer, and keyboard checks stay on the visual checklist.
