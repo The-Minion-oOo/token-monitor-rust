@@ -2844,6 +2844,23 @@ mod tests {
             decode_recent_model_windows(&serde_json::to_vec(&unpaired_charge).unwrap()).unwrap();
         let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
         assert!(reports.range(SessionRange::Yesterday).is_none());
+
+        let mut graph: Value = serde_json::from_slice(&graph).unwrap();
+        let mut graph_charge = graph["contributions"][1]["clients"][0].clone();
+        graph_charge["modelId"] = json!("charge-only");
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            graph_charge["tokens"][field] = json!(0);
+        }
+        graph["contributions"][1]["clients"]
+            .as_array_mut()
+            .unwrap()
+            .push(graph_charge);
+        unpaired_charge["windows"]["yesterday"]["entries"][1]["cost"] = json!(0);
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&unpaired_charge).unwrap()).unwrap();
+        let reports =
+            parse_recent_models(windows, Some(&serde_json::to_vec(&graph).unwrap()), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
     }
 
     #[test]

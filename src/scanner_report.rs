@@ -721,12 +721,16 @@ fn read_model_report_inner<'a>(
         let label = shared_model_label(tool.model_label(&row.model)).to_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
-        let covered = prices.remove(&(row.client, row.model)).filter(|m| {
+        let graph_price = prices.remove(&(row.client, row.model));
+        let covered = graph_price.as_ref().filter(|m| {
             m.tokens == tokens
                 && (m.reported_cost - row.cost).abs()
                     <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
         });
-        if require_match && covered.is_none() && (tokens.total() != 0 || row.cost != 0.0) {
+        if require_match
+            && covered.is_none()
+            && (graph_price.is_some() || tokens.total() != 0 || row.cost != 0.0)
+        {
             return Err("Model details do not match the dated usage graph.");
         }
         let (cost_usd, unpriced_tokens) = match covered {
