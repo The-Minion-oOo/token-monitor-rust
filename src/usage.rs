@@ -479,7 +479,7 @@ fn parse_recent_models(
     let dates = graph.iter().flat_map(|graph| &graph.contributions);
     let first = month_start(day);
     Ok(RecentModelReports {
-        overview: overview_days(graph.as_ref(), first, day),
+        overview: overview_days(graph.as_ref(), history::window_start(day), day),
         today: read_model_report(today, dates.clone().filter(|d| d.date == day), day)?,
         month: read_model_report(
             month,
@@ -1034,7 +1034,12 @@ fn scan_model_inputs(
             .arg(format!("today:{day}:{day}"))
             .arg("--window")
             .arg(format!("month:{first}:{day}"));
-        graph.args(["--since", &first.to_string(), "--until", &day.to_string()]);
+        graph.args([
+            "--since",
+            &history::window_start(day).to_string(),
+            "--until",
+            &day.to_string(),
+        ]);
     }
     let report = scan_with_sources(config, model, &cancelled)?;
     if cancelled() {
@@ -1198,8 +1203,8 @@ enum Request {
     PricingChanged,
     TrayQuota(bool),
     HomeSessions,
-    MonthReadout,
-    CostReadout,
+    HistoryReadout,
+    ModelReadout,
     HubSessionDays,
     HubTitles,
     Refresh {
@@ -1220,24 +1225,41 @@ enum Request {
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
-pub(crate) enum CostWatch {
-    Off,
-    Recent,
-    Lifetime,
+pub(crate) enum ModelWatch {
+    Off = 0,
+    Recent = 1,
+    Lifetime = 2,
+    Both = 3,
 }
 
-fn schedule_cost_readout(
+impl ModelWatch {
+    pub(crate) fn with_recent(self, recent: bool) -> Self {
+        match (self, recent) {
+            (Self::Off, true) => Self::Recent,
+            (Self::Lifetime, true) => Self::Both,
+            _ => self,
+        }
+    }
+
+    pub(crate) fn includes(self, watch: Self) -> bool {
+        self as u8 & watch as u8 != 0
+    }
+}
+
+fn schedule_model_readouts(
     watch: u8,
     soon: Instant,
     recent: &mut Option<Instant>,
     lifetime: &mut Option<Instant>,
 ) {
-    let deadline = match watch {
-        watch if watch == CostWatch::Recent as u8 => recent,
-        watch if watch == CostWatch::Lifetime as u8 => lifetime,
-        _ => return,
-    };
-    *deadline = Some(deadline.map_or(soon, |due| due.min(soon)));
+    for (flag, deadline) in [
+        (ModelWatch::Recent, recent),
+        (ModelWatch::Lifetime, lifetime),
+    ] {
+        if watch & flag as u8 != 0 {
+            *deadline = Some(deadline.map_or(soon, |due| due.min(soon)));
+        }
+    }
 }
 
 pub struct RateReport {
@@ -1286,8 +1308,9 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicBool>,
-    watching_month: Arc<AtomicBool>,
-    watching_cost: Arc<AtomicU8>,
+    watching_history: Arc<AtomicBool>,
+    watching_models: Arc<AtomicU8>,
+    model_readouts_missing: bool,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -1326,10 +1349,10 @@ impl Collector {
         let watch_titles = Arc::clone(&watching_sessions);
         let watching_home = Arc::new(AtomicBool::new(false));
         let show_home = Arc::clone(&watching_home);
-        let watching_month = Arc::new(AtomicBool::new(false));
-        let show_month = Arc::clone(&watching_month);
-        let watching_cost = Arc::new(AtomicU8::new(CostWatch::Off as u8));
-        let show_cost = Arc::clone(&watching_cost);
+        let watching_history = Arc::new(AtomicBool::new(false));
+        let show_history = Arc::clone(&watching_history);
+        let watching_models = Arc::new(AtomicU8::new(ModelWatch::Off as u8));
+        let show_models = Arc::clone(&watching_models);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
@@ -1544,8 +1567,8 @@ impl Collector {
                                     next_recent = Some(now);
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
-                                Ok(Request::MonthReadout)
-                                    if !history_current && show_month.load(Ordering::Relaxed) =>
+                                Ok(Request::HistoryReadout)
+                                    if !history_current && show_history.load(Ordering::Relaxed) =>
                                 {
                                     next_history = Some(now);
                                 }
@@ -1696,13 +1719,13 @@ impl Collector {
                                 next_today = finished + interval;
                                 let source_changed = std::mem::take(&mut smart_dirty);
                                 let after_today = finished + HISTORY_QUIET;
-                                schedule_cost_readout(
-                                    show_cost.load(Ordering::Relaxed),
+                                schedule_model_readouts(
+                                    show_models.load(Ordering::Relaxed),
                                     after_today,
                                     &mut next_recent,
                                     &mut next_lifetime,
                                 );
-                                if show_month.load(Ordering::Relaxed) {
+                                if show_history.load(Ordering::Relaxed) {
                                     next_history = Some(
                                         next_history
                                             .map_or(after_today, |due| due.min(after_today)),
@@ -2060,14 +2083,14 @@ impl Collector {
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::HomeSessions) => next_home = Some(Instant::now()),
-                        Ok(Request::MonthReadout) => {
-                            if !history_current && show_month.load(Ordering::Relaxed) {
+                        Ok(Request::HistoryReadout) => {
+                            if !history_current && show_history.load(Ordering::Relaxed) {
                                 let soon = Instant::now() + HISTORY_QUIET;
                                 next_history = Some(next_history.map_or(soon, |due| due.min(soon)));
                             }
                         }
-                        Ok(Request::CostReadout) => schedule_cost_readout(
-                            show_cost.load(Ordering::Relaxed),
+                        Ok(Request::ModelReadout) => schedule_model_readouts(
+                            show_models.load(Ordering::Relaxed),
                             Instant::now() + HISTORY_QUIET,
                             &mut next_recent,
                             &mut next_lifetime,
@@ -2149,8 +2172,9 @@ impl Collector {
             turn_revision,
             watching_sessions,
             watching_home,
-            watching_month,
-            watching_cost,
+            watching_history,
+            watching_models,
+            model_readouts_missing: false,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -2187,22 +2211,21 @@ impl Collector {
         }
     }
 
-    pub(crate) fn watch_month_readout(&self, enabled: bool) {
-        if self.watching_month.load(Ordering::Relaxed) != enabled {
-            self.watching_month.store(enabled, Ordering::Relaxed);
+    pub(crate) fn watch_history_readout(&self, enabled: bool) {
+        if self.watching_history.load(Ordering::Relaxed) != enabled {
+            self.watching_history.store(enabled, Ordering::Relaxed);
             if enabled {
-                let _ = self.requests.send(Request::MonthReadout);
+                let _ = self.requests.send(Request::HistoryReadout);
             }
         }
     }
 
-    pub(crate) fn watch_cost_readout(&self, watch: CostWatch, needs_refresh: bool) {
-        let current = self.watching_cost.load(Ordering::Relaxed);
-        if current != watch as u8 {
-            self.watching_cost.store(watch as u8, Ordering::Relaxed);
-            if needs_refresh {
-                let _ = self.requests.send(Request::CostReadout);
-            }
+    pub(crate) fn watch_model_readouts(&mut self, watch: ModelWatch, needs_refresh: bool) {
+        let previous = self.watching_models.swap(watch as u8, Ordering::Relaxed);
+        let was_missing = std::mem::replace(&mut self.model_readouts_missing, needs_refresh);
+        // A Today refresh can invalidate the reports while a readout is opening.
+        if needs_refresh && (previous != watch as u8 || !was_missing) {
+            let _ = self.requests.send(Request::ModelReadout);
         }
     }
 
@@ -2389,6 +2412,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dashboard_and_bubble_can_keep_both_model_windows_current() {
+        let now = Instant::now();
+        let soon = now + Duration::from_secs(1);
+        let watch = ModelWatch::Lifetime.with_recent(true);
+        assert!(watch.includes(ModelWatch::Recent));
+        assert!(watch.includes(ModelWatch::Lifetime));
+
+        let mut recent = Some(now);
+        let mut lifetime = None;
+        schedule_model_readouts(watch as u8, soon, &mut recent, &mut lifetime);
+        assert_eq!(recent, Some(now));
+        assert_eq!(lifetime, Some(soon));
+    }
+
+    #[test]
     fn overview_counts_ignore_reasonix_requests_and_tolerate_missing_fields() {
         let tokens = |input| {
             serde_json::json!({
@@ -2543,9 +2581,16 @@ mod tests {
 
     #[test]
     fn recent_model_windows_use_local_calendar_dates_and_distinct_coverage() {
-        for (day, first, previous, next) in [
-            ("2024-02-29", "2024-02-01", "2024-01-31", "2024-03-01"),
-            ("2026-01-03", "2026-01-01", "2025-12-31", "2026-01-04"),
+        for (day, first, previous, next, previous_covered) in [
+            ("2024-02-29", "2024-02-01", "2024-01-31", "2024-03-01", true),
+            ("2026-01-03", "2026-01-01", "2025-12-31", "2026-01-04", true),
+            (
+                "2026-01-31",
+                "2026-01-01",
+                "2025-12-31",
+                "2026-02-01",
+                false,
+            ),
         ] {
             let day: NaiveDate = day.parse().unwrap();
             assert_eq!(month_start(day).to_string(), first);
@@ -2571,6 +2616,12 @@ mod tests {
             let windows = serde_json::to_vec(&windows).unwrap();
             let graph = serde_json::to_vec(&graph).unwrap();
             let reports = parse_recent_models(&windows, Some(&graph), day).unwrap();
+            assert_eq!(
+                reports.overview.contains_key(&previous.parse().unwrap()),
+                previous_covered
+            );
+            assert!(reports.overview.contains_key(&first.parse().unwrap()));
+            assert!(!reports.overview.contains_key(&next.parse().unwrap()));
             assert!(
                 reports
                     .today
