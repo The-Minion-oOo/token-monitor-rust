@@ -472,3 +472,11 @@ Javis v0.109.0 and Rust used the same K/M/B rounding on nine generated values. I
 In the running Javis session view, three generated counts changed together. Enter preserved focus and left the prompt collapsed. The exact counts carried through closing and reopening the session. Space and a click switched the display, and disabling and re-enabling the preference returned it to compact mode.
 
 Native Windows screen-reader and matched Light and Dark captures remain part of the visual acceptance pass.
+
+## Separate Windows Dashboard Overview
+
+Open the view switcher and choose **Open Dashboard window**. The Overview has its own date range. Open it again to restore that window. Closing it saves its normal bounds and leaves the widget available. The in-widget Dashboard route continues to use the same Overview cards.
+
+I used one generated Codex session and Claude Code sessions from Today and yesterday. Javis v0.109.0 and Rust both showed 350 tokens for Today and 560 for Week. A new Codex reply brought Week to 700 in both apps. The Rust test kept the widget hidden while the separate Dashboard was minimized, restored, and updated. Closing the Dashboard left Today at 490 when the widget was shown again.
+
+The separate Trends and Subscriptions tabs, Dashboard settings, native taskbar input, Narrator, and matching window captures remain open. The window placement test covers the saved normal bounds and a monitor with a negative horizontal coordinate.
