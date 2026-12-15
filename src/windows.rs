@@ -1954,6 +1954,9 @@ impl TrayApp {
             );
         } else if range_error.is_none() {
             let message = match self.model_period {
+                Period::AllTime if self.lifetime_reconciled => {
+                    "Model details unavailable for these totals."
+                }
                 Period::AllTime => "Reading all-time model usage…",
                 _ => recent_model_status(self.recent_models.as_ref(), self.recent_models_error),
             };
@@ -4405,7 +4408,7 @@ mod tests {
             let ctx = Context::default();
             let mut query = query.to_owned();
             let mut rank_cost = rank_cost;
-            let mut output = ctx.run_ui(
+            let output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -4431,7 +4434,6 @@ mod tests {
             assert_eq!(models, order, "{painted:?}");
             assert!(painted.contains(&"140 · 35.0%"));
             assert_eq!(painted.contains(&"260 · 65.0%"), order.len() == 2);
-            output.textures_delta.clear();
         }
     }
 
@@ -4553,7 +4555,7 @@ mod tests {
         let mut heights = Vec::new();
         let mut chrome = chrome::Chrome::default();
         for width in [296.0, 430.0] {
-            let mut output = ctx.run_ui(
+            let output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -4570,7 +4572,6 @@ mod tests {
                     heights.push(ui.next_widget_position().y - start);
                 },
             );
-            output.textures_delta.clear();
         }
         assert!((heights[0] - heights[1]).abs() < 1.0);
         assert!(heights[0] < 70.0);
