@@ -83,6 +83,7 @@ enum Action {
     TrayWindow(chrome::WindowMode),
     Sessions,
     Tools,
+    Models,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
     CodexProxy(proxy::Saved),
@@ -413,6 +414,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-general" => Action::SettingsGeneral,
                 "sessions" => Action::Sessions,
                 "tools" => Action::Tools,
+                "models" => Action::Models,
                 "codex-limits" => Action::CodexLimits,
                 "confirm-codex-profile" => {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Confirm)
@@ -855,6 +857,12 @@ enum BenchmarkEvent {
     ToolUsage {
         period: Period,
         rows: Vec<tools_usage::BenchmarkRow>,
+    },
+    ModelUsage {
+        period: Period,
+        middle: Period,
+        tokens: u128,
+        rows: usize,
     },
 }
 
@@ -2052,7 +2060,10 @@ impl TrayApp {
             &self.retained_history_days,
         );
         self.show_period_total(ui, &usage, true);
-        if self.period != Period::AllTime && self.snapshot_saved && self.snapshot.is_some() {
+        if !matches!(self.period, Period::Yesterday | Period::AllTime)
+            && self.snapshot_saved
+            && self.snapshot.is_some()
+        {
             ui.small("Showing saved usage for today.");
         }
         let range_error = match self.period {
@@ -2067,6 +2078,9 @@ impl TrayApp {
             ui.small(message);
         }
         if let Some(report) = usage.pricing {
+            if self.benchmark {
+                report_models_period(ui, self.period, self.home_settings.middle_range(), report);
+            }
             show_models(
                 ui,
                 report,
@@ -3457,8 +3471,13 @@ impl eframe::App for TrayApp {
                         self.sync_quota_sources();
                     }
                 }
-                Action::Tools => {
-                    self.set_page(Page::Tools, ctx);
+                Action::Tools | Action::Models => {
+                    let page = if matches!(action, Action::Tools) {
+                        Page::Tools
+                    } else {
+                        Page::Models
+                    };
+                    self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::TrayDock(shortcut) => {
@@ -3847,10 +3866,13 @@ impl eframe::App for TrayApp {
                         remembered =
                             usage_dates(ui, &mut self.period, self.home_settings.middle_range());
                     });
-                    if let Some(period) = remembered
-                        && self.home_settings.remember_middle_range(period).is_err()
-                    {
-                        self.message = Some("Could not remember the date range.");
+                    if let Some(period) = remembered {
+                        const SAVE_ERROR: &str = "Could not remember the date range.";
+                        if self.home_settings.remember_middle_range(period).is_err() {
+                            self.message = Some(SAVE_ERROR);
+                        } else if self.message == Some(SAVE_ERROR) {
+                            self.message = None;
+                        }
                     }
                     ui.add_space(16.0);
                 } else if self.page == Page::CodexLimits {
@@ -4088,17 +4110,20 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
         remembered
     };
     date_bar(ui, |ui| {
-        if ui
+        let day = ui
             .add(date_tab(Period::Today, *selected, language))
-            .on_hover_text(language.text(Text::Today))
-            .clicked()
-        {
+            .on_hover_text(language.text(Text::Today));
+        if day.clicked() {
             *selected = Period::Today;
+            day.request_focus();
         }
         let active = *selected == middle;
         let response = ui
             .add(date_tab(middle, *selected, language).min_size(egui::vec2(58.0, 22.0)))
             .on_hover_text(language.text(middle.title()));
+        if response.clicked() {
+            response.request_focus();
+        }
         menu_chevron(ui, response.rect.right_center() - egui::vec2(7.0, 0.0));
         let menu = Popup::menu(&response);
         let open = menu.is_open();
@@ -4108,6 +4133,9 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowUp));
         let escape = open && ui.input(|input| input.key_pressed(Key::Escape));
         let tab = open && ui.input(|input| input.key_pressed(Key::Tab));
+        if tab {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
         let command = if escape || tab {
             if escape {
                 response.request_focus();
@@ -4136,7 +4164,7 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
             .open_memory(command)
             .show(|ui| {
                 let buttons = Period::MIDDLE.map(|period| {
-                    ui.selectable_label(period == *selected, language.text(period.title()))
+                    ui.selectable_label(period == middle, language.text(period.title()))
                 });
                 if let Some(index) = buttons.iter().position(|button| button.clicked()) {
                     ui.close();
@@ -4157,6 +4185,7 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
                     (delta != 0).then_some((index + delta) % buttons.len())
                 });
                 if let Some(index) = target {
+                    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
                     buttons[index].request_focus();
                 }
                 None
@@ -4165,12 +4194,19 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
         if let Some(period) = choice {
             *selected = period;
         }
-        if ui
+        let total = ui
             .add(date_tab(Period::AllTime, *selected, language))
-            .on_hover_text(language.text(Text::AllTime))
-            .clicked()
-        {
+            .on_hover_text(language.text(Text::AllTime));
+        if total.clicked() {
             *selected = Period::AllTime;
+            total.request_focus();
+        }
+        if tab {
+            if ui.input(|input| input.modifiers.shift) {
+                day.request_focus();
+            } else {
+                total.request_focus();
+            }
         }
         choice
     })
@@ -4322,6 +4358,32 @@ fn recent_model_status(
     } else {
         "Reading model usage…"
     })
+}
+
+fn report_models_period(ui: &Ui, period: Period, middle: Period, report: &ModelReport) {
+    let tokens = report.tool_totals().into_iter().sum();
+    let rows = report
+        .models
+        .values()
+        .map(std::collections::BTreeMap::len)
+        .sum();
+    let state = (period, middle, tokens, rows);
+    let id = ui.make_persistent_id("model-usage-benchmark");
+    let changed = ui.data_mut(|data| {
+        if data.get_temp::<(Period, Period, u128, usize)>(id) == Some(state) {
+            return false;
+        }
+        data.insert_temp(id, state);
+        true
+    });
+    if changed {
+        emit_benchmark(BenchmarkEvent::ModelUsage {
+            period,
+            middle,
+            tokens,
+            rows,
+        });
+    }
 }
 
 fn show_models(
@@ -5061,7 +5123,7 @@ mod tests {
             periods: &mut (Period, Period),
             events: Vec<Event>,
         ) -> egui::FullOutput {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -5075,7 +5137,9 @@ mod tests {
                         periods.1 = choice;
                     }
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         }
 
         fn label(output: &egui::FullOutput, expected: &str) -> Option<Pos2> {
@@ -5099,6 +5163,36 @@ mod tests {
             frame(ctx, periods, Vec::new())
         }
 
+        fn key_with_modifiers(
+            ctx: &Context,
+            periods: &mut (Period, Period),
+            key: egui::Key,
+            modifiers: Modifiers,
+        ) -> egui::FullOutput {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            frame(
+                ctx,
+                periods,
+                vec![Event::ModifiersChanged(modifiers), event(true)],
+            );
+            frame(
+                ctx,
+                periods,
+                vec![event(false), Event::ModifiersChanged(Modifiers::NONE)],
+            );
+            frame(ctx, periods, Vec::new())
+        }
+
+        fn key(ctx: &Context, periods: &mut (Period, Period), key: egui::Key) -> egui::FullOutput {
+            key_with_modifiers(ctx, periods, key, Modifiers::NONE)
+        }
+
         let ctx = Context::default();
         let mut periods = (Period::Today, Period::Week);
         let output = frame(&ctx, &mut periods, Vec::new());
@@ -5115,6 +5209,40 @@ mod tests {
         let output = click(&ctx, &mut periods, label(&output, "DAY").unwrap());
         assert_eq!(periods, (Period::Today, Period::Last30));
         assert!(label(&output, "30D").is_some());
+
+        // Keep Day selected when the focused middle tab opens via the keyboard.
+        key(&ctx, &mut periods, egui::Key::Tab);
+        let output = key(&ctx, &mut periods, egui::Key::ArrowDown);
+        assert_eq!(periods.0, Period::Today);
+        assert!(label(&output, "Last 30 Days").is_some());
+        key(&ctx, &mut periods, egui::Key::Enter);
+        assert_eq!(periods, (Period::Month, Period::Month));
+
+        key(&ctx, &mut periods, egui::Key::ArrowDown);
+        key(&ctx, &mut periods, egui::Key::ArrowDown);
+        key(&ctx, &mut periods, egui::Key::Enter);
+        assert_eq!(periods, (Period::Yesterday, Period::Yesterday));
+
+        key(&ctx, &mut periods, egui::Key::ArrowUp);
+        key(&ctx, &mut periods, egui::Key::Enter);
+        assert_eq!(periods, (Period::Last30, Period::Last30));
+
+        key(&ctx, &mut periods, egui::Key::ArrowDown);
+        let output = key(&ctx, &mut periods, egui::Key::Escape);
+        assert!(label(&output, "Last 30 Days").is_none());
+        let output = key(&ctx, &mut periods, egui::Key::Enter);
+        assert!(label(&output, "Last 30 Days").is_some());
+        let output = key(&ctx, &mut periods, egui::Key::Tab);
+        assert!(label(&output, "Last 30 Days").is_none());
+        let output = key(&ctx, &mut periods, egui::Key::Enter);
+        assert_eq!(periods, (Period::AllTime, Period::Last30));
+
+        click(&ctx, &mut periods, label(&output, "30D").unwrap());
+        key(&ctx, &mut periods, egui::Key::ArrowUp);
+        let output = key_with_modifiers(&ctx, &mut periods, egui::Key::Tab, Modifiers::SHIFT);
+        assert!(label(&output, "Last 30 Days").is_none());
+        key(&ctx, &mut periods, egui::Key::Enter);
+        assert_eq!(periods, (Period::Today, Period::Last30));
     }
 
     #[test]
