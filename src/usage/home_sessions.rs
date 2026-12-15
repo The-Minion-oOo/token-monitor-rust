@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use super::{Config, Session, Snapshot, Tool, month_start};
+use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::session_activity::State;
 use crate::transcripts::{Sources, TitleCache};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -13,6 +13,7 @@ const ACTIVITY_MS: i64 = 10 * 60 * 1000;
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = Duration::from_millis(120);
 const ACTIVITY_BUDGET: Duration = Duration::from_millis(100);
+const LEASE_BUDGET: Duration = Duration::from_millis(50);
 const RETRY_DELAY: Duration = Duration::from_millis(750);
 const MAX_LOOKUP_RETRIES: u8 = 2;
 
@@ -27,6 +28,7 @@ pub(crate) struct HomeSession {
     pub model_count: usize,
     pub title: Option<String>,
     state: State,
+    lease: Option<claude_activity::Lease>,
 }
 
 impl HomeSession {
@@ -43,6 +45,7 @@ impl HomeSession {
             model_count,
             title: None,
             state: State::Idle,
+            lease: None,
         }
     }
 
@@ -53,6 +56,12 @@ impl HomeSession {
     }
 
     pub(crate) fn state(&self, now: DateTime<Utc>) -> State {
+        if let Some(lease) = self
+            .lease
+            .filter(|lease| lease.expires_after(now.timestamp_millis()).is_some())
+        {
+            return lease.state;
+        }
         if self.recently_active(now) {
             self.state
         } else {
@@ -61,6 +70,12 @@ impl HomeSession {
     }
 
     pub(crate) fn expires_after(&self, now: DateTime<Utc>) -> Option<Duration> {
+        if let Some(remaining) = self
+            .lease
+            .and_then(|lease| lease.expires_after(now.timestamp_millis()))
+        {
+            return Some(remaining);
+        }
         let stamp = self.last_active_ms?;
         (self.state(now) != State::Idle).then(|| {
             let age = now.timestamp_millis().saturating_sub(stamp);
@@ -84,6 +99,7 @@ pub(super) struct HomeSessions {
     lookup_keys: BTreeSet<Key>,
     next_lookup: Option<Instant>,
     retry_at: Option<Instant>,
+    lease_poll_at: Option<Instant>,
     retries: u8,
     last_published: Vec<HomeSession>,
 }
@@ -204,6 +220,23 @@ impl HomeSessions {
             };
             self.next_lookup = Some(self.retry_at.unwrap_or(finished + LOOKUP_RETRY));
         }
+        let lease_deadline = Instant::now() + LEASE_BUDGET;
+        let claude_sessions = self
+            .today
+            .iter()
+            .filter(|row| row.key.0 == Tool::Claude)
+            .map(|row| row.key.1.as_str())
+            .collect();
+        let leases = claude_activity::read(
+            &config.claude_home,
+            &config.home,
+            &claude_sessions,
+            now.timestamp_millis(),
+            || cancelled() || Instant::now() >= lease_deadline,
+        );
+        self.lease_poll_at = leases
+            .as_ref()
+            .map(|_| Instant::now() + claude_activity::POLL_INTERVAL);
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
         for row in &mut rows {
             let before_today = self.previous_tokens.get(&row.key).copied().unwrap_or(0);
@@ -212,6 +245,12 @@ impl HomeSessions {
             } else {
                 before_today
             };
+            if row.key.0 == Tool::Claude {
+                row.lease = leases
+                    .as_ref()
+                    .and_then(|leases| leases.get(&row.key.1))
+                    .copied();
+            }
             if let Some(source) = self.sources.get(&row.key) {
                 row.title = source.title.clone();
                 if !cancelled()
@@ -239,7 +278,7 @@ impl HomeSessions {
     }
 
     pub(super) fn retry_at(&self) -> Option<Instant> {
-        self.retry_at
+        self.retry_at.into_iter().chain(self.lease_poll_at).min()
     }
 
     pub(super) fn published(&mut self, rows: &[HomeSession]) {
@@ -264,6 +303,7 @@ mod tests {
             model_count: 0,
             title: None,
             state: State::Waiting,
+            lease: None,
         };
         assert_eq!(row.state(now), State::Waiting);
         assert_eq!(row.expires_after(now), Some(Duration::from_millis(1)));
@@ -274,6 +314,34 @@ mod tests {
         row.last_active_ms = Some(now.timestamp_millis() + 1);
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), None);
+    }
+
+    #[test]
+    fn active_process_registry_state_expires_to_transcript_state() {
+        let now = Utc::now();
+        let mut row = HomeSession {
+            key: (Tool::Claude, "generated".into()),
+            tokens: 260,
+            last_active_ms: Some(now.timestamp_millis() - 1_000),
+            model: None,
+            model_count: 0,
+            title: None,
+            state: State::Running,
+            lease: Some(claude_activity::Lease::new(
+                State::Idle,
+                now.timestamp_millis(),
+            )),
+        };
+        assert_eq!(row.state(now), State::Idle);
+        assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
+        let elapsed = now + chrono::TimeDelta::seconds(30);
+        assert_eq!(row.state(elapsed), State::Running);
+        row.lease = Some(claude_activity::Lease::new(
+            State::Waiting,
+            now.timestamp_millis(),
+        ));
+        assert_eq!(row.state(now), State::Waiting);
+        assert_eq!(row.state(elapsed), State::Running);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::scanner_report::{
 };
 mod agent_sources;
 mod amp_cache;
+mod claude_activity;
 mod home_sessions;
 mod source_paths;
 pub(crate) mod wsl;
