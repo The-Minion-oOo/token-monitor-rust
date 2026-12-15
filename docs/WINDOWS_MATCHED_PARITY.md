@@ -257,6 +257,12 @@ Language is under General on Windows. The compact replay checks the same seven c
 
 [Compact Javis window](assets/windows-settings-sections/javis-compact.jpg) · [Compact Rust window](assets/windows-settings-sections/rust-compact.jpg) · [Language replay](../benchmarks/desktop_locale_replay.py)
 
+### Saved Windows zoom
+
+Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays separate. **Reset zoom** returns the zoom draft to 100%. **Ctrl + +**, **Ctrl + -**, and **Ctrl + 0** change the saved zoom from the main window. Imported profiles keep the zoom they recorded.
+
+I replayed the Windows Appearance settings with generated Codex and Claude Code usage. Javis v0.109.0 and Rust both reopened at 125% zoom with Largest text and 400 Today tokens. The Javis renderer reported a device scale of 1.25 at 100% Windows scaling. The Rust layout test checked the date controls at the logical width of a 340-pixel window with Largest text and 160% zoom. The zoom shortcuts leave the recorded key combination available while the shortcut recorder is open. Native drag, mixed-DPI interaction, and updated captures remain open. [Appearance replay](../benchmarks/windows_appearance.py) · [Profile import replay](../benchmarks/desktop_import_replay.py)
+
 ## Windows Codex Limits states
 
 I opened Limits on the same generated 290-token Day in Javis v0.109.0 and Rust. Both windows were in Dark mode at 100% Windows scaling. At 900 × 700, both showed 65% remaining for Session, 80% for Weekly, and 84 credits from the same generated App Server reading. Both used the same reset timestamps. The countdowns round at different precisions.

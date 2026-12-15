@@ -102,7 +102,10 @@ def migration(exe, scanner, source, root, native):
     assert read(profile_data / 'imported-usage.json') == {'days': expected}
     assert read(profile_data / 'desktop-language.json') == {'language': 'pt-BR'}
     appearance = profile_data / ('settings.json' if sys.platform.startswith('linux') else 'appearance.json')
-    assert read(appearance) == ({'textSize': 'larger'} if os.name == 'nt' else {'zoom': 125})
+    expected_appearance = {'zoom': 125}
+    if os.name == 'nt':
+        expected_appearance['textSize'] = 'larger'
+    assert read(appearance) == expected_appearance
     assert set(p.name for p in profile_data.iterdir()) == {'imported-usage.json', 'desktop-language.json', appearance.name}
     for path in profile_data.iterdir():
         assert canary.encode() not in path.read_bytes()
@@ -123,7 +126,7 @@ def migration(exe, scanner, source, root, native):
         with running(exe, destination, env, root / 'app.log', scanner=scanner) as (send, wait):
             if os.name == 'nt':
                 send('show')
-                wait(event='appearance', total=350, text_size='larger')
+                wait(event='appearance', total=350, text_size='larger', zoom=125)
             elif sys.platform == 'darwin':
                 wait(page='Home', tokens=350, zoom=125, login_changes_allowed=False)
             else:

@@ -115,11 +115,12 @@ impl Form {
             if let Some(language) = preview.settings.language {
                 ui.label(format!("Language  {}", language.tag()));
             }
-            if cfg!(windows) {
-                if let Some(size) = preview.settings.text_size {
-                    ui.label(format!("Text size  {}", size.label()));
-                }
-            } else if let Some(zoom) = preview.settings.zoom {
+            if cfg!(windows)
+                && let Some(size) = preview.settings.text_size
+            {
+                ui.label(format!("Text size  {}", size.label()));
+            }
+            if let Some(zoom) = preview.settings.zoom {
                 ui.label(format!("Zoom  {zoom}%"));
             }
             if let Some(history) = &preview.history {

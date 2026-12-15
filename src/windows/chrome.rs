@@ -19,6 +19,35 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const CONTROLS_WIDTH: f32 = 142.0;
+const CAPTION_HEIGHT: f32 = 34.0;
+const HOME_DATES_WIDTH: f32 = 158.0;
+const HOME_HEADER_INLINE_WIDTH: f32 = 313.0;
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+struct CaptionPixels {
+    controls: u16,
+    height: u16,
+}
+
+impl CaptionPixels {
+    fn scaled(controls: f32, pixels_per_point: f32) -> Self {
+        Self {
+            controls: (controls * pixels_per_point).ceil() as u16,
+            height: (CAPTION_HEIGHT * pixels_per_point).ceil() as u16,
+        }
+    }
+
+    fn pack(self) -> usize {
+        usize::from(self.controls) | (usize::from(self.height) << 16)
+    }
+
+    fn unpack(data: usize) -> Self {
+        Self {
+            controls: data as u16,
+            height: (data >> 16) as u16,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Chrome {
@@ -26,7 +55,7 @@ pub(super) struct Chrome {
     dark: Option<bool>,
     glass: bool,
     pinned: bool,
-    caption_controls_px: usize,
+    caption: CaptionPixels,
 }
 
 impl Chrome {
@@ -38,7 +67,7 @@ impl Chrome {
         if self.window != Some(window) {
             self.window = Some(window);
             self.dark = None;
-            self.caption_controls_px = 0;
+            self.caption = CaptionPixels::default();
             install_frame(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
             self.glass = attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)
@@ -70,7 +99,7 @@ impl Chrome {
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui) {
-        self.caption_controls(0);
+        self.caption_controls(ui.ctx(), CONTROLS_WIDTH + 15.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
             mark(ui, width);
@@ -102,10 +131,21 @@ impl Chrome {
                 .inner
             })
             .inner;
-        self.caption_controls(((right - start) * ui.ctx().pixels_per_point()).ceil() as usize);
+        self.caption_controls(ui.ctx(), right - start);
     }
 
     pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
+        if ui.available_width() < HOME_HEADER_INLINE_WIDTH {
+            self.header(ui);
+            let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
+            ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                dates,
+            );
+            return;
+        }
         let window_right = ui.ctx().viewport_rect().right();
         let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(
             ui.next_widget_position(),
@@ -116,7 +156,7 @@ impl Chrome {
                 mark(ui, 16.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(158.0, 28.0),
+                        egui::vec2(HOME_DATES_WIDTH, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         dates,
                     );
@@ -126,16 +166,17 @@ impl Chrome {
                 .inner
             })
             .inner;
-        self.caption_controls(((window_right - left) * ui.ctx().pixels_per_point()).ceil() as usize);
+        self.caption_controls(ui.ctx(), window_right - left);
     }
 
-    fn caption_controls(&mut self, width: usize) {
+    fn caption_controls(&mut self, ctx: &Context, width: f32) {
+        let caption = CaptionPixels::scaled(width, ctx.pixels_per_point());
         if let Some(window) = self.window
-            && self.caption_controls_px != width
+            && self.caption != caption
             // Updating an existing subclass replaces its reference data on this UI thread.
-            && unsafe { SetWindowSubclass(window, Some(frame_hit_test), 1, width) } != 0
+            && unsafe { SetWindowSubclass(window, Some(frame_hit_test), 1, caption.pack()) } != 0
         {
-            self.caption_controls_px = width;
+            self.caption = caption;
         }
     }
 
@@ -319,10 +360,10 @@ unsafe extern "system" fn frame_hit_test(
     wparam: WPARAM,
     lparam: LPARAM,
     subclass: usize,
-    controls_px: usize,
+    caption: usize,
 ) -> LRESULT {
     if message == WM_NCHITTEST
-        && let Some(region) = hit_region(window, lparam, controls_px)
+        && let Some(region) = hit_region(window, lparam, CaptionPixels::unpack(caption))
     {
         return region as LRESULT;
     }
@@ -332,7 +373,7 @@ unsafe extern "system" fn frame_hit_test(
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
-fn hit_region(window: HWND, cursor: LPARAM, controls_px: usize) -> Option<u32> {
+fn hit_region(window: HWND, cursor: LPARAM, caption: CaptionPixels) -> Option<u32> {
     let mut point = POINT {
         x: cursor as i16 as i32,
         y: (cursor >> 16) as i16 as i32,
@@ -379,10 +420,68 @@ fn hit_region(window: HWND, cursor: LPARAM, controls_px: usize) -> Option<u32> {
             return region;
         }
     }
-    let controls = if controls_px == 0 {
+    let controls = if caption.controls == 0 {
         px(CONTROLS_WIDTH as i32 + 15)
     } else {
-        controls_px as i32
+        i32::from(caption.controls)
     };
-    (y < px(34) && x < rect.right - controls).then_some(HTCAPTION)
+    let title_height = if caption.height == 0 {
+        px(CAPTION_HEIGHT as i32)
+    } else {
+        i32::from(caption.height)
+    };
+    (y < title_height && x < rect.right - controls).then_some(HTCAPTION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_metrics_scale_with_application_zoom_and_native_dpi() {
+        let base = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25);
+        assert_eq!((base.controls, base.height), (197, 43));
+        let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
+        assert_eq!((zoomed.controls, zoomed.height), (314, 68));
+        assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
+    }
+
+    #[test]
+    fn narrow_home_dates_fit_below_the_caption_at_larger_zoom() {
+        let context = Context::default();
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            context.style_mut_of(theme, |style| {
+                for font in style.text_styles.values_mut() {
+                    font.size *= 1.2;
+                }
+            });
+        }
+        let mut chrome = Chrome::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(212.5, 400.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut selected = super::super::Period::Today;
+        let mut rendered = false;
+        let mut output = context.run_ui(input, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(15, 9))
+                .show(ui, |ui| {
+                    let right = ui.max_rect().right();
+                    chrome.home_header(ui, |ui| {
+                        let response = ui
+                            .scope(|ui| super::super::home_dates(ui, &mut selected))
+                            .response;
+                        assert!(response.rect.top() >= CAPTION_HEIGHT);
+                        assert!(response.rect.right() <= right + 0.5, "{:?}", response.rect);
+                        rendered = true;
+                    });
+                });
+        });
+        output.textures_delta.clear();
+        assert!(rendered);
+    }
 }

@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing, suppress
 import json
+import math
 import os
 from pathlib import Path
 from queue import Empty
@@ -23,7 +24,7 @@ from windows_model_pricing import fixture, periods, settings
 from windows_session_search import SCANNER_SHA, digest
 
 
-def rust_render(process, events, tools, *, dark, size):
+def rust_render(process, events, tools, *, dark, size, zoom=None):
     deadline = time.monotonic() + 35
     last = None
     while process.poll() is None and time.monotonic() < deadline:
@@ -36,18 +37,20 @@ def rust_render(process, events, tools, *, dark, size):
         _, event = item
         if event['event'] == 'appearance':
             last = event
-            if (event['total'], event['tools'], event['dark'], event['text_size']) == (400, tools, dark, size):
+            if ((event['total'], event['tools'], event['dark'], event['text_size']) == (400, tools, dark, size)
+                    and (zoom is None or event.get('zoom') == zoom)):
                 return event
     raise TimeoutError(f'Expected {tools} in the Windows usage summary. Last render: {last}')
 
 
-def check_rust(root, env, command, port, secret):
+def check_rust(root, env, command, port, secret, check_zoom=False):
     profile = root / 'usage/appearance.json'
 
-    def launch(tools, *, dark, size, verify_full_data=False):
+    def launch(tools, *, dark, size, zoom=100, verify_full_data=False):
         def collect(process):
             events = RenderEvents(process)
-            result = rust_render(process, events, tools, dark=dark, size=size)
+            result = rust_render(process, events, tools, dark=dark, size=size,
+                                 zoom=zoom if check_zoom else None)
             if verify_full_data:
                 destination = root / 'appearance-today.json'
                 await_export(process, events, 'today', 'json', destination)
@@ -72,22 +75,25 @@ def check_rust(root, env, command, port, secret):
     standard = launch(['codex', 'claude'], dark=True, size='standard')
     preference = {'theme': 'light', 'textSize': 'largest',
                   'toolRows': {'order': ['claude', 'codex'], 'hidden': [False, False]}}
+    zoom = 125 if check_zoom else 100
+    if check_zoom:
+        preference['zoom'] = zoom
     profile.write_text(json.dumps(preference), encoding='utf-8')
-    reordered = launch(['claude', 'codex'], dark=False, size='largest')
-    assert launch(['claude', 'codex'], dark=False, size='largest') == reordered
+    reordered = launch(['claude', 'codex'], dark=False, size='largest', zoom=zoom)
+    assert launch(['claude', 'codex'], dark=False, size='largest', zoom=zoom) == reordered
     preference['toolRows']['hidden'] = [False, True]
     profile.write_text(json.dumps(preference), encoding='utf-8')
-    hidden_codex = launch(['claude'], dark=False, size='largest', verify_full_data=True)
+    hidden_codex = launch(['claude'], dark=False, size='largest', zoom=zoom, verify_full_data=True)
     preference['toolRows']['hidden'] = [True, True]
     profile.write_text(json.dumps(preference), encoding='utf-8')
-    hidden_both = launch([], dark=False, size='largest')
+    hidden_both = launch([], dark=False, size='largest', zoom=zoom)
     profile.write_text(json.dumps({'theme': 'dark', 'toolRows': {'order': ['claude', 'claude']}}), encoding='utf-8')
     assert launch(['codex', 'claude'], dark=True, size='standard') == standard
     return {'default': standard, 'reordered': reordered, 'sameAfterRestart': True,
             'hiddenCodex': hidden_codex, 'hiddenBoth': hidden_both, 'invalidOrderUsesDefaults': True}
 
 
-def check_javis(root, env, command, url):
+def check_javis(root, env, command, url, check_zoom=False):
     def launch(change):
         def collect(process):
             def target():
@@ -101,13 +107,18 @@ def check_javis(root, env, command, url):
               return {total: today.totalTokens, clients: today.clients,
                 tools: toolRowsForPeriod(today).map(row => row.key),
                 theme: state.settings?.themeBase, background: resolvedThemeColor('bg'),
-                scale: Number(document.documentElement.style.getPropertyValue('--ui-text-scale'))};
+                scale: Number(document.documentElement.style.getPropertyValue('--ui-text-scale')),
+                zoom: Number(state.settings?.zoomFactor ?? 1), deviceScale: window.devicePixelRatio};
             })()'''
             with closing(DevTools(socket)) as renderer:
-                def observe(expected=None):
+                def observe(expected=None, zoom=None):
                     def matching():
                         result = renderer.evaluate(expression)
-                        if result and result.get('total') == 400 and (expected is None or result['tools'] == expected):
+                        if (result and result.get('total') == 400
+                                and (expected is None or result['tools'] == expected)
+                                and (zoom is None or (result['zoom'] == zoom and math.isclose(
+                                    result['deviceScale'], initial['deviceScale'] * zoom / initial['zoom'],
+                                    abs_tol=0.01)))):
                             return result
                     return repeat_until(matching, 'Javis usage rows', process)
                 initial = observe()
@@ -115,8 +126,11 @@ def check_javis(root, env, command, url):
                     renderer.evaluate("selectThemePreset('light')")
                     renderer.evaluate("saveSettings({textSize:'largest',clientDisplayOrder:'codex,claude',hiddenClients:''})")
                     ordered = observe(['codex', 'claude'])
-                    renderer.evaluate("saveSettings({clientDisplayOrder:'claude,codex',hiddenClients:'codex'})")
-                    selected = observe(['claude'])
+                    if check_zoom:
+                        renderer.evaluate("saveSettings({clientDisplayOrder:'claude,codex',hiddenClients:'codex',zoomFactor:1.25})")
+                    else:
+                        renderer.evaluate("saveSettings({clientDisplayOrder:'claude,codex',hiddenClients:'codex'})")
+                    selected = observe(['claude'], 1.25 if check_zoom else None)
                     assert selected['theme'] == 'light' and selected['scale'] == 1.2 and selected['background'] != initial['background']
                     result = {'ordered': ordered, 'hiddenCodex': selected}
                 else:
@@ -137,11 +151,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('electron', 'rust'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
+    parser.add_argument('--check-zoom', action='store_true')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
-    if digest(scanner) != SCANNER_SHA:
+    scanner_sha = digest(scanner)
+    if scanner_sha != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     rust = args.engine == 'rust'
     with tempfile.TemporaryDirectory(prefix='token-monitor-appearance-') as folder:
@@ -156,13 +174,13 @@ def main():
             env['TOKEN_MONITOR_RUST_HUB_SECRET'] = secret
             command = [str(artifact), '--benchmark', '--scanner', str(scanner), '--hub',
                        '--hub-bind', f'127.0.0.1:{port}']
-            outcome = check_rust(root, env, command, port, secret)
+            outcome = check_rust(root, env, command, port, secret, args.check_zoom)
         else:
             artifact = install / 'resources/app.asar'
             command = [str(install / 'Token Monitor.exe'), f'--user-data-dir={profile}', '--no-first-run',
                        f'--remote-debugging-port={port}', '--remote-debugging-address=127.0.0.1']
-            outcome = check_javis(root, env, command, f'http://127.0.0.1:{port}')
-    result = {'engine': args.engine, 'scannerSha256': SCANNER_SHA, 'appSha256': digest(artifact), **outcome}
+            outcome = check_javis(root, env, command, f'http://127.0.0.1:{port}', args.check_zoom)
+    result = {'engine': args.engine, 'scannerSha256': scanner_sha, 'appSha256': digest(artifact), **outcome}
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result), flush=True)
 

@@ -71,11 +71,8 @@ impl From<SourceSettings> for Preferences {
 impl Preferences {
     fn supported(&self) -> bool {
         self.language.is_some()
-            || if cfg!(windows) {
-                self.text_size.is_some()
-            } else {
-                self.zoom.is_some()
-            }
+            || self.zoom.is_some()
+            || (cfg!(windows) && self.text_size.is_some())
     }
 
     fn write(&self, profile: &Path) -> io::Result<()> {
@@ -86,11 +83,15 @@ impl Preferences {
             )?;
         }
         #[cfg(windows)]
-        if let Some(size) = self.text_size {
-            profile_json::write(
-                &profile.join("appearance.json"),
-                &json!({ "textSize": size }),
-            )?;
+        if self.text_size.is_some() || self.zoom.is_some() {
+            let mut appearance = serde_json::Map::new();
+            if let Some(size) = self.text_size {
+                appearance.insert("textSize".into(), json!(size));
+            }
+            if let Some(zoom) = self.zoom {
+                appearance.insert("zoom".into(), json!(zoom));
+            }
+            profile_json::write(&profile.join("appearance.json"), &appearance)?;
         }
         #[cfg(not(windows))]
         if let Some(zoom) = self.zoom {

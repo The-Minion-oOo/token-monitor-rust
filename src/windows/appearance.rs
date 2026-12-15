@@ -307,21 +307,42 @@ impl ToolRows {
 struct Profile {
     theme: ThemeChoice,
     text_size: TextSize,
+    zoom: Zoom,
     tool_rows: ToolRows,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+struct Zoom(u8);
+
+impl Zoom {
+    const RANGE: std::ops::RangeInclusive<u8> = 70..=160;
+
+    fn bounded(value: u8) -> Self {
+        Self(value.clamp(*Self::RANGE.start(), *Self::RANGE.end()))
+    }
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(100)
+    }
 }
 
 impl Profile {
     fn load(path: &Path) -> io::Result<Self> {
-        let profile: Self = profile_json::read(path)?;
+        let mut profile: Self = profile_json::read(path)?;
         if profile.tool_rows.order[0] == profile.tool_rows.order[1] {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        profile.zoom = Zoom::bounded(profile.zoom.0);
         Ok(profile)
     }
 
     fn apply(self, ctx: &Context) {
         ctx.set_theme(self.theme.preference());
         self.text_size.apply(ctx);
+        ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
         ctx.request_repaint();
     }
 }
@@ -342,6 +363,7 @@ impl Settings {
             Err(_) => (Profile::default(), true),
         };
         Palette::configure(ctx);
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         saved.apply(ctx);
         Self {
             path,
@@ -365,11 +387,61 @@ impl Settings {
     }
 
     fn save(&mut self, ctx: &Context) -> io::Result<()> {
-        profile_json::write(&self.path, &self.draft)?;
-        self.saved = self.draft;
+        self.save_profile(self.draft, ctx)
+    }
+
+    fn save_profile(&mut self, profile: Profile, ctx: &Context) -> io::Result<()> {
+        profile_json::write(&self.path, &profile)?;
+        self.saved = profile;
         self.unreadable = false;
         self.saved.apply(ctx);
         Ok(())
+    }
+
+    pub(super) fn zoom_shortcuts(&mut self, ctx: &Context, recording: bool) {
+        if self.unreadable || recording {
+            return;
+        }
+        let current = self.saved.zoom;
+        let pressed = ctx.input_mut(|input| {
+            use egui::{Event, Key};
+            let mut zoom = None;
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                    return true;
+                }
+                let next = match key {
+                    Key::Plus | Key::Equals => Zoom::bounded(current.0 + 10),
+                    Key::Minus if !modifiers.shift => Zoom::bounded(current.0 - 10),
+                    Key::Num0 if !modifiers.shift => Zoom::default(),
+                    _ => return true,
+                };
+                if next == current {
+                    return true;
+                }
+                zoom = Some(next);
+                false
+            });
+            zoom
+        });
+        let Some(zoom) = pressed else {
+            return;
+        };
+        let profile = Profile { zoom, ..self.saved };
+        if self.save_profile(profile, ctx).is_err() {
+            self.message = Some("Could not save appearance. Try again.");
+        } else if self.draft.zoom == current {
+            self.draft.zoom = zoom;
+        }
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
@@ -395,6 +467,18 @@ impl Settings {
                 ui.selectable_value(&mut self.draft.text_size, size, size.name());
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Zoom");
+            ui.add(
+                egui::Slider::new(&mut self.draft.zoom.0, Zoom::RANGE)
+                    .step_by(5.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .suffix("%"),
+            );
+            if ui.button("Reset zoom").clicked() {
+                self.draft.zoom = Zoom::default();
+            }
+        });
         ui.add_space(10.0);
         ui.separator();
         ui.heading("Tool rows");
@@ -404,7 +488,7 @@ impl Settings {
             self.message = None;
         }
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     self.draft != self.saved || self.unreadable,
@@ -436,6 +520,123 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn opening_appearance_preserves_an_imported_zoom_between_slider_steps() {
+        let root = tempfile::tempdir().unwrap();
+        profile_json::write(
+            &root.path().join("appearance.json"),
+            &serde_json::json!({ "zoom": 123 }),
+        )
+        .unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| settings.ui(ui));
+        output.textures_delta.clear();
+        assert_eq!(settings.saved.zoom.0, 123);
+        assert_eq!(settings.draft.zoom.0, 123);
+        assert_eq!(ctx.zoom_factor(), 1.23);
+    }
+
+    #[test]
+    fn zoom_saves_separately_from_text_size_and_keeps_other_draft_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let initial_theme = settings.saved.theme;
+        settings.draft.text_size = TextSize::Larger;
+        settings.draft.zoom = Zoom(125);
+        settings.save(&ctx).unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| ());
+        output.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 1.25);
+        assert_eq!(
+            Settings::open(root.path(), &ctx).saved.text_size,
+            TextSize::Larger
+        );
+        assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 125);
+        assert_eq!(Zoom::bounded(123).0, 123);
+        assert_eq!(Zoom::bounded(20).0, 70);
+        assert_eq!(Zoom::bounded(220).0, 160);
+
+        settings.draft.theme = ThemeChoice::Light;
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Plus,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input.clone(), |_| settings.zoom_shortcuts(&ctx, false));
+        output.textures_delta.clear();
+        assert_eq!(settings.saved.zoom.0, 135);
+        assert_eq!(settings.saved.text_size, TextSize::Larger);
+        assert_eq!(settings.saved.theme, initial_theme);
+        assert_eq!(settings.draft.theme, ThemeChoice::Light);
+        assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 135);
+
+        let corrupt = b"{";
+        fs::write(&settings.path, corrupt).unwrap();
+        let mut unreadable = Settings::open(root.path(), &ctx);
+        let mut output = ctx.run_ui(input, |_| unreadable.zoom_shortcuts(&ctx, false));
+        output.textures_delta.clear();
+        assert_eq!(fs::read(settings.path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn zoom_leaves_shortcut_recording_and_extra_modifiers_available() {
+        use egui::{Event, Key, Modifiers};
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.draft.zoom = Zoom(125);
+        settings.save(&ctx).unwrap();
+
+        let mut check = |key, modifiers, recording, keep_event, expected_zoom| {
+            let event = Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let input = egui::RawInput {
+                events: vec![event.clone()],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |_| {
+                settings.zoom_shortcuts(&ctx, recording);
+                let delivered = ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(event, Event::Key { key: delivered, modifiers: chord, pressed: true, .. }
+                            if *delivered == key && *chord == modifiers)
+                    })
+                });
+                assert_eq!(delivered, keep_event, "{key:?} {modifiers:?} recording={recording}");
+            });
+            output.textures_delta.clear();
+            assert_eq!(settings.saved.zoom.0, expected_zoom);
+        };
+
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::CTRL
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::CTRL
+        };
+        check(Key::Num0, Modifiers::CTRL, true, true, 125);
+        check(Key::Num0, alt, false, true, 125);
+        check(Key::Num0, shift, false, true, 125);
+        check(Key::Equals, shift, false, false, 135);
+        check(Key::Num0, Modifiers::CTRL, false, false, 100);
+        check(Key::Num0, Modifiers::CTRL, false, true, 100);
+    }
 
     #[test]
     fn preserves_defaults_and_reopens_saved_tool_choices() {
