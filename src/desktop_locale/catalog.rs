@@ -84,6 +84,7 @@ catalog! {
     StartAtLogin => ["Start at Login", "登入時啟動", "登录时启动", "로그인 시 시작", "ログイン時に起動", "Iniciar ao entrar", "Iniciar al iniciar sesión"],
     HideToTray => ["Hide to tray", "隱藏至系統匣", "隐藏到系统托盘", "트레이로 숨기기", "トレイに隠す", "Ocultar na bandeja", "Ocultar en la bandeja"],
     Overview => ["Overview", "總覽", "概览", "개요", "概要", "Visão geral", "Resumen"],
+    OpenDashboardWindow => ["Open Dashboard window", "儀表板視窗", "仪表板窗口", "대시보드 창", "ダッシュボードウィンドウ", "Abrir janela do painel", "Abrir ventana del panel"],
     Trends => ["Trends", "趨勢", "趋势", "추세", "傾向", "Tendências", "Tendencias"],
     Activity => ["Activity", "活動", "活动", "활동", "アクティビティ", "Atividade", "Actividad"],
     Projects => ["Projects", "專案", "项目", "프로젝트", "プロジェクト", "Projetos", "Proyectos"],

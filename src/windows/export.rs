@@ -388,7 +388,7 @@ impl Settings {
             .name("usage-export".into())
             .spawn(move || {
                 let _ = send.send(destination.write(&data));
-                wake.request_repaint();
+                wake.request_repaint_of(eframe::egui::ViewportId::ROOT);
             }) {
             Ok(_) => {
                 self.pending = Some(Pending {

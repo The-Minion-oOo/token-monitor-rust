@@ -354,8 +354,10 @@ impl TrayApp {
             self.collector.restart(
                 self.collection_settings.config(),
                 self.live_rate_enabled,
-                move || wake.request_repaint(),
+                move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
             );
+            self.dashboard_window
+                .restart_detail(&self.collector, self.detail_view);
             self.quota = None;
             self.sync_quota_sources();
         }

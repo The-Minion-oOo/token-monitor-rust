@@ -136,7 +136,10 @@ impl Sharing {
             Ok(Some(job)) => {
                 if self.worker.is_none() {
                     let wake = ctx.clone();
-                    self.worker = Worker::start(move || wake.request_repaint()).ok();
+                    self.worker = Worker::start(move || {
+                        wake.request_repaint_of(eframe::egui::ViewportId::ROOT)
+                    })
+                    .ok();
                 }
                 self.running = self.worker.as_ref().is_some_and(|worker| worker.send(job));
                 if self.running && attempted_claim {

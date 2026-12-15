@@ -497,6 +497,7 @@ impl ModelReport {
 
 pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
 
+#[derive(Clone)]
 pub struct ModelTrends {
     pub first: NaiveDate,
     pub through: NaiveDate,
@@ -1289,6 +1290,52 @@ pub enum DetailView {
     ModelTrends { pricing: bool, extended: bool },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailSurface {
+    Main,
+    Dashboard,
+}
+
+impl DetailSurface {
+    const ALL: [Self; 2] = [Self::Main, Self::Dashboard];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Dashboard => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DetailDemand {
+    view: Option<DetailView>,
+    revision: u64,
+    due: Option<Instant>,
+    explicit: bool,
+}
+
+impl DetailDemand {
+    fn select(&mut self, view: Option<DetailView>, revision: u64, now: Instant) {
+        *self = Self {
+            view,
+            revision,
+            due: view.map(|_| now),
+            explicit: view.is_some(),
+        };
+    }
+
+    fn schedule(&mut self, due: Instant) {
+        self.due = self.view.map(|_| due);
+    }
+
+    fn wake_if_idle(&mut self, due: Instant) {
+        if self.view.is_some() {
+            self.due.get_or_insert(due);
+        }
+    }
+}
+
 pub enum DetailReport {
     Sessions(SessionIndex),
     Projects(Box<ProjectReport>),
@@ -1346,6 +1393,7 @@ enum Request {
         today_only: bool,
     },
     Detail {
+        surface: DetailSurface,
         revision: u64,
         view: Option<DetailView>,
     },
@@ -1433,6 +1481,7 @@ pub enum Update {
     ),
     HubTitles(u64, Option<crate::transcripts::SharedCodexTitles>),
     Detail {
+        surface: DetailSurface,
         revision: u64,
         result: Result<DetailReport, &'static str>,
     },
@@ -1448,7 +1497,7 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
-    detail_revision: Arc<AtomicU64>,
+    detail_revisions: Arc<[AtomicU64; 2]>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicBool>,
@@ -1485,8 +1534,8 @@ impl Collector {
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_worker = Arc::clone(&refresh_pending);
-        let detail_revision = Arc::new(AtomicU64::new(0));
-        let detail_revision_worker = Arc::clone(&detail_revision);
+        let detail_revisions = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
+        let worker_detail_revisions = Arc::clone(&detail_revisions);
         let turn_revision = Arc::new(AtomicU64::new(0));
         let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
@@ -1670,15 +1719,12 @@ impl Collector {
                 let mut history_current = false;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
-                let mut next_detail = Some(next_today);
+                let mut details = [DetailDemand::default(); 2];
                 let mut next_shared_titles = None;
-                let mut detail = None;
                 let mut titles = TitleCache::default();
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
                 let mut turns_request = None;
-                let mut active_revision = 0;
-                let mut open_detail_scan = false;
                 let mut refresh_prices = false;
                 let mut first_today = true;
                 let mut force_today = true;
@@ -1718,11 +1764,12 @@ impl Collector {
                                 }
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
                                 Ok(Request::HubTitles) => next_shared_titles = Some(now),
-                                Ok(Request::Detail { revision, view }) => {
-                                    active_revision = revision;
-                                    detail = view;
-                                    open_detail_scan = view.is_some();
-                                    next_detail = Some(now);
+                                Ok(Request::Detail {
+                                    surface,
+                                    revision,
+                                    view,
+                                }) => {
+                                    details[surface.index()].select(view, revision, now);
                                 }
                                 Ok(Request::Turns {
                                     revision,
@@ -1773,7 +1820,9 @@ impl Collector {
                         history_current = false;
                         next_lifetime = Some(now);
                         next_recent = next_lifetime;
-                        next_detail = Some(now);
+                        for detail in &mut details {
+                            detail.schedule(now);
+                        }
                         first_today = true;
                         force_today = true;
                     }
@@ -1884,7 +1933,9 @@ impl Collector {
                                     next_lifetime.get_or_insert(after_today);
                                     next_recent.get_or_insert(after_today);
                                     if source_changed {
-                                        next_detail.get_or_insert(after_today);
+                                        for detail in &mut details {
+                                            detail.wake_if_idle(after_today);
+                                        }
                                     }
                                 }
                             }
@@ -1902,9 +1953,12 @@ impl Collector {
                             || pending.load(Ordering::Relaxed)
                             || refresh_worker.load(Ordering::Relaxed)
                     };
-                    let detail_changed =
-                        || detail_revision_worker.load(Ordering::Relaxed) != active_revision;
-                    let background_interrupted = || interrupted() || detail_changed();
+                    let revisions = details.map(|detail| detail.revision);
+                    let detail_changed = |index: usize| {
+                        worker_detail_revisions[index].load(Ordering::Relaxed) != revisions[index]
+                    };
+                    let background_interrupted =
+                        || interrupted() || (0..details.len()).any(detail_changed);
                     if !first_today
                         && event_limit.is_none()
                         && show_home.load(Ordering::Relaxed)
@@ -1966,18 +2020,30 @@ impl Collector {
                         next_recent = next_lifetime;
                         continue;
                     }
-                    if let Some(view) = detail
-                        && !detail_changed()
-                        && next_detail.is_some_and(|due| now >= due)
-                        && (open_detail_scan || (event_limit.is_none() && !interrupted()))
-                    {
+                    let next_detail = DetailSurface::ALL
+                        .into_iter()
+                        .filter_map(|surface| {
+                            let index = surface.index();
+                            let detail = details[index];
+                            let due = detail.due.filter(|due| now >= *due)?;
+                            let can_scan =
+                                detail.explicit || (event_limit.is_none() && !interrupted());
+                            (can_scan && !detail_changed(index)).then_some((
+                                surface,
+                                detail.view?,
+                                due,
+                            ))
+                        })
+                        .min_by_key(|&(_, _, due)| due);
+                    if let Some((surface, view, _)) = next_detail {
+                        let index = surface.index();
                         // Opening or refreshing the view gets one bounded attempt
                         // even during source activity. A queued change schedules a
                         // follow-up scan after Today catches up.
-                        let explicit = std::mem::take(&mut open_detail_scan);
+                        let explicit = std::mem::take(&mut details[index].explicit);
                         let cancelled = || {
                             stop_worker.load(Ordering::Relaxed)
-                                || detail_changed()
+                                || detail_changed(index)
                                 || (!explicit && interrupted())
                         };
                         let result = match view {
@@ -2021,7 +2087,7 @@ impl Collector {
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
                         }
-                        next_detail = if cancelled() {
+                        details[index].due = if cancelled() {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
                             let delay = match &result {
@@ -2039,7 +2105,8 @@ impl Collector {
                                 Ok(_) => (!smart).then_some(interval),
                             };
                             send(Update::Detail {
-                                revision: active_revision,
+                                surface,
+                                revision: revisions[index],
                                 result,
                             });
                             delay.map(|delay| Instant::now() + delay)
@@ -2215,7 +2282,7 @@ impl Collector {
                         [
                             next_history,
                             next_models,
-                            next_detail.filter(|_| detail.is_some()),
+                            details.iter().filter_map(|detail| detail.due).min(),
                             next_home.filter(|_| {
                                 show_home.load(Ordering::Relaxed) && !background_interrupted()
                             }),
@@ -2266,14 +2333,17 @@ impl Collector {
                                 next_history = Some(next_today);
                                 next_lifetime = Some(next_today);
                                 next_recent = next_lifetime;
-                                next_detail = Some(next_today);
+                                for detail in &mut details {
+                                    detail.schedule(next_today);
+                                }
                             }
                         }
-                        Ok(Request::Detail { revision, view }) => {
-                            active_revision = revision;
-                            detail = view;
-                            open_detail_scan = view.is_some();
-                            next_detail = Some(Instant::now());
+                        Ok(Request::Detail {
+                            surface,
+                            revision,
+                            view,
+                        }) => {
+                            details[surface.index()].select(view, revision, Instant::now());
                         }
                         Ok(Request::Turns {
                             revision,
@@ -2288,9 +2358,11 @@ impl Collector {
                                 next_shared_titles =
                                     Some(next_shared_titles.map_or(due, |next| next.min(due)));
                             }
-                            if detail == Some(DetailView::Sessions) {
-                                let due = Instant::now() + DEBOUNCE;
-                                next_detail = Some(next_detail.map_or(due, |next| next.min(due)));
+                            for detail in &mut details {
+                                if detail.view == Some(DetailView::Sessions) {
+                                    let due = Instant::now() + DEBOUNCE;
+                                    detail.schedule(detail.due.map_or(due, |next| next.min(due)));
+                                }
                             }
                         }
                         Ok(Request::Changed) => {
@@ -2301,7 +2373,9 @@ impl Collector {
                             let after_today = next_today + HISTORY_QUIET;
                             next_lifetime = Some(after_today);
                             next_recent = next_lifetime;
-                            next_detail = next_lifetime;
+                            for detail in &mut details {
+                                detail.schedule(after_today);
+                            }
                             if !config.preserve_deleted
                                 || next_history.is_some_and(|due| due <= now)
                             {
@@ -2319,7 +2393,7 @@ impl Collector {
             updates,
             stopping,
             refresh_pending,
-            detail_revision,
+            detail_revisions,
             turn_revision,
             watching_sessions,
             watching_home,
@@ -2416,14 +2490,19 @@ impl Collector {
         self.rate_revision.load(Ordering::Relaxed) == report.revision
     }
 
-    pub fn watch_detail(&self, view: Option<DetailView>) -> u64 {
-        self.watching_sessions
-            .store(view == Some(DetailView::Sessions), Ordering::Relaxed);
-        let revision = self
-            .detail_revision
+    pub fn watch_detail(&self, surface: DetailSurface, view: Option<DetailView>) -> u64 {
+        if surface == DetailSurface::Main {
+            self.watching_sessions
+                .store(view == Some(DetailView::Sessions), Ordering::Relaxed);
+        }
+        let revision = self.detail_revisions[surface.index()]
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        let _ = self.requests.send(Request::Detail { revision, view });
+        let _ = self.requests.send(Request::Detail {
+            surface,
+            revision,
+            view,
+        });
         revision
     }
 

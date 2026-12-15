@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::{
-    ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, data_card,
-    estimated_cost, format_rate, home, model_chart,
+    ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency, data_card,
+    format_rate, home, model_chart,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::compact_tokens;
@@ -14,6 +14,7 @@ use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 const RANGES: [(Period, &str); 7] = [
@@ -76,13 +77,76 @@ pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
     });
 }
 
+pub(super) struct OverviewDetails<'a> {
+    pub model: Option<&'a Arc<ModelTrends>>,
+    pub model_error: Option<&'static str>,
+    pub projects: Option<&'a Arc<ProjectReport>>,
+    pub projects_loading: bool,
+    pub projects_error: Option<&'static str>,
+}
+
+pub(super) enum Destination {
+    Session(Tool, String),
+    Limits,
+}
+
 impl TrayApp {
     pub(super) fn dashboard_overview(&mut self, ui: &mut Ui) {
         if !inline_header(ui) {
             ranges(ui, &mut self.dashboard_overview_period);
         }
         self.sync_detail_visibility(ui.ctx());
-        let period = self.dashboard_overview_period;
+        let mut overview = std::mem::take(&mut self.overview);
+        let details = self.primary_overview_details();
+        let open = self.draw_dashboard_overview(
+            ui,
+            &mut overview,
+            self.dashboard_overview_period,
+            details,
+        );
+        self.overview = overview;
+        self.report_live_rate(self.live_rate.reading(Instant::now()));
+        self.open_from_overview(ui.ctx(), open);
+    }
+
+    pub(super) fn primary_overview_details(&self) -> OverviewDetails<'_> {
+        OverviewDetails {
+            model: self.model_trends.as_ref(),
+            model_error: self.model_trends_error,
+            projects: self.project_view.report.as_ref(),
+            projects_loading: self.project_view.loading,
+            projects_error: self.project_view.error,
+        }
+    }
+
+    pub(super) fn open_from_overview(&mut self, ctx: &egui::Context, open: Option<Destination>) {
+        match open {
+            Some(Destination::Session(tool, id)) => {
+                self.session_view.open_from_home(Some((tool, id)));
+                self.hub_receiver.local_sessions();
+                self.set_page(Page::Sessions, ctx);
+            }
+            Some(Destination::Limits) => self.set_page(Page::CodexLimits, ctx),
+            None => (),
+        }
+    }
+
+    pub(super) fn draw_dashboard_overview(
+        &self,
+        ui: &mut Ui,
+        overview: &mut Overview,
+        period: Period,
+        details: OverviewDetails<'_>,
+    ) -> Option<Destination> {
+        self.prepare_dashboard_overview(period, details)
+            .draw(ui, overview, self.benchmark)
+    }
+
+    pub(super) fn prepare_dashboard_overview(
+        &self,
+        period: Period,
+        details: OverviewDetails<'_>,
+    ) -> OverviewFrame {
         let range = project_range(period);
         let today = Local::now().date_naive();
         let usage = UsageView::current(
@@ -97,16 +161,14 @@ impl TrayApp {
             period => usage.selected_range(period),
         };
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
-        let model_report = self.model_trends.as_ref().filter(|report| {
-            self.model_trends_error.is_none()
+        let model_report = details.model.filter(|report| {
+            details.model_error.is_none()
                 && report.through == today
                 && days.first().is_none_or(|day| report.first <= day.date)
         });
         let snapshot = usage.snapshot.filter(|_| period == Period::Today);
-        let report = self
-            .project_view
-            .report
-            .as_deref()
+        let report = details
+            .projects
             .filter(|r| r.day == today && Some(r.range) == range);
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
@@ -118,8 +180,85 @@ impl TrayApp {
             range_usage.pricing.is_some(),
             self.lifetime_overview.as_deref(),
         );
-        if self.benchmark && self.overview.reported_metrics != Some((period, totals, metrics)) {
-            self.overview.reported_metrics = Some((period, totals, metrics));
+        let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
+            report
+                .filter(|_| report_matches)
+                .map(|report| token_parts(report.rows.iter().map(|row| &row.tokens)))
+        });
+        let cost = range_usage.pricing.map(|pricing| {
+            let total = pricing.tool_totals().into_iter().sum();
+            let (usd, unpriced) = pricing.pricing_totals();
+            (usd, total, unpriced)
+        });
+        let status = if range.is_none() {
+            details
+                .model_error
+                .or(totals.is_none().then_some("Daily usage is unavailable."))
+                .or(model_report.is_none().then_some("Reading model usage…"))
+        } else if details.projects_loading && !report_matches {
+            Some("Reading workspace usage…")
+        } else if let Some(error) = details.projects_error {
+            Some(error)
+        } else if report.is_some() && !report_matches {
+            Some("Workspaces cover the available source logs.")
+        } else {
+            None
+        };
+        OverviewFrame {
+            period,
+            totals,
+            by_tool: range_usage.totals,
+            metrics,
+            parts,
+            days,
+            model_report: model_report.cloned(),
+            projects: report.cloned(),
+            status,
+            cost,
+            currency: self.currency.display(),
+            reading: self.live_rate.reading(Instant::now()),
+            sampled: self.live_rate.sampled(),
+            home_sessions: Arc::clone(&self.home_sessions),
+            quota: self.quota,
+        }
+    }
+}
+
+pub(super) struct OverviewFrame {
+    period: Period,
+    totals: Option<u128>,
+    by_tool: Option<ByTool<u128>>,
+    metrics: OverviewCounts,
+    parts: Option<[u128; 4]>,
+    days: Vec<ChartDay>,
+    model_report: Option<Arc<ModelTrends>>,
+    projects: Option<Arc<ProjectReport>>,
+    status: Option<&'static str>,
+    cost: Option<(f64, u128, u128)>,
+    currency: currency::Display,
+    reading: Option<crate::live_rate::Reading>,
+    sampled: bool,
+    home_sessions: Arc<[HomeSession]>,
+    quota: Option<crate::tray_quota::Observation>,
+}
+
+impl OverviewFrame {
+    pub(super) fn draw(
+        &self,
+        ui: &mut Ui,
+        overview: &mut Overview,
+        benchmark: bool,
+    ) -> Option<Destination> {
+        let Self {
+            period,
+            totals,
+            metrics,
+            parts,
+            status,
+            ..
+        } = *self;
+        if benchmark && overview.reported_metrics != Some((period, totals, metrics)) {
+            overview.reported_metrics = Some((period, totals, metrics));
             super::emit_benchmark(super::BenchmarkEvent::OverviewMetrics {
                 period,
                 tokens: totals,
@@ -127,20 +266,15 @@ impl TrayApp {
                 active_ms: metrics.active_ms,
             });
         }
-        let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
-            report
-                .filter(|_| report_matches)
-                .map(|report| token_parts(report.rows.iter().map(|row| &row.tokens)))
-        });
-        let cost = range_usage.pricing.map(|pricing| {
-            estimated_cost(
-                pricing,
-                self.currency.display(),
-                desktop_locale::language(ui),
+        let cost = self.cost.map(|(usd, total, unpriced)| {
+            (
+                self.currency
+                    .localized_cost(desktop_locale::language(ui), usd, total, unpriced),
+                unpriced,
             )
         });
         let now = Instant::now();
-        let reading = self.live_rate.reading(now);
+        let reading = self.reading.filter(|rate| rate.expires > now);
         if let Some(rate) = reading {
             ui.ctx()
                 .request_repaint_after(rate.expires.saturating_duration_since(now));
@@ -172,18 +306,12 @@ impl TrayApp {
                         totals,
                         cost.as_ref(),
                         parts,
-                        range_usage.totals.as_ref(),
+                        self.by_tool.as_ref(),
                         metrics,
                     );
                 };
                 let mut velocity = |ui: &mut Ui| {
-                    velocity_card(
-                        ui,
-                        &mut self.overview.burn,
-                        reading,
-                        self.live_rate.sampled(),
-                        running,
-                    );
+                    velocity_card(ui, &mut overview.burn, reading, self.sampled, running);
                 };
                 let wide = ui.available_width() > 930.0;
                 if wide {
@@ -194,29 +322,21 @@ impl TrayApp {
                     velocity(ui);
                 }
                 ui.add_space(14.0);
-                let status = if range.is_none() {
-                    self.model_trends_error
-                        .or(totals.is_none().then_some("Daily usage is unavailable."))
-                        .or(model_report.is_none().then_some("Reading model usage…"))
-                } else if self.project_view.loading && !report_matches {
-                    Some("Reading workspace usage…")
-                } else if let Some(error) = self.project_view.error {
-                    Some(error)
-                } else if report.is_some() && !report_matches {
-                    Some("Workspaces cover the available source logs.")
-                } else {
-                    None
-                };
                 let mut topology = |ui: &mut Ui| {
                     data_card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        if range.is_none() {
-                            self.overview
-                                .tool_topology(ui, &days, model_report, totals, status);
-                        } else {
-                            open = self.overview.topology(
+                        if project_range(period).is_none() {
+                            overview.tool_topology(
                                 ui,
-                                report,
+                                &self.days,
+                                self.model_report.as_deref(),
+                                totals,
+                                status,
+                            );
+                        } else {
+                            open = overview.topology(
+                                ui,
+                                self.projects.as_deref(),
                                 totals,
                                 &self.home_sessions,
                                 status,
@@ -235,14 +355,8 @@ impl TrayApp {
                     topology(ui);
                 }
             });
-        self.report_live_rate(reading);
-        if let Some((tool, id)) = open {
-            self.session_view.open_from_home(Some((tool, id)));
-            self.hub_receiver.local_sessions();
-            self.set_page(Page::Sessions, ui.ctx());
-        } else if open_limits {
-            self.set_page(Page::CodexLimits, ui.ctx());
-        }
+        open.map(|(tool, id)| Destination::Session(tool, id))
+            .or(open_limits.then_some(Destination::Limits))
     }
 }
 
