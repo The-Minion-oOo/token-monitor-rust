@@ -3,7 +3,7 @@ use super::appearance::Palette;
 use super::billing::{self, Billing};
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{dashboard_ribbon, dashboard_trends};
+use super::{dashboard_dates, dashboard_ribbon, dashboard_trends};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -119,7 +119,8 @@ impl ViewportObservation {
     }
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) enum Pane {
     #[default]
     Overview,
@@ -138,6 +139,7 @@ enum Frame {
 pub(super) struct Preferences {
     pub(super) show_velocity: bool,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
+    date_buttons: dashboard_dates::Choices,
 }
 
 impl Default for Preferences {
@@ -145,6 +147,7 @@ impl Default for Preferences {
         Self {
             show_velocity: true,
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
+            date_buttons: dashboard_dates::Choices::default(),
         }
     }
 }
@@ -154,6 +157,8 @@ struct WindowContent {
     settings_error: bool,
     pane: Pane,
     period: Period,
+    range_buttons: Vec<Period>,
+    reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
     trends: dashboard_trends::View,
     overview: Overview,
     billing_list: billing::List,
@@ -163,12 +168,14 @@ struct WindowContent {
 }
 
 impl WindowContent {
-    fn new(preferences: Preferences) -> Self {
+    fn new(preferences: Preferences, period: Period, range_buttons: Vec<Period>) -> Self {
         Self {
             preferences,
             settings_error: false,
             pane: Pane::Overview,
-            period: Period::Today,
+            period,
+            range_buttons,
+            reported_ranges: None,
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
             billing_list: billing::List::default(),
@@ -177,11 +184,21 @@ impl WindowContent {
             observation: None,
         }
     }
+
+    fn set_period(&mut self, period: Period) {
+        if self.period != period {
+            self.period = period;
+            if matches!(self.frame, Some(Frame::Overview(_))) {
+                self.frame = None;
+            }
+        }
+    }
 }
 
 pub(super) struct Window {
     preferences_file: PathBuf,
     preferences: Preferences,
+    main_ranges: dashboard_dates::Main,
     file: PathBuf,
     saved: Option<Placement>,
     observed: Option<Placement>,
@@ -207,7 +224,12 @@ pub(super) struct Window {
 impl Window {
     pub(super) fn load(root: &Path, sender: Sender<Action>, billing: Arc<Mutex<Billing>>) -> Self {
         let preferences_file = root.join("dashboard-settings.json");
-        let preferences = profile_json::read::<Preferences>(&preferences_file).unwrap_or_default();
+        let mut preferences =
+            profile_json::read::<Preferences>(&preferences_file).unwrap_or_default();
+        preferences.date_buttons.normalize();
+        let main_ranges = dashboard_dates::Main::default();
+        let range_buttons = preferences.date_buttons.order(&main_ranges);
+        let period = main_ranges.select(&range_buttons, None);
         let file = root.join("dashboard-window.json");
         let saved = profile_json::read::<Placement>(&file)
             .ok()
@@ -215,6 +237,7 @@ impl Window {
         Self {
             preferences_file,
             preferences,
+            main_ranges,
             file,
             saved,
             observed: saved,
@@ -222,11 +245,15 @@ impl Window {
             save_after: None,
             builder: None,
             minimized: false,
-            period: Period::Today,
+            period,
             pane: Pane::Overview,
             trend_query: dashboard_trends::Query::default(),
             activity: ActivityView::default(),
-            content: Arc::new(Mutex::new(WindowContent::new(preferences))),
+            content: Arc::new(Mutex::new(WindowContent::new(
+                preferences,
+                period,
+                range_buttons,
+            ))),
             sender,
             billing,
             demand: None,
@@ -247,10 +274,11 @@ impl Window {
             self.minimized = false;
             self.restore_position = self.saved.is_some();
             self.pane = Pane::Overview;
-            self.period = Period::Today;
+            let range_buttons = self.preferences.date_buttons.order(&self.main_ranges);
+            self.period = self.main_ranges.select(&range_buttons, None);
             self.trend_query = dashboard_trends::Query::default();
             let mut content = self.content.lock().expect("Dashboard content");
-            *content = WindowContent::new(self.preferences);
+            *content = WindowContent::new(self.preferences, self.period, range_buttons);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -351,6 +379,36 @@ impl Window {
                             {
                                 send(Action::DashboardVelocity(content.preferences.show_velocity));
                             }
+                            let date_buttons = content.preferences.date_buttons;
+                            let mut follow = date_buttons.follow_main;
+                            ui.label(desktop_locale::text(ui, Text::DashboardRangeButtons));
+                            if ui
+                                .checkbox(
+                                    &mut follow,
+                                    desktop_locale::text(ui, Text::DashboardFollowMain),
+                                )
+                                .changed()
+                            {
+                                send(Action::DashboardFollowMain(follow));
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                let language = desktop_locale::language(ui);
+                                for (index, &range) in dashboard_dates::ORDER.iter().enumerate() {
+                                    if ui
+                                        .add_enabled(
+                                            date_buttons.can_toggle(index),
+                                            egui::Button::selectable(
+                                                content.range_buttons.contains(&range),
+                                                dashboard_dates::label(range, language),
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        send(Action::DashboardToggleRange(range));
+                                    }
+                                }
+                            });
+                            ui.separator();
                             let mut grouping = content.preferences.ribbon_grouping;
                             egui::ComboBox::from_label(desktop_locale::text(
                                 ui,
@@ -385,7 +443,38 @@ impl Window {
                     if content.settings_error {
                         ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
                     }
+                    if pane != Pane::Subscriptions {
+                        let language = desktop_locale::language(ui);
+                        dashboard::draw_range_buttons(
+                            ui,
+                            &mut period,
+                            &content.range_buttons,
+                            language,
+                        );
+                    }
                     ui.add_space(8.0);
+                    if benchmark {
+                        let order = if pane == Pane::Subscriptions {
+                            Vec::new()
+                        } else {
+                            content.range_buttons.clone()
+                        };
+                        let state = (
+                            pane,
+                            order,
+                            period,
+                            content.preferences.date_buttons.follow_main,
+                        );
+                        if content.reported_ranges.as_ref() != Some(&state) {
+                            emit_benchmark(BenchmarkEvent::DashboardPeriodButtons {
+                                pane,
+                                order: state.1.clone(),
+                                active: period,
+                                follow_main: state.3,
+                            });
+                            content.reported_ranges = Some(state);
+                        }
+                    }
                     let preferences = content.preferences;
                     let WindowContent {
                         frame,
@@ -398,8 +487,6 @@ impl Window {
                     } = &mut *content;
                     match pane {
                         Pane::Overview => {
-                            dashboard::ranges(ui, &mut period);
-                            ui.add_space(8.0);
                             if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
@@ -440,7 +527,9 @@ impl Window {
             }
             if period != content.period {
                 content.period = period;
-                content.frame = None;
+                if matches!(content.frame, Some(Frame::Overview(_))) {
+                    content.frame = None;
+                }
                 send(Action::DashboardWindowRange(period));
             }
             if content.trends.query() != query {
@@ -484,25 +573,65 @@ impl Window {
         );
     }
 
+    pub(super) fn set_follow_main(&mut self, ctx: &Context, follow: bool) {
+        let mut pending = self.preferences;
+        if pending.date_buttons.follow_main != follow {
+            pending.date_buttons.follow_main = follow;
+            self.save_preferences(ctx, pending);
+        }
+    }
+
+    pub(super) fn toggle_range(&mut self, ctx: &Context, period: Period) {
+        let mut pending = self.preferences;
+        if pending.date_buttons.toggle(period) {
+            self.save_preferences(ctx, pending);
+        }
+    }
+
+    pub(super) fn sync_main_ranges(
+        &mut self,
+        ctx: &Context,
+        order: &[Period],
+        middle: Period,
+        default: Period,
+    ) {
+        if self.main_ranges.update(order, middle, default) {
+            self.sync_range_buttons(ctx);
+        }
+    }
+
     fn save_preferences(&mut self, ctx: &Context, pending: Preferences) {
         let saved = profile_json::write(&self.preferences_file, &pending).is_ok();
         if saved {
             self.preferences = pending;
         }
+        {
+            let mut content = self.content.lock().expect("Dashboard content");
+            content.settings_error = !saved;
+            content.preferences = self.preferences;
+        }
+        self.sync_range_buttons(ctx);
+    }
+
+    fn sync_range_buttons(&mut self, ctx: &Context) {
+        let order = self.preferences.date_buttons.order(&self.main_ranges);
+        self.period = self.main_ranges.select(&order, Some(self.period));
         let mut content = self.content.lock().expect("Dashboard content");
-        content.settings_error = !saved;
-        content.preferences = self.preferences;
+        content.range_buttons = order;
+        content.set_period(self.period);
         if self.shown() {
             ctx.request_repaint_of(id());
         }
     }
 
-    pub(super) fn set_period(&mut self, period: Period) {
-        self.period = period;
+    pub(super) fn set_period(&mut self, ctx: &Context, period: Period) {
         let mut content = self.content.lock().expect("Dashboard content");
-        if content.period != period {
-            content.period = period;
-            content.frame = None;
+        if content.range_buttons.contains(&period) {
+            self.period = period;
+        }
+        content.set_period(self.period);
+        if self.shown() {
+            ctx.request_repaint_of(id());
         }
     }
 
