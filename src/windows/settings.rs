@@ -246,7 +246,11 @@ impl TrayApp {
                 ui.separator();
                 let update_quota = match self.settings.window {
                     WindowSection::Tray => self.tray.settings_ui(ui),
-                    WindowSection::EdgeDock => self.edge_dock.ui(ui, self.quota),
+                    WindowSection::EdgeDock => {
+                        let update_quota = self.edge_dock.ui(ui, self.quota);
+                        self.tray.sync_dock(&self.edge_dock);
+                        update_quota
+                    }
                     WindowSection::Bubble => {
                         self.bubble.ui(ui);
                         false

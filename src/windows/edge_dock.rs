@@ -28,6 +28,13 @@ struct Layout {
     hide_on_fullscreen: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Shortcut {
+    Toggle,
+    AutoHide(bool),
+    Side(Edge),
+}
+
 impl Default for Layout {
     fn default() -> Self {
         Self {
@@ -102,6 +109,47 @@ impl Dock {
         self.dirty = true;
     }
 
+    pub(super) fn checked(&self, shortcut: Shortcut) -> bool {
+        match shortcut {
+            Shortcut::Toggle => self.saved.enabled,
+            Shortcut::AutoHide(value) => self.saved.auto_hide == value,
+            Shortcut::Side(edge) => self.saved.edge == edge,
+        }
+    }
+
+    pub(super) fn apply_shortcut(&mut self, shortcut: Shortcut) -> bool {
+        if self.unreadable {
+            return false;
+        }
+        let previous = self.saved.clone();
+        let mut next = previous.clone();
+        match shortcut {
+            Shortcut::Toggle => next.enabled = !next.enabled,
+            Shortcut::AutoHide(value) => next.auto_hide = value,
+            Shortcut::Side(edge) => next.edge = edge,
+        }
+        if next == previous || !self.save_layout(next) {
+            return false;
+        }
+        if self.draft == previous {
+            self.draft = self.saved.clone();
+        }
+        previous.enabled != self.saved.enabled
+    }
+
+    fn save_layout(&mut self, layout: Layout) -> bool {
+        if profile_json::write(&self.path, &layout).is_err() {
+            self.message = Some("Could not save Edge Dock settings.");
+            return false;
+        }
+        self.saved = layout;
+        self.unreadable = false;
+        self.unavailable = false;
+        self.message = Some("Edge Dock saved.");
+        self.invalidate();
+        true
+    }
+
     pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>) -> bool {
         let enabled = self.enabled();
         ui.heading("Edge Dock");
@@ -152,18 +200,9 @@ impl Dock {
                 egui::Button::new("Save Edge Dock"),
             )
             .clicked()
+            && self.save_layout(self.draft.clone())
         {
-            self.message = Some(match profile_json::write(&self.path, &self.draft) {
-                Ok(()) => {
-                    self.saved = self.draft.clone();
-                    self.unreadable = false;
-                    self.unavailable = false;
-                    self.invalidate();
-                    ui.ctx().request_repaint();
-                    "Edge Dock saved."
-                }
-                Err(_) => "Could not save Edge Dock settings.",
-            });
+            ui.ctx().request_repaint();
         }
         if let Some(message) = if self.unavailable {
             Some("Could not open the Edge Dock window.")
@@ -312,6 +351,40 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_shortcut_keeps_saved_display_fullscreen_choice_and_custom_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        let saved = Layout {
+            display: Some("fixture-display".into()),
+            hide_on_fullscreen: false,
+            ..Layout::default()
+        };
+        assert!(dock.save_layout(saved.clone()));
+        dock.draft = Layout {
+            display: Some("draft-display".into()),
+            ..saved.clone()
+        };
+        let draft = dock.draft.clone();
+        assert!(!dock.apply_shortcut(Shortcut::Side(Edge::Left)));
+        assert!(dock.checked(Shortcut::Side(Edge::Left)));
+        assert_eq!(dock.draft, draft);
+        let reopened = Dock::open(root.path(), sender, true);
+        assert_eq!(
+            reopened.saved,
+            Layout {
+                edge: Edge::Left,
+                ..saved
+            }
+        );
+
+        dock.path = dock.path.join("unwritable.json");
+        assert!(!dock.apply_shortcut(Shortcut::Toggle));
+        assert!(!dock.checked(Shortcut::Toggle));
+        assert_eq!(dock.draft, draft);
+    }
 
     #[test]
     fn saved_layouts_gain_fullscreen_hiding_and_allow_opt_out() {

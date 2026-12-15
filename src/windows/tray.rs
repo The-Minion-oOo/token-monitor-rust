@@ -1,7 +1,8 @@
 use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView, appearance::muted, currency,
-    dispatch, format_tokens, icon_pixels, profile_json,
+    dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
 };
+use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
 use chrono::Utc;
@@ -280,6 +281,8 @@ struct MenuCommands {
     views: Submenu,
     display: Submenu,
     displays: Vec<CheckMenuItem>,
+    dock: Submenu,
+    dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     settings: MenuItem,
     quit: MenuItem,
 }
@@ -287,6 +290,7 @@ struct MenuCommands {
 enum MenuAction {
     Route(fn() -> Action),
     Display(Layout),
+    Dock(edge_dock::Shortcut),
 }
 
 impl MenuAction {
@@ -294,6 +298,7 @@ impl MenuAction {
         match self {
             Self::Route(route) => route(),
             Self::Display(layout) => Action::TrayDisplay(*layout),
+            Self::Dock(shortcut) => Action::TrayDock(*shortcut),
         }
     }
 }
@@ -320,6 +325,8 @@ impl MenuCommands {
             views,
             display,
             displays: Vec::new(),
+            dock: Submenu::new("Edge Dock", true),
+            dock_checks: Vec::new(),
             settings: item("Settings…", || Action::Settings),
             quit: item("Quit", || Action::Quit),
         };
@@ -336,6 +343,22 @@ impl MenuCommands {
             MenuAction::Route(|| Action::SettingsTray),
         ));
         commands.displays.push(custom);
+        use edge_dock::Shortcut;
+        for (separator, label, shortcut) in [
+            (false, "Show Edge Dock", Shortcut::Toggle),
+            (true, "Auto-hide", Shortcut::AutoHide(true)),
+            (false, "Always visible", Shortcut::AutoHide(false)),
+            (true, "Left", Shortcut::Side(Edge::Left)),
+            (false, "Right", Shortcut::Side(Edge::Right)),
+        ] {
+            if separator {
+                commands.dock.append(&PredefinedMenuItem::separator())?;
+            }
+            let check = CheckMenuItem::new(label, true, false, None);
+            commands.dock.append(&check)?;
+            callbacks.push((check.id().clone(), MenuAction::Dock(shortcut)));
+            commands.dock_checks.push((check, shortcut));
+        }
         Ok((commands, callbacks))
     }
 
@@ -346,11 +369,21 @@ impl MenuCommands {
         }
     }
 
+    fn sync_dock(&self, dock: &edge_dock::Dock) {
+        for (item, shortcut) in &self.dock_checks {
+            let checked = dock.checked(*shortcut);
+            if item.is_checked() != checked {
+                item.set_checked(checked);
+            }
+        }
+    }
+
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
         menu.append(&self.views)?;
         menu.append(&self.display)?;
+        menu.append(&self.dock)?;
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
             menu.append(row)?;
@@ -447,6 +480,10 @@ impl Surface {
 
     pub(super) fn restore_display_check(&self) {
         self.commands.sync_display(self.settings.saved);
+    }
+
+    pub(super) fn sync_dock(&self, dock: &edge_dock::Dock) {
+        self.commands.sync_dock(dock);
     }
 
     pub(super) fn shows_quota(&self) -> bool {
@@ -583,7 +620,7 @@ mod tests {
         };
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 6);
+        let original_ids = view_ids(&initial, 7);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
@@ -597,10 +634,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 12), original_ids);
+        assert_eq!(view_ids(&expanded, 13), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 6), original_ids);
+        assert_eq!(view_ids(&collapsed, 7), original_ids);
 
         let mut names = Vec::new();
         for item in commands.views.items() {
@@ -704,6 +741,68 @@ mod tests {
                 .iter()
                 .position(|(_, checked)| *checked),
             Some(10)
+        );
+    }
+
+    #[test]
+    fn dock_menu_commands_keep_native_ids_and_follow_the_saved_layout() {
+        use edge_dock::Shortcut;
+        use tray_icon::menu::ContextMenu;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_CHECKED,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = edge_dock::Dock::open(root.path(), sender.clone(), true);
+        let (commands, callbacks) = MenuCommands::new().unwrap();
+        let state = |menu: &Menu| {
+            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 3) };
+            assert!(!submenu.is_null());
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
+            [0, 2, 3, 5, 6].map(|index| {
+                let id = unsafe { GetMenuItemID(submenu, index) };
+                let state = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
+                assert_ne!(id, u32::MAX);
+                assert_ne!(state, u32::MAX);
+                (id, state & MF_CHECKED != 0)
+            })
+        };
+        commands.sync_dock(&dock);
+        let menu = commands.menu(&[]).unwrap();
+        let old = state(&menu);
+        assert_eq!(
+            old.map(|(_, checked)| checked),
+            [false, true, false, false, true]
+        );
+        for (index, (item, _)) in commands.dock_checks.iter().enumerate() {
+            let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
+            let Action::TrayDock(shortcut) = action.action() else {
+                panic!("Expected dock command")
+            };
+            assert!(matches!(
+                (index, shortcut),
+                (0, Shortcut::Toggle)
+                    | (1, Shortcut::AutoHide(true))
+                    | (2, Shortcut::AutoHide(false))
+                    | (3, Shortcut::Side(Edge::Left))
+                    | (4, Shortcut::Side(Edge::Right))
+            ));
+        }
+        assert!(dock.apply_shortcut(Shortcut::Toggle));
+        dock.apply_shortcut(Shortcut::AutoHide(false));
+        dock.apply_shortcut(Shortcut::Side(Edge::Left));
+        let reopened = edge_dock::Dock::open(root.path(), sender, true);
+        commands.sync_dock(&reopened);
+        let updated = commands
+            .menu(&[MenuItem::new("Readout", false, None)])
+            .unwrap();
+        drop(menu);
+        let new = state(&updated);
+        assert_eq!(old.map(|(id, _)| id), new.map(|(id, _)| id));
+        assert_eq!(
+            new.map(|(_, checked)| checked),
+            [true, false, true, true, false]
         );
     }
 
