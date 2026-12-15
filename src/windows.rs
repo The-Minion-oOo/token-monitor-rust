@@ -1534,7 +1534,6 @@ struct TrayApp {
     home_sessions: Vec<HomeSession>,
     model_period: Period,
     model_query: String,
-    model_by_cost: bool,
     visible: bool,
     quitting: bool,
     benchmark: bool,
@@ -1678,7 +1677,6 @@ impl TrayApp {
             home_sessions: Vec::new(),
             model_period: Period::Today,
             model_query: String::new(),
-            model_by_cost: false,
             visible: !options.tray_start,
             quitting: false,
             benchmark: options.benchmark,
@@ -2021,10 +2019,9 @@ impl TrayApp {
             show_models(
                 ui,
                 report,
-                &self.model_settings.aliases,
                 self.currency.display(),
                 &mut self.model_query,
-                &mut self.model_by_cost,
+                &mut self.model_settings,
             );
         } else if range_error.is_none() {
             let message = match self.model_period {
@@ -4135,10 +4132,9 @@ fn recent_model_status(
 fn show_models(
     ui: &mut Ui,
     report: &ModelReport,
-    aliases: &Aliases,
     currency: currency::Display,
     query: &mut String,
-    by_cost: &mut bool,
+    settings: &mut model_settings::Settings,
 ) {
     let language = desktop_locale::language(ui);
     let palette = Palette::workspace(ui);
@@ -4150,7 +4146,7 @@ fn show_models(
                 .char_limit(256)
                 .desired_width(width),
         );
-        let order = if *by_cost {
+        let order = if settings.ranks_by_cost() {
             Text::HighestModelCost
         } else {
             Text::MostModelTokens
@@ -4160,15 +4156,19 @@ fn show_models(
             .on_hover_text(language.text(Text::ChangeModelRanking))
             .clicked()
         {
-            *by_cost = !*by_cost;
+            settings.toggle_ranking();
         }
     });
+    if let Some(error) = settings.ranking_error() {
+        ui.small(error);
+    }
     let models = home::model_rows::combine_models(report);
     if models.is_empty() {
         ui.small(language.text(Text::NoModelsInRange));
         return;
     }
-    let price_ranking = *by_cost && models.values().any(|usage| usage.cost_usd > 0.0);
+    let price_ranking =
+        settings.ranks_by_cost() && models.values().any(|usage| usage.cost_usd > 0.0);
     let rank_value = |usage: &home::model_rows::ModelTotals| {
         if price_ranking {
             usage.cost_usd
@@ -4180,7 +4180,7 @@ fn show_models(
     let mut rows: Vec<_> = models
         .into_iter()
         .filter_map(|(id, usage)| {
-            let label = model_label(aliases, id);
+            let label = model_label(&settings.aliases, id);
             (needle.is_empty() || label.to_lowercase().contains(&needle))
                 .then_some((id, label, usage))
         })
@@ -4522,16 +4522,49 @@ mod tests {
             ("claude-sonnet-4-6".into(), "Daily Claude".into()),
         ]);
         let root = tempfile::tempdir().unwrap();
+        profile_json::write(&root.path().join("model-aliases.json"), &aliases).unwrap();
         let display = currency::Settings::open(root.path()).display();
+        let unpriced_row = |model: &ModelUsage| ModelUsage {
+            cost_usd: 0.0,
+            unpriced_tokens: model.tokens.total(),
+            ..*model
+        };
+        let without_prices = ModelReport {
+            day: report.day,
+            tools: report
+                .tools
+                .iter()
+                .map(|(&tool, model)| (tool, unpriced_row(model)))
+                .collect(),
+            models: report
+                .models
+                .iter()
+                .map(|(&tool, rows)| {
+                    let rows = rows
+                        .iter()
+                        .map(|(id, model)| (id.clone(), unpriced_row(model)))
+                        .collect();
+                    (tool, rows)
+                })
+                .collect(),
+        };
 
-        for (query, rank_cost, order) in [
-            ("", false, &["Daily Claude", "Daily Codex"][..]),
-            ("", true, &["Daily Codex", "Daily Claude"][..]),
-            ("daily co", false, &["Daily Codex"][..]),
+        for (query, rank_cost, priced, order) in [
+            ("", false, true, &["Daily Claude", "Daily Codex"][..]),
+            ("", true, true, &["Daily Codex", "Daily Claude"][..]),
+            ("", true, false, &["Daily Claude", "Daily Codex"][..]),
+            ("", true, true, &["Daily Codex", "Daily Claude"][..]),
+            ("daily co", false, true, &["Daily Codex"][..]),
         ] {
             let ctx = Context::default();
             let mut query = query.to_owned();
-            let mut rank_cost = rank_cost;
+            let mut settings = model_settings::Settings::open(root.path(), root.path());
+            if settings.ranks_by_cost() != rank_cost {
+                settings.toggle_ranking();
+            }
+            let mut settings = model_settings::Settings::open(root.path(), root.path());
+            assert_eq!(settings.ranks_by_cost(), rank_cost);
+            let report = if priced { &report } else { &without_prices };
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -4540,7 +4573,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| show_models(ui, &report, &aliases, display, &mut query, &mut rank_cost),
+                |ui| show_models(ui, report, display, &mut query, &mut settings),
             );
             output.textures_delta.clear();
             let painted: Vec<_> = output
@@ -4558,13 +4591,18 @@ mod tests {
                 .collect();
             assert_eq!(models, order, "{painted:?}");
             assert!(painted.contains(&"140 · 35.0%"));
-            assert!(painted.contains(&"35 unpriced tokens"));
-            assert!(painted.iter().any(|line| line.contains("0.42")));
+            let unpriced = if priced { "35" } else { "140" };
+            assert!(painted.contains(&format!("{unpriced} unpriced tokens").as_str()));
+            assert_eq!(painted.iter().any(|line| line.contains("0.42")), priced);
             assert_eq!(
                 painted.iter().any(|line| line.contains("0.17")),
-                order.len() == 2
+                priced && order.len() == 2
             );
             assert_eq!(painted.contains(&"260 · 65.0%"), order.len() == 2);
+            assert_eq!(
+                model_settings::Settings::open(root.path(), root.path()).ranks_by_cost(),
+                rank_cost
+            );
         }
     }
 

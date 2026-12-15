@@ -151,6 +151,9 @@ pub(super) struct Settings {
     pub(super) aliases: Aliases,
     alias_path: PathBuf,
     pricing_path: PathBuf,
+    ranking_path: PathBuf,
+    rank_by_cost: bool,
+    ranking_error: Option<&'static str>,
     saved_models: Option<BTreeSet<String>>,
     reply_prices: Option<Pricing>,
     model: String,
@@ -261,16 +264,42 @@ impl Settings {
         let alias_path = state.join("model-aliases.json");
         let mut aliases: Aliases = read(&alias_path).unwrap_or_default();
         aliases.retain(|model, alias| shared_model_label(model) == model && valid_alias(alias));
+        let ranking_path = state.join("model-ranking.json");
+        let (rank_by_cost, ranking_error) = match read(&ranking_path) {
+            Ok(rank_by_cost) => (rank_by_cost, None),
+            Err(_) => (false, Some("Could not read the saved model ranking.")),
+        };
         Self {
             aliases,
             alias_path,
             pricing_path: cache.join("custom-pricing.json"),
+            ranking_path,
+            rank_by_cost,
+            ranking_error,
             saved_models: None,
             reply_prices: None,
             model: String::new(),
             editor: None,
             message: None,
         }
+    }
+
+    pub(super) fn ranks_by_cost(&self) -> bool {
+        self.rank_by_cost
+    }
+
+    pub(super) fn ranking_error(&self) -> Option<&'static str> {
+        self.ranking_error
+    }
+
+    pub(super) fn toggle_ranking(&mut self) {
+        let rank_by_cost = !self.rank_by_cost;
+        if write(&self.ranking_path, &rank_by_cost).is_err() {
+            self.ranking_error = Some("Could not save the model ranking.");
+            return;
+        }
+        self.rank_by_cost = rank_by_cost;
+        self.ranking_error = None;
     }
 
     pub(super) fn prepare_reply_prices(&mut self) {
@@ -546,6 +575,25 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn models_keep_the_current_ranking_when_the_preference_cannot_be_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(temp.path(), temp.path());
+        assert!(!settings.ranks_by_cost());
+        assert_eq!(settings.ranking_error(), None);
+        fs::create_dir(&settings.ranking_path).unwrap();
+        settings.toggle_ranking();
+        assert!(!settings.ranks_by_cost());
+        assert_eq!(
+            settings.ranking_error(),
+            Some("Could not save the model ranking.")
+        );
+        assert_eq!(
+            Settings::open(temp.path(), temp.path()).ranking_error(),
+            Some("Could not read the saved model ranking.")
+        );
+    }
 
     #[test]
     fn rejects_ambiguous_model_ids_without_reordering_manual_rates() {
