@@ -1,10 +1,13 @@
-use crate::usage::{ByTool, SessionCost, Tokens, Tool, month_start};
-use chrono::{Days, NaiveDate};
+use crate::session_history::SessionRange;
+use crate::usage::{ByTool, SessionCost, Tokens, Tool};
+use chrono::NaiveDate;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProjectRange {
     Today,
+    Yesterday,
+    Week,
     Last7,
     #[default]
     Month,
@@ -24,6 +27,8 @@ impl ProjectRange {
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::Week => "This week",
             Self::Last7 => "Last 7 days",
             Self::Month => "This month",
             Self::Last30 => "Last 30 days",
@@ -31,18 +36,17 @@ impl ProjectRange {
         }
     }
 
-    pub fn start(self, today: NaiveDate) -> Option<NaiveDate> {
-        Some(match self {
-            Self::Today => today,
-            Self::Last7 => today
-                .checked_sub_days(Days::new(6))
-                .unwrap_or(NaiveDate::MIN),
-            Self::Month => month_start(today),
-            Self::Last30 => today
-                .checked_sub_days(Days::new(29))
-                .unwrap_or(NaiveDate::MIN),
-            Self::AllTime => return None,
-        })
+    pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        let range = match self {
+            Self::Today => SessionRange::Today,
+            Self::Yesterday => SessionRange::Yesterday,
+            Self::Week => SessionRange::ThisWeek,
+            Self::Last7 => SessionRange::Last7Days,
+            Self::Month => SessionRange::ThisMonth,
+            Self::Last30 => SessionRange::Last30Days,
+            Self::AllTime => SessionRange::AllDates,
+        };
+        range.bounds(today)
     }
 }
 

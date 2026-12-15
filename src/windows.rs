@@ -19,6 +19,7 @@ mod dashboard_ribbon;
 mod dashboard_trend_costs;
 mod dashboard_trends;
 mod dashboard_window;
+mod dashboard_work;
 mod detail_tokens;
 mod edge_dock;
 mod export;
@@ -842,6 +843,10 @@ enum BenchmarkEvent {
     DashboardAttribution {
         period: Period,
         attribution: dashboard_attribution::Frame,
+    },
+    DashboardWork {
+        period: Period,
+        work: dashboard_work::Evidence,
     },
     DashboardSkyline {
         presentation: activity_stage::skyline::Presentation,
@@ -2338,7 +2343,7 @@ impl TrayApp {
                     Arc::make_mut(report).clear_pricing();
                 }
             }
-            None => (),
+            Some(DetailView::DashboardWork(_)) | None => (),
         }
         self.detail_revision = self
             .collector
@@ -2522,6 +2527,9 @@ impl TrayApp {
             };
             let mut frame = self.prepare_dashboard_overview(period, details, true);
             frame.activity = self.dashboard_window.activity_frame();
+            let (work, error) = self.dashboard_window.work();
+            frame.work = work.filter(|report| report.projects.day == today);
+            frame.work_error = error.is_some();
             self.dashboard_window.publish_overview(ctx, frame);
         } else if let Some(query) = self.dashboard_window.trend_query() {
             let (activity, model, error) = if shares_detail {
@@ -3375,7 +3383,7 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends { .. }) | None => (),
+            Some(DetailView::ModelTrends { .. } | DetailView::DashboardWork(_)) | None => (),
         }
     }
 
@@ -3564,6 +3572,7 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Projects(report)) => {
                                 self.project_view.update(Ok(report))
                             }
+                            Ok(DetailReport::DashboardWork(_)) => (),
                             Ok(DetailReport::Activity { history, warning }) => {
                                 self.activity_view.update(history, warning);
                             }
@@ -3597,7 +3606,7 @@ impl eframe::App for TrayApp {
                                         Arc::make_mut(report).clear_pricing();
                                     }
                                 }
-                                None => (),
+                                Some(DetailView::DashboardWork(_)) | None => (),
                             },
                         }
                     }
@@ -3608,6 +3617,13 @@ impl eframe::App for TrayApp {
                     result,
                 } => {
                     self.dashboard_window.accept(revision, result);
+                }
+                Update::Detail {
+                    surface: DetailSurface::DashboardWork,
+                    revision,
+                    result,
+                } => {
+                    self.dashboard_window.accept_work(revision, result);
                 }
                 Update::Turns { revision, result } => {
                     if self.session_view.turn_revision == revision {

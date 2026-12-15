@@ -89,15 +89,7 @@ impl IndexedSession {
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
         }
-        let title = source.title.unwrap_or_else(|| {
-            session.projects.first().map_or_else(
-                || {
-                    let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
-                    format!("{provider} · {id}")
-                },
-                |project| format!("{provider} · {project}"),
-            )
-        });
+        let title = source.title.unwrap_or_else(|| default_title(&session));
         let _ = writeln!(metadata, "{title}");
         Self {
             session,
@@ -141,6 +133,15 @@ impl IndexedSession {
         let (day, total) = self.retained[end - 1];
         Some((Some(day), total - before))
     }
+}
+
+pub(crate) fn default_title(session: &Session) -> String {
+    let provider = session.provider_name();
+    if let Some(project) = session.projects.first() {
+        return format!("{provider} · {project}");
+    }
+    let id = session.id.rsplit(['/', '\\']).next().unwrap_or(&session.id);
+    format!("{provider} · {id}")
 }
 
 pub struct SessionIndex {
