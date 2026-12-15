@@ -2,7 +2,7 @@
 
 Open **Settings → Window → Tray** to show Today, This Month, or All Time in the Windows tray. Choose tokens, estimated cost, or both, and show Codex and Claude Code together or on separate rows. Costs use the currency selected in Settings. Clear all three readout options for the icon alone. The saved layout reopens with the app.
 
-Hover over the tray icon for a quick view. Right-click for all the rows and the usual tray actions. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
+Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
 ![Current tray controls under Settings Window.](assets/windows-settings-tray.jpg)
 
@@ -12,7 +12,24 @@ Hover over the tray icon for a quick view. Right-click for all the rows and the 
 
 For current account limits and reset times, open **Home → Codex limits**. [Codex limits on Windows](WINDOWS_CODEX_LIMITS.md)
 
-## Compare with Javis
+## Open View and readout rows
+
+The tray groups Home, Projects, Sessions, Limits, Trends, and Status under **Open View**, as in Javis v0.109.0. Rust also keeps its Dashboard shortcut in that menu. Refresh, Settings, and Quit stay in the main menu.
+
+```mermaid
+flowchart LR
+    Tray["Rust tray menu"] --> Refresh["Refresh Now"]
+    Tray --> Views["Open View"]
+    Tray --> Usage["Usage and quota readouts"]
+    Tray --> Settings["Settings"]
+    Tray --> Quit["Quit"]
+    Views --> Main["Home · Dashboard · Projects"]
+    Views --> Details["Sessions · Limits · Trends · Status"]
+```
+
+I used the same generated Codex and Claude Code sessions and custom prices in both apps. Today went from 400 tokens and $0.00300 to 660 tokens and $0.00476 after a new reply. The Rust menu also accepted four tool rows and a quota row together. The Win32 test verifies the seven submenu command IDs and their destinations as the menu is rebuilt with zero, five, and zero readouts. The Javis comparison uses its Windows menu template and the running tray composer. Taskbar placement, hover, and keyboard delivery still need a desktop check. [Windows tray replay](../benchmarks/windows_tray_readouts.py) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+
+## Earlier comparison with Javis
 
 I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)
 
