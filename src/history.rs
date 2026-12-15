@@ -869,6 +869,7 @@ mod tests {
                     projects: Default::default(),
                     local_cost: Default::default(),
                     native_total: None,
+                    recorded_calls: None,
                 });
             }
         }

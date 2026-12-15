@@ -93,6 +93,8 @@ pub struct Session {
     pub local_cost: SessionCost,
     #[serde(skip)]
     pub native_total: Option<u64>,
+    #[serde(skip)]
+    pub recorded_calls: Option<u64>,
 }
 
 impl Session {
@@ -177,6 +179,8 @@ struct ReportEntry {
     reasoning: u64,
     performance: Option<Performance>,
     cost: Option<f64>,
+    #[serde(default, deserialize_with = "crate::scanner_report::optional_counter")]
+    message_count: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +267,7 @@ fn read_usage(
         .into_iter()
         .map(|time| ((time.client, time.session_id), time.last_active_ms))
         .collect();
+    let project_details = expected_group == SESSION_WORKSPACE_GROUP;
     let mut by_session = BTreeMap::new();
     let mut tools: BTreeMap<Tool, Tokens> = BTreeMap::new();
     let mut total = 0_u64;
@@ -297,9 +302,14 @@ fn read_usage(
                 projects: BTreeSet::new(),
                 local_cost: SessionCost::default(),
                 native_total: None,
+                recorded_calls: (project_details && row.client.is_core()).then_some(0),
             });
             session.tokens.add(tokens)?;
-            if expected_group == SESSION_WORKSPACE_GROUP {
+            if project_details {
+                session.recorded_calls = session
+                    .recorded_calls
+                    .zip(row.message_count)
+                    .and_then(|(total, count)| total.checked_add(count));
                 session
                     .local_cost
                     .record(row.client, row.cost, tokens.total());
@@ -2696,9 +2706,9 @@ mod tests {
         let data = br#"{
           "groupBy":"client,workspace,session,model",
           "entries":[
-            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one","workspaceLabel":"C:/one","input":20,"output":1,"cacheRead":0,"cacheWrite":0},
-            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"two","workspaceLabel":"two","input":40,"output":2,"cacheRead":0,"cacheWrite":0},
-            {"client":"claude","sessionId":"same","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0}
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one","workspaceLabel":"C:/one","input":20,"output":1,"messageCount":1,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"two","workspaceLabel":"two","input":40,"output":2,"messageCount":2,"cacheRead":0,"cacheWrite":0},
+            {"client":"claude","sessionId":"same","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"messageCount":1,"cacheRead":0,"cacheWrite":0}
           ]
         }"#;
         assert!(parse_report(data, day, false).is_err());
@@ -2706,15 +2716,28 @@ mod tests {
         let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP, None).unwrap();
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].models["a"].total(), 63);
+        assert_eq!(usage.sessions[0].recorded_calls, Some(3));
         assert_eq!(
             usage.sessions[0].projects,
             BTreeSet::from(["one".to_owned(), "two".to_owned()])
         );
         assert_eq!(usage.sessions[1].tokens.total(), 73);
+        assert_eq!(usage.sessions[1].recorded_calls, Some(1));
         assert!(usage.sessions[1].projects.is_empty());
         let cached = serde_json::to_string(&usage).unwrap();
         assert!(!cached.contains("projects"));
         assert!(!cached.contains("C:/one"));
+        assert!(!cached.contains("recorded_calls"));
+
+        for unavailable in [serde_json::Value::Null, json!("unknown"), json!(u64::MAX)] {
+            let mut data: serde_json::Value = serde_json::from_slice(data).unwrap();
+            data["entries"][1]["messageCount"] = unavailable;
+            let report = serde_json::from_value(data).unwrap();
+            let usage = read_usage(report, day, SESSION_WORKSPACE_GROUP, None).unwrap();
+            assert_eq!(usage.sessions[0].recorded_calls, None);
+            assert_eq!(usage.sessions[0].total(), 63);
+            assert_eq!(usage.sessions[1].recorded_calls, Some(1));
+        }
     }
 
     #[test]

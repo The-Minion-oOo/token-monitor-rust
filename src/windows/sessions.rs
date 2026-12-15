@@ -600,6 +600,12 @@ fn session_cache_label(session: &Session) -> Option<String> {
     cache_hit_label(session.tokens)
 }
 
+fn call_label(session: &Session) -> Option<String> {
+    let count = session.recorded_calls.filter(|count| *count > 0)?;
+    let unit = if count == 1 { "call" } else { "calls" };
+    Some(format!("{} {unit}", format_tokens(count)))
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
@@ -636,6 +642,7 @@ fn session_row(
     } else {
         None
     };
+    let calls = call_label(&row.session);
     let mut name = format!(
         "{} · {} · {} · {}{}",
         row.title,
@@ -652,6 +659,9 @@ fn session_row(
             ""
         },
     );
+    if let Some(calls) = &calls {
+        let _ = write!(name, " · {calls} across the session");
+    }
     if let Some(cache) = &cache {
         let _ = write!(name, " · {cache} cache hit");
     }
@@ -717,12 +727,20 @@ fn session_row(
         );
     }
     let activity_top = top + body.size + 3.0 + small.size * 1.12;
-    let mut cache_width = 0.0;
-    if let Some(cache) = cache {
-        let label = ui
-            .painter()
-            .layout_no_wrap(cache, small.clone(), palette.secondary);
-        cache_width = label.size().x + 8.0;
+    let activity_metrics = match (calls, cache) {
+        (Some(calls), Some(cache)) => Some(format!("{calls} · {cache}")),
+        (calls, cache) => calls.or(cache),
+    };
+    let mut metrics_width = 0.0;
+    if let Some(metrics) = activity_metrics {
+        let label = egui::WidgetText::from(RichText::new(metrics).small().color(palette.secondary))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                ((right - left) * 0.6).max(1.0),
+                egui::TextStyle::Small,
+            );
+        metrics_width = label.size().x + 8.0;
         ui.painter().galley(
             egui::pos2(right - label.size().x, activity_top),
             label,
@@ -739,7 +757,7 @@ fn session_row(
     };
     for (text, y, reserved) in [
         (detail.as_ref(), top + body.size + 3.0, price_width),
-        (activity.as_ref(), activity_top, cache_width),
+        (activity.as_ref(), activity_top, metrics_width),
     ] {
         let galley = egui::WidgetText::from(
             RichText::new(text)
@@ -1173,6 +1191,7 @@ mod tests {
             projects: Default::default(),
             local_cost: Default::default(),
             native_total: Some(290),
+            recorded_calls: None,
         };
         assert_eq!(session_cache_label(&session), None);
         session.tool = Tool::Codex;
@@ -1181,7 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn source_and_retained_rows_keep_totals_while_showing_only_known_cache_share() {
+    fn source_and_retained_rows_keep_totals_while_showing_only_recorded_activity_metrics() {
         use crate::history::{RetainedSession, RetainedSessions};
         use crate::session_history::SessionIndex;
         use egui::epaint::Shape;
@@ -1204,6 +1223,7 @@ mod tests {
             projects: Default::default(),
             local_cost: Default::default(),
             native_total: None,
+            recorded_calls: Some(2),
         };
         let mut index = SessionIndex::new(vec![session], Default::default());
         index.add_retained(
@@ -1217,7 +1237,7 @@ mod tests {
             },
             Default::default(),
         );
-        for (row, shows_cache) in index.rows.iter().zip([true, false]) {
+        for (row, shows_metrics) in index.rows.iter().zip([true, false]) {
             let context = egui::Context::default();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1246,7 +1266,7 @@ mod tests {
                 })
                 .collect();
             assert!(texts.contains(&"290"), "{texts:?}");
-            assert_eq!(texts.contains(&"40%"), shows_cache, "{texts:?}");
+            assert_eq!(texts.contains(&"2 calls · 40%"), shows_metrics, "{texts:?}");
             output.textures_delta.clear();
         }
     }

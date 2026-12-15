@@ -234,6 +234,7 @@ impl SessionIndex {
                     projects: Default::default(),
                     local_cost: Default::default(),
                     native_total: Some(total),
+                    recorded_calls: None,
                 },
                 title,
                 activity: day.to_string(),
@@ -335,6 +336,7 @@ mod tests {
             projects: [project.into()].into(),
             local_cost: Default::default(),
             native_total: None,
+            recorded_calls: None,
         };
         let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
         unknown_time.last_active_ms = Some(0);

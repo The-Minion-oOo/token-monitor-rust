@@ -618,7 +618,7 @@ fn present_graph_counter<'de, D>(deserializer: D) -> Result<Option<Option<u64>>,
 where
     D: serde::Deserializer<'de>,
 {
-    graph_counter(deserializer).map(Some)
+    optional_counter(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -629,11 +629,11 @@ pub(crate) struct GraphRow {
     pub(crate) tokens: ScannerTokens,
     pub(crate) cost: f64,
     pub(crate) cost_provenance: Option<Provenance>,
-    #[serde(default, deserialize_with = "graph_counter")]
+    #[serde(default, deserialize_with = "optional_counter")]
     pub(crate) messages: Option<u64>,
 }
 
-fn graph_counter<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+pub(crate) fn optional_counter<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

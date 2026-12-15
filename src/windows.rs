@@ -4579,6 +4579,7 @@ mod tests {
             projects: std::collections::BTreeSet::new(),
             local_cost: crate::usage::SessionCost::default(),
             native_total: None,
+            recorded_calls: None,
         };
         let mut view = SessionView {
             tool: Some(Tool::Claude),
@@ -4619,6 +4620,7 @@ mod tests {
             projects: Default::default(),
             local_cost: Default::default(),
             native_total: None,
+            recorded_calls: None,
         };
         let mut view = SessionView::default();
         view.update(Ok(SessionIndex::new(
