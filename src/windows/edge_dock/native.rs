@@ -345,8 +345,10 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     fill(dc, rect(geometry.rail), palette.card);
     let rail = geometry.rail;
     for (index, card) in Card::ALL.into_iter().enumerate() {
-        let top = rail.height * index as i32 / 3;
-        let bottom = rail.height * (index + 1) as i32 / 3;
+        let std::ops::Range {
+            start: top,
+            end: bottom,
+        } = geometry.rail_row(index);
         let mut row = RECT {
             left: rail.x + scale(3),
             top,
