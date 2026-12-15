@@ -280,13 +280,17 @@ impl Chrome {
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
         let pinned = self.window_mode == WindowMode::Floating;
-        if control(ui, Control::Pin, "Always on top", pinned, visible || pinned).clicked() {
+        let pin = control(ui, Control::Pin, "Always on top", pinned, visible || pinned);
+        if pin.clicked() {
             let next = if pinned {
                 WindowMode::Normal
             } else {
                 WindowMode::Floating
             };
             self.set_window_mode(ui.ctx(), next);
+        }
+        if let Some(error) = self.window_error {
+            pin.on_hover_text(error);
         }
     }
 }
