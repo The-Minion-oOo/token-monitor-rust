@@ -195,7 +195,8 @@ def provider_fixture(provider):
             'https://quota.example.invalid:9443/west',
         ]
         return {'sub2api': [dict(server=server, quota=quota) for server in servers]}, None, (
-            account, *servers, 'fixture-token',
+            account, account.lstrip('0'), *servers, 'https://quota.example.invalid:8443/east',
+            'fixture-token', 'rotated-token', 'fixture-key',
         )
     if provider == 'qoder':
         source = Path(__file__).with_name('qoder_quota_fixtures.json')
