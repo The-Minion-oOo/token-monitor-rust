@@ -19,7 +19,7 @@ use std::thread;
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
 struct Request {
-    result: Receiver<Result<Reading, rpc::Error>>,
+    result: Receiver<Result<Box<Reading>, rpc::Error>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -34,7 +34,7 @@ enum State {
     #[default]
     Idle,
     Reading(Request),
-    Loaded(Reading),
+    Loaded(Box<Reading>),
     Failed(rpc::Error),
 }
 
@@ -192,10 +192,10 @@ impl Limits {
                             ReadMode::Confirm(_) => Some(history::load(&path, account, Utc::now())),
                         }
                     });
-                    Ok(Reading {
+                    Ok(Box::new(Reading {
                         snapshot,
                         history: saved,
-                    })
+                    }))
                 });
                 if send.send(reading).is_ok() {
                     ctx.request_repaint();
@@ -520,6 +520,17 @@ impl Limits {
                             });
                             if benchmark {
                                 rows.extend(["Codex reported credits".to_owned(), label]);
+                            }
+                        }
+                        if let Some(resets) = reading.reset_credits {
+                            let label = if resets.get() == 1 {
+                                "1 reset".to_owned()
+                            } else {
+                                format!("{resets} resets")
+                            };
+                            ui.small(RichText::new(&label).monospace().strong());
+                            if benchmark {
+                                rows.push(label);
                             }
                         }
                     }

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::num::NonZeroU64;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,6 +33,7 @@ pub(super) struct Snapshot {
     pub quota_session: Option<Window>,
     pub account: Option<Account>,
     pub credits: Option<Credits>,
+    pub reset_credits: Option<NonZeroU64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +87,55 @@ fn credits(value: &Value) -> Option<Credits> {
     legacy
         .all(|reading| reading == Some(first))
         .then_some(first)
+}
+
+fn reset_credits(value: &Value) -> Option<NonZeroU64> {
+    fn reading(value: &Value) -> Option<&Value> {
+        ["rateLimitResetCredits", "rate_limit_reset_credits"]
+            .into_iter()
+            .filter_map(|key| value.get(key))
+            .find(|value| !value.is_null())
+    }
+    let codex = value
+        .get("rateLimitsByLimitId")
+        .filter(|value| !value.is_null())
+        .or_else(|| value.get("rate_limits_by_limit_id"))
+        .and_then(|limits| limits.get("codex"));
+    let direct = || {
+        value
+            .get("rateLimits")
+            .filter(|value| !value.is_null())
+            .or_else(|| value.get("rate_limits"))
+    };
+    let reading = reading(value).or_else(|| {
+        codex
+            .or_else(direct)
+            .filter(|bucket| {
+                ["limitId", "limit_id"]
+                    .into_iter()
+                    .filter_map(|key| bucket.get(key))
+                    .filter(|id| !id.is_null())
+                    .all(|id| id.as_str() == Some("codex"))
+            })
+            .and_then(reading)
+    })?;
+    let count = [
+        "availableCount",
+        "available_count",
+        "available",
+        "remainingCount",
+        "remaining_count",
+    ]
+    .into_iter()
+    .filter_map(|key| reading.get(key))
+    .find(|value| !value.is_null())?;
+    let count = count
+        .as_f64()
+        .or_else(|| count.as_str()?.trim().parse().ok())?;
+    if !(1.0..=9_007_199_254_740_991.0).contains(&count) {
+        return None;
+    }
+    NonZeroU64::new(count.floor() as u64)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +389,11 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         Err(_) if credits.is_some() => (Vec::new(), None),
         Err(error) => return Err(error),
     };
+    let reset_credits = if windows.is_empty() && credits.is_none() {
+        None
+    } else {
+        reset_credits(&response)
+    };
     let checked = Utc::now();
     let account = if before.is_some() && !account_changed {
         let after = match read_account(&mut input, &mut output, 4, &mut account_changed) {
@@ -354,6 +410,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         quota_session,
         account,
         credits,
+        reset_credits,
     })
 }
 
@@ -565,6 +622,131 @@ mod tests {
     }
 
     #[test]
+    fn reset_credits_accept_main_bucket_and_direct_aliases() {
+        let count = |value| reset_credits(&value).map(NonZeroU64::get);
+        assert_eq!(
+            count(json!({"rateLimits":{"rateLimitResetCredits":{"available":1}}})),
+            Some(1)
+        );
+        assert_eq!(
+            count(json!({"rate_limits":{"rate_limit_reset_credits":{"remaining_count":3}}})),
+            Some(3)
+        );
+        assert_eq!(
+            count(json!({"rateLimitsByLimitId":{
+                "codex":{"rateLimitResetCredits":{"availableCount":null,"remainingCount":2}},
+                "other":{"rateLimitResetCredits":{"availableCount":99}}
+            }})),
+            Some(2)
+        );
+        assert_eq!(
+            count(json!({
+                "rateLimitResetCredits":{"availableCount":0},
+                "rateLimits":{"rateLimitResetCredits":{"availableCount":2}}
+            })),
+            None
+        );
+        assert_eq!(
+            count(json!({"rateLimitsByLimitId":{
+                "codex":{},
+                "other":{"rateLimitResetCredits":{"availableCount":99}}
+            }})),
+            None
+        );
+    }
+
+    #[test]
+    fn reset_credits_are_separate_from_paid_credits_and_require_a_reading() {
+        let replay = |response| {
+            let mut replies = Vec::new();
+            for message in [
+                json!({"id": 1, "result": {}}),
+                json!({"id": 3, "result": {"account": null}}),
+                json!({"id": 2, "result": response}),
+            ] {
+                send(&mut replies, message).unwrap();
+            }
+            exchange(Vec::new(), replies.as_slice())
+        };
+        let payload = json!({
+            "rateLimits": {
+                "primary": {"usedPercent": 35, "windowDurationMins": 300, "resetsAt": 1800000120},
+                "credits": {"hasCredits": true, "balance": "12.50"}
+            },
+            "rateLimitResetCredits": {"availableCount": 2}
+        });
+        let reading = replay(payload.clone()).unwrap();
+        assert_eq!(reading.windows.len(), 1);
+        assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
+        assert_eq!(reading.reset_credits.map(NonZeroU64::get), Some(2));
+        let snake = json!({
+            "rate_limits": payload["rateLimits"],
+            "rate_limit_reset_credits": {"available_count": "1"}
+        });
+        assert_eq!(
+            replay(snake).unwrap().reset_credits.map(NonZeroU64::get),
+            Some(1)
+        );
+        for value in [
+            json!(0),
+            json!(-1),
+            json!("invalid"),
+            json!(true),
+            Value::Null,
+        ] {
+            let mut malformed = payload.clone();
+            malformed["rateLimitResetCredits"]["availableCount"] = value;
+            let reading = replay(malformed).unwrap();
+            assert_eq!(reading.reset_credits, None);
+            assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
+        }
+        for fallback in [
+            json!({
+                "rateLimits": payload["rateLimits"],
+                "rateLimitResetCredits": null,
+                "rate_limit_reset_credits": {"availableCount": 2}
+            }),
+            json!({
+                "rateLimits": payload["rateLimits"],
+                "rateLimitResetCredits": {"availableCount": null, "available_count": 2}
+            }),
+        ] {
+            assert_eq!(
+                replay(fallback).unwrap().reset_credits.map(NonZeroU64::get),
+                Some(2)
+            );
+        }
+        for other in [json!({"limitId": "other"}), json!({"limit_id": "other"})] {
+            let mut bucket = payload["rateLimits"].clone();
+            bucket
+                .as_object_mut()
+                .unwrap()
+                .extend(other.as_object().unwrap().clone());
+            bucket["rateLimitResetCredits"] = json!({"availableCount": 99});
+            let reading = replay(json!({"rateLimits": bucket})).unwrap();
+            assert!(!reading.windows.is_empty());
+            assert_eq!(reading.reset_credits, None);
+        }
+        assert_eq!(
+            reset_credits(&json!({"rateLimits": {
+                "limitId": "codex", "limit_id": "other",
+                "rateLimitResetCredits": {"availableCount": 99}
+            }})),
+            None
+        );
+        assert!(replay(json!({"rateLimitResetCredits": {"availableCount": 2}})).is_err());
+        assert!(
+            replay(json!({
+                "rateLimits": {},
+                "rateLimitResetCredits": {"availableCount": 2}
+            }))
+            .unwrap()
+            .reset_credits
+            .is_none()
+        );
+    }
+
+    #[test]
     fn sign_out_during_a_quota_read_discards_the_returned_quota() {
         let mut replies = Vec::new();
         for message in [
@@ -574,9 +756,10 @@ mod tests {
                 "account": {"type": "chatgpt"},
                 "workspaceRouting": {"chatgptAccountId": "fixture-workspace"}
             }}),
-            json!({"id": 2, "result": {"rateLimits": {
-                "primary": {"usedPercent": 35, "windowDurationMins": 300}
-            }}}),
+            json!({"id": 2, "result": {
+                "rateLimits": {"primary": {"usedPercent": 35, "windowDurationMins": 300}},
+                "rateLimitResetCredits": {"availableCount": 2}
+            }}),
             json!({"id": 4, "result": {"account": null, "requiresOpenaiAuth": true}}),
         ] {
             send(&mut replies, message).unwrap();
