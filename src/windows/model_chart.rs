@@ -39,9 +39,11 @@ fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
 }
 
 pub(super) struct ModelChart<'a> {
+    report: &'a ModelTrends,
     pub(super) legend: Vec<(&'a str, Color32)>,
     parts: Vec<Vec<u128>>,
     daily: Vec<Counts<'a>>,
+    incomplete: Vec<bool>,
 }
 
 impl<'a> ModelChart<'a> {
@@ -50,7 +52,7 @@ impl<'a> ModelChart<'a> {
             .iter()
             .map(|day| counts(day, report.days.get(&day.date)))
             .collect();
-        Self::from_daily(daily, palette)
+        Self::from_daily(daily, report, palette, Vec::new())
     }
 
     pub(super) fn filtered(&self, models: &BTreeSet<String>, palette: Palette) -> Self {
@@ -64,10 +66,20 @@ impl<'a> ModelChart<'a> {
                     .collect()
             })
             .collect();
-        Self::from_daily(daily, palette)
+        let incomplete = self
+            .daily
+            .iter()
+            .map(|day| day.contains_key(UNAVAILABLE) && !models.contains(UNAVAILABLE))
+            .collect();
+        Self::from_daily(daily, self.report, palette, incomplete)
     }
 
-    fn from_daily(daily: Vec<Counts<'a>>, palette: Palette) -> Self {
+    fn from_daily(
+        daily: Vec<Counts<'a>>,
+        report: &'a ModelTrends,
+        palette: Palette,
+        incomplete: Vec<bool>,
+    ) -> Self {
         let mut totals = Counts::new();
         for day in &daily {
             for (&model, &tokens) in day {
@@ -85,7 +97,28 @@ impl<'a> ModelChart<'a> {
             .map(|(_, name)| name)
             .take(palette.model_colors.len())
             .collect();
-        let mut legend: Vec<_> = named.iter().copied().zip(palette.model_colors).collect();
+        let mut variants = BTreeMap::<Tool, i32>::new();
+        let mut legend: Vec<_> = named
+            .iter()
+            .copied()
+            .zip(palette.model_colors)
+            .map(|(name, fallback)| {
+                let source = report.days.values().find_map(|day| {
+                    day.iter()
+                        .find(|(_, models)| models.contains_key(name))
+                        .map(|(tool, _)| *tool)
+                });
+                let color = source.map_or(fallback, |tool| {
+                    let count = variants.entry(tool).or_default();
+                    let color = palette
+                        .tool_color(tool)
+                        .gamma_multiply(0.78_f32.powi(*count));
+                    *count += 1;
+                    color
+                });
+                (name, color)
+            })
+            .collect();
         if totals
             .keys()
             .any(|model| *model != UNAVAILABLE && !named.contains(model))
@@ -114,10 +147,16 @@ impl<'a> ModelChart<'a> {
             })
             .collect();
         Self {
+            report,
             legend,
             parts,
             daily,
+            incomplete,
         }
+    }
+
+    pub(super) fn incomplete_on_day(&self, day: usize) -> bool {
+        self.incomplete.get(day).copied().unwrap_or(false)
     }
 
     pub(super) fn segments(&self, day: usize) -> impl Iterator<Item = (&str, Color32, u128)> {
@@ -157,6 +196,31 @@ mod tests {
             [("gpt-5.4", 100), (UNAVAILABLE, 140)].into()
         );
         assert!(counts(&ChartDay { date, tokens: None }, Some(&rows)).is_empty());
+    }
+
+    #[test]
+    fn filtering_a_partially_unattributed_day_marks_a_gap() {
+        let date = "2026-12-12".parse().unwrap();
+        let report = ModelTrends {
+            through: date,
+            days: [(date, [(Tool::Codex, [("gpt".into(), 30)].into())].into())].into(),
+        };
+        let chart = ModelChart::new(
+            &[ChartDay {
+                date,
+                tokens: Some(crate::usage::core_counts(40, 0)),
+            }],
+            &report,
+            Palette::DARK,
+        );
+        assert!(!chart.incomplete_on_day(0));
+        let filtered = chart.filtered(&["gpt".to_owned()].into(), Palette::DARK);
+        assert!(filtered.incomplete_on_day(0));
+        let both = chart.filtered(
+            &["gpt".to_owned(), UNAVAILABLE.to_owned()].into(),
+            Palette::DARK,
+        );
+        assert!(!both.incomplete_on_day(0));
     }
 
     #[test]

@@ -1993,14 +1993,19 @@ impl TrayApp {
                 if let Some(error) = self.history_error.or(self.message) {
                     ui.label(error);
                 }
+                if self.trends.long_days.is_some()
+                    && let Some(status) = self.activity_view.trend_status(today)
+                {
+                    ui.label(status);
+                }
                 match self.trend_breakdown {
                     TrendBreakdown::Tool => {
                         if self.trends.tools.is_empty() {
-                            self.trends.draw(ui, &days, BarMode::Tool);
+                            self.trends.draw(ui, &days, &days, BarMode::Tool);
                         } else {
                             let mut filtered = days.clone();
                             dashboard_trends::filter_tools(&mut filtered, &self.trends.tools);
-                            self.trends.draw(ui, &filtered, BarMode::Tool);
+                            self.trends.draw(ui, &filtered, &days, BarMode::Tool);
                         }
                     }
                     TrendBreakdown::Model => {
@@ -2012,6 +2017,7 @@ impl TrayApp {
                                 .then(|| chart.filtered(&self.trends.models, palette));
                             self.trends.draw(
                                 ui,
+                                &days,
                                 &days,
                                 BarMode::Model(
                                     filtered.as_ref().unwrap_or(chart),
@@ -2772,6 +2778,7 @@ impl TrayApp {
         self.model_trends = None;
         self.model_trends_error = None;
         self.reported_models = None;
+        self.trends = dashboard_trends::Controls::default();
         self.session_view.reset();
         self.activity_view = ActivityView::default();
         self.project_view.report = None;
@@ -3813,6 +3820,7 @@ impl<'a> BarMode<'a> {
             Self::Tool => day.total(),
             Self::Model(chart, _) => day
                 .tokens
+                .filter(|_| !chart.incomplete_on_day(i))
                 .map(|_| chart.models(i).map(|(_, total)| total).sum()),
         }
     }
@@ -3838,14 +3846,15 @@ impl<'a> BarMode<'a> {
     fn day_label(self, index: usize, day: &ChartDay, expanded: bool, language: Language) -> String {
         let mut label = day.label(language);
         if let Self::Model(chart, aliases) = self {
-            if let Some(total) = self.day_total(index, day) {
-                label = format!(
-                    "{} · {} {}",
-                    history_date(language, day.date),
-                    language.count(total),
-                    language.text(Text::Tokens),
-                );
-            }
+            let date = history_date(language, day.date);
+            let Some(total) = self.day_total(index, day) else {
+                return format!("{date} · {}", language.text(Text::UsageUnavailable));
+            };
+            label = format!(
+                "{date} · {} {}",
+                language.count(total),
+                language.text(Text::Tokens)
+            );
             let mut append = |model, tokens| {
                 let model = model_label(aliases, model);
                 let _ = write!(label, "\n{model} · {}", language.count(tokens));
@@ -3864,83 +3873,12 @@ impl<'a> BarMode<'a> {
     }
 }
 
-fn show_history(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_>) {
-    data_card(ui, |ui| show_history_card(ui, days, complete, mode));
-}
-
 fn history_date(language: Language, date: NaiveDate) -> String {
     if language == Language::English {
         date.format("%b %-d, %Y").to_string()
     } else {
         language.date(date)
     }
-}
-
-fn show_history_card(ui: &mut Ui, days: &[ChartDay], complete: bool, mode: BarMode<'_>) {
-    let palette = Palette::workspace(ui);
-    let language = desktop_locale::language(ui);
-    ui.heading(language.text(Text::DailyTokens));
-    let date_label = |day: &ChartDay| history_date(language, day.date);
-    let mut span = date_label(&days[0]);
-    if days.len() > 1 {
-        span.push_str(" – ");
-        span.push_str(&date_label(&days[days.len() - 1]));
-    }
-    ui.label(RichText::new(span).color(muted(ui)));
-    let peak = days
-        .iter()
-        .enumerate()
-        .filter_map(|(i, day)| mode.day_total(i, day))
-        .max()
-        .unwrap_or(0);
-    if peak > 0 {
-        ui.small(format!(
-            "{}: {} {}",
-            language.text(Text::PeakUsage),
-            language.count(peak),
-            language.text(Text::Tokens),
-        ));
-    } else if complete {
-        ui.label("No tokens recorded in this period.");
-    }
-    let tools: Vec<_> = Tool::ALL
-        .into_iter()
-        .filter(|tool| {
-            tool.is_core()
-                || days
-                    .iter()
-                    .any(|day| day.tokens.is_some_and(|n| n[tool.index()] > 0))
-        })
-        .map(|tool| (tool.name(), palette.tool_color(tool)))
-        .collect();
-    let (legend, aliases) = match mode {
-        BarMode::Model(chart, aliases) => (chart.legend.as_slice(), Some(aliases)),
-        _ => (tools.as_slice(), None),
-    };
-    if !legend.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for &(name, color) in legend {
-                let label = aliases.map_or(name, |aliases| model_label(aliases, name));
-                ui.label(RichText::new(label).color(color));
-            }
-        });
-    }
-    daily_bars(ui, days, peak, mode);
-    if days
-        .iter()
-        .enumerate()
-        .any(|(i, day)| mode.day_total(i, day) == Some(0))
-    {
-        ui.small("Dots mark days with zero tokens.");
-    }
-    if !complete {
-        ui.small("Crosses mark unavailable days.");
-    }
-    egui::CollapsingHeader::new("Daily details").show(ui, |ui| {
-        for (index, day) in days.iter().enumerate() {
-            ui.label(mode.day_label(index, day, true, language));
-        }
-    });
 }
 
 fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
@@ -3954,7 +3892,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         .size()
         .x;
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 209.0),
+        egui::vec2(ui.available_width(), 286.0),
         egui::Sense::hover(),
     );
     if !ui.is_rect_visible(rect) {
@@ -3968,7 +3906,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
         ),
         egui::pos2(rect.right() - 3.0, rect.bottom() - font.size - 7.0),
     );
-    let axis_ticks = peak.min(3) as u8;
+    let axis_ticks = peak.min(4) as u8;
     for tick in 0..=axis_ticks {
         let fraction = f32::from(tick) / f32::from(axis_ticks.max(1));
         let value = peak * u128::from(tick) / u128::from(axis_ticks.max(1));

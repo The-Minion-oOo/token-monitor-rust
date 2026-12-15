@@ -85,7 +85,9 @@ I reopened visual parity after comparing the two builds with the same generated 
 - [ ] **V5 Dashboard Overview.**
   - [x] Open Overview from Home and the tray. Compare totals, token categories, live velocity, and workspace-to-session navigation. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225) · [PR #226](https://github.com/The-Minion-oOo/token-monitor-rust/pull/226) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-overview)
   - [ ] Compare the separate Dashboard window, message and active-time totals, extra summary panels, and alternate topology views.
-- [ ] **V6 Dashboard Trends.** Match date, tool and model filters, token and cost controls, chart modes, and the daily detail table.
+- [ ] **V6 Dashboard Trends.**
+  - [x] Compare token bars and K-line, independent tool and model filters, retained tool ranges, and the daily ledger. [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227) · [PR #228](https://github.com/The-Minion-oOo/token-monitor-rust/pull/228) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts)
+  - [ ] Verify daily cost, longer model ranges, and All Time chart coverage.
 - [ ] **V7 Projects and Activity navigation.** Compare Projects as a main view, including empty and filtered lists. Check how the standalone Rust calendar relates to Home’s activity view.
 - [ ] **V8 Sessions list and search.** Match date and search controls, ordering, tool filters, and session rows using both local and retained sessions.
 - [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.

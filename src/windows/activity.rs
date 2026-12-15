@@ -68,6 +68,21 @@ impl ActivityView {
         (saved.is_some(), days)
     }
 
+    pub(super) fn trend_status(&self, today: NaiveDate) -> Option<&'static str> {
+        if let Some(warning) = self.warning {
+            Some(warning)
+        } else if self.loading
+            || self
+                .history
+                .as_ref()
+                .is_none_or(|history| history.through != today)
+        {
+            Some("Checking retained activity…")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn trend_days(
         &self,
         today: NaiveDate,

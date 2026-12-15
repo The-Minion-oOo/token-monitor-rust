@@ -1,9 +1,11 @@
 use super::appearance::Palette;
-use super::{BarMode, ChartDay, ModelChart, Period, TrendBreakdown, data_card, history_date};
-use crate::desktop_locale::{self, Text};
+use super::{
+    BarMode, ChartDay, ModelChart, Period, TrendBreakdown, daily_bars, data_card, history_date,
+};
+use crate::desktop_locale;
 use crate::desktop_ui::compact_tokens;
 use crate::usage::Tool;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Color32, RichText, Ui};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,6 +69,9 @@ impl Controls {
         aliases: &super::Aliases,
     ) {
         ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.graph, Graph::Bars, "Bars");
+            ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
+            ui.separator();
             ui.selectable_value(breakdown, TrendBreakdown::Tool, "By tool");
             ui.selectable_value(breakdown, TrendBreakdown::Model, "By model");
             match breakdown {
@@ -115,23 +120,40 @@ impl Controls {
                     );
                 }
             }
-            ui.separator();
-            ui.selectable_value(&mut self.graph, Graph::Bars, "Bars");
-            ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
         });
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui, days: &[ChartDay], mode: BarMode<'_>) {
+    pub(super) fn draw(
+        &self,
+        ui: &mut Ui,
+        days: &[ChartDay],
+        recorded: &[ChartDay],
+        mode: BarMode<'_>,
+    ) {
         let values: Vec<_> = days
             .iter()
             .enumerate()
             .map(|(i, day)| mode.day_total(i, day))
             .collect();
-        match self.graph {
-            Graph::Bars => super::show_history(ui, days, values.iter().all(Option::is_some), mode),
-            Graph::Candles => data_card(ui, |ui| candle_chart(ui, days, &values)),
+        data_card(ui, |ui| match self.graph {
+            Graph::Bars => {
+                let peak = values.iter().flatten().copied().max().unwrap_or(0);
+                daily_bars(ui, days, peak, mode);
+                legend(ui, days, mode);
+            }
+            Graph::Candles => candle_chart(ui, days, &values),
+        });
+        if values.iter().any(Option::is_none) {
+            ui.small("Some days are unavailable.");
         }
-        data_card(ui, |ui| ledger(ui, days, &values, mode));
+        ui.add_space(8.0);
+        data_card(ui, |ui| ledger(ui, days, recorded, &values, mode));
+        egui::CollapsingHeader::new("Exact daily counts").show(ui, |ui| {
+            let language = desktop_locale::language(ui);
+            for (index, day) in days.iter().enumerate() {
+                ui.label(mode.day_label(index, day, true, language));
+            }
+        });
     }
 }
 
@@ -227,15 +249,17 @@ fn candles(values: &[Option<u128>], stride: usize) -> Vec<Candle> {
 }
 
 fn candle_chart(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>]) {
-    ui.heading(desktop_locale::text(ui, Text::DailyTokens));
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 196.0),
+        egui::vec2(ui.available_width(), 286.0),
         egui::Sense::hover(),
     );
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let plot = rect.shrink2(egui::vec2(12.0, 9.0));
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(48.0, 6.0),
+        rect.right_bottom() - egui::vec2(12.0, 18.0),
+    );
     let width = plot.width().max(1.0);
     let slots = (width / 24.0).round().max(8.0);
     let stride = if days.len() <= 10 {
@@ -250,17 +274,31 @@ fn candle_chart(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>]) {
         .max()
         .unwrap_or(1)
         .max(1);
-    let paint = ui.painter_at(plot);
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
+    let paint = ui.painter();
     let y = |value| plot.bottom() - plot.height() * value as f32 / scale as f32;
+    let muted = palette.secondary.gamma_multiply(0.22);
+    let font = egui::FontId::proportional(9.0);
+    for level in 0..=4 {
+        let amount = scale * level / 4;
+        paint.hline(plot.x_range(), y(amount), (1.0, muted));
+        paint.text(
+            egui::pos2(plot.left() - 6.0, y(amount)),
+            egui::Align2::RIGHT_CENTER,
+            compact_tokens(amount),
+            font.clone(),
+            palette.secondary,
+        );
+    }
     let pitch = width / days.len().max(1) as f32;
-    for candle in candles {
+    let step = candles.len().div_ceil(7).max(1);
+    for (index, candle) in candles.into_iter().enumerate() {
         let x = plot.left() + pitch * ((candle.start + candle.end + 1) as f32 * 0.5);
         let color = if candle.close >= candle.open {
-            palette.accent
+            Color32::from_rgb(69, 167, 136)
         } else {
-            palette.claude
+            Color32::from_rgb(235, 100, 127)
         };
         paint.vline(x, y(candle.high)..=y(candle.low), (1.0, color));
         let top = y(candle.open.max(candle.close));
@@ -276,6 +314,15 @@ fn candle_chart(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>]) {
         );
         let first = days[candle.start].date;
         let last = days[candle.end].date;
+        if index % step == 0 {
+            paint.text(
+                egui::pos2(x, plot.bottom() + 5.0),
+                egui::Align2::CENTER_TOP,
+                language.short_date(first),
+                font.clone(),
+                palette.secondary,
+            );
+        }
         let hit = egui::Rect::from_min_max(
             egui::pos2(x - half, plot.top()),
             egui::pos2(x + half, plot.bottom()),
@@ -304,13 +351,93 @@ fn candle_chart(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>]) {
     }
 }
 
-fn ledger(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>], mode: BarMode<'_>) {
-    ui.heading("Daily breakdown");
+fn legend(ui: &mut Ui, days: &[ChartDay], mode: BarMode<'_>) {
+    let palette = Palette::workspace(ui);
+    let mut entries: Vec<(&str, Color32, u128)> = match mode {
+        BarMode::Tool => {
+            let counts = days.iter().filter_map(|day| day.tokens).fold(
+                [0_u128; Tool::ALL.len()],
+                |mut totals, row| {
+                    for (total, tokens) in totals.iter_mut().zip(row) {
+                        *total += u128::from(tokens);
+                    }
+                    totals
+                },
+            );
+            Tool::ALL
+                .into_iter()
+                .zip(counts)
+                .filter(|(_, total)| *total != 0)
+                .map(|(tool, total)| (tool.name(), palette.tool_color(tool), total))
+                .collect()
+        }
+        BarMode::Model(chart, aliases) => chart
+            .legend
+            .iter()
+            .map(|&(name, color)| {
+                let total = (0..days.len())
+                    .filter(|&i| !chart.incomplete_on_day(i))
+                    .filter_map(|i| {
+                        chart
+                            .segments(i)
+                            .find(|(model, _, _)| *model == name)
+                            .map(|(_, _, count)| count)
+                    })
+                    .sum();
+                (super::model_label(aliases, name), color, total)
+            })
+            .collect(),
+    };
+    let total: u128 = entries.iter().map(|(_, _, count)| count).sum();
+    if total == 0 {
+        return;
+    }
+    entries.sort_by_key(|(_, _, count)| std::cmp::Reverse(*count));
+    let columns = (ui.available_width() / 225.0).floor().clamp(1.0, 3.0) as usize;
+    for row in entries.chunks(columns) {
+        ui.columns(columns, |columns| {
+            for (column, &(label, color, count)) in columns.iter_mut().zip(row) {
+                column.horizontal(|ui| {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(7.0), egui::Sense::hover());
+                    ui.painter().rect_filled(dot, 2.0, color);
+                    let label_width = (ui.available_width() - 90.0).max(30.0);
+                    ui.add_sized(
+                        egui::vec2(label_width, 16.0),
+                        egui::Label::new(RichText::new(label).small()).truncate(),
+                    )
+                    .on_hover_text(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small(
+                            RichText::new(format!("{:.1}%", count as f64 * 100.0 / total as f64))
+                                .color(palette.secondary),
+                        );
+                        ui.small(compact_tokens(count));
+                    });
+                });
+            }
+        });
+    }
+}
+
+fn ledger(
+    ui: &mut Ui,
+    days: &[ChartDay],
+    source: &[ChartDay],
+    values: &[Option<u128>],
+    mode: BarMode<'_>,
+) {
     let language = desktop_locale::language(ui);
     let recorded: Vec<_> = (0..days.len())
         .rev()
-        .filter(|&i| values[i].is_some_and(|value| value > 0))
+        .filter(|&i| values[i].is_some() && source[i].total().is_some_and(|value| value > 0))
         .collect();
+    ui.horizontal(|ui| {
+        ui.heading("Daily breakdown");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.small(format!("{} days", recorded.len()));
+        });
+    });
     if recorded.is_empty() {
         ui.small("No recorded usage in this range.");
         return;
