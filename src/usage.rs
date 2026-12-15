@@ -1310,6 +1310,7 @@ pub struct Collector {
     watching_home: Arc<AtomicBool>,
     watching_history: Arc<AtomicBool>,
     watching_models: Arc<AtomicU8>,
+    model_readouts_missing: bool,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -2173,6 +2174,7 @@ impl Collector {
             watching_home,
             watching_history,
             watching_models,
+            model_readouts_missing: false,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -2218,13 +2220,12 @@ impl Collector {
         }
     }
 
-    pub(crate) fn watch_model_readouts(&self, watch: ModelWatch, needs_refresh: bool) {
-        let current = self.watching_models.load(Ordering::Relaxed);
-        if current != watch as u8 {
-            self.watching_models.store(watch as u8, Ordering::Relaxed);
-            if needs_refresh {
-                let _ = self.requests.send(Request::ModelReadout);
-            }
+    pub(crate) fn watch_model_readouts(&mut self, watch: ModelWatch, needs_refresh: bool) {
+        let previous = self.watching_models.swap(watch as u8, Ordering::Relaxed);
+        let was_missing = std::mem::replace(&mut self.model_readouts_missing, needs_refresh);
+        // A Today refresh can invalidate the reports while a readout is opening.
+        if needs_refresh && (previous != watch as u8 || !was_missing) {
+            let _ = self.requests.send(Request::ModelReadout);
         }
     }
 

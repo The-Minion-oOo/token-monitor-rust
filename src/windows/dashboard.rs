@@ -109,29 +109,13 @@ impl TrayApp {
             .filter(|r| r.day == today && Some(r.range) == range);
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
-        let fresh_history = self.history_reconciled && self.history_error.is_none();
-        let metrics = usage
-            .recent
-            .filter(|_| {
-                self.recent_reconciled
-                    && self.recent_models_error.is_none()
-                    && !self.snapshot_saved
-                    && !self.hub_stale
-            })
-            .map(|recent| match period {
-                Period::Today => {
-                    overview_counts(recent, [(today, snapshot.map(super::snapshot_totals))])
-                }
-                Period::AllTime => OverviewCounts::default(),
-                period
-                    if fresh_history
-                        && (period != Period::Month || range_usage.pricing.is_some()) =>
-                {
-                    overview_counts(recent, days.iter().map(|day| (day.date, day.tokens)))
-                }
-                _ => OverviewCounts::default(),
-            })
-            .unwrap_or_default();
+        let metrics = overview_metrics(
+            usage,
+            period,
+            &days,
+            self.usage_freshness(),
+            range_usage.pricing.is_some(),
+        );
         let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
             report
                 .filter(|_| report_matches)
@@ -275,6 +259,29 @@ fn token_parts<'a>(tokens: impl IntoIterator<Item = &'a Tokens>) -> [u128; 4] {
 pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
     let base = input + read + write;
     (base != 0).then(|| (read * 100 + base / 2) / base)
+}
+
+fn overview_metrics(
+    usage: UsageView<'_>,
+    period: Period,
+    days: &[ChartDay],
+    fresh: super::export::Freshness,
+    month_priced: bool,
+) -> OverviewCounts {
+    let Some(recent) = usage.recent.filter(|_| fresh.snapshot && fresh.recent) else {
+        return OverviewCounts::default();
+    };
+    match period {
+        Period::Today => overview_counts(
+            recent,
+            [(usage.today, usage.snapshot.map(super::snapshot_totals))],
+        ),
+        Period::AllTime => OverviewCounts::default(),
+        period if fresh.history && (period != Period::Month || month_priced) => {
+            overview_counts(recent, days.iter().map(|day| (day.date, day.tokens)))
+        }
+        _ => OverviewCounts::default(),
+    }
 }
 
 fn overview_counts(
@@ -915,7 +922,7 @@ mod tests {
     #[test]
     fn overview_activity_follows_the_displayed_dates_across_months() {
         use crate::history::{DailyTotal, History, window_start};
-        use crate::usage::{ModelReport, OverviewDay, Snapshot, core_counts};
+        use crate::usage::{ModelReport, ModelUsage, OverviewDay, Snapshot, core_counts};
         use chrono::{Days, NaiveDate};
 
         let today = NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(); // Sunday
@@ -993,11 +1000,32 @@ mod tests {
             );
         }
         let recent = RecentModelReports {
-            today: model_report(),
+            today: ModelReport {
+                tools: snapshot
+                    .tools
+                    .iter()
+                    .map(|(&tool, &tokens)| {
+                        (
+                            tool,
+                            ModelUsage {
+                                tokens,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+                ..model_report()
+            },
             month: model_report(),
             overview,
         };
-        let usage = UsageView::current(today, Some(&snapshot), Some(&history), None, None);
+        let usage = UsageView::current(today, Some(&snapshot), Some(&history), Some(&recent), None);
+        let fresh = || super::super::export::Freshness {
+            snapshot: true,
+            history: true,
+            recent: true,
+            lifetime: false,
+        };
         for (period, tokens, messages, active_ms) in [
             (Period::Yesterday, 210, 1, 0),
             (Period::Week, 490, 3, 480_004),
@@ -1008,13 +1036,37 @@ mod tests {
             let (days, range) = usage.selected_range(period);
             assert_eq!(range.totals.unwrap().iter().sum::<u128>(), tokens);
             assert_eq!(
-                overview_counts(&recent, days.iter().map(|day| (day.date, day.tokens))),
+                overview_metrics(usage, period, &days, fresh(), period == Period::Month),
                 OverviewCounts {
                     messages: Some(messages),
                     active_ms: Some(active_ms)
                 }
             );
         }
+        let (days, _) = usage.selected_range(Period::Last30);
+        for readiness in [
+            super::super::export::Freshness {
+                snapshot: false,
+                ..fresh()
+            },
+            super::super::export::Freshness {
+                history: false,
+                ..fresh()
+            },
+            super::super::export::Freshness {
+                recent: false,
+                ..fresh()
+            },
+        ] {
+            assert_eq!(
+                overview_metrics(usage, Period::Last30, &days, readiness, false),
+                OverviewCounts::default(),
+            );
+        }
+        assert_eq!(
+            overview_metrics(usage, Period::AllTime, &days, fresh(), false),
+            OverviewCounts::default(),
+        );
     }
 
     #[test]
