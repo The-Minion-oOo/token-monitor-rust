@@ -46,13 +46,18 @@ impl Overview {
     }
 
     pub(super) fn close_activity(&mut self) {
-        self.activity.close();
+        self.activity.leave();
+    }
+
+    pub(super) fn skyline_command(&mut self, command: activity_stage::skyline::Control) {
+        self.activity.benchmark_skyline(command);
     }
 
     fn stage_controls(&mut self, ui: &mut Ui, stage: Stage, metric: Metric) {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [
                 (Stage::Flow, Text::DashboardActivityFlow),
+                (Stage::Activity3d, Text::DashboardActivity3d),
                 (Stage::Activity2d, Text::DashboardActivity2d),
             ] {
                 if ui
@@ -62,7 +67,7 @@ impl Overview {
                     self.requested_stage = Some(value);
                 }
             }
-            if stage == Stage::Activity2d {
+            if stage.is_activity() {
                 ui.separator();
                 for (value, label) in [
                     (Metric::Tokens, Text::DashboardActivityTokens),
@@ -451,12 +456,13 @@ impl OverviewFrame {
                             let stage = preferences.activity_stage;
                             let metric = preferences.activity_metric;
                             overview.stage_controls(ui, stage, metric);
-                            if stage == Stage::Activity2d {
+                            if stage.is_activity() {
                                 ui.strong(desktop_locale::text(ui, Text::DashboardActivityTitle));
                                 if let Some(activity) = &self.activity {
                                     overview.activity.draw(
                                         ui,
                                         activity,
+                                        stage,
                                         metric,
                                         self.currency,
                                         benchmark,

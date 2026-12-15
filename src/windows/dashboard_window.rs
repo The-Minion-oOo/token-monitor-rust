@@ -642,7 +642,7 @@ impl Window {
     }
 
     pub(super) fn shows_activity(&self) -> bool {
-        self.overview_period().is_some() && self.preferences.activity_stage == Stage::Activity2d
+        self.overview_period().is_some() && self.preferences.activity_stage.is_activity()
     }
 
     pub(super) fn activity_frame_needed(&self, today: chrono::NaiveDate) -> bool {
@@ -668,7 +668,8 @@ impl Window {
     }
 
     pub(super) fn set_activity_stage(&mut self, ctx: &Context, stage: Stage) {
-        if self.preferences.activity_stage != stage {
+        let previous = self.preferences.activity_stage;
+        if previous != stage {
             self.save_preferences(
                 ctx,
                 Preferences {
@@ -676,7 +677,9 @@ impl Window {
                     ..self.preferences
                 },
             );
-            self.invalidate_activity_frame();
+            if !previous.is_activity() || !stage.is_activity() {
+                self.invalidate_activity_frame();
+            }
             self.content
                 .lock()
                 .expect("Dashboard content")
@@ -703,6 +706,19 @@ impl Window {
             .expect("Dashboard content")
             .overview
             .pick_activity(day);
+        ctx.request_repaint_of(id());
+    }
+
+    pub(super) fn skyline_command(
+        &mut self,
+        ctx: &Context,
+        command: activity_stage::skyline::Control,
+    ) {
+        self.content
+            .lock()
+            .expect("Dashboard content")
+            .overview
+            .skyline_command(command);
         ctx.request_repaint_of(id());
     }
 
@@ -1135,6 +1151,9 @@ impl Window {
 
     pub(super) fn accept(&mut self, revision: u64, result: Result<DetailReport, &'static str>) {
         if self.demand.is_some() && self.revision == revision {
+            if self.shows_activity() {
+                self.invalidate_activity_frame();
+            }
             self.projects = None;
             self.models = None;
             self.fetch_error = None;
@@ -1190,6 +1209,34 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_activity_rebuilds_only_after_the_current_detail_revision_arrives() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        window.open(&ctx);
+        window.set_activity_stage(&ctx, Stage::Activity3d);
+        window.demand = window.desired_detail();
+        window.revision = 2;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        window.set_activity_frame(activity_stage::Frame::new(
+            today,
+            Vec::new(),
+            None,
+            None,
+            None,
+        ));
+        window.accept(1, Err("Stale collection"));
+        assert!(!window.activity_frame_needed(today));
+        window.accept(2, Err("Read failed"));
+        assert!(window.activity_frame_needed(today));
+    }
 
     #[test]
     fn velocity_is_saved_independently_of_window_placement() {

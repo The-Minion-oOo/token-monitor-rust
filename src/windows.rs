@@ -131,6 +131,7 @@ enum Action {
     DashboardActivityStage(activity_stage::Stage),
     DashboardActivityMetric(activity_stage::Metric),
     DashboardActivityDay(Option<NaiveDate>),
+    DashboardSkyline(activity_stage::skyline::Control),
     DashboardCalendar(billing_calendar::Control),
     DashboardBillingChart(billing_history::Control),
     DashboardVelocity(bool),
@@ -545,6 +546,21 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-stage-2d" => {
                     Action::DashboardActivityStage(activity_stage::Stage::Activity2d)
                 }
+                "dashboard-stage-3d" => {
+                    Action::DashboardActivityStage(activity_stage::Stage::Activity3d)
+                }
+                command if command.starts_with("dashboard-skyline-") => {
+                    use activity_stage::skyline::Control;
+                    Action::DashboardSkyline(match &command["dashboard-skyline-".len()..] {
+                        "heat" => Control::Heat,
+                        "tool" => Control::TopTool,
+                        "orbit" => Control::Orbit(32.0, 20.0),
+                        "pan" => Control::Pan(18.0, 0.0),
+                        "zoom" => Control::Zoom(0.15),
+                        "reset" => Control::Reset,
+                        _ => continue,
+                    })
+                }
                 "dashboard-activity-tokens" => {
                     Action::DashboardActivityMetric(activity_stage::Metric::Tokens)
                 }
@@ -817,6 +833,9 @@ enum BenchmarkEvent {
     },
     DashboardActivityGrid {
         presentation: activity_stage::Presentation,
+    },
+    DashboardSkyline {
+        presentation: activity_stage::skyline::Presentation,
     },
     DashboardRibbon {
         period: Period,
@@ -3479,10 +3498,12 @@ impl eframe::App for TrayApp {
                     let archived = archived.map(|day| *day);
                     self.activity_view.update_today(archived);
                     self.dashboard_window.activity.update_today(archived);
+                    self.dashboard_window.invalidate_activity_frame();
                     self.snapshot_saved = false;
                     self.message = None;
                 }
                 Update::Cached(snapshot) => {
+                    self.dashboard_window.invalidate_activity_frame();
                     self.snapshot = Some(snapshot);
                     self.snapshot_saved = true;
                     self.message = Some("Refreshing usage…");
@@ -3492,6 +3513,7 @@ impl eframe::App for TrayApp {
                     reconciled,
                     retained_days,
                 } => {
+                    self.dashboard_window.invalidate_activity_frame();
                     publish_hub = true;
                     self.history = Some(history);
                     self.history_error = None;
@@ -3523,6 +3545,11 @@ impl eframe::App for TrayApp {
                     result,
                 } => {
                     if revision == self.detail_revision {
+                        if self.dashboard_window.shows_activity()
+                            && self.dashboard_window.shares_detail(self.detail_view)
+                        {
+                            self.dashboard_window.invalidate_activity_frame();
+                        }
                         match result {
                             Ok(DetailReport::Sessions(index)) => {
                                 self.session_view.update(Ok(index))
@@ -3604,6 +3631,7 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Update::Lifetime(revision, result) if self.collector.is_current_price(revision) => {
+                    self.dashboard_window.invalidate_activity_frame();
                     publish_hub |= self.lifetime.is_some() || result.is_ok();
                     self.lifetime_reconciled = result.is_ok();
                     (self.lifetime, self.lifetime_overview, self.lifetime_error) = match result {
@@ -3635,6 +3663,7 @@ impl eframe::App for TrayApp {
                 Update::Error(message) => {
                     self.message = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
+                        self.dashboard_window.invalidate_activity_frame();
                         self.hub_stale = true;
                         publish_hub = true;
                     }
@@ -3907,6 +3936,9 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_activity_metric(ctx, metric)
                 }
                 Action::DashboardActivityDay(day) => self.dashboard_window.activity_pick(ctx, day),
+                Action::DashboardSkyline(control) => {
+                    self.dashboard_window.skyline_command(ctx, control)
+                }
                 Action::DashboardCalendar(control) => {
                     let today = self.billing.lock().expect("Billing").top_ups.today();
                     self.dashboard_window.calendar_control(ctx, today, control);
@@ -4082,7 +4114,6 @@ impl eframe::App for TrayApp {
             self.report_history(Local::now().date_naive());
         }
         if updated {
-            self.dashboard_window.invalidate_activity_frame();
             self.tray.invalidate();
             self.edge_dock.invalidate();
         }
