@@ -4,7 +4,7 @@ use crate::desktop_locale::{self, Text};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Section {
     General,
     Main,
@@ -31,6 +31,7 @@ enum WindowSection {
 pub(super) struct Navigation {
     pub(super) return_to: Page,
     section: Option<Section>,
+    scroll_to: Option<Section>,
     window: WindowSection,
     models: bool,
 }
@@ -40,6 +41,7 @@ impl Default for Navigation {
         Self {
             return_to: Page::Usage,
             section: None,
+            scroll_to: None,
             window: WindowSection::default(),
             models: false,
         }
@@ -55,8 +57,14 @@ impl Navigation {
         self.section == Some(Section::Plugins)
     }
 
+    pub(super) fn open_general(&mut self) {
+        self.section = Some(Section::General);
+        self.scroll_to = self.section;
+    }
+
     pub(super) fn open_plugins(&mut self) {
         self.section = Some(Section::Plugins);
+        self.scroll_to = self.section;
     }
 }
 
@@ -66,20 +74,16 @@ impl TrayApp {
         if self.page != Page::Settings {
             return;
         }
-        ui.small(RichText::new(desktop_locale::text(ui, Text::Settings)).strong());
-        ui.add_space(8.0);
-        if self.language.ui(ui)
-            && let Some(status) = self.language.evidence()
-        {
-            emit_benchmark(BenchmarkEvent::DesktopLanguage {
-                status: status.clone(),
-            });
-        }
+        egui::Panel::bottom("settings-usage")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
+            .show(ui, |ui| self.workspace_total(ui));
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let previous = self.settings.section;
+        let scroll_to = self.settings.scroll_to.take();
         let count = format!("{} visible", self.home_settings.sections().count());
-        let height = (ui.available_height() - 126.0).max(80.0);
         let sections = [
             (
                 Section::General,
@@ -104,21 +108,6 @@ impl TrayApp {
             ),
             (Section::Limits, "AI Tool Limits", "Codex and Claude Code"),
             (
-                Section::Status,
-                language.text(Text::Status),
-                "Providers and refresh",
-            ),
-            (Section::Discord, "Discord", "Rich Presence"),
-            (
-                Section::Plugins,
-                language.text(Text::Plugins),
-                if self.plugins.installed() {
-                    "Quota alerts"
-                } else {
-                    "Local packages"
-                },
-            ),
-            (
                 Section::Subscriptions,
                 language.text(Text::Subscriptions),
                 "Plans and renewal dates",
@@ -129,6 +118,21 @@ impl TrayApp {
                 self.hub_receiver.summary(self.hub.is_some()),
             ),
             (
+                Section::Plugins,
+                language.text(Text::Plugins),
+                if self.plugins.installed() {
+                    "Quota alerts"
+                } else {
+                    "Local packages"
+                },
+            ),
+            (
+                Section::Status,
+                language.text(Text::Status),
+                "Providers and refresh",
+            ),
+            (Section::Discord, "Discord", "Rich Presence"),
+            (
                 Section::Import,
                 "Import",
                 "Token Monitor settings and usage",
@@ -136,8 +140,7 @@ impl TrayApp {
         ];
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
-            .max_height(height)
-            .auto_shrink([false, true])
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 let line = egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.28));
                 egui::Frame::new()
@@ -150,8 +153,14 @@ impl TrayApp {
                                 ui.separator();
                             }
                             let expanded = self.settings.section == Some(section);
-                            if section_header(ui, title, summary, expanded, palette) {
+                            let header =
+                                section_header(ui, section, title, summary, expanded, palette);
+                            if scroll_to == Some(section) {
+                                header.scroll_to_me(None);
+                            }
+                            if header.clicked() {
                                 self.settings.section = (!expanded).then_some(section);
+                                self.settings.scroll_to = self.settings.section;
                                 if self.settings.is_general() {
                                     self.startup.refresh();
                                 } else {
@@ -176,10 +185,6 @@ impl TrayApp {
                         }
                     });
             });
-        if self.page == Page::Settings {
-            ui.add_space(13.0);
-            self.workspace_total(ui);
-        }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {
                 self.plugins.leave_settings();
@@ -200,6 +205,14 @@ impl TrayApp {
                 self.discord.settings(ui, today);
             }
             Section::General => {
+                if self.language.ui(ui)
+                    && let Some(status) = self.language.evidence()
+                {
+                    emit_benchmark(BenchmarkEvent::DesktopLanguage {
+                        status: status.clone(),
+                    });
+                }
+                ui.separator();
                 self.startup.ui(ui);
                 ui.separator();
                 self.shortcuts.ui(ui);
@@ -342,25 +355,31 @@ impl TrayApp {
 
 fn section_header(
     ui: &mut Ui,
+    section: Section,
     title: &str,
     summary: &str,
     expanded: bool,
     palette: Palette,
-) -> bool {
+) -> egui::Response {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let height = (font.size + 24.0).max(42.0);
-    let (rect, response) = ui
-        .push_id(title, |ui| {
-            ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), height),
-                egui::Sense::click(),
-            )
-        })
-        .inner;
+    let height = (font.size + 22.0).max(40.0);
+    let id = ui.make_persistent_id(("settings-section", section));
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    let mut response = ui.interact(rect, id, egui::Sense::click());
+    let clicked = response.clicked();
+    let expanded = expanded ^ clicked;
+    if clicked {
+        response.mark_changed();
+    }
     response.widget_info(|| {
-        let state = if expanded { "expanded" } else { "collapsed" };
-        let label = format!("{title} · {summary} · {state}");
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+        egui::WidgetInfo::labeled(
+            egui::Role::DisclosureTriangle,
+            ui.is_enabled(),
+            format!("{title} · {summary}"),
+        )
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_expanded(expanded);
     });
     if response.has_focus() || response.hovered() || expanded {
         ui.painter().rect_filled(rect.shrink(1.0), 4, palette.card);
@@ -375,10 +394,11 @@ fn section_header(
     }
     let painter = ui.painter();
     let label = egui::WidgetText::from(RichText::new(title).strong().monospace());
+    let detail_width = ((rect.width() - 56.0) * 0.43).clamp(0.0, 150.0);
     let title = label.into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
-        (rect.width() - 40.0).max(0.0),
+        (rect.width() - 50.0 - detail_width).max(0.0),
         egui::TextStyle::Monospace,
     );
     let center = rect.center().y;
@@ -388,18 +408,21 @@ fn section_header(
         title,
         palette.text,
     );
-    let small = egui::TextStyle::Small.resolve(ui.style());
-    let detail = painter.layout_no_wrap(summary.to_owned(), small, palette.secondary);
-    if detail.size().x + title_size.x + 49.0 < rect.width() {
-        painter.galley(
-            egui::pos2(
-                rect.right() - detail.size().x - 28.0,
-                center - detail.size().y / 2.0,
-            ),
-            detail,
-            palette.secondary,
+    let detail = egui::WidgetText::from(RichText::new(summary).small().color(palette.secondary))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            detail_width,
+            egui::TextStyle::Small,
         );
-    }
+    painter.galley(
+        egui::pos2(
+            rect.right() - detail.size().x - 28.0,
+            center - detail.size().y / 2.0,
+        ),
+        detail,
+        palette.secondary,
+    );
     let midpoint = egui::pos2(rect.right() - 14.0, center);
     let direction = if expanded { -1.0 } else { 1.0 };
     let edges = [
@@ -410,5 +433,8 @@ fn section_header(
     let stroke = egui::Stroke::new(1.2, palette.secondary);
     painter.line_segment([edges[0], edges[1]], stroke);
     painter.line_segment([edges[1], edges[2]], stroke);
-    response.clicked()
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
 }

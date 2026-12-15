@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use crate::desktop_locale::{self, Text};
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -207,8 +208,14 @@ enum Control {
     Settings,
 }
 
-pub(super) fn settings_button(ui: &mut Ui) -> egui::Response {
-    control(ui, Control::Settings, "Settings", false, true)
+pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
+    let key = if open {
+        Text::CloseSettings
+    } else {
+        Text::Settings
+    };
+    let name = desktop_locale::text(ui, key);
+    control(ui, Control::Settings, name, open, true)
 }
 
 fn control(
