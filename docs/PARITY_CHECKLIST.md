@@ -112,7 +112,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare expanded Collection, AI Tool Limits, Subscriptions, Multi-device Sync, and Plugins controls.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
   - [x] Compare current, expired, and signed-out readings, generated credits and quotas, and Settings return. [Issue #247](https://github.com/The-Minion-oOo/token-monitor-rust/issues/247) · [PR #248](https://github.com/The-Minion-oOo/token-monitor-rust/pull/248) · [Results](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states)
-  - [ ] Compare account controls and finish the remaining reset and credit presentation differences.
+  - [x] Compare wallet credits and reset counts with top-level and nested App Server replies. [Issue #278](https://github.com/The-Minion-oOo/token-monitor-rust/issues/278) · [PR #279](https://github.com/The-Minion-oOo/token-monitor-rust/pull/279) · [Results](WINDOWS_MATCHED_PARITY.md#codex-reset-counts)
+  - [ ] Compare live account controls and reset expiration.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
   - [x] Compare generated readouts and verify the seven native Open View commands. [Issue #251](https://github.com/The-Minion-oOo/token-monitor-rust/issues/251) · [PR #252](https://github.com/The-Minion-oOo/token-monitor-rust/pull/252) · [Results](WINDOWS_TRAY_READOUTS.md#open-view-and-readout-rows)
   - [x] Compare the Tray Display presets, native selection state, saved layouts, and the Custom route. [Issue #253](https://github.com/The-Minion-oOo/token-monitor-rust/issues/253) · [PR #254](https://github.com/The-Minion-oOo/token-monitor-rust/pull/254) · [Results](WINDOWS_TRAY_READOUTS.md#tray-display-presets)

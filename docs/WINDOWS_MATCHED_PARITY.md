@@ -279,7 +279,7 @@ At 340 × 390, both apps showed a signed-out state with no quota meters when the
 
 ### Codex reset counts
 
-Both apps showed 65% remaining and 84 wallet credits from a generated Codex App Server reading. A separate `rateLimitResetCredits.availableCount` of 2 displayed as **2 resets** after Credits. With the same reading and a count of 0, both kept the wallet balance and omitted the reset note. [Rust replay conditions](../src/windows/codex_limits/rpc.rs)
+Both apps showed 65% remaining and 84 wallet credits from a generated Codex App Server reading. A separate `rateLimitResetCredits.availableCount` of 2 displayed as **2 resets** after Credits. With the same reading and a count of 0, both kept the wallet balance and omitted the reset note. Both apps gave the same result when the count was sent as a nested remaining count. The Rust exchange test also keeps reset counts from other limit buckets out of the Codex card. [Rust replay conditions](../src/windows/codex_limits/rpc.rs)
 
 The comparison used generated replies with no signed-in account. Account controls, reset expiration details, and the updated window capture remain open.
 
