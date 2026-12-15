@@ -144,7 +144,6 @@ impl TitleCache {
             more_titles: false,
         };
         let sources = &mut catalog.sources;
-        catalog.more_titles = self.codex.scan(&config.codex_home, sources, &cancelled);
         if sessions.iter().any(|s| s.tool == Tool::OpenCode) {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
@@ -154,6 +153,31 @@ impl TitleCache {
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
         dsh::add_sources(config, &mut catalog.sources, &cancelled);
         catalog
+    }
+
+    pub(crate) fn scan_detail_titles<'a>(
+        &mut self,
+        config: &Config,
+        catalog: &mut Catalog,
+        retained_codex: impl Iterator<Item = &'a str>,
+        cancelled: impl Fn() -> bool,
+    ) -> Sources {
+        let mut retained = Sources::new();
+        if codex_title_source_is_local(config) {
+            retained.extend(
+                retained_codex
+                    .take_while(|_| !cancelled())
+                    .filter(|id| codex_title_key(id).is_some())
+                    .map(|id| ((Tool::Codex, id.to_owned()), SessionSource::default())),
+            );
+        }
+        catalog.more_titles |= self.codex.scan(
+            &config.codex_home,
+            &mut catalog.sources,
+            &mut retained,
+            cancelled,
+        );
+        retained
     }
 
     pub(crate) fn scan_home(
@@ -166,9 +190,12 @@ impl TitleCache {
             sources: keys.map(|key| (key, SessionSource::default())).collect(),
             more_titles: false,
         };
-        catalog.more_titles = self
-            .codex
-            .scan(&config.codex_home, &mut catalog.sources, &cancelled);
+        catalog.more_titles = self.codex.scan(
+            &config.codex_home,
+            &mut catalog.sources,
+            &mut Sources::new(),
+            &cancelled,
+        );
         let complete = self.scan_roots(
             config.roots().filter(|(tool, _)| tool.is_core()),
             &mut catalog,
@@ -337,12 +364,38 @@ impl TitleCache {
 }
 
 impl CodexTitles {
-    fn scan(&mut self, home: &Path, sources: &mut Sources, cancelled: impl Fn() -> bool) -> bool {
-        let mut ids: BTreeMap<_, Option<String>> = sources
+    fn scan(
+        &mut self,
+        home: &Path,
+        sources: &mut Sources,
+        retained: &mut Sources,
+        cancelled: impl Fn() -> bool,
+    ) -> bool {
+        let mut ids: BTreeMap<_, (bool, Option<String>)> = sources
             .keys()
             .filter(|(tool, _)| *tool == Tool::Codex)
-            .map(|(tool, id)| (transcript_id(*tool, id).to_owned(), None))
+            .map(|(tool, id)| (transcript_id(*tool, id).to_owned(), (true, None)))
             .collect();
+        if !retained.is_empty() {
+            let live_claims: BTreeSet<_> =
+                ids.keys().filter_map(|id| codex_title_key(id)).collect();
+            let mut retained_claims = BTreeMap::new();
+            for (tool, id) in retained.keys() {
+                if let Some(key) = codex_title_key(id) {
+                    retained_claims
+                        .entry(key)
+                        .and_modify(|unique| *unique = None)
+                        .or_insert_with(|| Some(transcript_id(*tool, id)));
+                }
+            }
+            for (key, candidate) in retained_claims {
+                if !live_claims.contains(&key)
+                    && let Some(id) = candidate
+                {
+                    ids.insert(id.to_owned(), (false, None));
+                }
+            }
+        }
         if ids.is_empty() {
             return false;
         }
@@ -382,13 +435,14 @@ impl CodexTitles {
                 ..Self::default()
             };
         }
-        for (id, title) in &mut ids {
+        for (id, (_, title)) in &mut ids {
             *title = self.names.get(id).cloned();
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         let stopped = || cancelled() || Instant::now() >= deadline;
+        let mut paths = Vec::new();
         for dir in [home.to_path_buf(), home.join("sqlite")] {
-            if stopped() || ids.values().all(Option::is_some) {
+            if stopped() || ids.values().all(|(_, title)| title.is_some()) {
                 break;
             }
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
@@ -412,17 +466,23 @@ impl CodexTitles {
                 })
                 .collect();
             databases.sort_unstable();
-            for (_, path) in databases {
-                let pending: Vec<_> = ids
-                    .iter()
-                    .filter(|(_, title)| title.is_none())
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                if stopped() || pending.is_empty() {
+            paths.extend(databases.into_iter().map(|(_, path)| path));
+        }
+        for live in [true, false] {
+            for path in &paths {
+                if stopped() {
                     break;
                 }
-                sqlite::titles(&path, &pending, stopped, |id, title| {
-                    if let Some(slot) = ids.get_mut(id) {
+                let pending: Vec<_> = ids
+                    .iter()
+                    .filter(|(_, (active, title))| *active == live && title.is_none())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if pending.is_empty() {
+                    break;
+                }
+                sqlite::titles(path, &pending, stopped, |id, title| {
+                    if let Some((_, slot)) = ids.get_mut(id) {
                         *slot = clean_title(title);
                     }
                 });
@@ -430,8 +490,16 @@ impl CodexTitles {
         }
         for ((tool, id), source) in sources {
             if *tool == Tool::Codex {
-                source.title = ids.get(transcript_id(*tool, id)).cloned().flatten();
+                source.title = ids
+                    .get(transcript_id(*tool, id))
+                    .and_then(|(_, title)| title.clone());
             }
+        }
+        for ((tool, id), source) in retained {
+            source.title = ids
+                .get(transcript_id(*tool, id))
+                .filter(|(live, _)| !live)
+                .and_then(|(_, title)| title.clone());
         }
         !self.done
     }
@@ -467,18 +535,21 @@ pub(crate) fn codex_title_key(id: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(id.as_bytes()).into())
 }
 
+fn codex_title_source_is_local(config: &Config) -> bool {
+    !config.scan_wsl
+        && config
+            .extra_roots
+            .get(&Tool::Codex)
+            .is_none_or(Vec::is_empty)
+}
+
 pub(crate) fn shared_codex_titles(
     config: &Config,
     cancelled: impl Fn() -> bool,
 ) -> Option<SharedCodexTitles> {
     // With more than one Codex source, the scanner's accounting IDs do not
     // reliably identify the native index that supplied the title.
-    if config.scan_wsl
-        || config
-            .extra_roots
-            .get(&Tool::Codex)
-            .is_some_and(|roots| !roots.is_empty())
-    {
+    if !codex_title_source_is_local(config) {
         return Some(BTreeMap::new());
     }
     let path = config.codex_home.join("session_index.jsonl");
@@ -1199,6 +1270,47 @@ mod tests {
         parser.push(Tool::Claude, &record, &mut rows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].output, 300);
+    }
+
+    #[test]
+    fn retained_codex_titles_skip_live_and_ambiguous_id_matches() {
+        let home = tempfile::tempdir().unwrap();
+        let live_id = "4f5aea05-a01b-49b0-8d13-42f88c390af1";
+        let retained_id = "5687452b-8905-491f-9990-401988ad71be";
+        let duplicate_id = "fcf448a0-6a86-4d61-836b-b5141492941f";
+        let names = [
+            (live_id, "Active"),
+            (retained_id, "Saved"),
+            (duplicate_id, "Ambiguous"),
+        ]
+        .map(|(id, title)| json!({"id":id,"thread_name":title}).to_string())
+        .join("\n");
+        fs::write(home.path().join("session_index.jsonl"), names).unwrap();
+        let live_key = (Tool::Codex, live_id.to_owned());
+        let retained_key = (Tool::Codex, format!("rollout-fixture-{retained_id}"));
+        let mut live = BTreeMap::from([(live_key.clone(), SessionSource::default())]);
+        let mut retained: Sources = [
+            retained_key.clone(),
+            (
+                Tool::Codex,
+                format!("rollout-fixture-{}", live_id.to_uppercase()),
+            ),
+            (Tool::Codex, duplicate_id.to_owned()),
+            (Tool::Codex, format!("rollout-fixture-{duplicate_id}")),
+        ]
+        .into_iter()
+        .map(|key| (key, SessionSource::default()))
+        .collect();
+        CodexTitles::default().scan(home.path(), &mut live, &mut retained, || false);
+        assert_eq!(live[&live_key].title.as_deref(), Some("Active"));
+        assert_eq!(retained[&retained_key].title.as_deref(), Some("Saved"));
+        assert!(retained.values().all(|source| source.transcript.is_none()));
+        assert!(
+            retained
+                .iter()
+                .filter(|(key, _)| **key != retained_key)
+                .all(|(_, source)| source.title.is_none())
+        );
     }
 
     #[test]

@@ -95,7 +95,7 @@ I reopened visual parity after comparing the two builds with the same generated 
 - [ ] **V8 Sessions list and search.**
   - [x] Compare local date controls, sorting, tool filters, title search, and Settings return. [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237) · [PR #238](https://github.com/The-Minion-oOo/token-monitor-rust/pull/238) · [Results](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search)
   - [x] Compare retained session rows and date totals after source logs are removed. [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239) · [PR #240](https://github.com/The-Minion-oOo/token-monitor-rust/pull/240) · [Results](WINDOWS_MATCHED_PARITY.md#retained-sessions-after-source-logs-are-removed)
-  - [ ] Match retained session titles when the native source still has the saved title.
+  - [x] Show the saved title for retained Codex sessions when one local Codex source still has the name. [Issue #241](https://github.com/The-Minion-oOo/token-monitor-rust/issues/241) · [PR #242](https://github.com/The-Minion-oOo/token-monitor-rust/pull/242) · [Results](WINDOWS_MATCHED_PARITY.md#saved-codex-titles-in-retained-sessions)
   - [ ] Compare recorded call counts, cache share, and live activity in the session rows.
 - [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
