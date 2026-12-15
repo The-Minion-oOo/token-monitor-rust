@@ -604,3 +604,18 @@ Amortized shows the monthly equivalent for overlapping subscription plans, plus 
 | All range for the generated plans | 49 months | 49 months |
 
 The comparison checked six-month, twelve-month and All ranges, preserving the selected mode across tabs, and resetting after the separate window closed. The legend uses current service order, while stacks use the visible history. Native captures, multiple periods per saved plan and other billing sources remain open.
+
+### Separate Windows Dashboard 2D Activity
+
+In Overview, choose **2D** for a rolling year of local activity or **Live Flow** for the workspace and session view. The grid starts on a Sunday and ends on the current local day. Select **Tokens** or **Cost** to change the color scale, then select a recorded day to open its totals and tool breakdown.
+
+| Generated usage | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Previous day | 140 tokens · $0.00132 | 140 tokens · $0.00132 |
+| Current day | 260 tokens · $0.00179 | 260 tokens · $0.00179 |
+| Cells from 2025-12-28 through 2026-12-15 | 353 | 353 |
+| Active days · daily token average | 2 · 200 | 2 · 200 |
+| Displayed daily cost average | $0.0016 | $0.0016 |
+| Peak caption, with higher usage before the grid | 1,140 tokens | 1,140 tokens |
+
+The replay checked both color scales, selecting the first recorded day, changing the Overview period, returning to Live Flow, and reopening 2D with the saved metric after restart. The higher lifetime peak stays out of the grid's color scale. Rust tests cover the 370-day data window, a recorded zero, a missing day, partial pricing, and opening a day through AccessKit and restoring focus with Escape. The 3D view, device-scoped history and matched native captures remain open.
