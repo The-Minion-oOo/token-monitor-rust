@@ -462,3 +462,13 @@ When a local session refreshes, the prompt or expanded reply already in view kee
 I used a generated Codex transcript with 24 prompts in Javis v0.109.0. After appending a prompt, the same expanded reply stayed at the same offset. I also checked a refresh at the top and a refresh after removing the visible row. In the running Rust fixture, the same generated transcript went from 24 prompts and replies to 25 after refresh.
 
 Rust’s egui scroll-area test moved the viewport by one row when a prompt appeared above it and verified that the next frame held the same position. Separate tests covered repeated prompts, an earlier usage entry receiving its first reply, and a change of sort or date range. Native Windows scrolling and matched captures remain open.
+
+## Compact detail token counts
+
+Open **Settings → Appearance**, turn on **Compact detail tokens**, and choose **Save appearance**. This changes token counts in Tools, Models, Projects, and Sessions. Click a count or press Enter or Space on it to switch the visible detail counts together. The app starts in compact mode next time if the setting is still on.
+
+Javis v0.109.0 and Rust used the same K/M/B rounding on nine generated values. I also compared ten values using Simplified and Traditional Chinese, Japanese, Korean, and the K/M/B fallback in Spanish. The checks included 1,150 → 1.1K, 1,250 → 1.3K, and 999,950 → 1M. The Rust session tests checked both source and retained rows. Clicking the count switched the numbers while the title and lower row still opened the session.
+
+In the running Javis session view, three generated counts changed together. Enter preserved focus and left the prompt collapsed. The exact counts carried through closing and reopening the session. Space and a click switched the display, and disabling and re-enabling the preference returned it to compact mode.
+
+Native Windows screen-reader and matched Light and Dark captures remain part of the visual acceptance pass.

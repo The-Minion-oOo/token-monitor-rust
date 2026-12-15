@@ -9,6 +9,7 @@ mod currency;
 mod dashboard;
 mod dashboard_trend_costs;
 mod dashboard_trends;
+mod detail_tokens;
 mod edge_dock;
 mod export;
 mod home;
@@ -34,7 +35,7 @@ use crate::android_sync::AndroidSync;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
-use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total, usage_row};
+use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
@@ -1312,16 +1313,36 @@ impl ProjectView {
                             }
                             let sessions = project.session_count();
                             let label = if sessions == 1 { "session" } else { "sessions" };
-                            ui.label(format!(
-                                "{} tokens · {} {label} · {}",
-                                format_tokens(project.tokens.total()),
+                            let mode = detail_tokens::Mode::read(ui);
+                            let tokens = project.tokens.total();
+                            let summary = format!(
+                                "· {} {label} · {}",
                                 format_tokens(sessions),
                                 Self::cost_text(project, currency, language),
-                            ));
+                            );
+                            if mode.enabled() {
+                                ui.horizontal_wrapped(|ui| {
+                                    let count = mode.count(tokens, language);
+                                    mode.label(
+                                        ui,
+                                        RichText::new(format!("{count} tokens")),
+                                        || format_tokens(tokens),
+                                    );
+                                    ui.label(summary);
+                                });
+                            } else {
+                                ui.label(format!("{} tokens {summary}", format_tokens(tokens)));
+                            }
                             for (tool, tokens) in &project.tools {
                                 ui.horizontal(|ui| {
                                     ui.strong(tool.name());
-                                    ui.label(format!("{} tokens", format_tokens(tokens.total())));
+                                    let tokens = tokens.total();
+                                    let count = mode.count(tokens, language);
+                                    mode.label(
+                                        ui,
+                                        RichText::new(format!("{count} tokens")),
+                                        || format_tokens(tokens),
+                                    );
                                 });
                                 let mut visible_models = BTreeMap::<&str, u64>::new();
                                 for (model, tokens) in &project.models[tool] {
@@ -1330,7 +1351,7 @@ impl ProjectView {
                                         .or_default() += tokens.total();
                                 }
                                 for (model, tokens) in visible_models {
-                                    usage_row(ui, model, tokens);
+                                    detail_tokens::metric(ui, model, tokens);
                                 }
                             }
                         });
@@ -1365,17 +1386,50 @@ impl ProjectView {
                 let tokens = project.tokens.total();
                 let estimate = Self::cost_text(project, currency, language);
                 let width = ui.available_width();
-                let row = ui.add_sized(
-                    [width, height],
-                    egui::Button::new(RichText::new(title.as_ref()).monospace())
-                        .right_text(
+                let mode = detail_tokens::Mode::read(ui);
+                let button = egui::Button::new(RichText::new(title.as_ref()).monospace())
+                    .frame_when_inactive(selected)
+                    .selected(selected)
+                    .truncate();
+                let row = if mode.enabled() {
+                    let count = mode.count(tokens, language);
+                    let count_text = RichText::new(&count).monospace();
+                    let count_width = egui::WidgetText::from(count_text.clone())
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            width,
+                            egui::TextStyle::Body,
+                        )
+                        .size()
+                        .x;
+                    ui.horizontal(|ui| {
+                        let button_width =
+                            (ui.available_width() - count_width - ui.spacing().item_spacing.x)
+                                .max(0.0);
+                        let row = ui.add_sized(
+                            [button_width, height],
+                            button.right_text(RichText::new(&estimate).monospace()),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .scope_id(egui::Id::unique(("project-result-count", &project.key))),
+                            |ui| {
+                                mode.label(ui, count_text, || format_tokens(tokens));
+                            },
+                        );
+                        row
+                    })
+                    .inner
+                } else {
+                    ui.add_sized(
+                        [width, height],
+                        button.right_text(
                             RichText::new(format!("{} · {estimate}", format_tokens(tokens)))
                                 .monospace(),
-                        )
-                        .frame_when_inactive(selected)
-                        .selected(selected)
-                        .truncate(),
-                );
+                        ),
+                    )
+                };
                 if row.clicked() {
                     self.selected = (!selected).then(|| (self.range, project.key.clone()));
                 }
@@ -4050,6 +4104,7 @@ impl eframe::App for TrayApp {
                 }
                 self.home_ui(ui);
             });
+        detail_tokens::finish_frame(ui.ctx());
         if self.chrome.window_mode() != previous_mode {
             self.tray.sync_window_mode(self.chrome.window_mode());
         }
@@ -4531,9 +4586,11 @@ fn show_models(
                     ui.set_min_height(row_height);
                     ui.horizontal(|ui| {
                         let share = (100.0 * usage.tokens as f64 / total.max(1) as f64).min(100.0);
-                        let summary = format!("{} · {share:.1}%", language.count(usage.tokens));
+                        let mode = detail_tokens::Mode::read(ui);
+                        let count = mode.localized_count(usage.tokens, language);
+                        let share = format!("· {share:.1}%");
                         let summary = ui.painter().layout_no_wrap(
-                            summary,
+                            format!("{count} {share}"),
                             egui::TextStyle::Body.resolve(ui.style()),
                             palette.text,
                         );
@@ -4544,7 +4601,17 @@ fn show_models(
                             egui::Label::new(RichText::new(*label).strong()).truncate(),
                         )
                         .on_hover_text(*id);
-                        ui.label(summary);
+                        if mode.enabled() {
+                            let scope = egui::Id::unique(("model-result-count", id));
+                            ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                                mode.label(ui, RichText::new(count), || {
+                                    format_tokens(usage.tokens)
+                                });
+                                ui.label(share);
+                            });
+                        } else {
+                            ui.label(summary);
+                        }
                     });
                     let cost = currency.localized_cost(
                         language,

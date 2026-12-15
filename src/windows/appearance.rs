@@ -1,4 +1,4 @@
-use super::{ordered_rows, profile_json};
+use super::{detail_tokens, ordered_rows, profile_json};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::ThemeChoice;
 use crate::usage::Tool;
@@ -309,6 +309,8 @@ struct Profile {
     text_size: TextSize,
     zoom: Zoom,
     tool_rows: ToolRows,
+    detail_tokens_use_compact_units: bool,
+    compact_token_units: detail_tokens::Units,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -343,6 +345,11 @@ impl Profile {
         ctx.set_theme(self.theme.preference());
         self.text_size.apply(ctx);
         ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
+        detail_tokens::configure(
+            ctx,
+            self.detail_tokens_use_compact_units,
+            self.compact_token_units,
+        );
         ctx.request_repaint();
     }
 }
@@ -479,6 +486,28 @@ impl Settings {
                 self.draft.zoom = Zoom::default();
             }
         });
+        ui.add_space(10.0);
+        ui.separator();
+        ui.checkbox(
+            &mut self.draft.detail_tokens_use_compact_units,
+            "Compact detail tokens",
+        );
+        ui.small("Click any detail count to switch between compact and exact numbers.");
+        if let Some([small, large]) = detail_tokens::Units::localized_suffixes(language) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Compact token units");
+                ui.radio_value(
+                    &mut self.draft.compact_token_units,
+                    detail_tokens::Units::Western,
+                    "International (K/M/B)",
+                );
+                ui.radio_value(
+                    &mut self.draft.compact_token_units,
+                    detail_tokens::Units::Localized,
+                    format!("East Asian ({small}/{large})"),
+                );
+            });
+        }
         ui.add_space(10.0);
         ui.separator();
         ui.heading("Tool rows");

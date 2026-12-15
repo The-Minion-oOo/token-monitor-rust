@@ -1,11 +1,11 @@
 use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
-use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
-use crate::desktop_ui::usage_row;
+use super::{Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates};
+use crate::desktop_locale;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
-use crate::transcripts::{Turns, is_conversation_uuid};
+use crate::transcripts::{Turn, Turns, is_conversation_uuid};
 use crate::usage::{HomeSession, Session, Tokens, Tool};
 use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -479,10 +479,7 @@ impl SessionView {
                 if let Some(day) = day {
                     ui.small(day.to_string());
                 }
-                ui.label(format!(
-                    "{} retained tokens in this range",
-                    format_tokens(tokens)
-                ));
+                detail_tokens::range_total(ui, tokens, "retained tokens in this range", false);
             } else {
                 ui.small("No retained usage in this date range.");
             }
@@ -511,10 +508,12 @@ impl SessionView {
                     );
                     if measured {
                         let partial = if unavailable { " · Partial usage" } else { "" };
-                        ui.small(format!(
-                            "{} recorded tokens in this range{partial}",
-                            format_tokens(tokens)
-                        ));
+                        detail_tokens::range_total(
+                            ui,
+                            tokens,
+                            &format!("recorded tokens in this range{partial}"),
+                            true,
+                        );
                     } else {
                         ui.small("Tokens unavailable in this date range.");
                     }
@@ -725,15 +724,15 @@ fn cost_text(
 
 fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
     for (model, tokens) in &session.models {
-        usage_row(ui, model_label(aliases, model), tokens.total());
+        detail_tokens::metric(ui, model_label(aliases, model), tokens.total());
     }
     ui.separator();
-    usage_row(ui, "Input", session.tokens.input);
-    usage_row(ui, "Output", session.tokens.output);
-    usage_row(ui, "Cache read", session.tokens.cache_read);
-    usage_row(ui, "Cache write", session.tokens.cache_write);
+    detail_tokens::metric(ui, "Input", session.tokens.input);
+    detail_tokens::metric(ui, "Output", session.tokens.output);
+    detail_tokens::metric(ui, "Cache read", session.tokens.cache_read);
+    detail_tokens::metric(ui, "Cache write", session.tokens.cache_write);
     if session.tokens.reasoning != 0 {
-        usage_row(ui, "Reasoning", session.tokens.reasoning);
+        detail_tokens::metric(ui, "Reasoning", session.tokens.reasoning);
     }
 }
 
@@ -798,10 +797,14 @@ fn session_row(
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
     let color = palette.tool_color(row.session.tool);
-    let (area, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
+    let mode = detail_tokens::Mode::read(ui);
+    let separate_tokens = mode.enabled() && row.session.usage_available();
+    let sense = if separate_tokens {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click()
+    };
+    let (area, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     let left = area.left() + 6.0;
     let right = area.right() - 6.0;
     let top = area.top() + 3.0;
@@ -818,7 +821,7 @@ fn session_row(
         }
     };
     let amount = if row.session.usage_available() {
-        format_tokens(tokens)
+        mode.count(tokens, desktop_locale::language(ui))
     } else {
         "Tokens unavailable".to_owned()
     };
@@ -833,7 +836,7 @@ fn session_row(
         row.title,
         row.session.provider_name(),
         if row.session.usage_available() {
-            format!("{amount} tokens")
+            format!("{} tokens", format_tokens(tokens))
         } else {
             amount.clone()
         },
@@ -850,10 +853,26 @@ fn session_row(
     if let Some(cache) = &cache {
         let _ = write!(name, " · {cache} cache hit");
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let metrics = ui
         .painter()
         .layout_no_wrap(amount, body.clone(), palette.text);
+    let amount_pos = egui::pos2(right - metrics.size().x, top);
+    let response = if separate_tokens {
+        let split = (amount_pos.x - 3.0).clamp(area.left(), area.right());
+        let count = egui::Rect::from_min_max(
+            egui::pos2(split, area.top()),
+            egui::pos2(area.right(), top + metrics.size().y + 3.0),
+        );
+        let id = egui::Id::unique(("session-result", row.session.tool.name(), &row.session.id));
+        let response = ui.interact(area, id, egui::Sense::click());
+        let value = ui.interact(count, id.with("tokens"), egui::Sense::click());
+        mode.decorate(ui, value, || format_tokens(tokens))
+            .on_hover_text(mode.hint());
+        response
+    } else {
+        response
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if response.hovered() {
         ui.painter().rect_filled(area, 4, palette.card);
     }
@@ -885,11 +904,7 @@ fn session_row(
     );
     ui.painter()
         .galley(egui::pos2(left + 15.0, top), title, palette.text);
-    ui.painter().galley(
-        egui::pos2(right - metrics.size().x, top),
-        metrics,
-        palette.text,
-    );
+    ui.painter().galley(amount_pos, metrics, palette.text);
     let model = row
         .session
         .models
@@ -1034,7 +1049,15 @@ fn show_turns(
                                 };
                                 (text, origin)
                             });
-                            reply_ui(ui, turn, number, price, palette, &models.aliases);
+                            ui.scope_builder(
+                                egui::UiBuilder::new().scope_id(egui::Id::unique((
+                                    "session-reply-counts",
+                                    session.tool.name(),
+                                    &session.id,
+                                    index,
+                                ))),
+                                |ui| reply_ui(ui, turn, number, price, palette, &models.aliases),
+                            );
                             return;
                         }
                         DetailRow::Prompt(index) => index,
@@ -1051,10 +1074,12 @@ fn show_turns(
                             ""
                         };
                         let label = format!("{icon}  {author}{title}");
+                        let mode = detail_tokens::Mode::read(ui);
+                        let display = || mode.count(group.tokens, desktop_locale::language(ui));
                         let amount = match (group.measured, group.unavailable) {
                             (false, _) => "Tokens unavailable".to_owned(),
-                            (true, true) => format!("{} partial", format_tokens(group.tokens)),
-                            (true, false) => format_tokens(group.tokens),
+                            (true, true) => format!("{} partial", display()),
+                            (true, false) => display(),
                         };
                         let amount_width = ui
                             .painter()
@@ -1121,10 +1146,17 @@ fn show_turns(
                             ui.ctx().request_repaint();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if group.unavailable {
-                                ui.label(amount);
+                            if group.measured {
+                                let text = if group.unavailable {
+                                    RichText::new(amount)
+                                } else {
+                                    RichText::new(amount).strong()
+                                };
+                                ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                                    mode.label(ui, text, || format_tokens(group.tokens));
+                                });
                             } else {
-                                ui.strong(amount);
+                                ui.label(amount);
                             }
                         });
                     });
@@ -1251,14 +1283,32 @@ fn detail_price_label(ui: &mut Ui, price: &str, palette: Palette) -> egui::Respo
         .on_hover_text(price)
 }
 
+fn reply_counts(turn: &Turn, count: impl Fn(u128) -> String) -> String {
+    let mut counts = format!(
+        "in {} · out {} · cache {}",
+        count(turn.input.into()),
+        count(turn.output.into()),
+        count(u128::from(turn.cache_read) + u128::from(turn.cache_write)),
+    );
+    if turn.input_debit > 0 {
+        counts.push_str(&format!(" · debit −{}", count(turn.input_debit.into())));
+    }
+    if turn.reasoning > 0 {
+        counts.push_str(&format!(" · reason {}", count(turn.reasoning.into())));
+    }
+    counts
+}
+
 fn reply_ui(
     ui: &mut Ui,
-    turn: &crate::transcripts::Turn,
+    turn: &Turn,
     number: usize,
     price: Option<(String, &'static str)>,
     palette: Palette,
     aliases: &Aliases,
 ) {
+    let mode = detail_tokens::Mode::read(ui);
+    let language = desktop_locale::language(ui);
     ui.indent("reply", |ui| {
         ui.horizontal(|ui| {
             let label = turn
@@ -1270,25 +1320,20 @@ fn reply_ui(
                 if turn.unavailable {
                     ui.label("Tokens unavailable");
                 } else {
-                    ui.strong(format_tokens(turn.total()));
+                    let total = turn.total();
+                    mode.label(
+                        ui,
+                        RichText::new(mode.count(total, language)).strong(),
+                        || format_tokens(total),
+                    );
                 }
             });
         });
         if !turn.unavailable {
-            let mut counts = format!(
-                "in {} · out {} · cache {}",
-                format_tokens(turn.input),
-                format_tokens(turn.output),
-                format_tokens(u128::from(turn.cache_read) + u128::from(turn.cache_write)),
-            );
-            if turn.input_debit > 0 {
-                counts.push_str(&format!(" · debit −{}", format_tokens(turn.input_debit)));
-            }
-            if turn.reasoning > 0 {
-                counts.push_str(&format!(" · reason {}", format_tokens(turn.reasoning)));
-            }
+            let counts = reply_counts(turn, |tokens| mode.count(tokens, language));
+            let exact = reply_counts(turn, format_tokens);
             let note = format!(
-                "{counts}\nCache read {} · cache write {}\n{}",
+                "{exact}\nCache read {} · cache write {}\n{}",
                 format_tokens(turn.cache_read),
                 format_tokens(turn.cache_write),
                 if turn.reasoning_separate {
@@ -1297,10 +1342,15 @@ fn reply_ui(
                     "Reasoning is included in output when recorded."
                 },
             );
-            ui.add(
-                egui::Label::new(RichText::new(counts).small().color(palette.secondary)).truncate(),
-            )
-            .on_hover_text(note);
+            let label =
+                egui::Label::new(RichText::new(counts).small().color(palette.secondary)).truncate();
+            let label = if mode.enabled() {
+                label.selectable(false).sense(egui::Sense::click())
+            } else {
+                label
+            };
+            let response = ui.add(label);
+            mode.decorate(ui, response, || exact).on_hover_text(note);
         }
         let metadata = turn
             .model
@@ -1681,6 +1731,58 @@ mod tests {
                 "{texts:?}"
             );
             output.textures_delta.clear();
+
+            detail_tokens::configure(&context, true, detail_tokens::Units::Western);
+            let frame = |events| {
+                let mut result = None;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(340.0, 550.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        result = Some(session_row(
+                            ui,
+                            row,
+                            62.0,
+                            290,
+                            &Aliases::default(),
+                            currency,
+                            (SessionRange::AllDates, today, State::Waiting),
+                        ));
+                        detail_tokens::finish_frame(ui.ctx());
+                    },
+                );
+                output.textures_delta.clear();
+                result.unwrap()
+            };
+            let card = frame(vec![]).rect;
+            let click = |position| {
+                frame(vec![egui::Event::PointerMoved(position)]);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![button(true)]);
+                frame(vec![button(false)]).clicked()
+            };
+            assert!(!click(egui::pos2(card.right() - 10.0, card.top() + 7.0)));
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                let mode = detail_tokens::Mode::read(ui);
+                assert_eq!(
+                    mode.count(1_250_u64, desktop_locale::Language::English),
+                    "1,250"
+                );
+            });
+            output.textures_delta.clear();
+            assert!(click(egui::pos2(card.right() - 10.0, card.bottom() - 12.0)));
+            assert!(click(egui::pos2(card.left() + 28.0, card.top() + 7.0)));
         }
     }
 
