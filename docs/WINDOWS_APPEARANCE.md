@@ -6,6 +6,8 @@ On Windows 11, manual Light also sets a matching title bar. Earlier builds use t
 
 Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Home and Dashboard usage summaries. Click **Save appearance** to apply and retain the choices. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
 
+Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, Projects, and Sessions. Click any detail count or press Enter or Space to switch the detail counts back to exact numbers for the current run. [Comparison](WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
+
 ![Current Appearance section with Light and Largest saved.](assets/windows-settings-appearance.jpg)
 
 [Original test capture](assets/windows-appearance.jpg)
