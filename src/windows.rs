@@ -828,6 +828,10 @@ enum BenchmarkEvent {
         codex: u128,
         claude: u128,
     },
+    ToolUsage {
+        period: Period,
+        rows: Vec<tools_usage::BenchmarkRow>,
+    },
 }
 
 fn emit_benchmark(event: BenchmarkEvent) {

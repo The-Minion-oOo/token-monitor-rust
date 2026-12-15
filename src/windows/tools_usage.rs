@@ -1,9 +1,57 @@
 use super::appearance::Palette;
-use super::{Page, Period, TrayApp, model_settings, muted, show_cost_metric};
+use super::{
+    BenchmarkEvent, Page, Period, RangeUsage, TrayApp, emit_benchmark, model_settings, muted,
+    show_cost_metric,
+};
 use crate::desktop_locale;
 use crate::usage::Tool;
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
+
+#[derive(Clone, PartialEq, serde::Serialize)]
+pub(super) struct BenchmarkRow {
+    tool: Tool,
+    tokens: u128,
+    cost: Option<f64>,
+    unpriced: Option<u64>,
+    models: Vec<(String, u64)>,
+}
+
+fn report_tools(ui: &Ui, period: Period, usage: &RangeUsage<'_>, tools: &[Tool]) {
+    let Some(totals) = usage.totals else { return };
+    let rows: Vec<_> = tools
+        .iter()
+        .map(|&tool| {
+            let price = usage.pricing.and_then(|report| report.tools.get(&tool));
+            let models = usage.pricing.and_then(|report| report.models.get(&tool));
+            BenchmarkRow {
+                tool,
+                tokens: totals[tool.index()],
+                cost: price.map(|price| price.cost_usd),
+                unpriced: price.map(|price| price.unpriced_tokens),
+                models: models
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, usage)| (name.clone(), usage.tokens.total()))
+                    .collect(),
+            }
+        })
+        .collect();
+    let id = ui.make_persistent_id("tool-usage-benchmark");
+    let changed = ui.data_mut(|data| {
+        if data
+            .get_temp::<(Period, Vec<BenchmarkRow>)>(id)
+            .is_some_and(|(saved_period, saved_rows)| saved_period == period && saved_rows == rows)
+        {
+            return false;
+        }
+        data.insert_temp(id, (period, rows.clone()));
+        true
+    });
+    if changed {
+        emit_benchmark(BenchmarkEvent::ToolUsage { period, rows });
+    }
+}
 
 impl TrayApp {
     pub(super) fn tools_usage_ui(&mut self, ui: &mut Ui) {
@@ -42,6 +90,9 @@ impl TrayApp {
             .filter(|tool| totals[tool.index()] != 0)
             .collect();
         tools.sort_by_key(|tool| Reverse(totals[tool.index()]));
+        if self.benchmark {
+            report_tools(ui, period, &usage, &tools);
+        }
         let Some(peak) = tools.first().map(|tool| totals[tool.index()]) else {
             ui.small("No tool usage in this date range.");
             return;
