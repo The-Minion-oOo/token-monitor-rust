@@ -9,6 +9,62 @@ fn fixtures() -> Value {
 }
 
 #[test]
+fn sub2api_uses_the_verified_deployment_and_account_for_shared_labels() {
+    let check = |server: &str, key: &str, id: Value| {
+        let request = Draft {
+            server: server.into(),
+            ..Draft::default()
+        }
+        .request(Mode::Sub2Api)
+        .unwrap();
+        let payload = to_vec(&json!({"code": 0, "data": {"id": id, "balance": "4.25"}})).unwrap();
+        request
+            .check_with(key, &AtomicBool::new(false), |_, _, route, _| {
+                assert!(route.ends_with("/api/v1/auth/me"));
+                Ok(payload.clone())
+            })
+            .unwrap()
+            .rows
+            .remove(0)
+            .account
+    };
+    let account = check(
+        "https://QUOTA.example.invalid:8443/work/V1/",
+        "fixture-key",
+        json!("0007"),
+    );
+    assert_eq!(
+        account,
+        Some(AccountIdentity::from_verified_parts(
+            AccountProvider::ThirdParty,
+            &["sub2api", "https://quota.example.invalid:8443/work", "7"],
+        ))
+    );
+    assert_eq!(
+        check(
+            "https://quota.example.invalid:8443/work",
+            "rotated-key",
+            json!(7)
+        ),
+        account
+    );
+    for other in [
+        "https://quota.example.invalid:8443/other",
+        "https://quota.example.invalid:9443/work",
+    ] {
+        assert_ne!(check(other, "fixture-key", json!(7)), account);
+    }
+    assert_eq!(
+        check(
+            "https://quota.example.invalid:8443/work",
+            "fixture-key",
+            json!(9007199254740993u64)
+        ),
+        None
+    );
+}
+
+#[test]
 fn destination_and_custom_fields_reject_ambiguous_input() {
     for server in [
         "http://deployment.example",

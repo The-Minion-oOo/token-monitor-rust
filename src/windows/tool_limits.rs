@@ -503,6 +503,13 @@ impl Limits {
                 (Source::ZaiTeam, team.read())
             } else if let Ok(qoder) = serde_json::from_str::<QoderAccountsFixture>(fixture) {
                 (Source::Web(web::Provider::Qoder), qoder.read())
+            } else if let Ok(sub2api) =
+                serde_json::from_str::<third_party::Sub2ApiAccountsFixture>(fixture)
+            {
+                (
+                    Source::ThirdParty(third_party::Mode::Sub2Api),
+                    sub2api.read(),
+                )
             } else {
                 (
                     Source::Ark,
