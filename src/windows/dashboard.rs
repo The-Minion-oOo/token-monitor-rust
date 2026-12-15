@@ -1,16 +1,17 @@
 use super::appearance::Palette;
 use super::{
-    DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, data_card, estimated_cost,
-    format_rate, home,
+    ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, data_card,
+    estimated_cost, format_rate, home, model_chart,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::compact_tokens;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
-use crate::usage::{ByTool, HomeSession, Tokens, Tool};
+use crate::usage::{ByTool, HomeSession, ModelTrends, Tokens, Tool};
 use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 const RANGES: [(Period, &str); 7] = [
@@ -26,6 +27,7 @@ const RANGES: [(Period, &str); 7] = [
 #[derive(Default)]
 pub(super) struct Overview {
     project: Option<String>,
+    flow_tool: Option<Tool>,
     burn: bool,
     device_collapsed: bool,
 }
@@ -87,11 +89,16 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let range_usage = match period {
-            Period::Today | Period::AllTime => usage.range(period, None),
-            period => usage.selected_range(period).1,
+        let (days, range_usage) = match period {
+            Period::Today | Period::AllTime => (Vec::new(), usage.range(period, None)),
+            period => usage.selected_range(period),
         };
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
+        let model_report = self.model_trends.as_ref().filter(|report| {
+            self.model_trends_error.is_none()
+                && report.through == today
+                && days.first().is_none_or(|day| report.first <= day.date)
+        });
         let snapshot = usage.snapshot.filter(|_| period == Period::Today);
         let report = self
             .project_view
@@ -167,7 +174,9 @@ impl TrayApp {
                 }
                 ui.add_space(14.0);
                 let status = if range.is_none() {
-                    Some("Project drill-down is available for Day, 7D, 30D, Month, and Total.")
+                    self.model_trends_error
+                        .or(totals.is_none().then_some("Daily usage is unavailable."))
+                        .or(model_report.is_none().then_some("Reading model usage…"))
                 } else if self.project_view.loading && !report_matches {
                     Some("Reading workspace usage…")
                 } else if let Some(error) = self.project_view.error {
@@ -180,9 +189,18 @@ impl TrayApp {
                 let mut topology = |ui: &mut Ui| {
                     data_card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        open =
+                        if range.is_none() {
                             self.overview
-                                .topology(ui, report, totals, &self.home_sessions, status);
+                                .tool_topology(ui, &days, model_report, totals, status);
+                        } else {
+                            open = self.overview.topology(
+                                ui,
+                                report,
+                                totals,
+                                &self.home_sessions,
+                                status,
+                            );
+                        }
                     });
                 };
                 if wide {
@@ -431,7 +449,150 @@ fn velocity_card(
     });
 }
 
+type ModelWeights<'a> = BTreeMap<&'a str, u128>;
+
+#[derive(Default)]
+struct ToolFlow<'a> {
+    tools: BTreeMap<Tool, ModelWeights<'a>>,
+}
+
+impl<'a> ToolFlow<'a> {
+    fn new(days: &[ChartDay], report: Option<&'a ModelTrends>) -> Self {
+        let mut flow = Self::default();
+        for day in days {
+            let Some(totals) = day.tokens else { continue };
+            let models = report.and_then(|report| report.days.get(&day.date));
+            for (tool, count) in Tool::ALL
+                .into_iter()
+                .zip(totals)
+                .filter(|(_, count)| *count != 0)
+            {
+                let weights = flow.tools.entry(tool).or_default();
+                let (rows, remainder) = model_chart::reconcile_tool_models(
+                    models.and_then(|models| models.get(&tool)),
+                    count.into(),
+                );
+                for (name, &tokens) in rows
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, tokens)| **tokens != 0)
+                {
+                    *weights.entry(name).or_default() += u128::from(tokens);
+                }
+                if remainder > 0 {
+                    *weights.entry(model_chart::UNAVAILABLE).or_default() += remainder;
+                }
+            }
+        }
+        flow
+    }
+
+    fn models(&self, selected: Option<Tool>) -> ModelWeights<'a> {
+        let mut models = ModelWeights::new();
+        for (&tool, weights) in &self.tools {
+            if selected.is_none_or(|selected| selected == tool) {
+                for (&name, &tokens) in weights {
+                    *models.entry(name).or_default() += tokens;
+                }
+            }
+        }
+        models
+    }
+}
+
 impl Overview {
+    fn tool_topology(
+        &mut self,
+        ui: &mut Ui,
+        days: &[ChartDay],
+        report: Option<&ModelTrends>,
+        total: Option<u128>,
+        status: Option<&str>,
+    ) {
+        if let Some(status) = status {
+            ui.small(RichText::new(status).color(Palette::workspace(ui).secondary));
+        }
+        let show_flow = |overview: &mut Self, tools: &mut Ui, models: Option<&mut Ui>| {
+            let flow = if total.is_some() {
+                ToolFlow::new(days, report)
+            } else {
+                ToolFlow::default()
+            };
+            if overview
+                .flow_tool
+                .is_some_and(|tool| !flow.tools.contains_key(&tool))
+                && total.is_some()
+            {
+                overview.flow_tool = None;
+            }
+            overview.tools(tools, &flow);
+            overview.models(models.unwrap_or(tools), &flow);
+        };
+        if ui.available_width() >= 620.0 {
+            ui.add_space(116.0);
+            ui.columns(3, |columns| {
+                self.device(&mut columns[0], total);
+                if !self.device_collapsed {
+                    let [_, tools, models] = columns else {
+                        unreachable!("three columns")
+                    };
+                    show_flow(self, tools, Some(models));
+                }
+            });
+        } else {
+            self.device(ui, total);
+            if !self.device_collapsed {
+                show_flow(self, ui, None);
+            }
+        }
+        ui.add_space(6.0);
+    }
+
+    fn tools(&mut self, ui: &mut Ui, flow: &ToolFlow<'_>) {
+        stage_label(ui, "TOOLS", flow.tools.len());
+        let mut tools: Vec<_> = flow
+            .tools
+            .iter()
+            .map(|(&tool, counts)| (Reverse(counts.values().sum::<u128>()), tool))
+            .collect();
+        tools.sort_unstable();
+        egui::ScrollArea::vertical()
+            .id_salt("overview-flow-tools")
+            .max_height(185.0)
+            .show_rows(ui, 41.0, tools.len(), |ui, rows| {
+                for (Reverse(tokens), tool) in tools[rows].iter().copied() {
+                    let selected = self.flow_tool == Some(tool);
+                    if flow_row(
+                        ui,
+                        tool.name(),
+                        Some(&compact_tokens(tokens)),
+                        selected,
+                        true,
+                    ) {
+                        self.flow_tool = (!selected).then_some(tool);
+                    }
+                }
+            });
+    }
+
+    fn models(&self, ui: &mut Ui, flow: &ToolFlow<'_>) {
+        let mut models: Vec<_> = flow
+            .models(self.flow_tool)
+            .into_iter()
+            .map(|(model, tokens)| (Reverse(tokens), model))
+            .collect();
+        models.sort_unstable();
+        stage_label(ui, "MODELS", models.len());
+        egui::ScrollArea::vertical()
+            .id_salt("overview-flow-models")
+            .max_height(185.0)
+            .show_rows(ui, 41.0, models.len(), |ui, rows| {
+                for (Reverse(tokens), model) in models[rows].iter().copied() {
+                    flow_row(ui, model, Some(&compact_tokens(tokens)), false, false);
+                }
+            });
+    }
+
     fn topology(
         &mut self,
         ui: &mut Ui,
@@ -587,6 +748,69 @@ mod tests {
     fn cache_hit_excludes_output_and_hides_when_only_output_exists() {
         assert_eq!(cache_share([130, 92, 8, 60]), Some(40));
         assert_eq!(cache_share([0, 0, 0, 60]), None);
+    }
+
+    #[test]
+    fn overview_tool_flow_reconciles_each_tool_and_day_before_combining_models() {
+        let first = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let second = first.succ_opt().unwrap();
+        let days = [
+            ChartDay {
+                date: first,
+                tokens: Some(crate::usage::core_counts(240, 290)),
+            },
+            ChartDay {
+                date: second,
+                tokens: Some(crate::usage::core_counts(60, 90)),
+            },
+        ];
+        let report = ModelTrends {
+            first,
+            through: second,
+            days: BTreeMap::from([
+                (
+                    first,
+                    BTreeMap::from([
+                        (Tool::Codex, BTreeMap::from([("gpt-5.4".into(), 240)])),
+                        (
+                            Tool::Claude,
+                            BTreeMap::from([("claude-sonnet-4-6".into(), 290)]),
+                        ),
+                    ]),
+                ),
+                (
+                    second,
+                    BTreeMap::from([
+                        (Tool::Codex, BTreeMap::from([("gpt-5.4".into(), 80)])),
+                        (Tool::Claude, BTreeMap::from([("gpt-5.4".into(), 60)])),
+                    ]),
+                ),
+            ]),
+            pricing: None,
+        };
+        let yesterday = ToolFlow::new(&days[..1], Some(&report));
+        assert_eq!(
+            yesterday.models(None),
+            BTreeMap::from([("claude-sonnet-4-6", 290), ("gpt-5.4", 240)])
+        );
+        let week = ToolFlow::new(&days, Some(&report));
+        assert_eq!(
+            week.models(Some(Tool::Codex)),
+            BTreeMap::from([("gpt-5.4", 240), (model_chart::UNAVAILABLE, 60)])
+        );
+        assert_eq!(
+            week.models(None),
+            BTreeMap::from([
+                ("claude-sonnet-4-6", 290),
+                ("gpt-5.4", 300),
+                (model_chart::UNAVAILABLE, 90),
+            ])
+        );
+        let retained_totals = ToolFlow::new(&days, None);
+        assert_eq!(
+            retained_totals.models(None),
+            BTreeMap::from([(model_chart::UNAVAILABLE, 680)])
+        );
     }
 
     #[test]

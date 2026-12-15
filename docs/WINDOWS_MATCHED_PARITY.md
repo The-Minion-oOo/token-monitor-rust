@@ -85,6 +85,12 @@ At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust
 
 Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, the extra summary panels, and alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
 
+### Tool and model flow
+
+The generated 530-token fixture assigns 240 tokens to Codex and 290 to Claude Code. The Javis v0.109.0 graph connected each tool to its model. The Rust check returned the same model totals for Yesterday, then exercised a Week with additional rows and a gap in the model data.
+
+Rust shows the tool and model totals in rows. It keeps a tool’s daily total when model details are unavailable and leaves those tokens unassigned. The graph layout, separate window, and shared devices remain open. [Tool and model reconciliation](../src/windows/dashboard.rs)
+
 ## Dashboard Trends token charts
 
 I used the same generated Codex and Claude Code logs on Windows at 900 × 700, 100% scaling, and in Light mode. The model replay matched all daily entries. Both apps showed 51,520 tokens over 30 days and 11,970 over seven days. The 30-day chart covered November 15 through December 14, 2026 and showed 25 days with recorded usage.
