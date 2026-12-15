@@ -4359,6 +4359,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn models_view_ranks_tokens_and_costs_and_searches_display_aliases() {
+        use crate::usage::{ModelUsage, Tokens};
+        use egui::epaint::Shape;
+
+        let codex = ModelUsage {
+            tokens: Tokens {
+                input: 140,
+                ..Default::default()
+            },
+            cost_usd: 0.42,
+            unpriced_tokens: 35,
+        };
+        let claude = ModelUsage {
+            tokens: Tokens {
+                input: 260,
+                ..Default::default()
+            },
+            cost_usd: 0.17,
+            unpriced_tokens: 0,
+        };
+        let report = ModelReport {
+            day: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            tools: BTreeMap::from([(Tool::Codex, codex), (Tool::Claude, claude)]),
+            models: BTreeMap::from([
+                (Tool::Codex, BTreeMap::from([("gpt-5.4".into(), codex)])),
+                (
+                    Tool::Claude,
+                    BTreeMap::from([("claude-sonnet-4-6".into(), claude)]),
+                ),
+            ]),
+        };
+        let aliases = Aliases::from([
+            ("gpt-5.4".into(), "Daily Codex".into()),
+            ("claude-sonnet-4-6".into(), "Daily Claude".into()),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let display = currency::Settings::open(root.path()).display();
+
+        for (query, rank_cost, order) in [
+            ("", false, &["Daily Claude", "Daily Codex"][..]),
+            ("", true, &["Daily Codex", "Daily Claude"][..]),
+            ("daily co", false, &["Daily Codex"][..]),
+        ] {
+            let ctx = Context::default();
+            let mut query = query.to_owned();
+            let mut rank_cost = rank_cost;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 550.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| show_models(ui, &report, &aliases, display, &mut query, &mut rank_cost),
+            );
+            let painted: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            let models: Vec<_> = painted
+                .iter()
+                .copied()
+                .filter(|line| matches!(*line, "Daily Claude" | "Daily Codex"))
+                .collect();
+            assert_eq!(models, order, "{painted:?}");
+            assert!(painted.contains(&"140 · 35.0%"));
+            assert_eq!(painted.contains(&"260 · 65.0%"), order.len() == 2);
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn project_selection_survives_another_dashboard_range_and_uses_the_exact_key() {
         use crate::projects::Project;
 
