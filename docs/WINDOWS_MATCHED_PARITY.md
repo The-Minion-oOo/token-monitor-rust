@@ -394,3 +394,13 @@ I replayed the same generated Codex and Claude Code logs on Javis v0.109.0 and R
 I opened Overview after Home had collected the initial totals. A new reply in Last 30 days brought the Rust view to 1,470 tokens, 8 messages, and 9m. I removed one prior-month log and refreshed. Rust kept the 1,470 retained tokens and left Messages and Active time blank because the logs no longer accounted for all retained tokens. The calendar test also checks a Sunday at the start of a month and the 30-day cutoff.
 
 The separate Dashboard window and matched native captures remain open.
+
+## All Time Dashboard activity
+
+I compared local All Time activity against Javis v0.109.0 with the same generated Codex and Claude Code logs. The fixture included a session from 400 days earlier. Both apps showed 1,750 tokens, 9 messages, and 8m.
+
+I used the small replay fixture, added a second Codex reply two minutes before the replay, and added one Claude Code reply on each of six earlier days. The offsets were 1, 4, 12, 24, 34, and 400 days. [Fixture generator](../benchmarks/windows_baseline.py)
+
+Rust reused the lifetime scanner graph. A new reply brought the counters to 1,890 tokens, 10 messages, and 9m. After I removed an older log, All Time covered the available logs and showed 1,680 tokens, 9 messages, and 9m. Last 30 days kept 1,470 retained tokens and left the activity counters blank. [Existing All Time coverage](WINDOWS_MODEL_PRICING.md#compare-with-javis)
+
+The separate Dashboard window, extra summary panels, alternate topology views, and matched native captures remain open.

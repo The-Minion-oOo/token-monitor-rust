@@ -5,7 +5,7 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
+    Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
     read_model_report, scanner_tool,
 };
 mod agent_sources;
@@ -356,9 +356,83 @@ pub(crate) struct OverviewCounts {
     pub active_ms: Option<u64>,
 }
 
+impl OverviewCounts {
+    pub(crate) const ZERO: Self = Self {
+        messages: Some(0),
+        active_ms: Some(0),
+    };
+
+    pub(crate) fn add(self, other: Self) -> Self {
+        let add = |first: Option<u64>, second: Option<u64>| first?.checked_add(second?);
+        Self {
+            messages: add(self.messages, other.messages),
+            active_ms: add(self.active_ms, other.active_ms),
+        }
+    }
+}
+
 pub(crate) struct OverviewDay {
     pub tokens: ByTool<u64>,
     pub counts: OverviewCounts,
+}
+
+impl OverviewDay {
+    fn from_graph(row: &Contribution, omitted_active_ms: Option<u64>) -> Option<Self> {
+        let mut tokens = empty_tool_counts::<u64>();
+        for client in &row.clients {
+            let tool = client.client.tool;
+            let total = client.tokens.counts(tool).ok()?.total();
+            tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
+        }
+        let messages = row
+            .clients
+            .iter()
+            .filter(|client| client.client.tool != Tool::Reasonix)
+            .try_fold(0_u64, |sum, client| sum.checked_add(client.messages?));
+        Some(Self {
+            tokens,
+            counts: OverviewCounts {
+                messages,
+                active_ms: row.active_ms(omitted_active_ms),
+            },
+        })
+    }
+}
+
+pub struct LifetimeReport {
+    pub models: ModelReport,
+    pub(crate) overview: Option<Box<LifetimeOverview>>,
+}
+
+pub(crate) struct LifetimeOverview {
+    pub today: ByTool<u64>,
+    pub counts: OverviewCounts,
+}
+
+fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOverview> {
+    let omitted = graph.omitted_daily_active_ms();
+    let mut dates = BTreeSet::new();
+    let mut totals = empty_tool_counts::<u128>();
+    let mut today = empty_tool_counts::<u64>();
+    let mut counts = OverviewCounts::ZERO;
+    for row in &graph.contributions {
+        if row.date > models.day || !dates.insert(row.date) {
+            return None;
+        }
+        let day = OverviewDay::from_graph(row, omitted)?;
+        for (total, tokens) in totals.iter_mut().zip(day.tokens) {
+            *total = total.checked_add(u128::from(tokens))?;
+        }
+        if row.date == models.day {
+            today = day.tokens;
+        }
+        counts = counts.add(day.counts);
+    }
+    if totals != models.tool_totals() {
+        return None;
+    }
+    counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
+    Some(LifetimeOverview { today, counts })
 }
 
 fn overview_days(
@@ -377,26 +451,7 @@ fn overview_days(
         }
         days.entry(row.date)
             .and_modify(|day| *day = None)
-            .or_insert_with(|| {
-                let mut tokens = empty_tool_counts::<u64>();
-                for client in &row.clients {
-                    let tool = client.client.tool;
-                    let total = client.tokens.counts(tool).ok()?.total();
-                    tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
-                }
-                let messages = row
-                    .clients
-                    .iter()
-                    .filter(|client| client.client.tool != Tool::Reasonix)
-                    .try_fold(0_u64, |sum, client| sum.checked_add(client.messages?));
-                Some(OverviewDay {
-                    tokens,
-                    counts: OverviewCounts {
-                        messages,
-                        active_ms: row.active_ms(omitted_active_ms),
-                    },
-                })
-            });
+            .or_insert_with(|| OverviewDay::from_graph(row, omitted_active_ms));
     }
     days.into_iter()
         .filter_map(|(date, day)| day.map(|day| (date, day)))
@@ -439,14 +494,19 @@ fn parse_lifetime(
     bytes: &[u8],
     graph: Option<&[u8]>,
     day: NaiveDate,
-) -> Result<ModelReport, &'static str> {
+) -> Result<LifetimeReport, &'static str> {
     let report: ScannerModelReport = serde_json::from_slice(bytes)
         .map_err(|_| "The scanner returned an unreadable All Time report.")?;
     let graph: Option<Graph> = graph
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
-    read_model_report(report, graph.iter().flat_map(|g| &g.contributions), day)
+    let models = read_model_report(report, graph.iter().flat_map(|g| &g.contributions), day)?;
+    let overview = graph
+        .as_ref()
+        .and_then(|graph| lifetime_overview(graph, &models))
+        .map(Box::new);
+    Ok(LifetimeReport { models, overview })
 }
 
 pub fn month_start(day: NaiveDate) -> NaiveDate {
@@ -876,7 +936,7 @@ fn scan_lifetime(
     config: &Config,
     calendar: &Calendar,
     cancelled: impl Fn() -> bool,
-) -> Result<ModelReport, &'static str> {
+) -> Result<LifetimeReport, &'static str> {
     let ModelInputs { report, graph } = scan_model_inputs(config, calendar, false, cancelled)?;
     parse_lifetime(&report, graph.as_deref(), calendar.day)
 }
@@ -1241,6 +1301,14 @@ impl ModelWatch {
         }
     }
 
+    pub(crate) fn with_lifetime(self, lifetime: bool) -> Self {
+        match (self, lifetime) {
+            (Self::Off, true) => Self::Lifetime,
+            (Self::Recent, true) => Self::Both,
+            _ => self,
+        }
+    }
+
     pub(crate) fn includes(self, watch: Self) -> bool {
         self as u8 & watch as u8 != 0
     }
@@ -1269,7 +1337,7 @@ pub struct RateReport {
 }
 
 pub enum Update {
-    Lifetime(u64, Result<ModelReport, &'static str>),
+    Lifetime(u64, Result<LifetimeReport, &'static str>),
     RecentModels(u64, Result<RecentModelReports, &'static str>),
     PriceRefresh(Result<(), &'static str>),
     Reset,
@@ -2513,6 +2581,60 @@ mod tests {
             Some(&serde_json::to_vec(graph).unwrap()),
             NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
         )
+        .map(|report| report.models)
+    }
+
+    #[test]
+    fn lifetime_activity_requires_matching_graph_coverage() {
+        let (mut report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let mut claude_entry = report["entries"][0].clone();
+        claude_entry["client"] = json!("claude");
+        report["entries"].as_array_mut().unwrap().push(claude_entry);
+        let today = &mut graph["contributions"][0];
+        today["activeTimeMs"] = json!(480_000);
+        today["clients"][0]["messages"] = json!(2);
+
+        let mut prior = today.clone();
+        prior["date"] = json!("2024-01-01");
+        prior["activeTimeMs"] = json!(60_000);
+        prior["clients"][0]["client"] = json!("claude");
+        prior["clients"][0]["messages"] = json!(1);
+        graph["contributions"].as_array_mut().unwrap().push(prior);
+        graph["timeMetrics"] = json!({"totalActiveTimeMs": 540_000});
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let bytes = serde_json::to_vec(&report).unwrap();
+        let parse = |graph: &Value| {
+            parse_lifetime(&bytes, Some(&serde_json::to_vec(graph).unwrap()), day).unwrap()
+        };
+        let result = parse(&graph).overview.unwrap();
+        assert_eq!(result.today, core_counts(11, 0));
+        assert_eq!(
+            result.counts,
+            OverviewCounts {
+                messages: Some(3),
+                active_ms: Some(540_000)
+            }
+        );
+
+        graph["contributions"][1]["clients"][0]["messages"] = Value::Null;
+        graph["timeMetrics"] = Value::Null;
+        let counts = parse(&graph).overview.unwrap().counts;
+        assert_eq!(
+            counts,
+            OverviewCounts {
+                messages: None,
+                active_ms: Some(540_000)
+            }
+        );
+
+        graph["contributions"][1]["clients"][0]["client"] = json!("codex");
+        assert!(parse(&graph).overview.is_none());
+        graph["contributions"][1]["clients"][0]["client"] = json!("claude");
+        graph["contributions"][1]["date"] = json!(day);
+        assert!(parse(&graph).overview.is_none());
+        graph["contributions"][1]["date"] = json!(day.succ_opt().unwrap());
+        assert!(parse(&graph).overview.is_none());
     }
 
     #[test]
@@ -2702,7 +2824,8 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
         )
         .unwrap();
-        let usage = missing.tools[&Tool::Codex];
+        assert!(missing.overview.is_none());
+        let usage = missing.models.tools[&Tool::Codex];
         assert_eq!(usage.tokens.total(), 22);
         assert_eq!(usage.unpriced_tokens, 22);
         assert_eq!(usage.cost_usd, 0.0);
