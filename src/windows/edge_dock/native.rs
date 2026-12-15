@@ -78,18 +78,21 @@ impl Window {
         }
         let mut state = self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
+        let changed_order = state.layout.order != layout.order;
         if changed {
             state.hover = Hover::new(layout.auto_hide);
             state.pressed = None;
             state.layout = layout.clone();
         }
-        if state.data.as_ref() != Some(&data) {
-            if state.benchmark {
-                emit_benchmark(BenchmarkEvent::DockReadouts {
-                    rail: data.rail.clone(),
-                    cards: data.cards.clone(),
-                });
-            }
+        let changed_data = state.data.as_ref() != Some(&data);
+        if state.benchmark && (changed_data || changed_order) {
+            emit_benchmark(BenchmarkEvent::DockReadouts {
+                rail: data.rail.clone(),
+                cards: data.cards.clone(),
+                order: layout.order.map(Card::label),
+            });
+        }
+        if changed_data {
             state.data = Some(data);
             invalidate(window);
         }
@@ -231,7 +234,7 @@ impl State {
             }
             return Pointer::Away;
         }
-        if let Some(card) = geometry.rail_item(at.x, at.y) {
+        if let Some(card) = geometry.rail_item(at.x, at.y, self.layout.order) {
             return Pointer::Cell(card);
         }
         if !geometry.window.contains(at.x, at.y) {
@@ -368,7 +371,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     }
     fill(dc, rect(geometry.rail), palette.card);
     let rail = geometry.rail;
-    for (index, card) in Card::ALL.into_iter().enumerate() {
+    for (index, card) in state.layout.order.into_iter().enumerate() {
         let std::ops::Range {
             start: top,
             end: bottom,
@@ -399,7 +402,14 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         text(dc, &label, row, card.label(), palette.secondary, true);
         row.top = row.bottom;
         row.bottom = bottom - scale(5);
-        text(dc, &value, row, &data.rail[index], palette.accent, true);
+        text(
+            dc,
+            &value,
+            row,
+            &data.rail[card.index()],
+            palette.accent,
+            true,
+        );
     }
     if let (Some(card), Some(active)) = (geometry.card, state.hover.view.card()) {
         let bounds = rect(card);
@@ -427,13 +437,13 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             right: bounds.right - gutter,
             bottom: top + line,
         };
-        let (title, index) = match active {
-            Card::Usage => ("Today's usage", 0),
-            Card::Sessions => ("Recent sessions", 1),
-            Card::Limits => ("Codex quota (local)", 2),
+        let title = match active {
+            Card::Usage => "Today's usage",
+            Card::Sessions => "Recent sessions",
+            Card::Limits => "Codex quota (local)",
         };
         text(dc, &value, row, title, palette.text, false);
-        for text_label in &data.cards[index] {
+        for text_label in &data.cards[active.index()] {
             row.top += line;
             row.bottom += line;
             text(dc, &detail, row, text_label, palette.text, false);

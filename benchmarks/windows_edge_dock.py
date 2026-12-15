@@ -59,26 +59,41 @@ def verify_placement(event, count, edge, primary, auto_hide):
         assert x + width == left + work_width, event
 
 
-def check_rust(root, command, displays, secondary):
+def check_rust(root, command, displays, secondary, check_order):
     cases = [('left', None, True, True), ('right', None, True, False)]
     if displays > 1:
         cases.extend([('left', secondary, False, True), ('right', secondary, False, False)])
     else:
         cases.append(('right', secondary, True, True))
 
-    def launch(edged, selected, primary, auto_hide, prior):
+    def launch(edged, selected, primary, auto_hide, prior, order):
         def collect(process):
             events = RenderEvents(process)
-            placed = wait_event(process, events, 'dockplacement', lambda _: True)
-            readings = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['400', '2', '65%'] and len(item['cards'][0]) == 4)
+            initial = {}
+
+            def initial_state(item):
+                name = item['event']
+                if name == 'dockplacement' or (
+                    name == 'dockreadouts' and item['rail'] == ['400', '2', '65%']
+                    and len(item['cards'][0]) == 4
+                ):
+                    initial[name] = item
+                return len(initial) == 2
+
+            wait_event(process, events, None, initial_state)
+            placed, readings = initial['dockplacement'], initial['dockreadouts']
             verify_placement(placed, displays, edged, primary, auto_hide)
             assert readings['cards'][0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.003 USD']
             assert readings['cards'][2] == ['5h 65% left', '7d 80% left'] and len(readings['cards'][1]) == 2
+            if check_order:
+                assert readings['order'] == order, readings
             mark = time.perf_counter()
             send_command(process, 'hide')
             events.wait(mark, hidden={})
             append_turn(prior)
             updated = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['660', '2', '65%'] and item['cards'][0][-1] == '$0.00476 USD')
+            if check_order:
+                assert updated['order'] == order, updated
             send_command(process, 'quit')
             assert process.wait(timeout=12) == 0
             return {**placed, 'readouts': readings, 'updatedWhileMainHidden': updated, 'savedSpecificDisplay': selected is not None}
@@ -94,8 +109,12 @@ def check_rust(root, command, displays, secondary):
         write_quota(codex, 35, 600)
         prefs = case / 'usage/edge-dock.json'
         saved = {'enabled': True, 'edge': side, 'display': selected, 'autoHide': auto_hide}
+        order = ['Today', 'Sessions', 'Quota']
+        if check_order and index == len(cases) - 1:
+            saved['order'] = ['limits', 'usage', 'sessions']
+            order = ['Quota', 'Today', 'Sessions']
         prefs.write_text(json.dumps(saved), encoding='utf-8')
-        results.append(run_app(case, env, command, launch(side, selected, primary, auto_hide, prior), True))
+        results.append(run_app(case, env, command, launch(side, selected, primary, auto_hide, prior, order), True))
         assert json.loads(prefs.read_text(encoding='utf-8')) == saved
     return {'testCases': results, 'savedDisplayKeptWhenUnavailable': displays == 1}
 
@@ -153,6 +172,7 @@ def main():
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
     parser.add_argument('--reference-install', type=Path)
     parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
+    parser.add_argument('--check-order', action='store_true')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
@@ -166,7 +186,7 @@ def main():
         if rust:
             artifact = args.rust_exe.resolve(strict=True)
             command = [str(artifact), '--benchmark', '--scanner', str(scanner)]
-            result = check_rust(root, command, args.display_count, args.secondary_display)
+            result = check_rust(root, command, args.display_count, args.secondary_display, args.check_order)
         else:
             fixture(root)
             profile, env = roots_and_settings(root)

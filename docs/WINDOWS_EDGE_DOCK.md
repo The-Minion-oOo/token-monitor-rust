@@ -42,6 +42,14 @@ flowchart LR
 
 The timing tests use the same pointer states and elapsed times as Javis v0.109.0's intent function. They cover interrupted dwell, moving between rows, and returning to the rail during hide grace. Native pointer delivery, mixed-DPI movement, and updated captures remain open. [Javis reveal timing](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
+### Rail item order
+
+Move Today, Sessions, and Quota up or down in Edge Dock settings. Save applies the order to the visible rail and to the matching hover and click row.
+
+The Javis v0.109.0 reorder function and Rust setting keep unnamed items at the end and skip duplicate and unknown items. The Rust test checked all six orders against the painted row bounds at 100%, 125%, and 150%. On two extended displays at 100%, the generated replay kept Quota, Today, and Sessions in that order while Today refreshed from 400 to 660 with Home hidden. [Focused replay](../benchmarks/windows_edge_dock.py)
+
+Direct pointer movement, native keyboard control of the editor, and the paired window captures remain open.
+
 ## Earlier Windows display results
 
 I tested one active display and two extended displays on the same Windows desktop. Each panel was 2560 × 1440 at 100% scaling. The dock stayed within the usable screen area and preserved focus in all seven scripted placement cases. With the main window hidden, every case picked up a new Claude Code turn and moved from 400 tokens and $0.003 USD to 660 tokens and $0.00476 USD. The cards also showed two recent sessions and both local Codex quota windows.
