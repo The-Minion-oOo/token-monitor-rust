@@ -6,7 +6,7 @@ pub(crate) use crate::scanner_report::{
 };
 use crate::scanner_report::{
     Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
-    read_model_report, scanner_tool,
+    read_matched_model_report, read_model_report, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -606,7 +606,7 @@ fn parse_recent_models(
             {
                 return None;
             }
-            read_model_report(window, graph_days, day)
+            read_matched_model_report(window, graph_days, day)
                 .ok()
                 .map(|report| (range, report))
         })
@@ -2820,6 +2820,15 @@ mod tests {
             );
         }
         assert!(reports.range(SessionRange::Last30Days).is_none());
+
+        let mut mismatched = batch;
+        mismatched["windows"]["yesterday"]["entries"][0]["model"] = json!("other-model");
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&mismatched).unwrap()).unwrap();
+        let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
+        assert!(reports.range(SessionRange::ThisWeek).is_some());
+        assert_eq!(reports.today.pricing_totals(), (0.25, 0));
     }
 
     #[test]
