@@ -234,8 +234,10 @@ impl TrayApp {
             Section::Main => {
                 let had_limits = self.home_settings.show_limits();
                 if let Some(range) = self.home_settings.ui(ui) {
-                    self.period = range;
+                    self.period = self.home_settings.visible_range(range);
                 }
+                ui.separator();
+                self.home_settings.date_tab_settings(ui, &mut self.period);
                 if had_limits != self.home_settings.show_limits() {
                     self.sync_quota_sources();
                 }

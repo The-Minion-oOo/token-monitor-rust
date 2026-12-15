@@ -215,7 +215,16 @@ impl Chrome {
     }
 
     pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
-        if ui.available_width() < HOME_HEADER_INLINE_WIDTH {
+        self.home_header_with_dates_width(ui, HOME_DATES_WIDTH, dates);
+    }
+
+    pub(super) fn home_header_with_dates_width(
+        &mut self,
+        ui: &mut Ui,
+        date_width: f32,
+        dates: impl FnOnce(&mut Ui),
+    ) {
+        if ui.available_width() < HOME_HEADER_INLINE_WIDTH + date_width - HOME_DATES_WIDTH {
             self.header(ui);
             let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
             ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
@@ -236,7 +245,7 @@ impl Chrome {
                 mark(ui, 16.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(HOME_DATES_WIDTH, 28.0),
+                        egui::vec2(date_width, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         dates,
                     );
@@ -574,6 +583,64 @@ mod tests {
         let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
         assert_eq!((zoomed.controls, zoomed.height), (314, 68));
         assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
+    }
+
+    #[test]
+    fn six_date_tabs_fit_narrow_and_wide_windows_at_larger_text() {
+        use super::super::Period::*;
+        use egui::epaint::Shape;
+
+        let order = [Week, Last7, Today, Last30, AllTime, Month];
+        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            for width in [212.5, 340.0, 900.0] {
+                let ctx = Context::default();
+                ctx.set_theme(preference);
+                let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
+                let mut chrome = Chrome::default();
+                let mut selected = Month;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        for font in ui.style_mut().text_styles.values_mut() {
+                            font.size *= 1.2;
+                        }
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(15, 9))
+                            .show(ui, |ui| {
+                                let date_width = super::super::custom_date_tabs_width(ui, &order);
+                                chrome.home_header_with_dates_width(ui, date_width, |ui| {
+                                    if width < 400.0 {
+                                        assert!(ui.next_widget_position().y >= CAPTION_HEIGHT);
+                                    }
+                                    super::super::custom_date_tabs(ui, &mut selected, &order);
+                                });
+                            });
+                    },
+                );
+                output.textures_delta.clear();
+                for label in ["WEEK", "7D", "DAY", "30D", "TOTAL", "MONTH"] {
+                    let visible = output.shapes.iter().any(|draw| {
+                        if let Shape::Text(text) = &draw.shape {
+                            let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                            text.galley.text() == label
+                                && viewport
+                                    .intersect(draw.clip_rect)
+                                    .expand(0.5)
+                                    .contains_rect(bounds)
+                        } else {
+                            false
+                        }
+                    });
+                    assert!(
+                        visible,
+                        "{preference:?}, {width}: {label} is missing or clipped"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
