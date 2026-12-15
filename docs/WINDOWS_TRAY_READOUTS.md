@@ -52,7 +52,7 @@ flowchart LR
     Tray --> Side["Left · Right"]
 ```
 
-I compared the five shared labels, checkmarks, and callbacks with Javis v0.109.0's Windows menu template. The Rust tests checked native command IDs after rebuilding the tray menu, reopening with saved controls, and preserving a manual draft. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery and the remaining Window Presentation controls stay open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+I compared the five shared labels, checkmarks, and callbacks with Javis v0.109.0's Windows menu template. The Rust tests checked native command IDs after rebuilding the tray menu and reopening with saved controls. Changing the edge from the tray kept the pending display and auto-hide edits. Saving those edits kept the edge selected from the tray. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery and the remaining Window Presentation controls stay open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
 ## Earlier comparison with Javis
 
