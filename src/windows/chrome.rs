@@ -468,17 +468,19 @@ mod tests {
         let mut selected = super::super::Period::Today;
         let mut rendered = false;
         let mut output = context.run_ui(input, |ui| {
-            egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
-                let right = ui.max_rect().right();
-                chrome.home_header(ui, |ui| {
-                    let response = ui
-                        .scope(|ui| super::super::home_dates(ui, &mut selected))
-                        .response;
-                    assert!(response.rect.top() >= CAPTION_HEIGHT);
-                    assert!(response.rect.right() <= right + 0.5, "{:?}", response.rect);
-                    rendered = true;
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(15, 9))
+                .show(ui, |ui| {
+                    let right = ui.max_rect().right();
+                    chrome.home_header(ui, |ui| {
+                        let response = ui
+                            .scope(|ui| super::super::home_dates(ui, &mut selected))
+                            .response;
+                        assert!(response.rect.top() >= CAPTION_HEIGHT);
+                        assert!(response.rect.right() <= right + 0.5, "{:?}", response.rect);
+                        rendered = true;
+                    });
                 });
-            });
         });
         output.textures_delta.clear();
         assert!(rendered);
