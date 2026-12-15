@@ -1,6 +1,9 @@
 use super::appearance::Palette;
 use crate::desktop_locale::{self, Text};
-use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
+use crate::profile_json;
+use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand, WindowLevel};
+use std::io;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -49,16 +52,88 @@ impl CaptionPixels {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum WindowMode {
+    #[default]
+    Normal,
+    Floating,
+}
+
+impl WindowMode {
+    fn level(self) -> WindowLevel {
+        match self {
+            Self::Normal => WindowLevel::Normal,
+            Self::Floating => WindowLevel::AlwaysOnTop,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Chrome {
     window: Option<HWND>,
     dark: Option<bool>,
     glass: bool,
-    pinned: bool,
+    window_mode: WindowMode,
+    window_path: PathBuf,
+    window_error: Option<&'static str>,
     caption: CaptionPixels,
 }
 
 impl Chrome {
+    pub(super) fn open(root: &Path, ctx: &Context) -> Self {
+        let window_path = root.join("window-mode.json");
+        let (window_mode, window_error) = match profile_json::read_limited(&window_path, 4096) {
+            Ok(mode) => (mode, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (WindowMode::Normal, None),
+            Err(_) => (
+                WindowMode::Normal,
+                Some("The saved window mode could not be read."),
+            ),
+        };
+        if window_mode == WindowMode::Floating {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(window_mode.level()));
+        }
+        Self {
+            window_mode,
+            window_path,
+            window_error,
+            ..Self::default()
+        }
+    }
+
+    fn set_window_mode(&mut self, ctx: &Context, mode: WindowMode) {
+        if self.window_mode == mode && self.window_error.is_none() {
+            return;
+        }
+        if profile_json::write(&self.window_path, &mode).is_err() {
+            self.window_error = Some("Could not save the window mode.");
+            return;
+        }
+        self.window_error = None;
+        self.window_mode = mode;
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(mode.level()));
+    }
+
+    pub(super) fn window_settings(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in [
+                (WindowMode::Normal, "Normal window"),
+                (WindowMode::Floating, "Floating above apps"),
+            ] {
+                if ui
+                    .selectable_label(self.window_mode == mode, label)
+                    .clicked()
+                {
+                    self.set_window_mode(ui.ctx(), mode);
+                }
+            }
+        });
+        if let Some(error) = self.window_error {
+            ui.small(error);
+        }
+    }
+
     pub(super) fn sync(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let Some(window) = super::frame_window(frame) else {
             return;
@@ -204,23 +279,18 @@ impl Chrome {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
-        if control(
-            ui,
-            Control::Pin,
-            "Always on top",
-            self.pinned,
-            visible || self.pinned,
-        )
-        .clicked()
-        {
-            self.pinned = !self.pinned;
-            let level = if self.pinned {
-                egui::WindowLevel::AlwaysOnTop
+        let pinned = self.window_mode == WindowMode::Floating;
+        let pin = control(ui, Control::Pin, "Always on top", pinned, visible || pinned);
+        if pin.clicked() {
+            let next = if pinned {
+                WindowMode::Normal
             } else {
-                egui::WindowLevel::Normal
+                WindowMode::Floating
             };
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::WindowLevel(level));
+            self.set_window_mode(ui.ctx(), next);
+        }
+        if let Some(error) = self.window_error {
+            pin.on_hover_text(error);
         }
     }
 }
@@ -436,6 +506,58 @@ fn hit_region(window: HWND, cursor: LPARAM, caption: CaptionPixels) -> Option<u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_window_mode_applies_after_restart_and_survives_write_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        assert!(chrome.window_mode == WindowMode::Normal);
+        assert!(chrome.window_error.is_none());
+
+        fn levels(ctx: &Context, mut run: impl FnMut(&Context)) -> Vec<WindowLevel> {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| run(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    ViewportCommand::WindowLevel(level) => Some(*level),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        assert_eq!(
+            levels(&ctx, |ctx| chrome
+                .set_window_mode(ctx, WindowMode::Floating)),
+            [WindowLevel::AlwaysOnTop]
+        );
+        let fresh = Context::default();
+        let mut reopened = Chrome::open(root.path(), &fresh);
+        assert_eq!(levels(&fresh, |_| {}), [WindowLevel::AlwaysOnTop]);
+        let saved = reopened.window_path.clone();
+        reopened.window_path = root.path().to_owned();
+        assert!(
+            levels(&fresh, |ctx| reopened
+                .set_window_mode(ctx, WindowMode::Normal))
+            .is_empty()
+        );
+        assert!(reopened.window_mode == WindowMode::Floating);
+        assert!(reopened.window_error.is_some());
+        reopened.window_path = saved.clone();
+        assert_eq!(
+            levels(&fresh, |ctx| reopened
+                .set_window_mode(ctx, WindowMode::Normal)),
+            [WindowLevel::Normal]
+        );
+        assert!(Chrome::open(root.path(), &Context::default()).window_mode == WindowMode::Normal);
+        std::fs::write(saved, br#""desktop""#).unwrap();
+        let unsupported = Chrome::open(root.path(), &Context::default());
+        assert!(
+            unsupported.window_mode == WindowMode::Normal && unsupported.window_error.is_some()
+        );
+    }
 
     #[test]
     fn caption_metrics_scale_with_application_zoom_and_native_dpi() {
