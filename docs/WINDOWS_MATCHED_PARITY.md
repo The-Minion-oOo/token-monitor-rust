@@ -184,9 +184,23 @@ I compared the local Sessions list in Javis v0.109.0 and Rust with the same two 
 
 When both tools were present, the footer listed All, Claude Code, and Codex. Selecting Codex narrowed the list to 340 tokens while the period total stayed at 630. I checked matching and unmatched titles, returned to the same search from Settings, and used Escape to clear the query and then close search. The second Escape returned focus to Search sessions.
 
-Both lists fit at 340 × 390. Javis displays call counts, cache share, and live activity in the row. Rust marks the period cost as partial when a session lacks a price. The row activity details remain open. [Retained sessions after source logs are removed](#retained-sessions-after-source-logs-are-removed)
+Both lists fit at 340 × 390. Rust marks the period cost as partial when a session lacks a price. [Retained sessions after source logs are removed](#retained-sessions-after-source-logs-are-removed) · [Current cache share](#session-cache-share)
 
 [Compact Javis window](assets/windows-sessions-list/javis-compact.jpg) · [Compact Rust window](assets/windows-sessions-list/rust-compact.jpg) · [Rust title search](assets/windows-sessions-list/rust-search.jpg) · [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237)
+
+## Session cache share
+
+I checked the cache labels from Javis v0.109.0 against the Rust Sessions row with generated usage. Both use the recorded input and cache counts.
+
+| Generated input | Cache share |
+| --- | --- |
+| Two fifths of the input came from cache | 40% |
+| A positive share below one percent | <1% |
+| Cache writes are present and no input came from cache | 0% |
+| No cache reads, writes, or explicit miss report | No share shown |
+| All input came from cache | 100% |
+
+The Rust row check covered source and retained sessions and verified that their totals stayed the same. Javis can also show 0% when a provider explicitly reports a cache miss. Rust leaves the share blank when a native total does not include an input denominator. Call counts, live activity, and a matched window capture remain open. [Rust row checks](../src/windows/sessions.rs)
 
 ## Retained Sessions after source logs are removed
 

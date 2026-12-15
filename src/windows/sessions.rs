@@ -5,9 +5,10 @@ use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
 use crate::desktop_ui::usage_row;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
-use crate::usage::{Session, Tool};
+use crate::usage::{Session, Tokens, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
+use std::fmt::Write as _;
 
 mod prompt_rows;
 pub(super) use prompt_rows::PromptRows;
@@ -579,6 +580,26 @@ fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
     }
 }
 
+fn cache_hit_label(tokens: Tokens) -> Option<String> {
+    let input = u128::from(tokens.input);
+    let read = u128::from(tokens.cache_read);
+    let write = u128::from(tokens.cache_write);
+    if read == 0 && write == 0 {
+        return None;
+    }
+    if read > 0 && read * 100 < input + read + write {
+        return Some("<1%".into());
+    }
+    super::dashboard::cache_share([input, read, write, 0]).map(|share| format!("{share}%"))
+}
+
+fn session_cache_label(session: &Session) -> Option<String> {
+    if !session.usage_available() || session.native_total.is_some() {
+        return None;
+    }
+    cache_hit_label(session.tokens)
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
@@ -610,7 +631,12 @@ fn session_row(
     } else {
         "Tokens unavailable".to_owned()
     };
-    let name = format!(
+    let cache = if !row.is_retained() {
+        session_cache_label(&row.session)
+    } else {
+        None
+    };
+    let mut name = format!(
         "{} · {} · {} · {}{}",
         row.title,
         row.session.provider_name(),
@@ -626,6 +652,9 @@ fn session_row(
             ""
         },
     );
+    if let Some(cache) = &cache {
+        let _ = write!(name, " · {cache} cache hit");
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let metrics = ui
         .painter()
@@ -687,6 +716,19 @@ fn session_row(
             palette.secondary,
         );
     }
+    let activity_top = top + body.size + 3.0 + small.size * 1.12;
+    let mut cache_width = 0.0;
+    if let Some(cache) = cache {
+        let label = ui
+            .painter()
+            .layout_no_wrap(cache, small.clone(), palette.secondary);
+        cache_width = label.size().x + 8.0;
+        ui.painter().galley(
+            egui::pos2(right - label.size().x, activity_top),
+            label,
+            palette.secondary,
+        );
+    }
     let provider = row.session.provider_name();
     let detail = if row.is_retained() {
         std::borrow::Cow::Borrowed("Retained usage")
@@ -695,7 +737,10 @@ fn session_row(
     } else {
         std::borrow::Cow::Owned(format!("{provider} · {model}"))
     };
-    for (offset, text) in [detail.as_ref(), activity.as_ref()].into_iter().enumerate() {
+    for (text, y, reserved) in [
+        (detail.as_ref(), top + body.size + 3.0, price_width),
+        (activity.as_ref(), activity_top, cache_width),
+    ] {
         let galley = egui::WidgetText::from(
             RichText::new(text)
                 .small()
@@ -705,17 +750,11 @@ fn session_row(
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
-            (right - left - 15.0 - price_width).max(1.0),
+            (right - left - 15.0 - reserved).max(1.0),
             egui::TextStyle::Small,
         );
-        ui.painter().galley(
-            egui::pos2(
-                left + 15.0,
-                top + body.size + 3.0 + small.size * 1.12 * offset as f32,
-            ),
-            galley,
-            palette.secondary,
-        );
+        ui.painter()
+            .galley(egui::pos2(left + 15.0, y), galley, palette.secondary);
     }
     let bar = egui::Rect::from_min_max(
         egui::pos2(left, area.bottom() - 7.0),
@@ -1064,6 +1103,118 @@ fn reply_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cache_share_uses_input_reads_and_writes() {
+        for (input, cache_read, cache_write, label) in [
+            (130, 92, 8, Some("40%")),
+            (1_000, 1, 0, Some("<1%")),
+            (9, 0, 1, Some("0%")),
+            (200, 0, 0, None),
+            (0, 90, 0, Some("100%")),
+        ] {
+            let tokens = Tokens {
+                input,
+                cache_read,
+                cache_write,
+                output: 60,
+                reasoning: 10,
+            };
+            assert_eq!(cache_hit_label(tokens).as_deref(), label);
+        }
+    }
+
+    #[test]
+    fn native_session_totals_can_lack_the_input_denominator() {
+        let mut session = Session {
+            tool: Tool::Reasonix,
+            id: "fixture".into(),
+            last_active_ms: None,
+            tokens: Tokens {
+                cache_read: 92,
+                ..Tokens::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: Some(290),
+        };
+        assert_eq!(session_cache_label(&session), None);
+        session.tool = Tool::Codex;
+        session.native_total = None;
+        assert_eq!(session_cache_label(&session).as_deref(), Some("100%"));
+    }
+
+    #[test]
+    fn source_and_retained_rows_keep_totals_while_showing_only_known_cache_share() {
+        use crate::history::{RetainedSession, RetainedSessions};
+        use crate::session_history::SessionIndex;
+        use egui::epaint::Shape;
+
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let today = Local::now().date_naive();
+        let session = Session {
+            tool: Tool::Claude,
+            id: "generated".into(),
+            last_active_ms: Some(Local::now().timestamp_millis()),
+            tokens: Tokens {
+                input: 130,
+                output: 60,
+                cache_read: 92,
+                cache_write: 8,
+                reasoning: 0,
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+        };
+        let mut index = SessionIndex::new(vec![session], Default::default());
+        index.add_retained(
+            RetainedSessions {
+                rows: vec![RetainedSession {
+                    tool: Tool::Claude,
+                    id: "generated-retained".into(),
+                    samples: vec![(today, 290)],
+                }],
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        for (row, shows_cache) in index.rows.iter().zip([true, false]) {
+            let context = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(340.0, 550.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                session_row(
+                    ui,
+                    row,
+                    62.0,
+                    290,
+                    &Aliases::default(),
+                    currency,
+                    (SessionRange::AllDates, today),
+                );
+            });
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(texts.contains(&"290"), "{texts:?}");
+            assert_eq!(texts.contains(&"40%"), shows_cache, "{texts:?}");
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn prompt_price_uses_known_replies_and_counts_unknown_tokens_separately() {
