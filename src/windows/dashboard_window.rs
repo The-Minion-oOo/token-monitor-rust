@@ -138,6 +138,8 @@ enum Frame {
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) show_velocity: bool,
+    pub(super) show_limits: bool,
+    pub(super) highlight_low_limits: bool,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     date_buttons: dashboard_dates::Choices,
 }
@@ -146,6 +148,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             show_velocity: true,
+            show_limits: true,
+            highlight_low_limits: true,
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
             date_buttons: dashboard_dates::Choices::default(),
         }
@@ -379,6 +383,23 @@ impl Window {
                             {
                                 send(Action::DashboardVelocity(content.preferences.show_velocity));
                             }
+                            let mut limits = content.preferences.show_limits;
+                            if ui
+                                .checkbox(&mut limits, desktop_locale::text(ui, Text::Limits))
+                                .changed()
+                            {
+                                send(Action::DashboardLimitsVisible(limits));
+                            }
+                            let mut highlight = content.preferences.highlight_low_limits;
+                            if ui
+                                .checkbox(
+                                    &mut highlight,
+                                    desktop_locale::text(ui, Text::DashboardLimitsHighlight),
+                                )
+                                .changed()
+                            {
+                                send(Action::DashboardLimitsHighlight(highlight));
+                            }
                             let date_buttons = content.preferences.date_buttons;
                             let mut follow = date_buttons.follow_main;
                             ui.label(desktop_locale::text(ui, Text::DashboardRangeButtons));
@@ -547,6 +568,34 @@ impl Window {
 
     pub(super) fn show_velocity(&self) -> bool {
         self.preferences.show_velocity && self.overview_period().is_some()
+    }
+
+    pub(super) fn show_limits(&self) -> bool {
+        self.preferences.show_limits && self.overview_period().is_some()
+    }
+
+    pub(super) fn set_show_limits(&mut self, ctx: &Context, enabled: bool) {
+        if self.preferences.show_limits != enabled {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    show_limits: enabled,
+                    ..self.preferences
+                },
+            );
+        }
+    }
+
+    pub(super) fn set_highlight_limits(&mut self, ctx: &Context, enabled: bool) {
+        if self.preferences.highlight_low_limits != enabled {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    highlight_low_limits: enabled,
+                    ..self.preferences
+                },
+            );
+        }
     }
 
     pub(super) fn set_show_velocity(&mut self, ctx: &Context, enabled: bool) {

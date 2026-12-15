@@ -347,19 +347,7 @@ impl TrayApp {
 
     fn collection_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         if self.collection_settings.ui(ui) {
-            let wake = ui.ctx().clone();
-            self.refreshing_prices = false;
-            self.price_message = None;
-            self.reset_collection();
-            self.collector.restart(
-                self.collection_settings.config(),
-                self.live_rate_enabled,
-                move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
-            );
-            self.dashboard_window
-                .restart_detail(&self.collector, self.detail_view);
-            self.quota = None;
-            self.sync_quota_sources();
+            self.restart_collection(ui.ctx());
         }
         ui.separator();
         self.export.ui(
@@ -374,6 +362,23 @@ impl TrayApp {
                 self.lifetime.as_ref(),
             ),
         );
+    }
+
+    pub(super) fn restart_collection(&mut self, ctx: &egui::Context) {
+        let wake = ctx.clone();
+        self.refreshing_prices = false;
+        self.price_message = None;
+        self.reset_collection();
+        self.collector.restart(
+            self.collection_settings.config(),
+            self.live_rate_enabled,
+            move || wake.request_repaint_of(egui::ViewportId::ROOT),
+        );
+        self.dashboard_window
+            .restart_detail(&self.collector, self.detail_view);
+        self.quota = None;
+        self.quota_enabled = false;
+        self.sync_quota_sources();
     }
 }
 

@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
 use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency, data_card,
@@ -27,6 +28,7 @@ pub(super) struct Overview {
     device_collapsed: bool,
     reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
     reported_velocity: Option<(bool, usize, bool)>,
+    reported_limits: Option<dashboard_limits::Presentation>,
     reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
 }
 
@@ -279,6 +281,7 @@ impl OverviewFrame {
         preferences: Option<super::dashboard_window::Preferences>,
     ) -> Option<Destination> {
         let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
+        let show_limits = preferences.is_none_or(|prefs| prefs.show_limits);
         let Self {
             period,
             totals,
@@ -374,6 +377,18 @@ impl OverviewFrame {
                     velocity_card(ui, &mut overview.burn, reading, self.sampled, running);
                 };
                 let wide = ui.available_width() > 930.0;
+                let limits = preferences.map(|prefs| {
+                    dashboard_limits::Panel::new(
+                        ui,
+                        self.quota,
+                        show_limits,
+                        prefs.highlight_low_limits,
+                        !wide,
+                    )
+                });
+                if benchmark && let Some(panel) = &limits {
+                    panel.report(&mut overview.reported_limits);
+                }
                 if !show_velocity {
                     hero(ui);
                 } else if wide {
@@ -406,15 +421,24 @@ impl OverviewFrame {
                         }
                     });
                 };
-                if wide {
-                    overview_columns(ui, topology, |ui| {
-                        data_card(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                let mut draw_limits = |ui: &mut Ui| {
+                    data_card(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if let Some(panel) = &limits {
+                            panel.draw(ui);
+                        } else {
                             open_limits = home::limits(ui, self.quota);
-                        });
+                        }
                     });
+                };
+                if wide && show_limits {
+                    overview_columns(ui, topology, draw_limits);
                 } else {
                     topology(ui);
+                    if show_limits && limits.is_some() {
+                        ui.add_space(14.0);
+                        draw_limits(ui);
+                    }
                 }
             });
         open.map(|(tool, id)| Destination::Session(tool, id))

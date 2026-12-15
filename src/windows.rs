@@ -9,6 +9,7 @@ mod collection_settings;
 mod currency;
 mod dashboard;
 mod dashboard_dates;
+mod dashboard_limits;
 mod dashboard_ribbon;
 mod dashboard_trend_costs;
 mod dashboard_trends;
@@ -125,6 +126,9 @@ enum Action {
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
     DashboardVelocity(bool),
+    DashboardLimitsVisible(bool),
+    DashboardLimitsHighlight(bool),
+    DashboardLimitsRestartCollector,
     DashboardRibbon(dashboard_ribbon::RibbonGrouping),
     DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
     DashboardWindowTrends(dashboard_trends::Query),
@@ -480,6 +484,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tokens)
                 }
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
+                "dashboard-window-limits-show" => Action::DashboardLimitsVisible(true),
+                "dashboard-window-limits-hide" => Action::DashboardLimitsVisible(false),
+                "dashboard-window-limits-highlight" => Action::DashboardLimitsHighlight(true),
+                "dashboard-window-limits-normal" => Action::DashboardLimitsHighlight(false),
+                "dashboard-window-limits-restart-collector" => {
+                    Action::DashboardLimitsRestartCollector
+                }
                 "dashboard-window-follow-main" => Action::DashboardFollowMain(true),
                 "dashboard-window-independent-ranges" => Action::DashboardFollowMain(false),
                 line if line.starts_with("dashboard-window-toggle-range ") => {
@@ -721,6 +732,12 @@ enum BenchmarkEvent {
         visible: bool,
         running_in_hero: usize,
         has_rate: bool,
+    },
+    DashboardLimits {
+        presentation: dashboard_limits::Presentation,
+    },
+    DashboardLimitsDemand {
+        active: bool,
     },
     DashboardPeriodButtons {
         pane: dashboard_window::Pane,
@@ -1675,6 +1692,7 @@ struct TrayApp {
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
+    quota_enabled: bool,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
     tool_limits: tool_limits::Limits,
@@ -1805,7 +1823,9 @@ impl TrayApp {
             Collector::start(collection_settings.config(), live_rate_enabled, move || {
                 wake.request_repaint_of(eframe::egui::ViewportId::ROOT)
             });
-        if home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled() {
+        let quota_enabled =
+            home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled();
+        if quota_enabled {
             collector.set_tray_quota(true);
         }
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
@@ -1816,6 +1836,7 @@ impl TrayApp {
             shortcuts,
             startup,
             quota: None,
+            quota_enabled,
             codex_limits,
             claude_limits,
             tool_limits: tool_limits::Limits::default(),
@@ -2125,6 +2146,7 @@ impl TrayApp {
 
     fn sync_detail_visibility(&mut self, ctx: &Context) {
         self.sync_dashboard_date_buttons(ctx);
+        self.sync_quota_demand();
         let visible = self.view_visible(ctx);
         let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
         let local_session_list = self.page == Page::Sessions
@@ -3216,14 +3238,26 @@ impl TrayApp {
     }
 
     fn sync_quota_sources(&mut self) {
-        let enabled =
-            self.home_settings.show_limits() || self.tray.shows_quota() || self.edge_dock.enabled();
-        if !enabled {
-            self.quota = None;
-        }
+        self.sync_quota_demand();
         self.tray.invalidate();
         self.edge_dock.invalidate();
-        self.collector.set_tray_quota(enabled);
+    }
+
+    fn sync_quota_demand(&mut self) {
+        let enabled = self.home_settings.show_limits()
+            || self.tray.shows_quota()
+            || self.edge_dock.enabled()
+            || self.dashboard_window.show_limits();
+        if enabled != self.quota_enabled {
+            self.quota_enabled = enabled;
+            if !enabled {
+                self.quota = None;
+            }
+            self.collector.set_tray_quota(enabled);
+            if self.benchmark {
+                emit_benchmark(BenchmarkEvent::DashboardLimitsDemand { active: enabled });
+            }
+        }
     }
 
     fn report_history(&mut self, today: NaiveDate) {
@@ -3296,7 +3330,8 @@ impl eframe::App for TrayApp {
                         publish_hub = true;
                     }
                 }
-                Update::TrayQuota(reading) => self.quota = reading,
+                Update::TrayQuota(reading) if self.quota_enabled => self.quota = reading,
+                Update::TrayQuota(_) => (),
                 Update::HomeSessions(day, rows) => {
                     if day == Local::now().date_naive() {
                         self.home_sessions = rows.into();
@@ -3752,6 +3787,14 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardLimitsVisible(enabled) => {
+                    self.dashboard_window.set_show_limits(ctx, enabled);
+                    self.sync_quota_demand();
+                }
+                Action::DashboardLimitsHighlight(enabled) => {
+                    self.dashboard_window.set_highlight_limits(ctx, enabled);
+                }
+                Action::DashboardLimitsRestartCollector => self.restart_collection(ctx),
                 Action::DashboardRibbon(grouping) => {
                     self.dashboard_window.set_ribbon_grouping(ctx, grouping);
                 }
