@@ -150,7 +150,7 @@ impl TrayApp {
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
         self.prepare_dashboard_overview(period, details, false)
-            .draw(ui, overview, self.benchmark, None)
+            .draw(ui, overview, self.benchmark, None, None)
     }
 
     pub(super) fn prepare_dashboard_overview(
@@ -279,6 +279,7 @@ impl OverviewFrame {
         overview: &mut Overview,
         benchmark: bool,
         preferences: Option<super::dashboard_window::Preferences>,
+        claude_quota: Option<super::codex_limits::claude::DashboardQuota>,
     ) -> Option<Destination> {
         let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
         let show_limits = preferences.is_none_or(|prefs| prefs.show_limits);
@@ -378,13 +379,7 @@ impl OverviewFrame {
                 };
                 let wide = ui.available_width() > 930.0;
                 let limits = preferences.map(|prefs| {
-                    dashboard_limits::Panel::new(
-                        ui,
-                        self.quota,
-                        show_limits,
-                        prefs.highlight_low_limits,
-                        !wide,
-                    )
+                    dashboard_limits::Panel::new(ui, self.quota, claude_quota, prefs, !wide)
                 });
                 if benchmark && let Some(panel) = &limits {
                     panel.report(&mut overview.reported_limits);
