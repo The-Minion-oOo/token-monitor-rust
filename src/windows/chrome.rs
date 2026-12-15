@@ -54,7 +54,7 @@ impl CaptionPixels {
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-enum WindowMode {
+pub(super) enum WindowMode {
     #[default]
     Normal,
     Floating,
@@ -102,17 +102,22 @@ impl Chrome {
         }
     }
 
-    fn set_window_mode(&mut self, ctx: &Context, mode: WindowMode) {
+    pub(super) fn window_mode(&self) -> WindowMode {
+        self.window_mode
+    }
+
+    pub(super) fn set_window_mode(&mut self, ctx: &Context, mode: WindowMode) -> bool {
         if self.window_mode == mode && self.window_error.is_none() {
-            return;
+            return true;
         }
         if profile_json::write(&self.window_path, &mode).is_err() {
             self.window_error = Some("Could not save the window mode.");
-            return;
+            return false;
         }
         self.window_error = None;
         self.window_mode = mode;
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(mode.level()));
+        true
     }
 
     pub(super) fn window_settings(&mut self, ui: &mut Ui) {
@@ -529,8 +534,9 @@ mod tests {
         }
 
         assert_eq!(
-            levels(&ctx, |ctx| chrome
-                .set_window_mode(ctx, WindowMode::Floating)),
+            levels(&ctx, |ctx| {
+                assert!(chrome.set_window_mode(ctx, WindowMode::Floating));
+            }),
             [WindowLevel::AlwaysOnTop]
         );
         let fresh = Context::default();
@@ -539,16 +545,18 @@ mod tests {
         let saved = reopened.window_path.clone();
         reopened.window_path = root.path().to_owned();
         assert!(
-            levels(&fresh, |ctx| reopened
-                .set_window_mode(ctx, WindowMode::Normal))
+            levels(&fresh, |ctx| {
+                assert!(!reopened.set_window_mode(ctx, WindowMode::Normal));
+            })
             .is_empty()
         );
         assert!(reopened.window_mode == WindowMode::Floating);
         assert!(reopened.window_error.is_some());
         reopened.window_path = saved.clone();
         assert_eq!(
-            levels(&fresh, |ctx| reopened
-                .set_window_mode(ctx, WindowMode::Normal)),
+            levels(&fresh, |ctx| {
+                assert!(reopened.set_window_mode(ctx, WindowMode::Normal));
+            }),
             [WindowLevel::Normal]
         );
         assert!(Chrome::open(root.path(), &Context::default()).window_mode == WindowMode::Normal);

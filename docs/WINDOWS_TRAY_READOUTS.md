@@ -54,6 +54,12 @@ flowchart LR
 
 I compared the five shared labels, checkmarks, and callbacks with Javis v0.109.0's Windows menu template. The Rust tests checked native command IDs after rebuilding the tray menu and reopening with saved controls. Changing the edge from the tray kept the pending display and auto-hide edits. Saving those edits kept the edge selected from the tray. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery and the remaining Window Presentation controls stay open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
+## Window Presentation
+
+The Windows tray can switch between **Floating Above Apps** and **Normal Window**. Settings, the caption pin, and the tray share the saved selection. Choosing the current mode brings the window forward.
+
+The menu choices and checkmarks match those two modes in Javis v0.109.0. The Windows tests rebuild the native menu and check the saved selection after reopening. Tray Popover, Desktop Pinned, and direct keyboard delivery from the Windows taskbar remain open.
+
 ## Earlier comparison with Javis
 
 I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)

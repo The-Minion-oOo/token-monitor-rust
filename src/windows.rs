@@ -78,6 +78,7 @@ enum Action {
     SettingsTray,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
+    TrayWindow(chrome::WindowMode),
     Sessions,
     Tools,
     CodexLimits,
@@ -1536,7 +1537,9 @@ impl TrayApp {
         let (sender, actions) = mpsc::channel();
         let state_root = options.config.state_root();
         let appearance = appearance::Settings::open(&state_root, &ctx);
+        let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
+        tray.sync_window_mode(chrome.window_mode());
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
@@ -1618,7 +1621,7 @@ impl TrayApp {
             dashboard_tab: DashboardTab::Overview,
             dashboard_overview_period: Period::Today,
             overview: dashboard::Overview::default(),
-            chrome: chrome::Chrome::open(&state_root, &ctx),
+            chrome,
             dashboard_period: Period::Last30,
             trend_breakdown: TrendBreakdown::Tool,
             trends: dashboard_trends::Controls::default(),
@@ -3404,6 +3407,14 @@ impl eframe::App for TrayApp {
                     }
                     self.tray.sync_dock(&self.edge_dock);
                 }
+                Action::TrayWindow(mode) => {
+                    if !self.chrome.set_window_mode(ctx, mode) {
+                        self.settings.open_tray();
+                        self.set_page(Page::Settings, ctx);
+                    }
+                    self.tray.sync_window_mode(self.chrome.window_mode());
+                    self.set_visible(ctx, true);
+                }
                 Action::Sessions => {
                     self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
@@ -3717,6 +3728,7 @@ impl eframe::App for TrayApp {
             return;
         }
         let palette = Palette::workspace(ui);
+        let previous_mode = self.chrome.window_mode();
         egui::Frame::new()
             .fill(self.chrome.background(palette))
             .inner_margin(egui::Margin::symmetric(15, 9))
@@ -3890,6 +3902,9 @@ impl eframe::App for TrayApp {
                 }
                 self.home_ui(ui);
             });
+        if self.chrome.window_mode() != previous_mode {
+            self.tray.sync_window_mode(self.chrome.window_mode());
+        }
         if std::mem::take(&mut self.report_plugins_after_draw) {
             self.report_plugins();
         }
