@@ -90,14 +90,34 @@ fn credits(value: &Value) -> Option<Credits> {
 }
 
 fn reset_credits(value: &Value) -> Option<NonZeroU64> {
-    let reading = value
-        .get("rateLimitResetCredits")
+    fn reading(value: &Value) -> Option<&Value> {
+        ["rateLimitResetCredits", "rate_limit_reset_credits"]
+            .into_iter()
+            .filter_map(|key| value.get(key))
+            .find(|value| !value.is_null())
+    }
+    let codex = value
+        .get("rateLimitsByLimitId")
         .filter(|value| !value.is_null())
-        .or_else(|| value.get("rate_limit_reset_credits"))?;
-    let count = reading
-        .get("availableCount")
-        .filter(|value| !value.is_null())
-        .or_else(|| reading.get("available_count"))?;
+        .or_else(|| value.get("rate_limits_by_limit_id"))
+        .and_then(|limits| limits.get("codex"));
+    let direct = || {
+        value
+            .get("rateLimits")
+            .filter(|value| !value.is_null())
+            .or_else(|| value.get("rate_limits"))
+    };
+    let reading = reading(value).or_else(|| codex.or_else(direct).and_then(reading))?;
+    let count = [
+        "availableCount",
+        "available_count",
+        "available",
+        "remainingCount",
+        "remaining_count",
+    ]
+    .into_iter()
+    .filter_map(|key| reading.get(key))
+    .find(|value| !value.is_null())?;
     let count = count
         .as_f64()
         .or_else(|| count.as_str()?.trim().parse().ok())?;
@@ -588,6 +608,40 @@ mod tests {
         ] {
             assert!(matches!(replay(other), Err(Error::Unavailable)));
         }
+    }
+
+    #[test]
+    fn reset_credits_accept_main_bucket_and_direct_aliases() {
+        let count = |value| reset_credits(&value).map(NonZeroU64::get);
+        assert_eq!(
+            count(json!({"rateLimits":{"rateLimitResetCredits":{"available":1}}})),
+            Some(1)
+        );
+        assert_eq!(
+            count(json!({"rate_limits":{"rate_limit_reset_credits":{"remaining_count":3}}})),
+            Some(3)
+        );
+        assert_eq!(
+            count(json!({"rateLimitsByLimitId":{
+                "codex":{"rateLimitResetCredits":{"availableCount":null,"remainingCount":2}},
+                "other":{"rateLimitResetCredits":{"availableCount":99}}
+            }})),
+            Some(2)
+        );
+        assert_eq!(
+            count(json!({
+                "rateLimitResetCredits":{"availableCount":0},
+                "rateLimits":{"rateLimitResetCredits":{"availableCount":2}}
+            })),
+            None
+        );
+        assert_eq!(
+            count(json!({"rateLimitsByLimitId":{
+                "codex":{},
+                "other":{"rateLimitResetCredits":{"availableCount":99}}
+            }})),
+            None
+        );
     }
 
     #[test]
