@@ -84,7 +84,7 @@ impl HomeActivity {
         open
     }
 
-    pub(super) fn trend(&self, ui: &mut Ui, exact: bool) {
+    pub(super) fn trend(&self, ui: &mut Ui, exact: bool) -> bool {
         let palette = Palette::workspace(ui);
         ui.horizontal(|ui| {
             section_label(ui, "TREND", palette.text);
@@ -104,9 +104,9 @@ impl HomeActivity {
                 self.warning.unwrap_or("No recorded usage")
             };
             ui.small(RichText::new(status).color(palette.secondary));
-            return;
+            return false;
         }
-        draw_trend(ui, &points, palette, exact);
+        draw_trend(ui, &points, palette, exact)
     }
 }
 
@@ -308,12 +308,10 @@ fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
     points
 }
 
-fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: bool) {
+fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: bool) -> bool {
     let language = desktop_locale::language(ui);
-    let (outer, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 70.0),
-        egui::Sense::focusable_noninteractive(),
-    );
+    let (outer, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::click());
     let last = days.len() - 1;
     let stored = ui.data(|data| data.get_temp::<NaiveDate>(response.id));
     let stored = stored.and_then(|date| days.binary_search_by_key(&date, |(day, _)| *day).ok());
@@ -340,15 +338,20 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     response.widget_info(|| {
         let (day, total) = days[active.unwrap_or(last)];
         egui::WidgetInfo::labeled(
-            egui::Role::GraphicsObject,
+            egui::Role::Button,
             true,
-            tooltip(day, total, language, true),
+            format!(
+                "{} · {}",
+                language.text(Text::Trends),
+                tooltip(day, total, language, true)
+            ),
         )
     });
     let (labels, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 11.0), egui::Sense::hover());
+    let opened = response.clicked();
     if !ui.is_rect_visible(outer.union(labels)) {
-        return;
+        return opened;
     }
     let peak = days
         .iter()
@@ -405,6 +408,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             palette.secondary,
         );
     }
+    opened
 }
 
 fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
@@ -455,6 +459,49 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trend_keyboard_previews_dates_and_opens_the_widget_trends() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let today = first.succ_opt().unwrap();
+        let ctx = egui::Context::default();
+        let frame = |key, focus| {
+            let mut input = egui::RawInput::default();
+            if let Some(key) = key {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut result = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                let id = ui.next_auto_id();
+                if focus {
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                let opened = draw_trend(
+                    ui,
+                    &[(first, 140), (today, 350)],
+                    Palette::workspace(ui),
+                    true,
+                );
+                let selected = ui.data(|data| data.get_temp::<NaiveDate>(id));
+                result = Some((opened, selected));
+            });
+            output.textures_delta.clear();
+            result.unwrap()
+        };
+        assert_eq!(frame(None, true), (false, Some(today)));
+        assert_eq!(
+            frame(Some(egui::Key::ArrowLeft), false),
+            (false, Some(first))
+        );
+        assert_eq!(frame(Some(egui::Key::Enter), false), (true, Some(first)));
+        assert_eq!(frame(Some(egui::Key::Space), false), (true, Some(first)));
+    }
 
     #[test]
     fn trend_point_tokens_use_the_saved_label_format() {

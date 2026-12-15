@@ -117,6 +117,9 @@ enum Action {
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
+    DashboardWindowTab(dashboard_window::Pane),
+    DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
+    DashboardWindowTrends(dashboard_trends::Query),
     ObserveDashboardWindow(dashboard_window::ViewportObservation),
     NavigateFromDashboardWindow(dashboard::Destination),
     Overview(Period),
@@ -462,6 +465,20 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
+                "dashboard-window-overview" => {
+                    Action::DashboardWindowTab(dashboard_window::Pane::Overview)
+                }
+                "dashboard-window-trends" => {
+                    Action::DashboardWindowTab(dashboard_window::Pane::Trends)
+                }
+                line if line.starts_with("dashboard-window-controls ") => {
+                    let Ok(controls) =
+                        serde_json::from_str(&line["dashboard-window-controls ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardWindowTrendControls(controls)
+                }
                 "dashboard-window-week" => Action::DashboardWindowRange(Period::Week),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30, None),
@@ -853,6 +870,9 @@ enum BenchmarkEvent {
         codex: u128,
         claude: u128,
     },
+    SeparateTrends {
+        presentation: dashboard_trends::Presentation,
+    },
     ModelTrends {
         range: Period,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1183,7 +1203,8 @@ enum DashboardTab {
     Activity,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum TrendBreakdown {
     #[default]
     Tool,
@@ -1624,17 +1645,13 @@ struct TrayApp {
     overview: dashboard::Overview,
     dashboard_window: dashboard_window::Window,
     chrome: chrome::Chrome,
-    dashboard_period: Period,
-    trend_breakdown: TrendBreakdown,
-    trends: dashboard_trends::Controls,
+    trends: dashboard_trends::View,
     model_trends: Option<Arc<ModelTrends>>,
     model_trends_error: Option<&'static str>,
-    reported_models: Option<(Period, Option<dashboard_trends::ExtendedRange>)>,
     activity_view: ActivityView,
     project_view: ProjectView,
     detail_view: Option<DetailView>,
     detail_revision: u64,
-    reported_dashboard: Option<(usize, ByTool<u128>)>,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
     hub_usage_version: u64,
@@ -1769,17 +1786,13 @@ impl TrayApp {
             overview: dashboard::Overview::default(),
             dashboard_window: dashboard_window::Window::load(&state_root, sender.clone()),
             chrome,
-            dashboard_period: Period::Last30,
-            trend_breakdown: TrendBreakdown::Tool,
-            trends: dashboard_trends::Controls::default(),
+            trends: dashboard_trends::View::default(),
             model_trends: None,
             model_trends_error: None,
-            reported_models: None,
             activity_view: ActivityView::default(),
             project_view: ProjectView::default(),
             detail_view: None,
             detail_revision: 0,
-            reported_dashboard: None,
             hub_observed_at: None,
             hub_stale: false,
             hub_usage_version: 0,
@@ -2009,7 +2022,7 @@ impl TrayApp {
             self.session_view.home_target_missing = false;
         }
         if page == Page::Dashboard {
-            self.reported_dashboard = None;
+            self.trends.reported_dashboard = None;
         }
         self.sync_detail_visibility(ctx);
         ctx.request_repaint();
@@ -2029,7 +2042,7 @@ impl TrayApp {
             && self.session_view.selected.is_none()
             && self.session_view.range != SessionRange::Yesterday
             && !self.hub_receiver.remote_sessions();
-        let separate_dashboard = self.dashboard_window.reading();
+        let separate_dashboard = self.dashboard_window.overview_period().is_some();
         self.collector.watch_home_sessions(
             separate_dashboard
                 || (visible && (self.page == Page::Usage || overview || local_session_list)),
@@ -2057,21 +2070,7 @@ impl TrayApp {
                         }),
                 ),
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
-                (Page::Dashboard, DashboardTab::Trends)
-                    if self.trend_breakdown == TrendBreakdown::Tool
-                        && self.trends.extended.is_some()
-                        && !self.trends.pricing =>
-                {
-                    Some(DetailView::Activity)
-                }
-                (Page::Dashboard, DashboardTab::Trends)
-                    if self.trend_breakdown == TrendBreakdown::Model || self.trends.pricing =>
-                {
-                    Some(DetailView::ModelTrends {
-                        pricing: self.trends.pricing,
-                        extended: self.trends.extended.is_some(),
-                    })
-                }
+                (Page::Dashboard, DashboardTab::Trends) => self.trends.query().detail(false),
                 (Page::Usage, _)
                     if self
                         .home_settings
@@ -2103,7 +2102,7 @@ impl TrayApp {
             Some(DetailView::Activity) => self.activity_view.load(),
             Some(DetailView::ModelTrends { pricing, extended }) => {
                 self.model_trends_error = None;
-                self.reported_models = None;
+                self.trends.reported_models = None;
                 if self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview {
                     self.model_trends = None;
                 }
@@ -2111,7 +2110,7 @@ impl TrayApp {
                     self.activity_view.load();
                 }
                 if pricing && let Some(report) = &mut self.model_trends {
-                    Arc::make_mut(report).pricing = None;
+                    Arc::make_mut(report).clear_pricing();
                 }
             }
             None => (),
@@ -2261,16 +2260,29 @@ impl TrayApp {
     }
 
     fn publish_dashboard_window(&self, ctx: &Context) {
-        if !self.dashboard_window.reading() {
-            return;
+        let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
+        if let Some(period) = self.dashboard_window.overview_period() {
+            let details = if shares_detail {
+                self.primary_overview_details()
+            } else {
+                self.dashboard_window.overview_details()
+            };
+            let frame = self.prepare_dashboard_overview(period, details);
+            self.dashboard_window.publish_overview(ctx, frame);
+        } else if let Some(query) = self.dashboard_window.trend_query() {
+            let (activity, model, error) = if shares_detail {
+                (
+                    &self.activity_view,
+                    self.model_trends.as_ref(),
+                    self.model_trends_error,
+                )
+            } else {
+                let (model, error) = self.dashboard_window.trend_details();
+                (&self.dashboard_window.activity, model, error)
+            };
+            let frame = self.prepare_trends(query, activity, model, error);
+            self.dashboard_window.publish_trends(ctx, frame);
         }
-        let details = if self.dashboard_window.shares_detail(self.detail_view) {
-            self.primary_overview_details()
-        } else {
-            self.dashboard_window.overview_details()
-        };
-        let frame = self.prepare_dashboard_overview(self.dashboard_window.period, details);
-        self.dashboard_window.publish(ctx, frame);
     }
 
     fn dashboard_ui(&mut self, ui: &mut Ui) {
@@ -2309,191 +2321,24 @@ impl TrayApp {
                 });
             return;
         }
-        let selection = (
-            self.dashboard_period,
-            self.trend_breakdown,
-            self.trends.extended,
-            self.trends.pricing,
-        );
-        self.trends.dates(ui, &mut self.dashboard_period);
-        let days = match self.trends.extended {
-            Some(long) => {
-                self.activity_view
-                    .trend_days(today, long, history, self.snapshot.as_ref())
-            }
-            None => chart_days(
-                self.dashboard_period,
-                today,
-                history,
-                self.snapshot.as_ref(),
-            ),
-        };
-        let totals = range_totals(&days).filter(|_| !days.is_empty());
-        let palette = Palette::workspace(ui);
-        let model_start = if self.trends.extended.is_some() {
-            crate::calendar::activity_start(today)
-        } else {
-            crate::history::window_start(today)
-        };
-        let model_report = self
-            .model_trends
-            .as_ref()
-            .filter(|report| report.through == today && report.first <= model_start);
-        let chart = model_report
-            .filter(|_| self.trend_breakdown == TrendBreakdown::Model)
-            .map(|report| ModelChart::new(&days, report, palette));
-        self.trends.filters(
-            ui,
-            &mut self.trend_breakdown,
-            &days,
-            chart.as_ref(),
-            &self.model_settings.aliases,
-        );
-        if selection
-            != (
-                self.dashboard_period,
-                self.trend_breakdown,
-                self.trends.extended,
-                self.trends.pricing,
-            )
+        if ui
+            .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
+            .clicked()
         {
+            self.dashboard_window.open(ui.ctx());
+            self.sync_detail_visibility(ui.ctx());
+        }
+        let query = self.trends.query();
+        let frame = self.prepare_trends(
+            query,
+            &self.activity_view,
+            self.model_trends.as_ref(),
+            self.model_trends_error,
+        );
+        self.trends.draw(ui, Some(&frame), self.benchmark, false);
+        if query != self.trends.query() {
             self.sync_detail_visibility(ui.ctx());
             ui.ctx().request_repaint();
-            return;
-        }
-        ui.add_space(8.0);
-
-        egui::ScrollArea::vertical()
-            .id_salt("dashboard-trends")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if let Some(error) = self.history_error.or(self.message) {
-                    ui.label(error);
-                }
-                if self.trends.extended.is_some() {
-                    if let Some(status) = self.activity_view.trend_status(today) {
-                        ui.label(status);
-                    } else if days.is_empty() {
-                        ui.label("No recorded daily history.");
-                    }
-                    if let Some(first) = days.first() {
-                        let language = desktop_locale::language(ui);
-                        ui.small(format!(
-                            "{} – {}",
-                            history_date(language, first.date),
-                            history_date(language, today)
-                        ));
-                    }
-                }
-                if days.is_empty() {
-                    return;
-                }
-                if self.trends.pricing {
-                    let pricing = model_report.and_then(|report| report.pricing.as_ref());
-                    if let Some(error) = self.model_trends_error {
-                        ui.label(error);
-                    }
-                    if let Some(pricing) = pricing {
-                        let filtered = chart
-                            .as_ref()
-                            .filter(|_| !self.trends.models.is_empty())
-                            .map(|chart| chart.filtered(&self.trends.models, palette));
-                        dashboard_trend_costs::draw(
-                            ui,
-                            &days,
-                            pricing,
-                            filtered.as_ref().or(chart.as_ref()),
-                            &self.trends,
-                            self.trend_breakdown,
-                            (&self.model_settings.aliases, self.currency.display()),
-                        );
-                    } else if self.model_trends_error.is_none() {
-                        ui.label("Reading daily cost…");
-                    }
-                    return;
-                }
-                match self.trend_breakdown {
-                    TrendBreakdown::Tool => {
-                        if self.trends.tools.is_empty() {
-                            self.trends.draw(ui, &days, &days, BarMode::Tool);
-                        } else {
-                            let mut filtered = days.clone();
-                            dashboard_trends::filter_tools(&mut filtered, &self.trends.tools);
-                            self.trends.draw(ui, &filtered, &days, BarMode::Tool);
-                        }
-                    }
-                    TrendBreakdown::Model => {
-                        if let Some(error) = self.model_trends_error {
-                            ui.label(error);
-                        }
-                        if let Some(chart) = &chart {
-                            let filtered = (!self.trends.models.is_empty())
-                                .then(|| chart.filtered(&self.trends.models, palette));
-                            self.trends.draw(
-                                ui,
-                                &days,
-                                &days,
-                                BarMode::Model(
-                                    filtered.as_ref().unwrap_or(chart),
-                                    &self.model_settings.aliases,
-                                ),
-                            );
-                            let scope = (self.dashboard_period, self.trends.extended);
-                            let ready = if self.trends.extended.is_some() {
-                                self.activity_view.trend_status(today).is_none()
-                            } else {
-                                totals.is_some()
-                            };
-                            if self.benchmark
-                                && ready
-                                && self.model_trends_error.is_none()
-                                && self.reported_models != Some(scope)
-                            {
-                                self.reported_models = Some(scope);
-                                emit_benchmark(BenchmarkEvent::ModelTrends {
-                                    range: self.dashboard_period,
-                                    extended_days: self
-                                        .trends
-                                        .extended
-                                        .map(dashboard_trends::ExtendedRange::days),
-                                    days: days
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(index, day)| {
-                                            (
-                                                day.date,
-                                                chart
-                                                    .models(index)
-                                                    .map(|(model, n)| (model.to_owned(), n))
-                                                    .collect(),
-                                            )
-                                        })
-                                        .collect(),
-                                });
-                            }
-                        } else if self.model_trends_error.is_none() {
-                            ui.label("Reading daily model usage…");
-                        }
-                    }
-                }
-                let unfiltered = match self.trend_breakdown {
-                    TrendBreakdown::Tool => self.trends.tools.is_empty(),
-                    TrendBreakdown::Model => self.trends.models.is_empty(),
-                };
-                if unfiltered {
-                    show_range_summary(ui, &days, totals, self.appearance.tool_rows());
-                }
-            });
-        let rendered = totals.map(|totals| (days.len(), totals));
-        if self.benchmark && rendered != self.reported_dashboard {
-            self.reported_dashboard = rendered;
-            if let Some((days, [codex, claude, ..])) = rendered {
-                emit_benchmark(BenchmarkEvent::Dashboard {
-                    days,
-                    codex,
-                    claude,
-                });
-            }
         }
     }
 
@@ -2795,6 +2640,7 @@ impl TrayApp {
         let mut displayed_cost = None;
         let mut destination = None;
         let mut sessions_destination = None;
+        let mut home_dashboard_tab = DashboardTab::Activity;
         egui::ScrollArea::vertical()
             .id_salt("home")
             .auto_shrink([false, false])
@@ -2892,14 +2738,18 @@ impl TrayApp {
                             }
                         }
                         home::Section::Trends => {
-                            if let Some(activity) = &activity {
-                                activity.trend(ui, self.home_settings.show_exact_trend_tokens());
+                            if let Some(activity) = &activity
+                                && activity.trend(ui, self.home_settings.show_exact_trend_tokens())
+                            {
+                                home_dashboard_tab = DashboardTab::Trends;
+                                destination = Some(Page::Dashboard);
                             }
                         }
                         home::Section::Activity => {
                             if let Some(activity) = &activity
                                 && activity.grid(ui, today, &mut self.activity_view.selected)
                             {
+                                home_dashboard_tab = DashboardTab::Activity;
                                 destination = Some(Page::Dashboard);
                             }
                         }
@@ -2944,7 +2794,7 @@ impl TrayApp {
             self.set_page(Page::Sessions, ui.ctx());
         } else if let Some(page) = destination {
             if page == Page::Dashboard {
-                self.dashboard_tab = DashboardTab::Activity;
+                self.dashboard_tab = home_dashboard_tab;
             }
             self.set_page(page, ui.ctx());
         }
@@ -3213,7 +3063,7 @@ impl TrayApp {
             Some(DetailView::ModelTrends { pricing: true, .. })
         );
         if !active_trends && let Some(report) = &mut self.model_trends {
-            Arc::make_mut(report).pricing = None;
+            Arc::make_mut(report).clear_pricing();
         }
         if active_trends || matches!(self.detail_view, Some(DetailView::Projects(_))) {
             self.refresh_detail();
@@ -3249,13 +3099,13 @@ impl TrayApp {
         self.drawn_total = None;
         self.reported_total = None;
         self.reported_history = None;
-        self.reported_dashboard = None;
+        self.trends.reported_dashboard = None;
         self.dashboard_window.clear_detail();
         self.reported_currency = None;
         self.model_trends = None;
         self.model_trends_error = None;
-        self.reported_models = None;
-        self.trends = dashboard_trends::Controls::default();
+        self.trends.reported_models = None;
+        self.trends.reset_collection();
         self.session_view.reset();
         self.activity_view = ActivityView::default();
         self.project_view.report = None;
@@ -3379,7 +3229,9 @@ impl eframe::App for TrayApp {
                     self.hub_stale = false;
                     publish_hub = true;
                     self.snapshot = Some(snapshot);
-                    self.activity_view.update_today(archived.map(|day| *day));
+                    let archived = archived.map(|day| *day);
+                    self.activity_view.update_today(archived);
+                    self.dashboard_window.activity.update_today(archived);
                     self.snapshot_saved = false;
                     self.message = None;
                 }
@@ -3399,7 +3251,7 @@ impl eframe::App for TrayApp {
                     self.history_reconciled = reconciled;
                     self.retained_history_days = retained_days;
                     self.hub_session_days = None;
-                    self.reported_models = None;
+                    self.trends.reported_models = None;
                 }
                 Update::HistoryError(message) => {
                     self.history_error = Some(message);
@@ -3440,7 +3292,7 @@ impl eframe::App for TrayApp {
                                 }
                                 self.model_trends = Some(Arc::new(report));
                                 self.model_trends_error = None;
-                                self.reported_models = None;
+                                self.trends.reported_models = None;
                             }
                             Err(error) => match self.detail_view {
                                 Some(DetailView::Sessions) => self.session_view.update(Err(error)),
@@ -3461,7 +3313,7 @@ impl eframe::App for TrayApp {
                                         self.activity_view.fail(error);
                                     }
                                     if let Some(report) = &mut self.model_trends {
-                                        Arc::make_mut(report).pricing = None;
+                                        Arc::make_mut(report).clear_pricing();
                                     }
                                 }
                                 None => (),
@@ -3776,6 +3628,19 @@ impl eframe::App for TrayApp {
                     self.dashboard_window
                         .watch(&self.collector, self.detail_view);
                 }
+                Action::DashboardWindowTab(pane) => {
+                    self.dashboard_window.set_pane(pane);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardWindowTrendControls(controls) => {
+                    self.dashboard_window.apply_benchmark_controls(controls);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardWindowTrends(query) => {
+                    self.dashboard_window.set_trends(query);
+                    self.dashboard_window
+                        .watch(&self.collector, self.detail_view);
+                }
                 Action::ObserveDashboardWindow(observation) => {
                     self.dashboard_window
                         .observe(ctx, observation, self.benchmark);
@@ -3787,14 +3652,16 @@ impl eframe::App for TrayApp {
                 }
                 Action::Dashboard(period) => {
                     if let Some(period) = period {
-                        self.trends = dashboard_trends::Controls::default();
+                        self.trends = dashboard_trends::View::default();
                         self.dashboard_tab = DashboardTab::Trends;
-                        self.dashboard_period = period;
-                        self.trend_breakdown = TrendBreakdown::Tool;
+                        self.trends.set_query(dashboard_trends::Query {
+                            period,
+                            ..Default::default()
+                        });
                     } else {
                         self.dashboard_tab = DashboardTab::Overview;
                     }
-                    self.reported_dashboard = None;
+                    self.trends.reported_dashboard = None;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -3805,12 +3672,15 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::ModelTrends(period, extended) => {
-                    self.trends = dashboard_trends::Controls::default();
-                    self.trends.extended = extended;
+                    self.trends = dashboard_trends::View::default();
                     self.dashboard_tab = DashboardTab::Trends;
-                    self.dashboard_period = period;
-                    self.trend_breakdown = TrendBreakdown::Model;
-                    self.reported_models = None;
+                    self.trends.set_query(dashboard_trends::Query {
+                        period,
+                        breakdown: TrendBreakdown::Model,
+                        extended,
+                        ..Default::default()
+                    });
+                    self.trends.reported_models = None;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -3930,10 +3800,7 @@ impl eframe::App for TrayApp {
             && self.dashboard_tab == DashboardTab::Overview
             && self.detail_view.is_some())
         .then_some(self.dashboard_overview_period);
-        let window_period = self
-            .dashboard_window
-            .reading()
-            .then_some(self.dashboard_window.period);
+        let window_period = self.dashboard_window.overview_period();
         let overview_ranges = [overview_period, window_period].into_iter().flatten();
         let overview_history = overview_ranges
             .clone()
@@ -3945,6 +3812,7 @@ impl eframe::App for TrayApp {
             self.bubble.shows_month()
                 || self.tray.shows_month()
                 || overview_history
+                || self.dashboard_window.trend_query().is_some()
                 || detail_history,
         );
         let model_watch = self
