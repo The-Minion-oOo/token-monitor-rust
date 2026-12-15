@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::num::NonZeroU64;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,6 +33,7 @@ pub(super) struct Snapshot {
     pub quota_session: Option<Window>,
     pub account: Option<Account>,
     pub credits: Option<Credits>,
+    pub reset_credits: Option<NonZeroU64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +87,22 @@ fn credits(value: &Value) -> Option<Credits> {
     legacy
         .all(|reading| reading == Some(first))
         .then_some(first)
+}
+
+fn reset_credits(value: &Value) -> Option<NonZeroU64> {
+    let reading = value
+        .get("rateLimitResetCredits")
+        .or_else(|| value.get("rate_limit_reset_credits"))?;
+    let count = reading
+        .get("availableCount")
+        .or_else(|| reading.get("available_count"))?;
+    let count = count
+        .as_f64()
+        .or_else(|| count.as_str()?.trim().parse().ok())?;
+    if !(1.0..=9_007_199_254_740_991.0).contains(&count) {
+        return None;
+    }
+    NonZeroU64::new(count.floor() as u64)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +356,11 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         Err(_) if credits.is_some() => (Vec::new(), None),
         Err(error) => return Err(error),
     };
+    let reset_credits = if windows.is_empty() && credits.is_none() {
+        None
+    } else {
+        reset_credits(&response)
+    };
     let checked = Utc::now();
     let account = if before.is_some() && !account_changed {
         let after = match read_account(&mut input, &mut output, 4, &mut account_changed) {
@@ -354,6 +377,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
         quota_session,
         account,
         credits,
+        reset_credits,
     })
 }
 
@@ -565,6 +589,63 @@ mod tests {
     }
 
     #[test]
+    fn reset_credits_are_separate_from_paid_credits_and_require_a_reading() {
+        let replay = |response| {
+            let mut replies = Vec::new();
+            for message in [
+                json!({"id": 1, "result": {}}),
+                json!({"id": 3, "result": {"account": null}}),
+                json!({"id": 2, "result": response}),
+            ] {
+                send(&mut replies, message).unwrap();
+            }
+            exchange(Vec::new(), replies.as_slice())
+        };
+        let payload = json!({
+            "rateLimits": {
+                "primary": {"usedPercent": 35, "windowDurationMins": 300, "resetsAt": 1800000120},
+                "credits": {"hasCredits": true, "balance": "12.50"}
+            },
+            "rateLimitResetCredits": {"availableCount": 2}
+        });
+        let reading = replay(payload.clone()).unwrap();
+        assert_eq!(reading.windows.len(), 1);
+        assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
+        assert_eq!(reading.reset_credits.map(NonZeroU64::get), Some(2));
+        let snake = json!({
+            "rate_limits": payload["rateLimits"],
+            "rate_limit_reset_credits": {"available_count": "1"}
+        });
+        assert_eq!(
+            replay(snake).unwrap().reset_credits.map(NonZeroU64::get),
+            Some(1)
+        );
+        for value in [
+            json!(0),
+            json!(-1),
+            json!("invalid"),
+            json!(true),
+            Value::Null,
+        ] {
+            let mut malformed = payload.clone();
+            malformed["rateLimitResetCredits"]["availableCount"] = value;
+            let reading = replay(malformed).unwrap();
+            assert_eq!(reading.reset_credits, None);
+            assert_eq!(reading.credits, Some(Credits::Balance(12.5)));
+        }
+        assert!(replay(json!({"rateLimitResetCredits": {"availableCount": 2}})).is_err());
+        assert!(
+            replay(json!({
+                "rateLimits": {},
+                "rateLimitResetCredits": {"availableCount": 2}
+            }))
+            .unwrap()
+            .reset_credits
+            .is_none()
+        );
+    }
+
+    #[test]
     fn sign_out_during_a_quota_read_discards_the_returned_quota() {
         let mut replies = Vec::new();
         for message in [
@@ -574,9 +655,10 @@ mod tests {
                 "account": {"type": "chatgpt"},
                 "workspaceRouting": {"chatgptAccountId": "fixture-workspace"}
             }}),
-            json!({"id": 2, "result": {"rateLimits": {
-                "primary": {"usedPercent": 35, "windowDurationMins": 300}
-            }}}),
+            json!({"id": 2, "result": {
+                "rateLimits": {"primary": {"usedPercent": 35, "windowDurationMins": 300}},
+                "rateLimitResetCredits": {"availableCount": 2}
+            }}),
             json!({"id": 4, "result": {"account": null, "requiresOpenaiAuth": true}}),
         ] {
             send(&mut replies, message).unwrap();

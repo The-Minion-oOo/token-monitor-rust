@@ -522,6 +522,17 @@ impl Limits {
                                 rows.extend(["Codex reported credits".to_owned(), label]);
                             }
                         }
+                        if let Some(resets) = reading.reset_credits {
+                            let label = if resets.get() == 1 {
+                                "1 reset".to_owned()
+                            } else {
+                                format!("{resets} resets")
+                            };
+                            ui.small(RichText::new(&label).monospace().strong());
+                            if benchmark {
+                                rows.push(label);
+                            }
+                        }
                     }
                     if let Some(key) = account_key {
                         hub.account_label_ui(ui, key);

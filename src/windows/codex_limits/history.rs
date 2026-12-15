@@ -211,6 +211,7 @@ mod tests {
                 quota_session: None,
                 account: None,
                 credits: None,
+                reset_credits: None,
             };
             let old = now - TimeDelta::seconds(6);
             assert_eq!(record(&path, &first, &sample(old, 12.0), now)?.len(), 1);
