@@ -124,12 +124,20 @@ impl Dock {
         if self.unreadable {
             return Err(READ_FAILED);
         }
+        fn update<T: Copy + Eq>(saved: &mut T, draft: &mut T, value: T) {
+            if draft == saved {
+                *draft = value;
+            }
+            *saved = value;
+        }
+
         let previous = self.saved.clone();
         let mut next = previous.clone();
+        let mut draft = self.draft.clone();
         match shortcut {
-            Shortcut::Toggle => next.enabled = !next.enabled,
-            Shortcut::AutoHide(value) => next.auto_hide = value,
-            Shortcut::Side(edge) => next.edge = edge,
+            Shortcut::Toggle => update(&mut next.enabled, &mut draft.enabled, !previous.enabled),
+            Shortcut::AutoHide(value) => update(&mut next.auto_hide, &mut draft.auto_hide, value),
+            Shortcut::Side(edge) => update(&mut next.edge, &mut draft.edge, edge),
         }
         if next == previous {
             return Ok(false);
@@ -137,9 +145,7 @@ impl Dock {
         if !self.save_layout(next) {
             return Err(SAVE_FAILED);
         }
-        if self.draft == previous {
-            self.draft = self.saved.clone();
-        }
+        self.draft = draft;
         Ok(previous.enabled != self.saved.enabled)
     }
 
@@ -368,9 +374,13 @@ mod tests {
         assert!(dock.save_layout(saved.clone()));
         dock.draft = Layout {
             display: Some("draft-display".into()),
+            auto_hide: false,
             ..saved.clone()
         };
-        let draft = dock.draft.clone();
+        let draft = Layout {
+            edge: Edge::Left,
+            ..dock.draft.clone()
+        };
         assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         assert!(dock.checked(Shortcut::Side(Edge::Left)));
         assert_eq!(dock.draft, draft);
@@ -382,6 +392,9 @@ mod tests {
                 ..saved
             }
         );
+
+        assert!(dock.save_layout(dock.draft.clone()));
+        assert_eq!(dock.saved, draft);
 
         dock.path = dock.path.join("unwritable.json");
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Err(SAVE_FAILED));
