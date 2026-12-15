@@ -110,6 +110,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare current, expired, and signed-out readings, generated credits and quotas, and Settings return. [Issue #247](https://github.com/The-Minion-oOo/token-monitor-rust/issues/247) · [PR #248](https://github.com/The-Minion-oOo/token-monitor-rust/pull/248) · [Results](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states)
   - [ ] Compare account controls and finish the remaining reset and credit presentation differences.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
+  - [x] Compare generated readouts and verify the seven native Open View commands. [Issue #251](https://github.com/The-Minion-oOo/token-monitor-rust/issues/251) · [PR #252](https://github.com/The-Minion-oOo/token-monitor-rust/pull/252) · [Results](WINDOWS_TRAY_READOUTS.md#open-view-and-readout-rows)
+  - [ ] Compare the remaining display and window controls, then verify native taskbar placement, hover, and keyboard delivery.
 - [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.
 - [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.
 - [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.

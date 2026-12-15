@@ -19,6 +19,7 @@ from windows_baseline import (
     APP_PAGE, DevTools, RenderEvents, iso, json_lines, port_for_run, read_json,
     repeat_until, roots_and_settings, send_command,
 )
+from windows_cli_sources import gemini, qwen
 from windows_model_pricing import fixture, settings
 from windows_scheduled_exports import append_turn
 from windows_session_search import SCANNER_SHA, digest
@@ -119,9 +120,37 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
                     else 'This Month · 660 tokens · $0.00476 USD'])
     config.write_text(json.dumps({'period': 'allTime', 'tokens': False}), encoding='utf-8')
     lifetime = reopen(['All Time · $0.00652 USD'])
+
+    mark = datetime.now().astimezone()
+    gemini_home = root / 'home/.gemini'
+    env['GEMINI_HOME'] = str(gemini_home)
+    gemini(gemini_home, mark)
+    qwen(root / 'home', mark)
+    config.write_text(json.dumps({
+        'period': 'today', 'tokens': True, 'cost': False, 'byTool': True, 'quota': True,
+    }), encoding='utf-8')
+
+    def collect_multi_tool(process):
+        events = RenderEvents(process)
+        prefixes = ('Today · Codex · 140 tokens', 'Today · Claude Code · 520 tokens',
+                    'Today · Gemini CLI · ', 'Today · Qwen · ', 'Codex quota (local)')
+
+        def enough_rows(event):
+            rows = event.get('rows', [])
+            return len(rows) == len(prefixes) and all(
+                row.startswith(prefix) for row, prefix in zip(rows, prefixes)
+            )
+
+        values = wait_render(process, events, enough_rows, 'Four tools and quota in the same tray menu')
+        send_command(process, 'quit')
+        assert process.wait(timeout=12) == 0
+        return values
+
+    multi_tool = run_app(root, env, command, collect_multi_tool, True)
     return {'initialRows': initial, 'hiddenUpdateRows': updated, 'reopenedRows': reopened,
             'monthRows': month, 'allTimeRows': lifetime, 'expiredWindowWhileHidden': True,
-            'resumedOldRolloutWhileHidden': True, 'withheldStaleUsageAndRecovered': True}
+            'resumedOldRolloutWhileHidden': True, 'withheldStaleUsageAndRecovered': True,
+            'multiToolRows': multi_tool}
 
 
 def check_javis(root, env, command, prior, url):
@@ -169,11 +198,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('electron', 'rust'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path,
+                        default=Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor')
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install.resolve(strict=True)
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
-    if digest(scanner) != SCANNER_SHA:
+    if digest(scanner) != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     rust = args.engine == 'rust'
     with tempfile.TemporaryDirectory(prefix='token-monitor-tray-') as folder:
@@ -192,9 +224,10 @@ def main():
             artifact = install / 'resources/app.asar'
             port = port_for_run()
             command = [str(install / 'Token Monitor.exe'), f'--user-data-dir={profile}', '--no-first-run',
-                       f'--remote-debugging-port={port}', '--remote-debugging-address=127.0.0.1']
+                       f'--remote-debugging-port={port}', '--remote-debugging-address=127.0.0.1',
+                       '--proxy-server=http://127.0.0.1:1']
             outcome = check_javis(root, env, command, prior, f'http://127.0.0.1:{port}')
-    result = {'engine': args.engine, 'scannerSha256': SCANNER_SHA, 'appSha256': digest(artifact), **outcome}
+    result = {'engine': args.engine, 'scannerSha256': args.scanner_sha256, 'appSha256': digest(artifact), **outcome}
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result), flush=True)
 
