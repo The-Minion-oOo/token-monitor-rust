@@ -1,8 +1,8 @@
 # Windows dashboard and project views
 
-Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open **Overview**. **Trends** shows tokens by tool or model for Week, 7 days, or 30 days. By tool also offers 90 and 365 days from retained history. Use the searchable filter, switch between Bars and K-line, or open **Exact daily counts** below **Daily breakdown**. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Matched Trends captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts)
+Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open **Overview**. **Trends** shows tokens by tool or model for Week, 7, 30, 90, or 365 days, and All. All starts at the first recorded usage day within the last 370 calendar days. Use the searchable filter, switch between Bars and K-line, or open **Exact daily counts** below **Daily breakdown**. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Matched Trends captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-extended-history)
 
-Choose **Cost** to see verified daily estimates for Week, 7 days, or 30 days. If a retained day has no source pricing, its token count stays in the ledger and the cost chart leaves a gap. A priced subtotal appears in the ledger when part of the day's usage has prices. [Matched daily cost captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
+Choose **Cost** to see verified daily estimates for the selected range. If a retained day has no source pricing, its token count stays in the ledger and the cost chart leaves a gap. A priced subtotal appears in the ledger when part of the day's usage has prices. [Matched daily cost captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
 
 Choose **Projects** in the view selector at the bottom of the window to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Day, 7D, Month, 30D, or Total. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
 

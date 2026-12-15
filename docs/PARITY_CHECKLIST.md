@@ -85,10 +85,10 @@ I reopened visual parity after comparing the two builds with the same generated 
 - [ ] **V5 Dashboard Overview.**
   - [x] Open Overview from Home and the tray. Compare totals, token categories, live velocity, and workspace-to-session navigation. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225) · [PR #226](https://github.com/The-Minion-oOo/token-monitor-rust/pull/226) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-overview)
   - [ ] Compare the separate Dashboard window, message and active-time totals, extra summary panels, and alternate topology views.
-- [ ] **V6 Dashboard Trends.**
+- [x] **V6 Dashboard Trends.**
   - [x] Compare token bars and K-line, independent tool and model filters, retained tool ranges, and the daily ledger. [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227) · [PR #228](https://github.com/The-Minion-oOo/token-monitor-rust/pull/228) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts)
   - [x] Compare daily costs and check the tool and model controls. Verify missing costs after source logs are removed. [Issue #230](https://github.com/The-Minion-oOo/token-monitor-rust/issues/230) · [PR #231](https://github.com/The-Minion-oOo/token-monitor-rust/pull/231) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
-  - [ ] Verify longer model ranges and the All Time chart.
+  - [x] Compare 90 days, 365 days, and All with the same model data. Check the 370-day cap and the retained chart after log removal. [Issue #234](https://github.com/The-Minion-oOo/token-monitor-rust/issues/234) · [PR #235](https://github.com/The-Minion-oOo/token-monitor-rust/pull/235) · [Results](WINDOWS_MATCHED_PARITY.md#dashboard-trends-extended-history)
 - [ ] **V7 Projects and Activity navigation.**
   - [x] Compare local Projects as a main view, including date changes, empty and filtered lists, Settings return, and the day opened from Home. [Issue #232](https://github.com/The-Minion-oOo/token-monitor-rust/issues/232) · [PR #233](https://github.com/The-Minion-oOo/token-monitor-rust/pull/233) · [Results](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
   - [ ] Compare per-project cost and project grouping across devices.

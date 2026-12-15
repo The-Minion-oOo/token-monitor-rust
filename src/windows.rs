@@ -101,7 +101,7 @@ enum Action {
         Option<(Option<usize>, subscriptions::Draft)>,
     ),
     Dashboard(Option<Period>),
-    ModelTrends(Period),
+    ModelTrends(Period, Option<dashboard_trends::ExtendedRange>),
     Activity,
     Projects(ProjectRange),
     SearchSessions(String),
@@ -431,9 +431,20 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "overview" => Action::Dashboard(None),
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
-                "models-last30" => Action::ModelTrends(Period::Last30),
-                "models-last7" => Action::ModelTrends(Period::Last7),
-                "models-week" => Action::ModelTrends(Period::Week),
+                "models-last30" => Action::ModelTrends(Period::Last30, None),
+                "models-last7" => Action::ModelTrends(Period::Last7, None),
+                "models-week" => Action::ModelTrends(Period::Week, None),
+                "models-last90" => Action::ModelTrends(
+                    Period::Last30,
+                    Some(dashboard_trends::ExtendedRange::Last90),
+                ),
+                "models-last365" => Action::ModelTrends(
+                    Period::Last30,
+                    Some(dashboard_trends::ExtendedRange::Last365),
+                ),
+                "models-all" => {
+                    Action::ModelTrends(Period::Last30, Some(dashboard_trends::ExtendedRange::All))
+                }
                 "activity" => Action::Activity,
                 "projects-today" => Action::Projects(ProjectRange::Today),
                 "projects-last7" => Action::Projects(ProjectRange::Last7),
@@ -794,6 +805,8 @@ enum BenchmarkEvent {
     },
     ModelTrends {
         range: Period,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extended_days: Option<u64>,
         days: BTreeMap<NaiveDate, BTreeMap<String, u128>>,
     },
     Activity {
@@ -1397,7 +1410,7 @@ struct TrayApp {
     trends: dashboard_trends::Controls,
     model_trends: Option<ModelTrends>,
     model_trends_error: Option<&'static str>,
-    reported_models: Option<Period>,
+    reported_models: Option<(Period, Option<dashboard_trends::ExtendedRange>)>,
     activity_view: ActivityView,
     project_view: ProjectView,
     detail_view: Option<DetailView>,
@@ -1693,7 +1706,10 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = Some("Refreshing usage…");
         self.collector.refresh();
-        if self.detail_view == Some(DetailView::ModelTrends { pricing: true }) {
+        if matches!(
+            self.detail_view,
+            Some(DetailView::ModelTrends { pricing: true, .. })
+        ) {
             self.refresh_detail();
         }
     }
@@ -1792,7 +1808,8 @@ impl TrayApp {
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
                 (Page::Dashboard, DashboardTab::Trends)
                     if self.trend_breakdown == TrendBreakdown::Tool
-                        && self.trends.long_days.is_some() =>
+                        && self.trends.extended.is_some()
+                        && !self.trends.pricing =>
                 {
                     Some(DetailView::Activity)
                 }
@@ -1801,6 +1818,7 @@ impl TrayApp {
                 {
                     Some(DetailView::ModelTrends {
                         pricing: self.trends.pricing,
+                        extended: self.trends.extended.is_some(),
                     })
                 }
                 (Page::Usage, _)
@@ -1830,9 +1848,12 @@ impl TrayApp {
             Some(DetailView::Sessions) => self.session_view.load(),
             Some(DetailView::Projects(_)) => self.project_view.load(),
             Some(DetailView::Activity) => self.activity_view.load(),
-            Some(DetailView::ModelTrends { pricing }) => {
+            Some(DetailView::ModelTrends { pricing, extended }) => {
                 self.model_trends_error = None;
                 self.reported_models = None;
+                if extended {
+                    self.activity_view.load();
+                }
                 if pricing && let Some(report) = &mut self.model_trends {
                     report.pricing = None;
                 }
@@ -1985,12 +2006,11 @@ impl TrayApp {
         let selection = (
             self.dashboard_period,
             self.trend_breakdown,
-            self.trends.long_days,
+            self.trends.extended,
             self.trends.pricing,
         );
-        self.trends
-            .dates(ui, &mut self.dashboard_period, self.trend_breakdown);
-        let days = match self.trends.long_days {
+        self.trends.dates(ui, &mut self.dashboard_period);
+        let days = match self.trends.extended {
             Some(long) => {
                 self.activity_view
                     .trend_days(today, long, history, self.snapshot.as_ref())
@@ -2002,16 +2022,19 @@ impl TrayApp {
                 self.snapshot.as_ref(),
             ),
         };
-        let totals = range_totals(&days);
+        let totals = range_totals(&days).filter(|_| !days.is_empty());
         let palette = Palette::workspace(ui);
-        let chart = self
+        let model_start = if self.trends.extended.is_some() {
+            crate::calendar::activity_start(today)
+        } else {
+            crate::history::window_start(today)
+        };
+        let model_report = self
             .model_trends
             .as_ref()
-            .filter(|report| {
-                self.trend_breakdown == TrendBreakdown::Model
-                    && report.through == today
-                    && self.trends.long_days.is_none()
-            })
+            .filter(|report| report.through == today && report.first <= model_start);
+        let chart = model_report
+            .filter(|_| self.trend_breakdown == TrendBreakdown::Model)
             .map(|report| ModelChart::new(&days, report, palette));
         self.trends.filters(
             ui,
@@ -2020,14 +2043,11 @@ impl TrayApp {
             chart.as_ref(),
             &self.model_settings.aliases,
         );
-        if self.trend_breakdown == TrendBreakdown::Model {
-            self.trends.long_days = None;
-        }
         if selection
             != (
                 self.dashboard_period,
                 self.trend_breakdown,
-                self.trends.long_days,
+                self.trends.extended,
                 self.trends.pricing,
             )
         {
@@ -2044,17 +2064,26 @@ impl TrayApp {
                 if let Some(error) = self.history_error.or(self.message) {
                     ui.label(error);
                 }
-                if self.trends.long_days.is_some()
-                    && let Some(status) = self.activity_view.trend_status(today)
-                {
-                    ui.label(status);
+                if self.trends.extended.is_some() {
+                    if let Some(status) = self.activity_view.trend_status(today) {
+                        ui.label(status);
+                    } else if days.is_empty() {
+                        ui.label("No recorded daily history.");
+                    }
+                    if let Some(first) = days.first() {
+                        let language = desktop_locale::language(ui);
+                        ui.small(format!(
+                            "{} – {}",
+                            history_date(language, first.date),
+                            history_date(language, today)
+                        ));
+                    }
+                }
+                if days.is_empty() {
+                    return;
                 }
                 if self.trends.pricing {
-                    let pricing = self
-                        .model_trends
-                        .as_ref()
-                        .filter(|report| report.through == today)
-                        .and_then(|report| report.pricing.as_ref());
+                    let pricing = model_report.and_then(|report| report.pricing.as_ref());
                     if let Some(error) = self.model_trends_error {
                         ui.label(error);
                     }
@@ -2103,14 +2132,24 @@ impl TrayApp {
                                     &self.model_settings.aliases,
                                 ),
                             );
+                            let scope = (self.dashboard_period, self.trends.extended);
+                            let ready = if self.trends.extended.is_some() {
+                                self.activity_view.trend_status(today).is_none()
+                            } else {
+                                totals.is_some()
+                            };
                             if self.benchmark
-                                && totals.is_some()
+                                && ready
                                 && self.model_trends_error.is_none()
-                                && self.reported_models != Some(self.dashboard_period)
+                                && self.reported_models != Some(scope)
                             {
-                                self.reported_models = Some(self.dashboard_period);
+                                self.reported_models = Some(scope);
                                 emit_benchmark(BenchmarkEvent::ModelTrends {
                                     range: self.dashboard_period,
+                                    extended_days: self
+                                        .trends
+                                        .extended
+                                        .map(dashboard_trends::ExtendedRange::days),
                                     days: days
                                         .iter()
                                         .enumerate()
@@ -2758,9 +2797,10 @@ impl TrayApp {
                                 self.refresh_detail();
                             } else if current == Page::Dashboard {
                                 self.refresh();
-                                if self.detail_view
-                                    != Some(DetailView::ModelTrends { pricing: true })
-                                {
+                                if !matches!(
+                                    self.detail_view,
+                                    Some(DetailView::ModelTrends { pricing: true, .. })
+                                ) {
                                     self.refresh_detail();
                                 }
                             } else {
@@ -2832,7 +2872,10 @@ impl TrayApp {
     }
 
     fn invalidate_trend_pricing(&mut self) {
-        if self.detail_view == Some(DetailView::ModelTrends { pricing: true }) {
+        if matches!(
+            self.detail_view,
+            Some(DetailView::ModelTrends { pricing: true, .. })
+        ) {
             self.refresh_detail();
         } else if let Some(report) = &mut self.model_trends {
             report.pricing = None;
@@ -3043,7 +3086,10 @@ impl eframe::App for TrayApp {
                             Ok(DetailReport::Activity { history, warning }) => {
                                 self.activity_view.update(history, warning);
                             }
-                            Ok(DetailReport::ModelTrends(report)) => {
+                            Ok(DetailReport::ModelTrends { report, activity }) => {
+                                if let Some((history, warning)) = activity {
+                                    self.activity_view.update(history, warning);
+                                }
                                 self.model_trends = Some(report);
                                 self.model_trends_error = None;
                                 self.reported_models = None;
@@ -3056,8 +3102,11 @@ impl eframe::App for TrayApp {
                                 Some(DetailView::Activity) => {
                                     self.activity_view.fail(error);
                                 }
-                                Some(DetailView::ModelTrends { .. }) => {
+                                Some(DetailView::ModelTrends { extended, .. }) => {
                                     self.model_trends_error = Some(error);
+                                    if extended {
+                                        self.activity_view.fail(error);
+                                    }
                                     if let Some(report) = &mut self.model_trends {
                                         report.pricing = None;
                                     }
@@ -3309,8 +3358,9 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::ModelTrends(period) => {
+                Action::ModelTrends(period, extended) => {
                     self.trends = dashboard_trends::Controls::default();
+                    self.trends.extended = extended;
                     self.dashboard_tab = DashboardTab::Trends;
                     self.dashboard_period = period;
                     self.trend_breakdown = TrendBreakdown::Model;

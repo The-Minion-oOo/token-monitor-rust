@@ -15,9 +15,26 @@ pub(super) enum Graph {
     Candles,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ExtendedRange {
+    Last90,
+    Last365,
+    All,
+}
+
+impl ExtendedRange {
+    pub(super) fn days(self) -> u64 {
+        match self {
+            Self::Last90 => 90,
+            Self::Last365 => 365,
+            Self::All => 370,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Controls {
-    pub(super) long_days: Option<u64>,
+    pub(super) extended: Option<ExtendedRange>,
     pub(super) tools: BTreeSet<Tool>,
     pub(super) models: BTreeSet<String>,
     pub(super) graph: Graph,
@@ -27,37 +44,33 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn dates(&mut self, ui: &mut Ui, period: &mut Period, breakdown: TrendBreakdown) {
+    pub(super) fn dates(&mut self, ui: &mut Ui, period: &mut Period) {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [(Period::Last7, "7D"), (Period::Last30, "30D")] {
                 if ui
-                    .selectable_label(self.long_days.is_none() && *period == value, label)
+                    .selectable_label(self.extended.is_none() && *period == value, label)
                     .clicked()
                 {
                     *period = value;
-                    self.long_days = None;
+                    self.extended = None;
                 }
             }
-            for (days, label) in [(90, "90D"), (365, "365D")] {
-                let selected = self.long_days == Some(days);
-                if ui
-                    .add_enabled(
-                        breakdown == TrendBreakdown::Tool,
-                        egui::Button::selectable(selected, label),
-                    )
-                    .on_disabled_hover_text("Longer ranges use retained totals by tool.")
-                    .clicked()
-                {
-                    self.long_days = Some(days);
-                    self.pricing = false;
+            for (range, label) in [
+                (ExtendedRange::Last90, "90D"),
+                (ExtendedRange::Last365, "365D"),
+                (ExtendedRange::All, "All"),
+            ] {
+                let button = ui.selectable_value(&mut self.extended, Some(range), label);
+                if range == ExtendedRange::All {
+                    button.on_hover_text("All available daily history, up to 370 calendar days.");
                 }
             }
             if ui
-                .selectable_label(self.long_days.is_none() && *period == Period::Week, "Week")
+                .selectable_label(self.extended.is_none() && *period == Period::Week, "Week")
                 .clicked()
             {
                 *period = Period::Week;
-                self.long_days = None;
+                self.extended = None;
             }
         });
     }
@@ -75,14 +88,7 @@ impl Controls {
             ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
             ui.separator();
             ui.selectable_value(&mut self.pricing, false, "Tokens");
-            if ui
-                .selectable_label(self.pricing, "Cost")
-                .on_hover_text("Daily cost is available for Week, 7D, and 30D.")
-                .clicked()
-            {
-                self.pricing = true;
-                self.long_days = None;
-            }
+            ui.selectable_value(&mut self.pricing, true, "Cost");
             ui.separator();
             ui.selectable_value(breakdown, TrendBreakdown::Tool, "By tool");
             ui.selectable_value(breakdown, TrendBreakdown::Model, "By model");
