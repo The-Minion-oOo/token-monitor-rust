@@ -19,7 +19,6 @@ The Windows build shows usage history and estimated costs, including per-model b
 - **Manage usage and costs.** Choose which local folders to scan, set model prices and display currency, and save CSV or JSON exports manually or on a schedule. [Collection](docs/WINDOWS_COLLECTION.md) · [Model pricing](docs/WINDOWS_MODEL_PRICING.md) · [Display currency](docs/WINDOWS_DISPLAY_CURRENCY.md) · [Manual exports](docs/WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](docs/WINDOWS_SCHEDULED_EXPORTS.md)
 - **Run the Hub separately.** Start a console Hub on Linux or Windows. Connect the desktop app or use the headless agent to collect usage on another machine. [Standalone Hub](docs/STANDALONE_HUB.md) · [Headless agent](docs/HEADLESS_AGENT.md)
 
-![Windows Home showing token totals, Codex limits, model shares, and sessions.](docs/assets/windows-home-rows/rust-home-rows.jpg)
 
 [Home activity and daily trend](docs/assets/windows-home-activity/rust-home-activity-wide.jpg) · [Matched Windows captures and remaining visual gaps](docs/WINDOWS_MATCHED_PARITY.md)
 
