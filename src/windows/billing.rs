@@ -1,5 +1,7 @@
 use super::{
-    BenchmarkEvent, currency, dashboard_window, emit_benchmark,
+    BenchmarkEvent,
+    billing_calendar::{Calendar, Origin},
+    currency, dashboard_window, emit_benchmark,
     subscriptions::Subscriptions,
     top_ups::{Expense, Ledger},
 };
@@ -12,6 +14,13 @@ pub(super) enum List {
     #[default]
     Plans,
     Payments,
+}
+
+#[derive(Default)]
+pub(super) struct DashboardView {
+    list: List,
+    pub(super) calendar: Calendar,
+    summary: Option<Summary>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,9 +90,8 @@ impl Billing {
         &mut self,
         ui: &mut Ui,
         frame: Frame,
-        list: &mut List,
+        view: &mut DashboardView,
         benchmark: bool,
-        reported: &mut Option<Summary>,
     ) {
         let today = self.top_ups.today();
         let costs = if frame.day == today {
@@ -134,20 +142,46 @@ impl Billing {
                 });
             });
         });
-        let old = *list;
+        let old = view.list;
         ui.horizontal(|ui| {
-            ui.selectable_value(list, List::Plans, "Plans");
-            ui.selectable_value(list, List::Payments, "Top-ups and balances");
+            ui.selectable_value(&mut view.list, List::Plans, "Plans");
+            ui.selectable_value(&mut view.list, List::Payments, "Top-ups and balances");
         });
-        if old != *list {
+        if old != view.list {
             self.close_dialogs(ui.ctx(), ui.ctx().viewport_id());
         }
-        match list {
+        if let Some(entry) = view.calendar.draw(
+            ui,
+            today,
+            &self.plans,
+            &self.top_ups,
+            frame.rates,
+            benchmark,
+        ) {
+            let viewport = ui.ctx().viewport_id();
+            let target = match entry {
+                Origin::Plan(index) if self.plans.edit_calendar_entry(index, ui.ctx()) => {
+                    self.top_ups.close_dialogs(viewport);
+                    Some(List::Plans)
+                }
+                Origin::Record(index) if self.top_ups.edit_calendar_entry(index, ui.ctx()) => {
+                    self.plans.close_dialogs(viewport);
+                    Some(List::Payments)
+                }
+                _ => None,
+            };
+            if let Some(target) = target {
+                view.list = target;
+            } else {
+                ui.small("An edit is open in the other window.");
+            }
+        }
+        match view.list {
             List::Plans => self.plans.ui(ui, frame.rates),
             List::Payments => self.top_ups.ui(ui, today, &self.plans, frame.rates, costs),
         }
-        if benchmark && *reported != Some(summary) {
-            *reported = Some(summary);
+        if benchmark && view.summary != Some(summary) {
+            view.summary = Some(summary);
             emit_benchmark(BenchmarkEvent::DashboardBilling { summary });
         }
     }

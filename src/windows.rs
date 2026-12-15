@@ -2,6 +2,7 @@ mod activity;
 mod activity_home;
 mod appearance;
 mod billing;
+mod billing_calendar;
 mod bubble;
 mod chrome;
 mod codex_limits;
@@ -125,6 +126,7 @@ enum Action {
     DashboardToggleRange(Period),
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
+    DashboardCalendar(billing_calendar::Control),
     DashboardVelocity(bool),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
@@ -533,6 +535,20 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 }
                 "dashboard-window-trends" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Trends)
+                }
+                "dashboard-calendar-prev" => {
+                    Action::DashboardCalendar(billing_calendar::Control::Earlier)
+                }
+                "dashboard-calendar-next" => {
+                    Action::DashboardCalendar(billing_calendar::Control::Later)
+                }
+                command if command.starts_with("dashboard-calendar-date ") => {
+                    let Some(day) =
+                        subscriptions::date(&command["dashboard-calendar-date ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardCalendar(billing_calendar::Control::Pick(day))
                 }
                 line if line.starts_with("dashboard-window-controls ") => {
                     let Ok(controls) =
@@ -957,6 +973,9 @@ enum BenchmarkEvent {
     },
     DashboardBilling {
         summary: billing::Summary,
+    },
+    DashboardCalendar {
+        presentation: billing_calendar::Presentation,
     },
     SeparateTrends {
         presentation: dashboard_trends::Presentation,
@@ -3797,6 +3816,10 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_pane(ctx, pane);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardCalendar(control) => {
+                    let today = self.billing.lock().expect("Billing").top_ups.today();
+                    self.dashboard_window.calendar_control(ctx, today, control);
+                }
                 Action::DashboardVelocity(enabled) => {
                     self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
@@ -4548,7 +4571,7 @@ fn menu_chevron(ui: &Ui, center: egui::Pos2) {
     ));
 }
 
-fn data_card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
     let palette = Palette::workspace(ui);
     egui::Frame::new()
         .fill(palette.card)
@@ -4560,8 +4583,9 @@ fn data_card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
         .inner_margin(13)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            content(ui);
-        });
+            content(ui)
+        })
+        .inner
 }
 
 fn home_summary(
