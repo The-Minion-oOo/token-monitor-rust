@@ -41,6 +41,10 @@ pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
     })
 }
 
+pub(super) fn inline_header(ui: &Ui) -> bool {
+    ui.ctx().viewport_rect().width() >= 780.0
+}
+
 pub(super) fn ranges(ui: &mut Ui, period: &mut Period) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -69,7 +73,7 @@ pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
 
 impl TrayApp {
     pub(super) fn dashboard_overview(&mut self, ui: &mut Ui) {
-        if !self.dashboard_inline_header(ui) {
+        if !inline_header(ui) {
             ranges(ui, &mut self.dashboard_overview_period);
         }
         self.sync_detail_visibility(ui.ctx());
@@ -200,10 +204,6 @@ impl TrayApp {
         } else if open_limits {
             self.set_page(Page::CodexLimits, ui.ctx());
         }
-    }
-
-    pub(super) fn dashboard_inline_header(&self, ui: &Ui) -> bool {
-        ui.ctx().viewport_rect().width() >= 780.0
     }
 }
 

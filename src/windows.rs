@@ -2088,7 +2088,7 @@ impl TrayApp {
         if self.page != Page::Dashboard {
             return;
         }
-        if !self.dashboard_inline_header(ui) {
+        if !dashboard::inline_header(ui) {
             dashboard::tabs(ui, &mut self.dashboard_tab);
         }
         ui.add_space(8.0);
@@ -3716,7 +3716,7 @@ impl eframe::App for TrayApp {
                 } else if self.page == Page::Sessions && !self.hub_receiver.remote_sessions() {
                     self.session_view.date_header(ui, &mut self.chrome);
                     ui.add_space(16.0);
-                } else if self.page == Page::Dashboard && self.dashboard_inline_header(ui) {
+                } else if self.page == Page::Dashboard && dashboard::inline_header(ui) {
                     self.chrome.dashboard_header(ui, |ui| {
                         if self.dashboard_tab == DashboardTab::Overview {
                             dashboard::ranges(ui, &mut self.dashboard_overview_period);
@@ -4653,6 +4653,90 @@ mod tests {
         }
         assert!((heights[0] - heights[1]).abs() < 1.0);
         assert!(heights[0] < 70.0);
+    }
+
+    #[test]
+    fn home_and_dashboard_controls_fit_in_both_themes() {
+        use egui::epaint::Shape;
+
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            for (width, height) in [(340.0, 390.0), (900.0, 700.0)] {
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                let ctx = Context::default();
+                Palette::configure(&ctx);
+                ctx.set_theme(match theme {
+                    egui::Theme::Light => egui::ThemePreference::Light,
+                    egui::Theme::Dark => egui::ThemePreference::Dark,
+                });
+
+                let mut selected = Period::Month;
+                let mut tab = DashboardTab::Overview;
+                for (page, labels) in [
+                    (Page::Usage, &["DAY", "MONTH", "TOTAL"][..]),
+                    (
+                        Page::Dashboard,
+                        &[
+                            "DAY", "YDAY", "WEEK", "7D", "30D", "MONTH", "TOTAL", "Overview",
+                            "Trends", "Activity",
+                        ][..],
+                    ),
+                ] {
+                    let mut chrome = chrome::Chrome::default();
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(viewport),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            assert_eq!(ui.visuals().dark_mode, theme == egui::Theme::Dark);
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(15, 9))
+                                .show(ui, |ui| {
+                                    ui.set_min_size(ui.available_size());
+                                    Palette::workspace(ui).workspace_style(ui);
+                                    if page == Page::Usage {
+                                        chrome.home_header(ui, |ui| home_dates(ui, &mut selected));
+                                    } else if dashboard::inline_header(ui) {
+                                        chrome.dashboard_header(ui, |ui| {
+                                            dashboard::ranges(ui, &mut selected);
+                                            dashboard::tabs(ui, &mut tab);
+                                        });
+                                    } else {
+                                        chrome.header(ui);
+                                        ui.add_space(5.0);
+                                        dashboard::tabs(ui, &mut tab);
+                                        ui.add_space(8.0);
+                                        dashboard::ranges(ui, &mut selected);
+                                    }
+                                });
+                        },
+                    );
+                    output.textures_delta.clear();
+                    for label in labels {
+                        let (draw, painted) = output
+                            .shapes
+                            .iter()
+                            .find_map(|draw| match &draw.shape {
+                                Shape::Text(text) if text.galley.text() == *label => {
+                                    Some((draw, text.galley.rect.translate(text.pos.to_vec2())))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| {
+                                panic!("{theme:?}, {width} × {height}: missing {label}")
+                            });
+                        let visible = viewport.intersect(draw.clip_rect).expand(1.0);
+                        assert!(
+                            visible.contains_rect(painted),
+                            "{theme:?}, {width} × {height}: {label} {painted:?} outside {visible:?}"
+                        );
+                    }
+                    assert_eq!(selected, Period::Month);
+                    assert!(tab == DashboardTab::Overview);
+                }
+            }
+        }
     }
 
     #[test]
