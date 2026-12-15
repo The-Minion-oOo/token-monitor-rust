@@ -223,7 +223,7 @@ def replay(bundle, root, widget_fixture=None):
     profile = root / 'profile'
     widget_file = profile / 'widget-fixture' / 'widget-usage.json'
     widget_sizes = ['small', 'medium', 'large'] if widget_fixture else []
-    widget_rendered = widget_sizes if platform.machine() == 'arm64' else []
+    widget_rendered = widget_sizes
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_claude(home, now)
@@ -246,9 +246,8 @@ def replay(bundle, root, widget_fixture=None):
             assert snapshot['today']['codex']['tokens'] == '140'
             assert snapshot['today']['claude']['tokens'] == '210'
             assert snapshot['month']['combined']['tokens'] == str(350 + month_extra)
-            fixture_args = [str(widget_fixture), str(widget_file)]
-            if widget_rendered:
-                fixture_args.append('--render')
+            render_mode = '--render-quartz' if platform.machine() == 'x86_64' else '--render'
+            fixture_args = [str(widget_fixture), str(widget_file), render_mode]
             result = subprocess.check_output(fixture_args, env=env, text=True, timeout=30)
             assert json.loads(result) == {'widgetSizesChecked': ', '.join(widget_sizes),
                                           'renderedWidgetSizes': ', '.join(widget_rendered),
