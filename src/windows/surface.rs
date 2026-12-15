@@ -295,6 +295,35 @@ impl Font {
             )
         })
     }
+
+    pub fn measure_width(&self, label: &str) -> Option<i32> {
+        if self.0.is_null() {
+            return None;
+        }
+        let wide: Vec<_> = label.encode_utf16().collect();
+        let mut size = RECT::default();
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let previous = SelectObject(dc, self.0);
+            if previous.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let measured = DrawTextW(
+                dc,
+                wide.as_ptr(),
+                wide.len() as i32,
+                &mut size,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(dc, previous);
+            DeleteDC(dc);
+            (measured > 0 && size.right > 0).then_some(size.right)
+        }
+    }
 }
 
 impl Drop for Font {

@@ -766,8 +766,10 @@ enum BenchmarkEvent {
     },
     BubbleReadout {
         show_tokens: bool,
+        show_cost: bool,
         period: Option<Period>,
         tokens: Option<u128>,
+        cost: Option<String>,
     },
     BubblePlacement {
         bounds: [i32; 4],
@@ -3716,7 +3718,13 @@ impl eframe::App for TrayApp {
                 self.lifetime.as_ref().filter(|_| self.lifetime_reconciled),
             )
         };
-        self.bubble.update(ctx, usage);
+        self.bubble.update(ctx, currency, || {
+            let mut readout = usage();
+            if !self.recent_reconciled {
+                readout.recent = None;
+            }
+            readout
+        });
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), || {
                 (
