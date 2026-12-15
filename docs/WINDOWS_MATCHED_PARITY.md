@@ -442,3 +442,15 @@ Open Settings → Main → Date tabs to choose three to six ranges for Home, Too
 | Reset while a custom middle range is selected | Restores the remembered middle range. | Restores the remembered middle range. |
 
 The Javis run used an isolated profile. Rust tests exercised pointer and keyboard input in egui, both themes at 212.5, 340, and 900 logical pixels, a failed settings write, and reopening. With Day configured and hidden, the running Rust fixture showed Week with 660 tokens in Tools and Models. With Last 30 Days configured and shown, both views reported 920 tokens. Matched Windows captures and native input checks remain open.
+
+## Session detail ID and controls
+
+Open a local session and select **Copy ID** beside the ID. Codex uses the conversation UUID from the opened transcript when it is available. A filename with several UUIDs needs a transcript to confirm which ID to show. The sort button appears when the selected date range has recorded prompt rows.
+
+| Check | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Codex rollout filename with two UUIDs | Copied the ID from the first transcript metadata record. | Used the same ID in the clipboard command. |
+| Claude Code conversation | Copied the session ID. | Used the session ID in the clipboard command. |
+| Missing Codex transcript with an ambiguous filename | Hid the ID and sort controls. | Hides Copy ID for ambiguous or path-like keys and shows sorting only when there are prompt rows. |
+
+The running Rust fixture reopened one reply from each tool. Codex reported 100 input and 40 output tokens. Claude Code reported 150 input and 60 output tokens. The egui tests verified copying the full ID and pressing Enter on Back after loading. The controls fit at 212.5, 340, and 900 logical pixels with 120% text in both themes. Matched Windows captures and native clipboard checks remain open.

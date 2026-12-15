@@ -5,10 +5,11 @@ use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
 use crate::desktop_ui::usage_row;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
-use crate::transcripts::Turns;
+use crate::transcripts::{Turns, is_conversation_uuid};
 use crate::usage::{HomeSession, Session, Tokens, Tool};
 use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 mod prompt_rows;
@@ -442,31 +443,18 @@ impl SessionView {
             .expect("selected session has an index")
             .rows[position];
         let palette = Palette::workspace(ui);
-        let back = ui
-            .horizontal(|ui| {
-                let back = ui
-                    .button(format!("‹ {}", row.title))
-                    .on_hover_text("Back to Sessions");
-                if !row.is_retained() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.prompts_by_tokens {
-                            "Most tokens"
-                        } else {
-                            "Newest"
-                        };
-                        if ui
-                            .button(label)
-                            .on_hover_text("Change prompt order")
-                            .clicked()
-                        {
-                            self.prompts_by_tokens = !self.prompts_by_tokens;
-                            self.prompts.invalidate();
-                        }
-                    });
-                }
-                back
-            })
-            .inner;
+        let turns = self.turns.as_ref().filter(|_| {
+            row.transcript.is_some() && self.turn_source.as_ref() == row.transcript.as_ref()
+        });
+        if let Some(Ok(turns)) = turns
+            && !row.is_retained()
+        {
+            self.prompts.prepare(turns, scope, self.prompts_by_tokens);
+        }
+        let order =
+            (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
+                .then_some(&mut self.prompts_by_tokens);
+        let back = session_detail_heading(ui, &row.title, order);
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
         }
@@ -479,11 +467,12 @@ impl SessionView {
             ui.ctx().request_repaint();
             return;
         }
-        ui.small(
-            RichText::new(&row.session.id)
-                .monospace()
-                .color(palette.secondary),
-        );
+        let canonical = turns
+            .and_then(|turns| turns.as_ref().ok())
+            .and_then(|turns| turns.canonical_session_id.as_deref());
+        if let Some(id) = session_detail_id(row.session.tool, &row.session.id, canonical) {
+            session_id_line(ui, &id, palette);
+        }
         ui.small(RichText::new("This device").color(palette.secondary));
         if row.is_retained() {
             if let Some((day, tokens)) = row.coverage(scope.0, scope.1) {
@@ -500,10 +489,6 @@ impl SessionView {
             ui.small("Cost, token categories, and replies are unavailable for retained usage.");
             return;
         }
-        let turns = self
-            .turns
-            .as_ref()
-            .filter(|_| self.turn_source.as_ref() == row.transcript.as_ref());
         ui.separator();
         egui::CollapsingHeader::new("Session totals across all dates")
             .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
@@ -547,6 +532,179 @@ impl SessionView {
             }
         }
     }
+}
+
+fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) -> egui::Response {
+    let back_id = ui.make_persistent_id("session-detail-back");
+    let back = |ui: &mut Ui| {
+        ui.scope_builder(egui::UiBuilder::new().scope_id(back_id), |ui| {
+            let name = format!("Back to Sessions · {title}");
+            let response = ui
+                .add(egui::Button::new(format!("‹ {title}")).truncate())
+                .on_hover_text(&name);
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
+            response
+        })
+        .inner
+    };
+    let Some(by_tokens) = order else {
+        return back(ui);
+    };
+
+    let label = if *by_tokens { "Most tokens" } else { "Newest" };
+    let sort_width = spaced_button_width(ui, label);
+    let sort = |ui: &mut Ui, by_tokens: &mut bool| {
+        if ui
+            .button(label)
+            .on_hover_text("Change prompt order")
+            .clicked()
+        {
+            *by_tokens = !*by_tokens;
+        }
+    };
+    if ui.available_width() < sort_width + 56.0 {
+        let back = back(ui);
+        sort(ui, by_tokens);
+        return back;
+    }
+    let title_width = ui.available_width() - sort_width;
+    ui.horizontal(|ui| {
+        let back = ui
+            .allocate_ui_with_layout(
+                egui::vec2(title_width, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                back,
+            )
+            .inner;
+        sort(ui, by_tokens);
+        back
+    })
+    .inner
+}
+
+fn session_detail_id<'a>(
+    tool: Tool,
+    id: &'a str,
+    canonical: Option<&'a str>,
+) -> Option<Cow<'a, str>> {
+    if tool == Tool::Codex
+        && let Some(canonical) = canonical.filter(|id| is_conversation_uuid(id))
+    {
+        return Some(Cow::Borrowed(canonical));
+    }
+    let id = id.trim();
+    let id = if id
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case("reasonix:"))
+    {
+        &id[9..]
+    } else {
+        id
+    };
+    if id.is_empty()
+        || id.contains(['/', '\\'])
+        || id.chars().any(char::is_control)
+        || id
+            .get(..15)
+            .is_some_and(|head| head.eq_ignore_ascii_case("reasonix-stats:"))
+    {
+        return None;
+    }
+    if is_conversation_uuid(id) {
+        return Some(Cow::Borrowed(id));
+    }
+    let ids: Vec<_> = (0..id.len().saturating_sub(35))
+        .filter_map(|offset| {
+            id.get(offset..offset + 36)
+                .filter(|part| is_conversation_uuid(part))
+        })
+        .collect();
+    if ids.len() > 1 {
+        return (tool != Tool::Codex).then(|| Cow::Owned(ids.join(" · ")));
+    }
+    if let Some(rollout) = id.strip_prefix("rollout-")
+        && let Some(prefix) = rollout.as_bytes().get(..20)
+        && dated_session_prefix(prefix)
+        && matches!(prefix[16], b':' | b'-')
+        && prefix[17..19].iter().all(u8::is_ascii_digit)
+        && prefix[19] == b'-'
+        && let Some(suffix) = rollout.get(20..).filter(|suffix| !suffix.is_empty())
+    {
+        return Some(Cow::Borrowed(ids.first().copied().unwrap_or(suffix)));
+    }
+    (!dated_session_prefix(id.as_bytes())).then_some(Cow::Borrowed(id))
+}
+
+fn dated_session_prefix(value: &[u8]) -> bool {
+    value.get(..16).is_some_and(|prefix| {
+        prefix.iter().enumerate().all(|(index, ch)| match index {
+            4 | 7 => *ch == b'-',
+            10 => *ch == b'T',
+            13 => matches!(ch, b':' | b'-'),
+            _ => ch.is_ascii_digit(),
+        })
+    })
+}
+
+fn spaced_button_width(ui: &Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, ui.visuals().text_color())
+        .size()
+        .x;
+    text_width + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
+    const COPY: &str = "Copy ID";
+    const COPIED: &str = "Copied";
+    let copy_state = ui.make_persistent_id("session-id-copy-feedback");
+    let current_id = ui.make_persistent_id(("session-copy-id", id));
+    let now = ui.input(|input| input.time);
+    let copied = ui
+        .data(|data| data.get_temp::<(egui::Id, f64)>(copy_state))
+        .is_some_and(|(id, until)| id == current_id && now < until);
+    let copy_width = spaced_button_width(ui, COPY).max(spaced_button_width(ui, COPIED));
+    let row_id = ui.make_persistent_id(("session-detail-id-line", id));
+    ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
+        ui.horizontal(|ui| {
+            let label_width = (ui.available_width() - copy_width).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(id)
+                                .monospace()
+                                .small()
+                                .color(palette.secondary),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(id);
+                },
+            );
+            let copy = ui
+                .button(if copied { COPIED } else { COPY })
+                .on_hover_text("Copy session ID");
+            copy.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy session ID")
+            });
+            if copy.clicked() {
+                ui.ctx().copy_text(id.to_owned());
+                ui.data_mut(|data| data.insert_temp(copy_state, (current_id, now + 0.9)));
+                ui.ctx().request_repaint();
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(900));
+            }
+            copy
+        })
+        .inner
+    })
+    .inner
 }
 
 fn cost_text(
@@ -1183,6 +1341,128 @@ fn reply_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_detail_id_uses_conversation_identity_without_paths() {
+        let thread = "12345678-abcd-4abc-8234-000000000001";
+        let trailing = "12345678-abcd-4abc-8234-000000000002";
+        let multi = format!("rollout-2026-12-15T14-20-10-{thread}-{trailing}");
+        assert_eq!(
+            session_detail_id(Tool::Codex, &multi, Some(thread)).as_deref(),
+            Some(thread)
+        );
+        assert!(session_detail_id(Tool::Codex, &multi, None).is_none());
+        let one = format!("rollout-2026-12-15T14:20:10-{thread}");
+        assert_eq!(
+            session_detail_id(Tool::Codex, &one, None).as_deref(),
+            Some(thread)
+        );
+        assert_eq!(
+            session_detail_id(Tool::Claude, thread, None).as_deref(),
+            Some(thread)
+        );
+        assert_eq!(
+            session_detail_id(Tool::Claude, "Reasonix:offline-fixture", None).as_deref(),
+            Some("offline-fixture")
+        );
+        for id in [
+            "2026-12-15T14-20",
+            "reasonix-stats:generated",
+            "C:\\Workbench\\generated.jsonl",
+            "/generated/session.jsonl",
+        ] {
+            assert!(session_detail_id(Tool::Codex, id, None).is_none());
+        }
+    }
+
+    #[test]
+    fn session_detail_header_keeps_copy_and_sort_available_at_compact_sizes() {
+        use egui::epaint::Shape;
+        use egui::{Context, Key, Modifiers, OutputCommand, Pos2, Rect};
+
+        enum Focus {
+            Back,
+            Copy,
+        }
+
+        let conversation = "12345678-abcd-4abc-8234-000000000001";
+        let title = "Long generated session title with details ".repeat(8);
+        for preference in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            for width in [212.5, 340.0, 900.0] {
+                let ctx = Context::default();
+                ctx.set_theme(preference);
+                let bounds = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 380.0));
+                let mut by_tokens = false;
+                let mut frame = |events, loaded: bool, focus: Option<Focus>| {
+                    let mut back_clicked = false;
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(bounds),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            for style in ui.style_mut().text_styles.values_mut() {
+                                style.size *= 1.2;
+                            }
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(15, 9))
+                                .show(ui, |ui| {
+                                    let palette = Palette::workspace(ui);
+                                    let back = session_detail_heading(
+                                        ui,
+                                        &title,
+                                        loaded.then_some(&mut by_tokens),
+                                    );
+                                    back_clicked = back.clicked();
+                                    let copy = session_id_line(ui, conversation, palette);
+                                    assert!(bounds.contains_rect(copy.rect));
+                                    match focus {
+                                        Some(Focus::Back) => back.request_focus(),
+                                        Some(Focus::Copy) => copy.request_focus(),
+                                        None => (),
+                                    }
+                                });
+                        },
+                    );
+                    output.textures_delta.clear();
+                    (output, back_clicked)
+                };
+                let labels = |output: &egui::FullOutput, requested| {
+                    output.shapes.iter().any(|draw| match &draw.shape {
+                        Shape::Text(text) => text.galley.text() == requested,
+                        _ => false,
+                    })
+                };
+                let enter = |pressed| egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: Some(Key::Enter),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+
+                let (initial, _) = frame(Vec::new(), false, Some(Focus::Back));
+                assert!(!labels(&initial, "Newest"));
+                assert!(initial.platform_output.commands.is_empty());
+                let (ready, _) = frame(Vec::new(), true, None);
+                assert!(labels(&ready, "Newest") && labels(&ready, "Copy ID"));
+                let (back, back_clicked) = frame(vec![enter(true)], true, None);
+                assert!(back_clicked);
+                assert!(back.platform_output.commands.is_empty());
+
+                frame(vec![enter(false)], true, Some(Focus::Copy));
+                let (copied, _) = frame(vec![enter(true)], true, None);
+                assert_eq!(
+                    copied.platform_output.commands,
+                    [OutputCommand::CopyText(conversation.to_owned())]
+                );
+                let (confirmation, _) = frame(Vec::new(), true, None);
+                assert!(labels(&confirmation, "Copied"));
+                assert!(confirmation.platform_output.commands.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn session_cache_share_uses_input_reads_and_writes() {
