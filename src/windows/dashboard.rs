@@ -903,6 +903,42 @@ mod tests {
     }
 
     #[test]
+    fn overview_card_keeps_active_time_and_message_counts_visible() {
+        let metrics = OverviewCounts {
+            messages: Some(3),
+            active_ms: Some(480_004),
+        };
+        for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            for width in [340.0, 900.0] {
+                let ctx = egui::Context::default();
+                ctx.set_theme(theme);
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| usage_card(ui, Some(490), None, None, None, metrics),
+                );
+                output.textures_delta.clear();
+                for label in ["Active time", "8m", "Messages", "3"] {
+                    assert!(
+                        output.shapes.iter().any(|draw| {
+                            matches!(&draw.shape, egui::epaint::Shape::Text(text)
+                            if text.galley.text() == label
+                            && viewport.intersect(draw.clip_rect).contains_rect(
+                                text.galley.rect.translate(text.pos.to_vec2())
+                            ))
+                        }),
+                        "{label} in {theme:?} at {width} points"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cache_hit_excludes_output_and_hides_when_only_output_exists() {
         assert_eq!(cache_share([130, 92, 8, 60]), Some(40));
         assert_eq!(cache_share([0, 0, 0, 60]), None);
