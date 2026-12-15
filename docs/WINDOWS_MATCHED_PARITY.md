@@ -135,7 +135,22 @@ I used the same generated workspaces in both apps at 900 × 700 and 340 × 550 i
 
 The Rust search reduced two groups to one and kept the 350-token Day total. An unmatched search showed **No matching projects**. After I removed both generated Day logs, the empty range showed **No project usage in this date range**. Opening Settings from Projects and closing it preserved the search. The selection regression covers two workspaces with the same name and a Dashboard visit between project reports. [Compact Projects](assets/windows-projects-activity/rust-projects-compact.jpg) · [Filtered list](assets/windows-projects-activity/rust-projects-filtered.jpg) · [Empty Day](assets/windows-projects-activity/rust-projects-empty.jpg)
 
-I selected the previous day on Rust Home. The Activity calendar opened on December 13 with 210 Claude Code tokens. Javis also shows daily activity through its dashboard. Project cost and cross-device grouping remain open. [Selected Activity day](assets/windows-projects-activity/rust-activity-from-home.jpg) · [Issue #232](https://github.com/The-Minion-oOo/token-monitor-rust/issues/232)
+I selected the previous day on Rust Home. The Activity calendar opened on December 13 with 210 Claude Code tokens. Javis also shows daily activity through its dashboard. [Selected Activity day](assets/windows-projects-activity/rust-activity-from-home.jpg) · [Issue #232](https://github.com/The-Minion-oOo/token-monitor-rust/issues/232)
+
+### Local project cost
+
+Projects shows an estimated cost beside each token total. A partial estimate marks the subtotal when some tokens have no price. Details group matching model aliases under the same tool. Workspaces with the same name keep their own usage and cost.
+
+```mermaid
+flowchart LR
+    Report["Tokscale workspace rows"] --> Projects["Projects grouped by workspace"]
+    Projects --> Cost["Tokens and estimated cost"]
+    Projects --> Models["Model aliases within each tool"]
+```
+
+I replayed the same generated workspaces and custom prices with Javis v0.109.0 and Rust. Both Day views reported 11,200 Codex tokens at $0.1056 and 16,800 Claude Code tokens at $0.1248. Rust also checked the estimates after switching to 7D, Month, and 30D. The grouped-row regression covers two workspaces with the same name, a partial estimate, and an unassigned row with unavailable pricing.
+
+Local project estimates use workspace data from the source logs. Cross-device project grouping and the updated Light and Dark captures remain open. [Project replay](../benchmarks/windows_dashboard_projects.py)
 
 ## Large Windows replay
 
