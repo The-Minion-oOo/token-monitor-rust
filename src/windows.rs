@@ -5072,6 +5072,7 @@ mod tests {
         );
         assert!(stale.pricing.is_none());
 
+        let known_totals = known.totals;
         for day in Arc::make_mut(&mut history.days) {
             day.tokens = match day.day {
                 date if date == yesterday => core_counts(110, 0),
@@ -5082,7 +5083,7 @@ mod tests {
         let swapped =
             UsageView::current(today, Some(&snapshot), Some(&history), Some(&recent), None)
                 .tools_for_period(Period::Last7, freshness(), &[]);
-        assert_eq!(swapped.totals, known.totals);
+        assert_eq!(swapped.totals, known_totals);
         assert!(swapped.pricing.is_none());
     }
 

@@ -1034,9 +1034,9 @@ fn scan_recent_models(
         let arguments = ranges
             .filter_map(|&(name, range)| {
                 let (first, last) = range.bounds(calendar.day)?;
-                Some(["--window".to_owned(), format!("{name}:{first}:{last}")])
+                (first <= last).then(|| format!("{name}:{first}:{last}"))
             })
-            .flatten();
+            .flat_map(|window| ["--window".to_owned(), window]);
         let bytes = run_report(
             config,
             &calendar.zone,
