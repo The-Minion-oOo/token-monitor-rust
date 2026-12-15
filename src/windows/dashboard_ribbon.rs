@@ -1,0 +1,489 @@
+use super::appearance::Palette;
+use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_ui::compact_tokens;
+use crate::usage::{ByTool, Tool};
+use eframe::egui::{self, RichText, Ui};
+use serde::Deserialize;
+use std::cmp::Reverse;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum RibbonGrouping {
+    #[default]
+    Tools,
+    Tokens,
+}
+
+impl RibbonGrouping {
+    pub(super) fn label(self) -> Text {
+        match self {
+            Self::Tools => Text::RibbonTools,
+            Self::Tokens => Text::RibbonTokens,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TokenPart {
+    CacheMiss,
+    CacheRead,
+    CacheWrite,
+    Output,
+    Unclassified,
+}
+
+impl TokenPart {
+    const ALL: [Self; 5] = [
+        Self::CacheMiss,
+        Self::CacheRead,
+        Self::CacheWrite,
+        Self::Output,
+        Self::Unclassified,
+    ];
+
+    fn label(self) -> Text {
+        match self {
+            Self::CacheMiss => Text::RibbonInput,
+            Self::CacheRead => Text::RibbonCacheRead,
+            Self::CacheWrite => Text::RibbonCacheWrite,
+            Self::Output => Text::RibbonOutput,
+            Self::Unclassified => Text::RibbonUnclassified,
+        }
+    }
+
+    fn color(self, dark: bool, standalone: bool, palette: Palette) -> egui::Color32 {
+        let rgb = egui::Color32::from_rgb;
+        match self {
+            Self::CacheMiss => rgb(115, 189, 245),
+            Self::CacheRead if standalone && !dark => rgb(24, 121, 78),
+            Self::CacheRead => rgb(183, 234, 212),
+            Self::CacheWrite => rgb(179, 148, 244),
+            Self::Output if standalone => rgb(244, 160, 115),
+            Self::Output => palette.claude,
+            Self::Unclassified => palette.secondary.gamma_multiply(0.6),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+enum RibbonKind {
+    Tool(Tool),
+    Part(TokenPart),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub(super) struct RibbonSlice {
+    kind: RibbonKind,
+    tokens: u128,
+    weight: u128,
+}
+
+pub(super) struct Ribbon {
+    pub(super) grouping: RibbonGrouping,
+    parts: Option<[u128; 5]>,
+    pub(super) slices: Vec<RibbonSlice>,
+    standalone: bool,
+}
+
+impl Ribbon {
+    pub(super) fn new(
+        grouping: Option<RibbonGrouping>,
+        parts: Option<[u128; 5]>,
+        by_tool: Option<&ByTool<u128>>,
+    ) -> Self {
+        let standalone = grouping.is_some();
+        let grouping = grouping.unwrap_or_default();
+        let slices = match grouping {
+            RibbonGrouping::Tokens => TokenPart::ALL
+                .into_iter()
+                .zip(parts.unwrap_or_default())
+                .filter(|(_, tokens)| *tokens > 0)
+                .map(|(part, tokens)| RibbonSlice {
+                    kind: RibbonKind::Part(part),
+                    tokens,
+                    weight: tokens,
+                })
+                .collect(),
+            RibbonGrouping::Tools if standalone || parts.is_some() => {
+                let mut ranked: Vec<_> = by_tool
+                    .into_iter()
+                    .flat_map(|counts| Tool::ALL.into_iter().zip(counts.iter().copied()))
+                    .filter(|(_, tokens)| *tokens > 0)
+                    .collect();
+                let total: u128 = ranked.iter().map(|(_, tokens)| *tokens).sum();
+                if standalone {
+                    ranked.sort_unstable_by_key(|(tool, tokens)| (Reverse(*tokens), tool.name()));
+                } else {
+                    ranked.sort_by_key(|(_, tokens)| Reverse(*tokens));
+                }
+                ranked
+                    .into_iter()
+                    .take(8)
+                    .map(|(tool, tokens)| RibbonSlice {
+                        kind: RibbonKind::Tool(tool),
+                        tokens,
+                        weight: if standalone {
+                            ((tokens * 1000 + total / 2) / total).max(1)
+                        } else {
+                            tokens
+                        },
+                    })
+                    .collect()
+            }
+            RibbonGrouping::Tools => Vec::new(),
+        };
+        Self {
+            grouping,
+            parts,
+            slices,
+            standalone,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.slices.is_empty() && self.parts.is_none()
+    }
+
+    pub(super) fn draw(&self, ui: &mut Ui, palette: Palette) {
+        let language = desktop_locale::language(ui);
+        let dark = ui.visuals().dark_mode;
+        if !self.slices.is_empty() || (!self.standalone && self.parts.is_some()) {
+            let height = if self.standalone { 6.5 } else { 6.0 };
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), height),
+                egui::Sense::hover(),
+            );
+            let gap = if self.standalone {
+                (rect.width() / self.slices.len() as f32).min(2.0)
+            } else {
+                0.0
+            };
+            let minimum = if self.standalone { 3.0 } else { 0.0 };
+            let widths = ribbon_widths(&self.slices, rect.width(), gap, minimum);
+            let mut x = rect.left();
+            for (index, (slice, width)) in self.slices.iter().zip(widths).enumerate() {
+                let (label, value, color) = match slice.kind {
+                    RibbonKind::Tool(tool) => (
+                        tool.name(),
+                        compact_tokens(slice.tokens),
+                        palette.tool_color(tool),
+                    ),
+                    RibbonKind::Part(part) => (
+                        language.text(part.label()),
+                        language.count(slice.tokens),
+                        part.color(dark, self.standalone, palette),
+                    ),
+                };
+                let end = (x + width).min(rect.right());
+                let segment = egui::Rect::from_min_max(
+                    egui::pos2(x.min(end), rect.top()),
+                    egui::pos2(end, rect.bottom()),
+                );
+                ui.painter().rect_filled(segment, 1.0, color);
+                ui.interact(
+                    segment,
+                    ui.scope_id().with(("overview-ribbon", index)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(format!("{label} · {value}"));
+                x = end + gap;
+            }
+        }
+        let Some([input, read, write, output, unclassified]) = self.parts else {
+            return;
+        };
+        let labels = |ui: &mut Ui| {
+            for (part, amount) in
+                TokenPart::ALL
+                    .into_iter()
+                    .zip([input, read, write, output, unclassified])
+            {
+                if amount == 0 && (self.standalone || part == TokenPart::Unclassified) {
+                    continue;
+                }
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(dot, 2.0, part.color(dark, self.standalone, palette));
+                let labels = if self.standalone {
+                    language
+                } else {
+                    Language::English
+                };
+                ui.small(format!(
+                    "{} {}",
+                    labels.text(part.label()),
+                    compact_tokens(amount)
+                ))
+                .on_hover_text(language.count(amount));
+            }
+        };
+        let cache = |ui: &mut Ui| {
+            let (label, value) = if self.standalone {
+                (
+                    language.text(Text::RibbonCacheHit),
+                    standalone_cache_share(language, input, read, write),
+                )
+            } else {
+                (
+                    "Cache hit",
+                    cache_share([input, read, write, output]).map(|value| format!("{value}%")),
+                )
+            };
+            if let Some(value) = value {
+                ui.small(RichText::new(format!("{label} {value}")).color(palette.secondary));
+            }
+        };
+        let single_row = if self.standalone { 630.0 } else { 510.0 };
+        let anatomy = if ui.available_width() > single_row {
+            ui.horizontal(|ui| {
+                labels(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), cache);
+            })
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                labels(ui);
+                cache(ui);
+            })
+        };
+        if self.standalone {
+            let amounts = [input, read, write, output, unclassified];
+            if amounts.iter().any(|&amount| amount > 0) {
+                anatomy_focus(ui, anatomy.response.rect, language, amounts, palette);
+            }
+        }
+    }
+}
+
+fn anatomy_focus(
+    ui: &Ui,
+    rect: egui::Rect,
+    language: Language,
+    amounts: [u128; 5],
+    palette: Palette,
+) {
+    let focus = ui.interact(
+        rect,
+        ui.scope_id().with("overview-anatomy"),
+        egui::Sense::focusable_noninteractive(),
+    );
+    let title = language.text(Text::RibbonAnatomy);
+    let details = || {
+        TokenPart::ALL
+            .into_iter()
+            .zip(amounts)
+            .filter(|(_, amount)| *amount > 0)
+            .map(|(part, amount)| {
+                format!("{} {}", language.text(part.label()), language.count(amount))
+            })
+            .collect::<Vec<_>>()
+    };
+    focus.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            true,
+            format!("{title} · {}", details().join(" · ")),
+        )
+    });
+    if focus.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            3.0,
+            (1.0, palette.accent),
+            egui::StrokeKind::Outside,
+        );
+        egui::Tooltip::for_widget(&focus).show(|ui| {
+            for line in details() {
+                ui.label(line);
+            }
+        });
+    }
+}
+
+fn standalone_cache_share(
+    language: Language,
+    input: u128,
+    read: u128,
+    write: u128,
+) -> Option<String> {
+    let prompt = input + read + write;
+    if prompt == 0 {
+        return None;
+    }
+    let hundredths = read * 10_000;
+    let text = if read == prompt {
+        "100%".to_owned()
+    } else if hundredths >= 9_995 * prompt {
+        format!(">{}%", language.decimal("99.9".to_owned()))
+    } else if hundredths >= 9_950 * prompt {
+        let tenths = (read * 1_000 + prompt / 2) / prompt;
+        format!(
+            "{}%",
+            language.decimal(format!("{}.{}", tenths / 10, tenths % 10))
+        )
+    } else {
+        format!("{}%", (read * 100 + prompt / 2) / prompt)
+    };
+    Some(text)
+}
+
+fn ribbon_widths(slices: &[RibbonSlice], width: f32, gap: f32, minimum: f32) -> Vec<f32> {
+    let mut remaining = (width - gap * slices.len().saturating_sub(1) as f32).max(0.0);
+    let minimum = minimum.min(remaining / slices.len().max(1) as f32);
+    let mut total: u128 = slices.iter().map(|slice| slice.weight).sum();
+    let mut clamped = vec![false; slices.len()];
+    while let Some(index) = slices.iter().enumerate().position(|(index, slice)| {
+        !clamped[index] && remaining * ((slice.weight as f64 / total as f64) as f32) < minimum
+    }) {
+        clamped[index] = true;
+        total -= slices[index].weight;
+        remaining = (remaining - minimum).max(0.0);
+    }
+    slices
+        .iter()
+        .zip(clamped)
+        .map(|(slice, clamped)| {
+            if clamped {
+                minimum
+            } else {
+                remaining * (slice.weight as f64 / total as f64) as f32
+            }
+        })
+        .collect()
+}
+
+pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
+    let base = input + read + write;
+    (base != 0).then(|| (read * 100 + base / 2) / base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_cache_share_reserves_100_percent_for_exact_hits() {
+        assert_eq!(
+            standalone_cache_share(Language::English, 4, 996, 0).as_deref(),
+            Some("99.6%")
+        );
+        assert_eq!(
+            standalone_cache_share(Language::Portuguese, 1, 1999, 0).as_deref(),
+            Some(">99,9%")
+        );
+        assert_eq!(
+            standalone_cache_share(Language::English, 0, 1, 0).as_deref(),
+            Some("100%")
+        );
+        assert_eq!(
+            standalone_cache_share(Language::English, 200, 0, 0).as_deref(),
+            Some("0%")
+        );
+        assert_eq!(standalone_cache_share(Language::English, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn standalone_anatomy_focus_shows_exact_counts_at_both_widths_and_themes() {
+        for width in [360.0, 980.0] {
+            for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+                let ctx = egui::Context::default();
+                ctx.set_visuals(visuals);
+                let ribbon = Ribbon::new(
+                    Some(RibbonGrouping::Tokens),
+                    Some([12_345, 9, 0, 0, 0]),
+                    None,
+                );
+                let mut focus_id = None;
+                let mut text = Vec::new();
+                for _ in 0..2 {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 400.0),
+                            )),
+                            focused: true,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let id = ui.scope_id().with("overview-anatomy");
+                            ui.memory_mut(|memory| memory.request_focus(id));
+                            focus_id = Some(id);
+                            ribbon.draw(ui, Palette::workspace(ui));
+                        },
+                    );
+                    out.textures_delta.clear();
+                    fn record(shape: &egui::Shape, text: &mut Vec<String>) {
+                        match shape {
+                            egui::Shape::Text(paint) => text.push(paint.galley.text().to_owned()),
+                            egui::Shape::Vec(shapes) => {
+                                for shape in shapes {
+                                    record(shape, text);
+                                }
+                            }
+                            _ => (),
+                        }
+                    }
+                    for shape in &out.shapes {
+                        record(&shape.shape, &mut text);
+                    }
+                }
+                assert!(ctx.memory(|memory| memory.has_focus(focus_id.unwrap())));
+                assert!(text.iter().any(|value| value == "Input 12,345"), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_groupings_keep_positive_slices_and_layout_bounds() {
+        let tools = crate::usage::core_counts(140, 120);
+        let parts = [110, 80, 10, 60, 0];
+        let grouped = Ribbon::new(Some(RibbonGrouping::Tools), Some(parts), Some(&tools));
+        assert_eq!(
+            grouped.slices,
+            [
+                RibbonSlice {
+                    kind: RibbonKind::Tool(Tool::Codex),
+                    tokens: 140,
+                    weight: 538
+                },
+                RibbonSlice {
+                    kind: RibbonKind::Tool(Tool::Claude),
+                    tokens: 120,
+                    weight: 462
+                },
+            ]
+        );
+        let grouped = Ribbon::new(Some(RibbonGrouping::Tokens), Some(parts), Some(&tools));
+        assert_eq!(
+            grouped
+                .slices
+                .iter()
+                .map(|slice| (slice.kind, slice.weight))
+                .collect::<Vec<_>>(),
+            [
+                (RibbonKind::Part(TokenPart::CacheMiss), 110),
+                (RibbonKind::Part(TokenPart::CacheRead), 80),
+                (RibbonKind::Part(TokenPart::CacheWrite), 10),
+                (RibbonKind::Part(TokenPart::Output), 60),
+            ]
+        );
+        for width in [25.0, 360.0, 1080.0] {
+            let widths = ribbon_widths(&grouped.slices, width, 2.0, 3.0);
+            assert!(widths.iter().all(|width| *width >= 3.0));
+            assert!((widths.iter().sum::<f32>() + 6.0 - width).abs() < 0.001);
+        }
+        let unclassified = Ribbon::new(
+            Some(RibbonGrouping::Tokens),
+            Some([0, 0, 0, 0, 260]),
+            Some(&tools),
+        );
+        assert_eq!(
+            unclassified.slices[0].kind,
+            RibbonKind::Part(TokenPart::Unclassified)
+        );
+        assert_eq!(unclassified.slices[0].tokens, 260);
+        assert_eq!(cache_share([110, 80, 10, 60]), Some(40));
+    }
+}

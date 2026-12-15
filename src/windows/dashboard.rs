@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
 use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency, data_card,
     format_rate, home, model_chart,
@@ -9,6 +10,7 @@ use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
 use crate::usage::{
     ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
+    dashboard_token_parts,
 };
 use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -35,6 +37,7 @@ pub(super) struct Overview {
     device_collapsed: bool,
     reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
     reported_velocity: Option<(bool, usize, bool)>,
+    reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
 }
 
 pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
@@ -139,7 +142,7 @@ impl TrayApp {
         period: Period,
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
-        self.prepare_dashboard_overview(period, details)
+        self.prepare_dashboard_overview(period, details, false)
             .draw(ui, overview, self.benchmark, None)
     }
 
@@ -147,6 +150,7 @@ impl TrayApp {
         &self,
         period: Period,
         details: OverviewDetails<'_>,
+        standalone: bool,
     ) -> OverviewFrame {
         let range = project_range(period);
         let today = Local::now().date_naive();
@@ -173,11 +177,12 @@ impl TrayApp {
             .filter(|r| r.day == today && Some(r.range) == range);
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
+        let freshness = self.usage_freshness();
         let metrics = overview_metrics(
             usage,
             period,
             &days,
-            self.usage_freshness(),
+            freshness,
             range_usage.pricing.is_some(),
             self.lifetime_overview.as_deref(),
         );
@@ -185,6 +190,21 @@ impl TrayApp {
             report
                 .filter(|_| report_matches)
                 .map(|report| token_parts(report.rows.iter().map(|row| &row.tokens)))
+        });
+        let separate_parts = totals.filter(|_| standalone).map(|total| {
+            let known = if period == Period::Today {
+                parts.unwrap_or_default()
+            } else if period == Period::AllTime {
+                usage
+                    .lifetime
+                    .filter(|_| freshness.lifetime)
+                    .map_or([0; 4], |report| {
+                        token_parts(report.tools.values().map(|row| &row.tokens))
+                    })
+            } else {
+                range_token_parts(usage, &days, freshness, &self.retained_history_days)
+            };
+            token_anatomy(total, known)
         });
         let cost = range_usage.pricing.map(|pricing| {
             let total = pricing.tool_totals().into_iter().sum();
@@ -211,6 +231,7 @@ impl TrayApp {
             by_tool: range_usage.totals,
             metrics,
             parts,
+            separate_parts,
             days,
             model_report: model_report.cloned(),
             projects: report.cloned(),
@@ -231,6 +252,7 @@ pub(super) struct OverviewFrame {
     by_tool: Option<ByTool<u128>>,
     metrics: OverviewCounts,
     parts: Option<[u128; 4]>,
+    separate_parts: Option<[u128; 5]>,
     days: Vec<ChartDay>,
     model_report: Option<Arc<ModelTrends>>,
     projects: Option<Arc<ProjectReport>>,
@@ -249,9 +271,9 @@ impl OverviewFrame {
         ui: &mut Ui,
         overview: &mut Overview,
         benchmark: bool,
-        separate_velocity: Option<bool>,
+        preferences: Option<super::dashboard_window::Preferences>,
     ) -> Option<Destination> {
-        let show_velocity = separate_velocity.unwrap_or(true);
+        let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
         let Self {
             period,
             totals,
@@ -301,9 +323,7 @@ impl OverviewFrame {
         }
         let running_in_hero = if show_velocity { 0 } else { running };
         let velocity_state = (show_velocity, running_in_hero, reading.is_some());
-        if benchmark
-            && separate_velocity.is_some()
-            && overview.reported_velocity != Some(velocity_state)
+        if benchmark && preferences.is_some() && overview.reported_velocity != Some(velocity_state)
         {
             overview.reported_velocity = Some(velocity_state);
             super::emit_benchmark(super::BenchmarkEvent::DashboardVelocity {
@@ -312,6 +332,30 @@ impl OverviewFrame {
                 has_rate: reading.is_some(),
             });
         }
+        let grouping = preferences.map(|prefs| prefs.ribbon_grouping);
+        let parts = if grouping.is_some() {
+            self.separate_parts
+        } else {
+            parts.map(|[input, read, write, output]| [input, read, write, output, 0])
+        };
+        let ribbon = Ribbon::new(grouping, parts, self.by_tool.as_ref());
+        if benchmark && preferences.is_some() {
+            let changed = overview.reported_ribbon.as_ref().is_none_or(
+                |(old_period, old_group, old_slices)| {
+                    *old_period != period
+                        || *old_group != ribbon.grouping
+                        || *old_slices != ribbon.slices
+                },
+            );
+            if changed {
+                overview.reported_ribbon = Some((period, ribbon.grouping, ribbon.slices.clone()));
+                super::emit_benchmark(super::BenchmarkEvent::DashboardRibbon {
+                    period,
+                    grouping: ribbon.grouping,
+                    slices: ribbon.slices.clone(),
+                });
+            }
+        }
         let mut open = None;
         let mut open_limits = false;
         egui::ScrollArea::vertical()
@@ -319,15 +363,7 @@ impl OverviewFrame {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let hero = |ui: &mut Ui| {
-                    usage_card(
-                        ui,
-                        totals,
-                        cost.as_ref(),
-                        parts,
-                        self.by_tool.as_ref(),
-                        metrics,
-                        running_in_hero,
-                    );
+                    usage_card(ui, totals, cost.as_ref(), &ribbon, metrics, running_in_hero);
                 };
                 let mut velocity = |ui: &mut Ui| {
                     velocity_card(ui, &mut overview.burn, reading, self.sampled, running);
@@ -393,18 +429,52 @@ fn overview_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(
 }
 
 fn token_parts<'a>(tokens: impl IntoIterator<Item = &'a Tokens>) -> [u128; 4] {
-    tokens.into_iter().fold([0; 4], |mut parts, row| {
-        parts[0] += u128::from(row.input);
-        parts[1] += u128::from(row.cache_read);
-        parts[2] += u128::from(row.cache_write);
-        parts[3] += u128::from(row.output) + u128::from(row.reasoning);
-        parts
-    })
+    let mut parts = [0; 4];
+    for row in tokens {
+        for (sum, part) in parts.iter_mut().zip(dashboard_token_parts(row)) {
+            *sum += part;
+        }
+    }
+    parts
 }
 
-pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
-    let base = input + read + write;
-    (base != 0).then(|| (read * 100 + base / 2) / base)
+fn range_token_parts(
+    usage: UsageView<'_>,
+    days: &[ChartDay],
+    freshness: super::export::Freshness,
+    retained: &[chrono::NaiveDate],
+) -> [u128; 4] {
+    let mut parts = [0; 4];
+    for day in days {
+        let known = if day.date == usage.today {
+            usage
+                .snapshot
+                .filter(|snapshot| day.tokens == Some(crate::usage::snapshot_totals(snapshot)))
+                .map(|snapshot| token_parts(snapshot.tools.values()))
+        } else if freshness.history && freshness.recent && !retained.contains(&day.date) {
+            usage
+                .recent
+                .and_then(|reports| reports.overview.get(&day.date))
+                .filter(|row| day.tokens == Some(row.tokens))
+                .map(|row| row.parts)
+        } else {
+            None
+        };
+        if let Some(known) = known {
+            for (sum, part) in parts.iter_mut().zip(known) {
+                *sum += part;
+            }
+        }
+    }
+    parts
+}
+
+fn token_anatomy(total: u128, [input, read, write, output]: [u128; 4]) -> [u128; 5] {
+    total
+        .checked_sub(input + read + write + output)
+        .map_or([0, 0, 0, 0, total], |unclassified| {
+            [input, read, write, output, unclassified]
+        })
 }
 
 fn overview_metrics(
@@ -477,8 +547,7 @@ fn usage_card(
     ui: &mut Ui,
     total: Option<u128>,
     cost: Option<&(String, u128)>,
-    parts: Option<[u128; 4]>,
-    by_tool: Option<&ByTool<u128>>,
+    ribbon: &Ribbon,
     metrics: OverviewCounts,
     running: usize,
 ) {
@@ -527,9 +596,9 @@ fn usage_card(
                 .replace("{count}", &language.count(running as u128));
             ui.small(RichText::new(active).color(palette.accent));
         }
-        if let Some(parts) = parts {
+        if !ribbon.is_empty() {
             ui.add_space(5.0);
-            anatomy(ui, parts, by_tool, palette);
+            ribbon.draw(ui, palette);
         }
         ui.add_space(4.0);
     });
@@ -545,69 +614,6 @@ fn metric(ui: &mut Ui, label: &str, value: &str) {
             ui.small(RichText::new(label).color(palette.secondary));
         },
     );
-}
-
-fn anatomy(ui: &mut Ui, parts: [u128; 4], by_tool: Option<&ByTool<u128>>, palette: Palette) {
-    let colors = [
-        egui::Color32::from_rgb(115, 189, 245),
-        egui::Color32::from_rgb(183, 234, 212),
-        egui::Color32::from_rgb(179, 148, 244),
-        palette.claude,
-    ];
-    let mut tools: Vec<_> = by_tool
-        .into_iter()
-        .flat_map(|counts| Tool::ALL.into_iter().zip(counts))
-        .filter(|(_, total)| **total > 0)
-        .collect();
-    tools.sort_by_key(|(_, total)| Reverse(**total));
-    tools.truncate(8);
-    let sum = tools.iter().map(|(_, total)| **total).sum::<u128>().max(1);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-    let mut x = rect.left();
-    for (tool, amount) in tools {
-        let end = x + rect.width() * (*amount as f32 / sum as f32);
-        let segment =
-            egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(end, rect.bottom()));
-        ui.painter()
-            .rect_filled(segment, 1.0, palette.tool_color(tool));
-        ui.interact(
-            segment,
-            ui.scope_id().with(("overview-ribbon", tool.index())),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(format!("{} · {}", tool.name(), compact_tokens(*amount)));
-        x = end;
-    }
-    let language = desktop_locale::language(ui);
-    let labels = |ui: &mut Ui| {
-        for ((label, amount), color) in ["Input", "Cache read", "Cache write", "Output"]
-            .into_iter()
-            .zip(parts)
-            .zip(colors)
-        {
-            let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-            ui.painter().rect_filled(dot, 2.0, color);
-            ui.small(format!("{label} {}", compact_tokens(amount)))
-                .on_hover_text(language.count(amount));
-        }
-    };
-    let cache = |ui: &mut Ui| {
-        if let Some(value) = cache_share(parts) {
-            ui.small(RichText::new(format!("Cache hit {value}%")).color(palette.secondary));
-        }
-    };
-    if ui.available_width() > 510.0 {
-        ui.horizontal(|ui| {
-            labels(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), cache);
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            labels(ui);
-            cache(ui);
-        });
-    }
 }
 
 fn velocity_card(
@@ -979,6 +985,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn range_ribbon_keeps_retained_tokens_out_of_classified_categories() {
+        use crate::usage::{ModelReport, OverviewDay, Snapshot, core_counts};
+        use chrono::NaiveDate;
+
+        let today = NaiveDate::from_ymd_opt(2027, 1, 10).unwrap();
+        let earlier = today.pred_opt().unwrap();
+        let retained = earlier.pred_opt().unwrap();
+        let snapshot = Snapshot {
+            day: today,
+            total: 120,
+            tools: BTreeMap::from([(
+                Tool::Codex,
+                Tokens {
+                    input: 30,
+                    output: 20,
+                    cache_read: 60,
+                    cache_write: 10,
+                    ..Tokens::default()
+                },
+            )]),
+            sessions: Vec::new(),
+        };
+        let blank_report = || ModelReport {
+            day: today,
+            tools: BTreeMap::new(),
+            models: BTreeMap::new(),
+        };
+        let overview = BTreeMap::from([
+            (
+                retained,
+                OverviewDay {
+                    parts: [20, 10, 0, 5],
+                    tokens: core_counts(35, 0),
+                    counts: OverviewCounts::ZERO,
+                },
+            ),
+            (
+                earlier,
+                OverviewDay {
+                    parts: [10, 20, 5, 15],
+                    tokens: core_counts(50, 0),
+                    counts: OverviewCounts::ZERO,
+                },
+            ),
+        ]);
+        let recent = RecentModelReports {
+            today: blank_report(),
+            month: blank_report(),
+            overview,
+            ranges: Vec::new(),
+        };
+        let usage = UsageView {
+            today,
+            snapshot: Some(&snapshot),
+            history: None,
+            recent: Some(&recent),
+            lifetime: None,
+        };
+        let mut days = [
+            ChartDay {
+                date: retained,
+                tokens: Some(core_counts(35, 0)),
+            },
+            ChartDay {
+                date: earlier,
+                tokens: Some(core_counts(50, 0)),
+            },
+            ChartDay {
+                date: today,
+                tokens: Some(core_counts(120, 0)),
+            },
+        ];
+        let fresh = super::super::export::Freshness {
+            snapshot: true,
+            history: true,
+            recent: true,
+            lifetime: false,
+        };
+        let parts = range_token_parts(usage, &days, fresh, &[retained]);
+        assert_eq!(token_anatomy(205, parts), [40, 80, 15, 35, 35]);
+        days[1].tokens = Some(core_counts(49, 0));
+        let parts = range_token_parts(usage, &days, fresh, &[retained]);
+        assert_eq!(token_anatomy(204, parts), [30, 60, 10, 20, 84]);
+        assert_eq!(token_anatomy(10, [30, 60, 10, 20]), [0, 0, 0, 0, 10]);
+    }
+
+    #[test]
     fn overview_counts_sum_only_graph_rows_that_match_the_selected_usage() {
         use crate::usage::{ModelReport, OverviewDay, core_counts};
         let day = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
@@ -996,6 +1089,7 @@ mod tests {
                 (
                     day,
                     OverviewDay {
+                        parts: [0; 4],
                         tokens: core_counts(0, 210),
                         counts: OverviewCounts {
                             messages: Some(1),
@@ -1006,6 +1100,7 @@ mod tests {
                 (
                     next,
                     OverviewDay {
+                        parts: [0; 4],
                         tokens: core_counts(280, 210),
                         counts: OverviewCounts {
                             messages: Some(3),
@@ -1132,6 +1227,7 @@ mod tests {
         let mut overview = BTreeMap::from([(
             today,
             OverviewDay {
+                parts: [0; 4],
                 tokens: core_counts(280, 210),
                 counts: OverviewCounts {
                     messages: Some(3),
@@ -1147,6 +1243,7 @@ mod tests {
             overview.insert(
                 date,
                 OverviewDay {
+                    parts: [0; 4],
                     tokens: core_counts(0, 210),
                     counts: OverviewCounts {
                         messages: Some(1),
@@ -1244,7 +1341,16 @@ mod tests {
                             screen_rect: Some(viewport),
                             ..Default::default()
                         },
-                        |ui| usage_card(ui, Some(tokens), None, None, None, metrics, 0),
+                        |ui| {
+                            usage_card(
+                                ui,
+                                Some(tokens),
+                                None,
+                                &Ribbon::new(None, None, None),
+                                metrics,
+                                0,
+                            )
+                        },
                     );
                     output.textures_delta.clear();
                     for label in [
@@ -1272,8 +1378,14 @@ mod tests {
 
     #[test]
     fn cache_hit_excludes_output_and_hides_when_only_output_exists() {
-        assert_eq!(cache_share([130, 92, 8, 60]), Some(40));
-        assert_eq!(cache_share([0, 0, 0, 60]), None);
+        assert_eq!(
+            super::super::dashboard_ribbon::cache_share([130, 92, 8, 60]),
+            Some(40)
+        );
+        assert_eq!(
+            super::super::dashboard_ribbon::cache_share([0, 0, 0, 60]),
+            None
+        );
     }
 
     #[test]

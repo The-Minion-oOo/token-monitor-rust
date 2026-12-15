@@ -770,7 +770,7 @@ fn cache_hit_label(tokens: Tokens) -> Option<String> {
     if read > 0 && read * 100 < input + read + write {
         return Some("<1%".into());
     }
-    super::dashboard::cache_share([input, read, write, 0]).map(|share| format!("{share}%"))
+    super::dashboard_ribbon::cache_share([input, read, write, 0]).map(|share| format!("{share}%"))
 }
 
 fn session_cache_label(session: &Session) -> Option<String> {

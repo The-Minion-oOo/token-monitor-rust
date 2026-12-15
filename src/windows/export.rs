@@ -292,6 +292,7 @@ pub(super) enum Completed {
     Scheduled(&'static str),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Freshness {
     pub(super) snapshot: bool,
     pub(super) history: bool,
