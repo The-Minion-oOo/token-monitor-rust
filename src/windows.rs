@@ -766,7 +766,8 @@ enum BenchmarkEvent {
     },
     BubbleReadout {
         show_tokens: bool,
-        tokens: Option<u64>,
+        period: Option<Period>,
+        tokens: Option<u128>,
     },
     BubblePlacement {
         bounds: [i32; 4],
@@ -969,7 +970,15 @@ impl<'a> UsageView<'a> {
     fn for_period(self, period: Period) -> RangeUsage<'a> {
         match period {
             Period::Today | Period::AllTime => self.range(period, None),
-            period => self.selected_range(period).1,
+            period => {
+                let totals = self.history.and_then(|history| {
+                    sum_day_counts(
+                        chart_rows(period, self.today, Some(history), self.snapshot)
+                            .map(|day| day.tokens),
+                    )
+                });
+                self.range(period, totals)
+            }
         }
     }
 
@@ -1036,13 +1045,20 @@ fn chart_days(
     history: Option<&History>,
     snapshot: Option<&Snapshot>,
 ) -> Vec<ChartDay> {
-    let Some((first, last)) = period.dates(today) else {
-        return Vec::new();
-    };
-    first
-        .iter_days()
-        .take_while(|&date| date <= last)
-        .map(|date| {
+    chart_rows(period, today, history, snapshot).collect()
+}
+
+fn chart_rows<'a>(
+    period: Period,
+    today: NaiveDate,
+    history: Option<&'a History>,
+    snapshot: Option<&'a Snapshot>,
+) -> impl Iterator<Item = ChartDay> + 'a {
+    period
+        .dates(today)
+        .into_iter()
+        .flat_map(|(first, last)| first.iter_days().take_while(move |&day| day <= last))
+        .map(move |date| {
             let tokens = if date == today {
                 snapshot.filter(|s| s.day == today).map(snapshot_totals)
             } else {
@@ -1050,14 +1066,17 @@ fn chart_days(
             };
             ChartDay { date, tokens }
         })
-        .collect()
 }
 
 fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
-    days.iter().try_fold(
+    sum_day_counts(days.iter().map(|day| day.tokens))
+}
+
+fn sum_day_counts(mut counts: impl Iterator<Item = Option<ByTool<u64>>>) -> Option<ByTool<u128>> {
+    counts.try_fold(
         crate::usage::empty_tool_counts::<u128>(),
-        |mut totals, day| {
-            for (total, count) in totals.iter_mut().zip(day.tokens?) {
+        |mut totals, counts| {
+            for (total, count) in totals.iter_mut().zip(counts?) {
                 *total += u128::from(count);
             }
             Some(totals)
@@ -3687,16 +3706,7 @@ impl eframe::App for TrayApp {
             .snapshot
             .as_ref()
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
-        self.bubble.update(ctx, snapshot);
-        self.edge_dock
-            .update(ctx, currency, self.appearance.text_size(), || {
-                (
-                    snapshot,
-                    self.recent_models.as_ref().map(|reports| &reports.today),
-                    self.quota,
-                )
-            });
-        if self.tray.update(ctx, currency, self.quota, || {
+        let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
                 snapshot,
@@ -3706,8 +3716,17 @@ impl eframe::App for TrayApp {
                 self.recent_models.as_ref(),
                 self.lifetime.as_ref().filter(|_| self.lifetime_reconciled),
             )
-        }) && self.benchmark
-        {
+        };
+        self.bubble.update(ctx, usage);
+        self.edge_dock
+            .update(ctx, currency, self.appearance.text_size(), || {
+                (
+                    snapshot,
+                    self.recent_models.as_ref().map(|reports| &reports.today),
+                    self.quota,
+                )
+            });
+        if self.tray.update(ctx, currency, self.quota, usage) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });

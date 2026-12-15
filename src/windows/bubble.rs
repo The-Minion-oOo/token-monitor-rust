@@ -1,12 +1,10 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
+    Action, BenchmarkEvent, Period, UsageView, dispatch, emit_benchmark, profile_json,
     surface::{Rect, px},
 };
-use crate::usage::Snapshot;
-use chrono::Local;
-use eframe::egui::{Context, Theme, Ui};
+use eframe::egui::{ComboBox, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -16,7 +14,37 @@ use std::sync::mpsc::Sender;
 struct Layout {
     enabled: bool,
     show_tokens: bool,
+    period: TokenPeriod,
     position: Option<Position>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TokenPeriod {
+    #[default]
+    Today,
+    Month,
+    AllTime,
+}
+
+impl TokenPeriod {
+    const CHOICES: [Self; 3] = [Self::Today, Self::Month, Self::AllTime];
+
+    fn usage_period(self) -> Period {
+        match self {
+            Self::Today => Period::Today,
+            Self::Month => Period::Month,
+            Self::AllTime => Period::AllTime,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Month => "This Month",
+            Self::AllTime => "Total",
+        }
+    }
 }
 
 /// Distance across the space where the whole bubble fits, in thousandths.
@@ -68,7 +96,8 @@ fn placement(work: Rect, dpi: u32, show_tokens: bool, position: Option<&Position
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Readout {
     dark: bool,
-    tokens: Option<u64>,
+    period: Option<Period>,
+    tokens: Option<u128>,
 }
 
 pub(super) struct Bubble {
@@ -139,7 +168,16 @@ impl Bubble {
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         ui.heading("Floating bubble");
         ui.checkbox(&mut self.draft.enabled, "Enable floating bubble");
-        ui.checkbox(&mut self.draft.show_tokens, "Show today's token count");
+        ui.checkbox(&mut self.draft.show_tokens, "Show token count");
+        if self.draft.show_tokens {
+            ComboBox::from_label("Token period")
+                .selected_text(self.draft.period.label())
+                .show_ui(ui, |ui| {
+                    for period in TokenPeriod::CHOICES {
+                        ui.selectable_value(&mut self.draft.period, period, period.label());
+                    }
+                });
+        }
         ui.label("Drag the bubble to move it. Click it to open Home. It hides on the display where an app is fullscreen.");
         if ui
             .add_enabled(
@@ -171,7 +209,7 @@ impl Bubble {
         }
     }
 
-    pub(super) fn update(&mut self, ctx: &Context, snapshot: Option<&Snapshot>) {
+    pub(super) fn update<'a>(&mut self, ctx: &Context, usage: impl FnOnce() -> UsageView<'a>) {
         if !self.saved.enabled {
             self.window = None;
             return;
@@ -189,13 +227,18 @@ impl Bubble {
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
-            let tokens = snapshot
-                .filter(|value| self.saved.show_tokens && value.day == Local::now().date_naive())
-                .map(|value| value.total);
+            let period = self
+                .saved
+                .show_tokens
+                .then_some(self.saved.period.usage_period());
+            let tokens = period
+                .and_then(|period| usage().for_period(period).totals)
+                .map(|counts| counts.into_iter().sum());
             window.update(
                 &self.saved,
                 Readout {
                     dark: ctx.theme() == Theme::Dark,
+                    period,
                     tokens,
                 },
             );
@@ -206,6 +249,23 @@ impl Bubble {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_bubble_token_count_defaults_to_today_and_preserves_position() {
+        let old =
+            r#"{"enabled":true,"showTokens":true,"position":{"display":"test","x":500,"y":250}}"#;
+        let mut layout: Layout = serde_json::from_str(old).unwrap();
+        assert!(layout.enabled && layout.show_tokens);
+        let position = layout.position.clone().unwrap();
+        assert_eq!(layout.period, TokenPeriod::Today);
+        for period in TokenPeriod::CHOICES {
+            layout.period = period;
+            let restored: Layout =
+                serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+            assert_eq!(restored.period, period);
+            assert_eq!(restored.position, Some(position.clone()));
+        }
+    }
 
     #[test]
     fn drag_position_round_trips_and_scales_with_display() {
