@@ -179,6 +179,7 @@ mod tests {
             group(3, 4, "Prompt from today"),
         ];
         let mut turns = Turns {
+            canonical_session_id: None,
             total: 390,
             rows,
             groups,

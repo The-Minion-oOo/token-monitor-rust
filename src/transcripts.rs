@@ -757,6 +757,7 @@ fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
 pub(crate) use reasonix::append_sessions as append_reasonix_sessions;
 
 pub struct Turns {
+    pub canonical_session_id: Option<String>,
     pub rows: Vec<Turn>,
     pub groups: Vec<PromptGroup>,
     pub complete: bool,
@@ -1110,6 +1111,8 @@ pub fn read_turns(
     let mut parser = TurnParser::default();
     let mut rows = Vec::new();
     let mut records_valid = true;
+    let mut saw_session_meta = false;
+    let mut canonical_session_id = None;
     let scan = for_lines(file, 0, &cancelled, |line| {
         if rows.len() >= TURN_LIMIT || Instant::now() >= deadline {
             return false;
@@ -1119,16 +1122,30 @@ pub fn read_turns(
             records_valid &= line.iter().all(u8::is_ascii_whitespace);
             return true;
         };
+        if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
+            saw_session_meta = true;
+            canonical_session_id = value["payload"]["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| is_conversation_uuid(id))
+                .map(str::to_owned);
+        }
         parser.push(source.tool, &value, &mut rows);
         true
     })
     .map_err(|_| "Could not read the session transcript.")?;
-    Ok(finish_turns(
+    let mut turns = finish_turns(
         rows,
         parser.prompts,
         scan.complete && records_valid,
         source.tool.uses_pi_transcript(),
-    ))
+    );
+    turns.canonical_session_id = canonical_session_id;
+    Ok(turns)
+}
+
+pub(crate) fn is_conversation_uuid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
 fn finish_turns(
@@ -1170,6 +1187,7 @@ fn finish_turns(
         start = end;
     }
     Turns {
+        canonical_session_id: None,
         rows,
         groups,
         complete,
@@ -1325,6 +1343,36 @@ mod tests {
                 .filter(|(key, _)| **key != retained_key)
                 .all(|(_, source)| source.title.is_none())
         );
+    }
+
+    #[test]
+    fn session_detail_id_uses_only_the_first_codex_metadata_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("generated-rollout.jsonl");
+        let canonical_id = "12345678-abcd-4abc-8234-000000000001";
+        let later_id = "12345678-abcd-4abc-8234-000000000002";
+        for (tool, first_id, expected) in [
+            (Tool::Codex, format!(" {canonical_id} "), Some(canonical_id)),
+            (Tool::Codex, "malformed first record".into(), None),
+            (Tool::Claude, canonical_id.into(), None),
+        ] {
+            let contents = [first_id.as_str(), later_id]
+                .map(|id| json!({"type":"session_meta", "payload":{"id":id}}).to_string())
+                .join("\n");
+            fs::write(&path, contents).unwrap();
+            let source = Transcript {
+                tool,
+                path: path.clone(),
+                root: root.clone(),
+                modified: None,
+                len: 0,
+                backing: Backing::Jsonl,
+            };
+            let result = read_turns(&source, || false).unwrap();
+            assert_eq!(result.canonical_session_id.as_deref(), expected);
+            assert!(result.rows.is_empty());
+        }
     }
 
     #[test]
