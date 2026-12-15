@@ -121,6 +121,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare the icon-only and count sizes, placement, and reopening on two extended displays at 100%. [Issue #264](https://github.com/The-Minion-oOo/token-monitor-rust/issues/264) · [PR #265](https://github.com/The-Minion-oOo/token-monitor-rust/pull/265) · [Results](WINDOWS_FLOATING_BUBBLE.md#icon-size)
   - [ ] Compare indicators, shortcuts, direct pointer behavior, and fullscreen across one and two displays and mixed DPI.
 - [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.
+  - [x] Add the Tools destination and compare the Today rows, prices, and model aliases. [Issue #266](https://github.com/The-Minion-oOo/token-monitor-rust/issues/266) · [PR #267](https://github.com/The-Minion-oOo/token-monitor-rust/pull/267) · [Results](WINDOWS_MATCHED_PARITY.md#windows-tools-view)
+  - [ ] Compare the rest of the date controls and native layouts and keyboard navigation at matching sizes.
 - [ ] **V16 Models view.** Compare the standalone model list, usage shares, and range controls using the same model aliases and totals.
 - [ ] **V17 Windows visual acceptance.** Repeat the shared view captures in Light and Dark at compact and wide sizes, check keyboard navigation, and record any remaining differences.
 
