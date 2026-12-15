@@ -277,6 +277,12 @@ At 340 × 390, both apps showed a signed-out state with no quota meters when the
 
 [Javis stale reading](assets/windows-codex-limits-states/javis-stale-wide.jpg) · [Rust expired reading](assets/windows-codex-limits-states/rust-stale-wide.jpg) · [Javis signed out](assets/windows-codex-limits-states/javis-signed-out-compact.jpg) · [Rust signed out](assets/windows-codex-limits-states/rust-signed-out-compact.jpg)
 
+### Codex reset counts
+
+Both apps showed 65% remaining and 84 wallet credits from a generated Codex App Server reading. A separate `rateLimitResetCredits.availableCount` of 2 displayed as **2 resets** after Credits. With the same reading and a count of 0, both kept the wallet balance and omitted the reset note. [Rust replay conditions](../src/windows/codex_limits/rpc.rs)
+
+The comparison used generated replies with no signed-in account. Account controls, reset expiration details, and the updated window capture remain open.
+
 ## Session detail date ranges
 
 I opened one generated Claude Code session in both apps at 900 × 700 in Dark mode and 100% Windows scaling. One reply was from the previous month. A second prompt started yesterday and had replies on both sides of midnight. The last prompt and reply were from today.
