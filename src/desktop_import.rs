@@ -39,12 +39,20 @@ struct SourceSettings {
     language: Option<String>,
     text_size: Option<String>,
     zoom_factor: Option<f64>,
+    #[cfg(windows)]
+    detail_tokens_use_compact_units: Option<bool>,
+    #[cfg(windows)]
+    compact_token_units: Option<String>,
 }
 
 struct Preferences {
     language: Option<Language>,
     text_size: Option<TextSize>,
     zoom: Option<u8>,
+    #[cfg(windows)]
+    detail_tokens_use_compact_units: Option<bool>,
+    #[cfg(windows)]
+    compact_token_units: Option<&'static str>,
 }
 
 impl From<SourceSettings> for Preferences {
@@ -64,15 +72,28 @@ impl From<SourceSettings> for Preferences {
             language,
             text_size,
             zoom,
+            #[cfg(windows)]
+            detail_tokens_use_compact_units: settings.detail_tokens_use_compact_units,
+            #[cfg(windows)]
+            compact_token_units: match settings.compact_token_units.as_deref() {
+                Some("western") => Some("western"),
+                Some("localized") => Some("localized"),
+                _ => None,
+            },
         }
     }
 }
 
 impl Preferences {
     fn supported(&self) -> bool {
-        self.language.is_some()
-            || self.zoom.is_some()
-            || (cfg!(windows) && self.text_size.is_some())
+        #[cfg(windows)]
+        if self.text_size.is_some()
+            || self.detail_tokens_use_compact_units.is_some()
+            || self.compact_token_units.is_some()
+        {
+            return true;
+        }
+        self.language.is_some() || self.zoom.is_some()
     }
 
     fn write(&self, profile: &Path) -> io::Result<()> {
@@ -83,13 +104,23 @@ impl Preferences {
             )?;
         }
         #[cfg(windows)]
-        if self.text_size.is_some() || self.zoom.is_some() {
+        if self.text_size.is_some()
+            || self.zoom.is_some()
+            || self.detail_tokens_use_compact_units.is_some()
+            || self.compact_token_units.is_some()
+        {
             let mut appearance = serde_json::Map::new();
             if let Some(size) = self.text_size {
                 appearance.insert("textSize".into(), json!(size));
             }
             if let Some(zoom) = self.zoom {
                 appearance.insert("zoom".into(), json!(zoom));
+            }
+            if let Some(enabled) = self.detail_tokens_use_compact_units {
+                appearance.insert("detailTokensUseCompactUnits".into(), json!(enabled));
+            }
+            if let Some(units) = self.compact_token_units {
+                appearance.insert("compactTokenUnits".into(), json!(units));
             }
             profile_json::write(&profile.join("appearance.json"), &appearance)?;
         }

@@ -138,40 +138,99 @@ impl TrayApp {
                 for tool in tools {
                     let tokens = totals[tool.index()];
                     let share = 100.0 * tokens as f64 / total as f64;
-                    let heading =
-                        format!("{} · {} · {share:.1}%", tool.name(), language.count(tokens));
+                    let mode = super::detail_tokens::Mode::read(ui);
                     let report = usage.pricing;
-                    egui::CollapsingHeader::new(RichText::new(heading).monospace())
-                        .id_salt(tool.name())
-                        .show(ui, |ui| {
-                            if let Some(tool_price) =
-                                report.and_then(|report| report.tools.get(&tool))
-                            {
-                                let unpriced = u128::from(tool_price.unpriced_tokens);
-                                let price = currency.localized_cost(
-                                    language,
-                                    tool_price.cost_usd,
-                                    tokens,
-                                    unpriced,
+                    let body = |ui: &mut Ui| {
+                        if let Some(tool_price) = report.and_then(|report| report.tools.get(&tool))
+                        {
+                            let unpriced = u128::from(tool_price.unpriced_tokens);
+                            let price = currency.localized_cost(
+                                language,
+                                tool_price.cost_usd,
+                                tokens,
+                                unpriced,
+                            );
+                            show_cost_metric(ui, (&price, unpriced, currency));
+                        }
+                        if let Some(models) = report.and_then(|report| report.models.get(&tool)) {
+                            for (model, value) in ordered_models(models) {
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().scope_id(egui::Id::unique((
+                                        "tool-model-count",
+                                        tool.name(),
+                                        model,
+                                    ))),
+                                    |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(model_settings::label(aliases, model))
+                                                .on_hover_text(model);
+                                            let tokens = value.tokens.total();
+                                            let label = RichText::new(
+                                                mode.localized_count(tokens, language),
+                                            )
+                                            .color(muted(ui));
+                                            mode.label(ui, label, || {
+                                                crate::desktop_ui::format_tokens(tokens)
+                                            });
+                                        });
+                                    },
                                 );
-                                show_cost_metric(ui, (&price, unpriced, currency));
                             }
-                            if let Some(models) = report.and_then(|report| report.models.get(&tool))
-                            {
-                                for (model, value) in ordered_models(models) {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(model_settings::label(aliases, model))
-                                            .on_hover_text(model);
-                                        ui.label(
-                                            RichText::new(language.count(value.tokens.total()))
-                                                .color(muted(ui)),
-                                        );
+                        } else {
+                            ui.small("No model breakdown is available for this range.");
+                        }
+                    };
+                    if mode.enabled() {
+                        let id = ui.make_persistent_id(tool.name());
+                        let mut state =
+                            egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                id,
+                                false,
+                            );
+                        let header = ui.scope_builder(
+                            egui::UiBuilder::new().scope_id(id.with("compact-header")),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    let name = tool.name();
+                                    let icon = if state.is_open() { "⌄" } else { "›" };
+                                    let disclosure = ui.add(
+                                        egui::Button::new(
+                                            RichText::new(format!("{icon}  {name}")).monospace(),
+                                        )
+                                        .frame_when_inactive(false),
+                                    );
+                                    if disclosure.clicked() {
+                                        state.toggle(ui);
+                                    }
+                                    disclosure.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::DisclosureTriangle,
+                                            ui.is_enabled(),
+                                            name,
+                                        )
                                     });
-                                }
-                            } else {
-                                ui.small("No model breakdown is available for this range.");
-                            }
-                        });
+                                    ui.ctx().accesskit_node_builder(disclosure.id, |node| {
+                                        node.set_expanded(state.is_open());
+                                    });
+                                    mode.label(
+                                        ui,
+                                        RichText::new(mode.localized_count(tokens, language))
+                                            .monospace(),
+                                        || crate::desktop_ui::format_tokens(tokens),
+                                    );
+                                    ui.monospace(format!("· {share:.1}%"));
+                                })
+                            },
+                        );
+                        state.show_body_indented(&header.response, ui, body);
+                    } else {
+                        let heading =
+                            format!("{} · {} · {share:.1}%", tool.name(), language.count(tokens));
+                        egui::CollapsingHeader::new(RichText::new(heading).monospace())
+                            .id_salt(tool.name())
+                            .show(ui, body);
+                    }
                     usage_bar(ui, tokens as f64, peak as f64, palette.tool_color(tool));
                 }
             });
