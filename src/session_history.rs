@@ -1,6 +1,6 @@
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
-use chrono::{Days, Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -10,24 +10,20 @@ pub enum SessionRange {
     AllDates,
     Today,
     Yesterday,
+    ThisWeek,
+    Last7Days,
     ThisMonth,
     Last30Days,
 }
 
 impl SessionRange {
-    pub const OPTIONS: [Self; 5] = [
-        Self::AllDates,
-        Self::Today,
-        Self::Yesterday,
-        Self::ThisMonth,
-        Self::Last30Days,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::AllDates => "All dates",
             Self::Today => "Today",
             Self::Yesterday => "Yesterday",
+            Self::ThisWeek => "This week",
+            Self::Last7Days => "Last 7 days",
             Self::ThisMonth => "This month",
             Self::Last30Days => "Last 30 days",
         }
@@ -41,6 +37,14 @@ impl SessionRange {
             Self::AllDates => true,
             Self::Today => date == today,
             Self::Yesterday => Some(date) == today.pred_opt(),
+            Self::ThisWeek => (today
+                .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_sunday())))
+                .unwrap_or(NaiveDate::MIN)..=today)
+                .contains(&date),
+            Self::Last7Days => (today
+                .checked_sub_days(Days::new(6))
+                .unwrap_or(NaiveDate::MIN)..=today)
+                .contains(&date),
             Self::ThisMonth => (month_start(today)..=today).contains(&date),
             Self::Last30Days => (today
                 .checked_sub_days(Days::new(29))
@@ -104,7 +108,6 @@ impl IndexedSession {
 pub struct SessionIndex {
     pub rows: Vec<IndexedSession>,
     pub more_titles: bool,
-    pub tools: ByTool<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -112,17 +115,32 @@ pub struct SessionTotals {
     pub tokens: u128,
     pub cost_usd: f64,
     pub unpriced: u128,
+    pub has_known_usage: bool,
+    pub has_missing_usage: bool,
+}
+
+impl SessionTotals {
+    fn add(&mut self, session: &Session) {
+        if !session.usage_available() {
+            self.has_missing_usage = true;
+            return;
+        }
+        self.has_known_usage = true;
+        self.tokens += u128::from(session.total());
+        self.cost_usd += session.local_cost.usd;
+        self.unpriced += u128::from(session.local_cost.unpriced);
+    }
+}
+
+pub struct SessionPeriod {
+    pub total: SessionTotals,
+    pub tools: ByTool<Option<SessionTotals>>,
 }
 
 impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
-        let mut tools = empty_tool_counts();
-        for session in &sessions {
-            tools[session.tool.index()] = true;
-        }
         Self {
             more_titles: false,
-            tools,
             rows: sessions
                 .into_iter()
                 .map(|session| {
@@ -147,6 +165,7 @@ impl SessionIndex {
         let terms: Vec<_> = query.split_whitespace().collect();
         let aliases: BTreeMap<_, _> = aliases
             .iter()
+            .filter(|_| !terms.is_empty())
             .map(|(model, alias)| (model.as_str(), alias.to_lowercase()))
             .collect();
         self.rows
@@ -168,16 +187,22 @@ impl SessionIndex {
             .collect()
     }
 
-    pub fn period_totals(&self, range: SessionRange, today: NaiveDate) -> SessionTotals {
-        self.rows
+    pub fn period(&self, range: SessionRange, today: NaiveDate) -> SessionPeriod {
+        let mut report = SessionPeriod {
+            total: SessionTotals::default(),
+            tools: empty_tool_counts(),
+        };
+        for row in self
+            .rows
             .iter()
             .filter(|row| range.includes(today, row.day))
-            .fold(SessionTotals::default(), |mut totals, row| {
-                totals.tokens += u128::from(row.session.total());
-                totals.cost_usd += row.session.local_cost.usd;
-                totals.unpriced += u128::from(row.session.local_cost.unpriced);
-                totals
-            })
+        {
+            report.total.add(&row.session);
+            report.tools[row.session.tool.index()]
+                .get_or_insert_with(SessionTotals::default)
+                .add(&row.session);
+        }
+        report
     }
 }
 
@@ -264,6 +289,12 @@ mod tests {
         );
         assert_eq!(find("gpt", None, SessionRange::Last30Days), [0, 2]);
         assert_eq!(find("", None, SessionRange::Today), [0]);
+        let period = index.period(SessionRange::Today, today);
+        assert!(period.tools[Tool::Codex.index()].is_some());
+        assert!(period.tools[Tool::Claude.index()].is_none());
+        let period = index.period(SessionRange::AllDates, today);
+        assert!(period.tools[Tool::Codex.index()].is_some());
+        assert!(period.tools[Tool::Claude.index()].is_some());
         assert_eq!(find("", None, SessionRange::AllDates), [0, 1, 2, 3]);
         assert_eq!(index.rows[3].activity, "No activity date");
     }

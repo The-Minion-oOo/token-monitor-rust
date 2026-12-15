@@ -1,59 +1,72 @@
 use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
-use super::{SessionView, format_tokens};
+use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
 use crate::desktop_ui::usage_row;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
 use crate::usage::{Session, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
-use std::cmp::Reverse;
 
 impl SessionView {
     pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
+        self.sync_period(Local::now().date_naive());
         if self.selected.is_some() {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            let additional = Tool::ALL
-                .into_iter()
-                .filter(|tool| {
-                    !tool.is_core()
-                        && (self.tool == Some(*tool)
-                            || self
-                                .index
-                                .as_ref()
-                                .is_some_and(|index| index.tools[tool.index()]))
-                })
-                .map(|tool| (Some(tool), tool.name()));
-            let options = [
-                (None, "All tools"),
-                (Some(Tool::Claude), Tool::Claude.name()),
-                (Some(Tool::Codex), Tool::Codex.name()),
-            ]
+        let Some((_, _, period)) = &self.period else {
+            return;
+        };
+        let mut available: Vec<_> = Tool::ALL
             .into_iter()
-            .chain(additional)
-            .collect::<Vec<_>>();
+            .filter(|tool| period.tools[tool.index()].is_some())
+            .collect();
+        if available.len() < 2 {
+            return;
+        }
+        available.sort_by_key(|tool| (*tool != Tool::Claude, tool.index()));
+        let controls: Vec<_> = std::iter::once((None, "All", "All tools"))
+            .chain(available.into_iter().map(|tool| {
+                let label = if matches!(tool, Tool::Claude | Tool::Codex) {
+                    ""
+                } else {
+                    tool.name()
+                };
+                (Some(tool), label, tool.name())
+            }))
+            .collect();
+        ui.horizontal_wrapped(|ui| {
             let font = egui::TextStyle::Button.resolve(ui.style());
-            let group = options.iter().fold(0.0, |width, (_, label)| {
+            let group = controls.iter().fold(0.0, |width, (_, label, _)| {
+                let label = ui
+                    .painter()
+                    .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
+                    .size()
+                    .x;
                 width
-                    + ui.painter()
-                        .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
-                        .size()
-                        .x
-                    + 2.0 * ui.spacing().button_padding.x
+                    + (label + 2.0 * ui.spacing().button_padding.x).max(24.0)
                     + ui.spacing().item_spacing.x
-            });
+            }) - ui.spacing().item_spacing.x;
             ui.add_space(((ui.available_width() - group) * 0.5).max(0.0));
-            let old = self.tool;
-            for (filter, label) in options {
-                ui.selectable_value(&mut self.tool, filter, label);
-            }
-            if old != self.tool {
-                self.invalidate_results();
+            for (tool, label, name) in controls {
+                let selected = self.tool == tool;
+                let button =
+                    egui::Button::selectable(selected, label).min_size(egui::vec2(24.0, 22.0));
+                let response = ui.add(button).on_hover_text(name);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
+                });
+                if let Some(tool) = tool.filter(|_| label.is_empty()) {
+                    home::tool_mark(ui, response.rect.center(), tool, palette.text);
+                }
+                if response.clicked() {
+                    self.tool = tool.filter(|_| !selected);
+                    self.invalidate_results();
+                }
             }
         });
+        ui.add_space(10.0);
     }
 
     fn invalidate_results(&mut self) {
@@ -61,50 +74,45 @@ impl SessionView {
         self.reset_scroll = true;
     }
 
-    fn dates(&mut self, ui: &mut Ui) {
-        let common = [
-            SessionRange::Today,
-            SessionRange::ThisMonth,
-            SessionRange::AllDates,
-        ];
-        let old = self.range;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let more = if common.contains(&self.range) {
-                    "More dates"
-                } else {
-                    self.range.label()
-                };
-                egui::ComboBox::from_id_salt("session-period")
-                    .width(84.0)
-                    .selected_text(more)
-                    .show_ui(ui, |ui| {
-                        for range in SessionRange::OPTIONS
-                            .into_iter()
-                            .filter(|period| !common.contains(period))
-                        {
-                            ui.selectable_value(&mut self.range, range, range.label());
-                        }
-                    });
-                for (range, label) in common.into_iter().zip(["Day", "Month", "Total"]).rev() {
-                    ui.selectable_value(&mut self.range, range, label);
-                }
-            });
-        });
-        if old != self.range {
+    pub(super) fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
+        let mut period = match self.range {
+            SessionRange::Today => Period::Today,
+            SessionRange::Yesterday => Period::Yesterday,
+            SessionRange::ThisWeek => Period::Week,
+            SessionRange::Last7Days => Period::Last7,
+            SessionRange::ThisMonth => Period::Month,
+            SessionRange::Last30Days => Period::Last30,
+            SessionRange::AllDates => Period::AllTime,
+        };
+        chrome.home_header(ui, |ui| home_dates(ui, &mut period));
+        let range = period.session_range();
+        if self.range != range {
+            self.range = range;
             self.invalidate_results();
         }
     }
 
-    fn heading(&mut self, ui: &mut Ui, today: NaiveDate, currency: currency::Display) {
-        let palette = Palette::workspace(ui);
+    fn sync_period(&mut self, today: NaiveDate) {
         if let Some(index) = &self.index
             && !self
-                .range_total
-                .is_some_and(|(day, range, _)| day == today && range == self.range)
+                .period
+                .as_ref()
+                .is_some_and(|(day, range, _)| *day == today && *range == self.range)
         {
-            self.range_total = Some((today, self.range, index.period_totals(self.range, today)));
+            let report = index.period(self.range, today);
+            if self
+                .tool
+                .is_some_and(|tool| report.tools[tool.index()].is_none())
+                || report.tools.iter().flatten().take(2).count() < 2
+            {
+                self.tool = None;
+            }
+            self.period = Some((today, self.range, report));
         }
+    }
+
+    fn heading(&self, ui: &mut Ui, currency: currency::Display) {
+        let palette = Palette::workspace(ui);
         ui.label(
             RichText::new("TOTAL TOKENS")
                 .small()
@@ -112,30 +120,43 @@ impl SessionView {
                 .color(palette.secondary),
         );
         let amount = self
-            .range_total
-            .map_or_else(|| "—".into(), |(_, _, total)| format_tokens(total.tokens));
+            .period
+            .as_ref()
+            .filter(|(_, _, report)| {
+                report.total.has_known_usage || !report.total.has_missing_usage
+            })
+            .map_or_else(
+                || "—".into(),
+                |(_, _, report)| format_tokens(report.total.tokens),
+            );
         ui.label(
             RichText::new(amount)
                 .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
                 .strong(),
         );
-        if let Some((_, _, total)) = self.range_total
-            && let Some(price) = cost_text(currency, total.cost_usd, total.tokens, total.unpriced)
-        {
-            ui.small(RichText::new(price).monospace().color(palette.secondary));
+        if let Some(total) = self.period.as_ref().map(|(_, _, report)| report.total) {
+            if let Some(price) = cost_text(currency, total.cost_usd, total.tokens, total.unpriced) {
+                ui.small(RichText::new(price).monospace().color(palette.secondary));
+            }
+            if total.has_missing_usage {
+                ui.small("Some sessions have unavailable usage.");
+            }
         }
     }
 
     fn search_controls(&mut self, ui: &mut Ui) {
         let palette = Palette::workspace(ui);
+        if self.focus_search {
+            self.search_open = true;
+        }
         let search_label = ui
             .horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let search = ui.selectable_label(!self.search_hidden, "Search sessions");
+                    let search = ui.selectable_label(self.search_open, "Search sessions");
                     if search.clicked() {
-                        self.search_hidden = !self.search_hidden;
-                        self.focus_search = !self.search_hidden;
-                        if self.search_hidden && !self.query.is_empty() {
+                        self.search_open = !self.search_open;
+                        self.focus_search = self.search_open;
+                        if !self.search_open && !self.query.is_empty() {
                             self.query.clear();
                             self.invalidate_results();
                         }
@@ -156,29 +177,37 @@ impl SessionView {
                 .inner
             })
             .inner;
-        if self.focus_search {
-            self.search_hidden = false;
-        }
-        if !self.search_hidden {
+        if self.search_open {
             ui.horizontal(|ui| {
+                let has_query = !self.query.is_empty();
+                let width = ui.available_width() - if has_query { 56.0 } else { 0.0 };
+                let id = ui.make_persistent_id("session-search-input");
+                let escape = ui
+                    .memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
+                    && ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    });
                 let search = ui
                     .add(
                         egui::TextEdit::singleline(&mut self.query)
+                            .id(id)
                             .hint_text("Search sessions")
-                            .desired_width((ui.available_width() - 56.0).max(100.0))
+                            .desired_width(width.max(80.0))
                             .char_limit(256),
                     )
                     .labelled_by(search_label);
                 if std::mem::take(&mut self.focus_search) {
                     search.request_focus();
                 }
-                let clear = ui
-                    .add_enabled(!self.query.is_empty(), egui::Button::new("Clear"))
-                    .clicked();
-                if clear {
+                let clear = has_query && ui.button("Clear").clicked();
+                if escape && !has_query {
+                    self.search_open = false;
+                    ui.memory_mut(|memory| memory.request_focus(search_label));
+                } else if clear || escape {
                     self.query.clear();
+                    search.request_focus();
                 }
-                if search.changed() || clear {
+                if search.changed() || clear || escape {
                     self.invalidate_results();
                 }
             });
@@ -206,9 +235,37 @@ impl SessionView {
         models: &ModelSettings,
         currency: currency::Display,
     ) -> Option<usize> {
-        self.dates(ui);
-        ui.add_space(8.0);
-        self.heading(ui, today, currency);
+        self.sync_period(today);
+        self.heading(ui, currency);
+        if !matches!(
+            self.range,
+            SessionRange::Today | SessionRange::ThisMonth | SessionRange::AllDates
+        ) {
+            ui.small(self.range.label());
+        }
+        if let Some((_, _, report)) = &self.period
+            && let Some(tool) = self.tool
+            && let Some(selected) = report.tools[tool.index()]
+        {
+            let scope = format!(
+                "{} · {} tokens",
+                tool.name(),
+                format_tokens(selected.tokens)
+            );
+            let share = report.total.tokens;
+            if selected.has_missing_usage && !selected.has_known_usage {
+                ui.small(format!("{} · Tokens unavailable", tool.name()));
+            } else if selected.has_missing_usage {
+                ui.small(format!("{scope} recorded"));
+            } else if share > 0 && !report.total.has_missing_usage {
+                ui.small(format!(
+                    "{scope} · {:.1}%",
+                    selected.tokens as f64 * 100.0 / share as f64
+                ));
+            } else {
+                ui.small(scope);
+            }
+        }
         if self.home_target_missing {
             ui.small("The session selected on Home is no longer available.");
         }
@@ -219,10 +276,30 @@ impl SessionView {
         let changed = self.filtered_day != Some(today);
         if changed {
             self.matches = index.search(&self.query, self.tool, self.range, today, &models.aliases);
-            if self.by_tokens {
-                self.matches
-                    .sort_unstable_by_key(|&i| (Reverse(index.rows[i].session.total()), i));
-            }
+            self.matches.sort_unstable_by(|&left, &right| {
+                let left = &index.rows[left];
+                let right = &index.rows[right];
+                let tokens = right.session.total().cmp(&left.session.total());
+                let recent = |row: &IndexedSession| row.session.last_active_ms.filter(|ms| *ms > 0);
+                let time = recent(right).cmp(&recent(left));
+                (if self.by_tokens {
+                    tokens.then(time)
+                } else {
+                    time.then(tokens)
+                })
+                .then_with(|| {
+                    right
+                        .session
+                        .local_cost
+                        .usd
+                        .total_cmp(&left.session.local_cost.usd)
+                })
+                .then_with(|| left.title.cmp(&right.title))
+                .then_with(|| {
+                    (left.session.tool, &left.session.id)
+                        .cmp(&(right.session.tool, &right.session.id))
+                })
+            });
             self.max_tokens = self
                 .matches
                 .iter()
@@ -257,10 +334,11 @@ impl SessionView {
             ui.label("Reading saved session titles…");
         }
         if !self.query.is_empty() || self.matches.is_empty() {
-            let label = if self.matches.is_empty() {
-                "No matching sessions.".to_owned()
-            } else {
-                format!("{} matching sessions", format_tokens(self.matches.len()))
+            let label = match (self.matches.len(), self.query.trim().is_empty()) {
+                (0, true) => "No sessions in this date range.".to_owned(),
+                (0, false) => "No matching sessions.".to_owned(),
+                (1, _) => "1 matching session".to_owned(),
+                (count, _) => format!("{} matching sessions", format_tokens(count)),
             };
             ui.small(RichText::new(label).color(palette.secondary));
         }
@@ -457,7 +535,7 @@ fn session_row(
     let body = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
     let amount = if row.session.usage_available() {
-        format!("{} tokens", format_tokens(row.session.total()))
+        format_tokens(row.session.total())
     } else {
         "Tokens unavailable".to_owned()
     };
@@ -465,7 +543,11 @@ fn session_row(
         "{} · {} · {} · {}",
         row.title,
         row.session.provider_name(),
-        amount,
+        if row.session.usage_available() {
+            format!("{amount} tokens")
+        } else {
+            amount.clone()
+        },
         row.activity,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
@@ -495,8 +577,12 @@ fn session_row(
         (right - left - metrics.size().x - 26.0).max(1.0),
         egui::TextStyle::Body,
     );
-    ui.painter()
-        .circle_filled(egui::pos2(left + 4.0, top + body.size * 0.55), 3.0, color);
+    home::tool_mark(
+        ui,
+        egui::pos2(left + 4.0, top + body.size * 0.55),
+        row.session.tool,
+        palette.text,
+    );
     ui.painter()
         .galley(egui::pos2(left + 15.0, top), title, palette.text);
     ui.painter().galley(
@@ -525,7 +611,16 @@ fn session_row(
             palette.secondary,
         );
     }
-    for (offset, text) in [model, row.activity.as_str()].into_iter().enumerate() {
+    let provider = row.session.provider_name();
+    let detail = if matches!(row.session.tool, Tool::Claude | Tool::Codex) || provider == model {
+        std::borrow::Cow::Borrowed(model)
+    } else {
+        std::borrow::Cow::Owned(format!("{provider} · {model}"))
+    };
+    for (offset, text) in [detail.as_ref(), row.activity.as_str()]
+        .into_iter()
+        .enumerate()
+    {
         let galley = egui::WidgetText::from(
             RichText::new(text)
                 .small()
@@ -810,4 +905,41 @@ fn reply_ui(
             ui.small(RichText::new(turn.tools.join(", ")).color(palette.secondary));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_clears_search_then_returns_focus_to_the_toggle() {
+        let ctx = egui::Context::default();
+        let mut view = SessionView {
+            query: "fixture session".into(),
+            focus_search: true,
+            ..Default::default()
+        };
+        let frame = |view: &mut SessionView, raw| {
+            let mut output = ctx.run_ui(raw, |ui| view.search_controls(ui));
+            output.textures_delta.clear();
+        };
+        let escape = || egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        frame(&mut view, egui::RawInput::default());
+        assert!(view.search_open);
+        frame(&mut view, escape());
+        assert!(view.search_open && view.query.is_empty());
+        frame(&mut view, egui::RawInput::default());
+        frame(&mut view, escape());
+        assert!(!view.search_open);
+        assert!(ctx.memory(|memory| memory.focused().is_some()));
+    }
 }

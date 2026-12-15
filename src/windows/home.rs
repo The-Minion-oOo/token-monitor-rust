@@ -146,7 +146,12 @@ fn text_column(
     cell.add(egui::Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());
 }
 
-fn tool_mark(ui: &Ui, center: egui::Pos2, tool: crate::usage::Tool, color: egui::Color32) {
+pub(super) fn tool_mark(
+    ui: &Ui,
+    center: egui::Pos2,
+    tool: crate::usage::Tool,
+    color: egui::Color32,
+) {
     let stroke = egui::Stroke::new(0.85, color);
     let paint = ui.painter();
     match tool {

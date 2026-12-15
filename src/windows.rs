@@ -38,7 +38,7 @@ use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
 use crate::projects::{ProjectRange, ProjectReport};
-use crate::session_history::{SessionIndex, SessionRange, SessionTotals};
+use crate::session_history::{SessionIndex, SessionPeriod, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
@@ -869,6 +869,18 @@ impl Period {
         }
     }
 
+    fn session_range(self) -> SessionRange {
+        match self {
+            Self::Today => SessionRange::Today,
+            Self::Yesterday => SessionRange::Yesterday,
+            Self::Week => SessionRange::ThisWeek,
+            Self::Last7 => SessionRange::Last7Days,
+            Self::Month => SessionRange::ThisMonth,
+            Self::Last30 => SessionRange::Last30Days,
+            Self::AllTime => SessionRange::AllDates,
+        }
+    }
+
     fn dates(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         Some(match self {
             Self::Today => (today, today),
@@ -1272,8 +1284,8 @@ struct SessionView {
     matches: Vec<usize>,
     selected: Option<usize>,
     by_tokens: bool,
-    search_hidden: bool,
-    range_total: Option<(NaiveDate, SessionRange, SessionTotals)>,
+    search_open: bool,
+    period: Option<(NaiveDate, SessionRange, SessionPeriod)>,
     max_tokens: u64,
     filtered_day: Option<NaiveDate>,
     loading: bool,
@@ -1315,7 +1327,7 @@ impl SessionView {
                 }
                 self.index = Some(index);
                 self.filtered_day = None;
-                self.range_total = None;
+                self.period = None;
             })
             .err();
     }
@@ -1323,6 +1335,8 @@ impl SessionView {
     fn open_from_home(&mut self, target: Option<(Tool, String)>) {
         self.selected = None;
         self.query.clear();
+        self.search_open = false;
+        self.focus_search = false;
         self.tool = None;
         self.range = SessionRange::AllDates;
         self.filtered_day = None;
@@ -1341,7 +1355,7 @@ impl SessionView {
         self.matches.clear();
         self.selected = None;
         self.filtered_day = None;
-        self.range_total = None;
+        self.period = None;
         self.error = None;
         self.turns = None;
     }
@@ -1752,6 +1766,15 @@ impl TrayApp {
                 _ => Page::Usage,
             };
         }
+        let returning_to_sessions =
+            self.page == Page::Settings && self.settings.return_to == Page::Sessions;
+        if page == Page::Sessions
+            && !returning_to_sessions
+            && self.session_view.home_target.is_none()
+        {
+            self.session_view.open_from_home(None);
+            self.session_view.range = self.period.session_range();
+        }
         self.page = page;
         if let Some(limits) = self.limits(page) {
             limits.refresh(ctx);
@@ -1767,9 +1790,7 @@ impl TrayApp {
                 settings.refresh_addresses();
             }
         }
-        if page == Page::Sessions {
-            self.session_view.focus_search = self.session_view.home_target.is_none();
-        } else {
+        if page != Page::Sessions {
             self.session_view.home_target = None;
             self.session_view.home_target_missing = false;
         }
@@ -2651,19 +2672,22 @@ impl TrayApp {
         let palette = Palette::workspace(ui);
         let is_settings = self.page == Page::Settings;
         let is_home = self.page == Page::Usage;
+        let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
+        let compact = !is_settings && (is_home || local_sessions);
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
+            .show_separator_line(!local_sessions || is_settings)
             .frame(
                 egui::Frame::new()
                     .fill(palette.panel)
                     .inner_margin(egui::Margin::symmetric(0, 6)),
             )
             .show(ui, |ui| {
-                if current == Page::Sessions && !is_settings && !self.hub_receiver.remote_sessions()
-                {
+                if local_sessions && !is_settings {
                     self.session_view.tool_filters(ui, palette);
+                } else {
+                    ui.separator();
                 }
-                ui.separator();
                 ui.horizontal(|ui| {
                     let label = match current {
                         Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => Text::Limits,
@@ -2682,7 +2706,7 @@ impl TrayApp {
                         desktop_locale::text(ui, label)
                     };
                     let button = egui::Button::new(name);
-                    let button = if is_home {
+                    let button = if compact {
                         button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
                     } else {
                         button
@@ -2742,20 +2766,26 @@ impl TrayApp {
                                 self.collector.refresh_prices();
                                 ui.close();
                             }
+                            } else if compact && local_sessions {
+                                ui.separator();
+                                if ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
+                                    self.refresh_detail();
+                                    ui.close();
+                                }
                             }
                         });
-                    if is_home {
+                    if compact {
                         switcher.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
                                 true,
-                                "Home view and refresh menu",
+                                format!("{name} view and refresh menu"),
                             )
                         });
                         menu_chevron(ui, switcher.rect.right_center() - egui::vec2(12.0, 0.0));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if is_home {
+                        if compact {
                             if chrome::settings_button(ui).clicked() {
                                 self.set_page(Page::Settings, ui.ctx());
                             }
@@ -2788,11 +2818,7 @@ impl TrayApp {
                             if let Some(limits) = self.limits(current) {
                                 limits.refresh(ui.ctx());
                             } else if current == Page::Sessions {
-                                if self.hub_receiver.remote_sessions() {
-                                    self.hub_receiver.refresh_sessions();
-                                } else {
-                                    self.refresh_detail();
-                                }
+                                self.hub_receiver.refresh_sessions();
                             } else if current == Page::Projects {
                                 self.refresh_detail();
                             } else if current == Page::Dashboard {
@@ -3293,6 +3319,8 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                     self.session_view.query = query;
+                    self.session_view.range = SessionRange::AllDates;
+                    self.session_view.tool = None;
                     self.session_view.selected = None;
                     self.session_view.focus_search = true;
                     self.session_view.filtered_day = None;
@@ -3303,6 +3331,8 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
                     self.session_view.query = query;
+                    self.session_view.range = SessionRange::AllDates;
+                    self.session_view.tool = None;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
                     self.session_view.select_first = true;
@@ -3527,6 +3557,9 @@ impl eframe::App for TrayApp {
                 if self.page == Page::Usage {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
+                    ui.add_space(16.0);
+                } else if self.page == Page::Sessions && !self.hub_receiver.remote_sessions() {
+                    self.session_view.date_header(ui, &mut self.chrome);
                     ui.add_space(16.0);
                 } else if self.page == Page::Dashboard && self.dashboard_inline_header(ui) {
                     self.chrome.dashboard_header(ui, |ui| {
