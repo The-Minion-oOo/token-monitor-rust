@@ -318,8 +318,8 @@ struct Zoom(u8);
 impl Zoom {
     const RANGE: std::ops::RangeInclusive<u8> = 70..=160;
 
-    fn normalized(value: u8) -> Self {
-        Self((value.clamp(*Self::RANGE.start(), *Self::RANGE.end()) + 2) / 5 * 5)
+    fn bounded(value: u8) -> Self {
+        Self(value.clamp(*Self::RANGE.start(), *Self::RANGE.end()))
     }
 }
 
@@ -335,7 +335,7 @@ impl Profile {
         if profile.tool_rows.order[0] == profile.tool_rows.order[1] {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        profile.zoom = Zoom::normalized(profile.zoom.0);
+        profile.zoom = Zoom::bounded(profile.zoom.0);
         Ok(profile)
     }
 
@@ -399,15 +399,18 @@ impl Settings {
     }
 
     pub(super) fn zoom_shortcuts(&mut self, ctx: &Context) {
+        if self.unreadable {
+            return;
+        }
         let current = self.saved.zoom;
         let pressed = ctx.input_mut(|input| {
             use egui::{Key, Modifiers};
             if input.consume_key(Modifiers::CTRL, Key::Plus)
                 || input.consume_key(Modifiers::CTRL, Key::Equals)
             {
-                Some(Zoom::normalized(current.0 + 10))
+                Some(Zoom::bounded(current.0 + 10))
             } else if input.consume_key(Modifiers::CTRL, Key::Minus) {
-                Some(Zoom::normalized(current.0 - 10))
+                Some(Zoom::bounded(current.0 - 10))
             } else if input.consume_key(Modifiers::CTRL, Key::Num0) {
                 Some(Zoom::default())
             } else {
@@ -518,9 +521,9 @@ mod tests {
             TextSize::Larger
         );
         assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 125);
-        assert_eq!(Zoom::normalized(123).0, 125);
-        assert_eq!(Zoom::normalized(20).0, 70);
-        assert_eq!(Zoom::normalized(220).0, 160);
+        assert_eq!(Zoom::bounded(123).0, 123);
+        assert_eq!(Zoom::bounded(20).0, 70);
+        assert_eq!(Zoom::bounded(220).0, 160);
 
         settings.draft.theme = ThemeChoice::Light;
         let input = egui::RawInput {
@@ -534,12 +537,20 @@ mod tests {
             }],
             ..egui::RawInput::default()
         };
-        let mut output = ctx.run_ui(input, |_| settings.zoom_shortcuts(&ctx));
+        let mut output = ctx.run_ui(input.clone(), |_| settings.zoom_shortcuts(&ctx));
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 135);
         assert_eq!(settings.saved.text_size, TextSize::Larger);
         assert_eq!(settings.saved.theme, initial_theme);
         assert_eq!(settings.draft.theme, ThemeChoice::Light);
+        assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 135);
+
+        let corrupt = b"{";
+        fs::write(&settings.path, corrupt).unwrap();
+        let mut unreadable = Settings::open(root.path(), &ctx);
+        let mut output = ctx.run_ui(input, |_| unreadable.zoom_shortcuts(&ctx));
+        output.textures_delta.clear();
+        assert_eq!(fs::read(settings.path).unwrap(), corrupt);
     }
 
     #[test]

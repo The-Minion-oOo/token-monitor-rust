@@ -20,6 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const CONTROLS_WIDTH: f32 = 142.0;
 const CAPTION_HEIGHT: f32 = 34.0;
+const HOME_DATES_WIDTH: f32 = 158.0;
+const HOME_HEADER_INLINE_WIDTH: f32 = 313.0;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct CaptionPixels {
@@ -133,6 +135,20 @@ impl Chrome {
     }
 
     pub(super) fn home_header(&mut self, ui: &mut Ui, dates: impl FnOnce(&mut Ui)) {
+        if ui.available_width() < HOME_HEADER_INLINE_WIDTH {
+            self.header(ui);
+            let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
+            ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add_space((ui.available_width() - HOME_DATES_WIDTH).max(0.0));
+                    dates(ui);
+                },
+            );
+            return;
+        }
         let window_right = ui.ctx().viewport_rect().right();
         let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(
             ui.next_widget_position(),
@@ -143,7 +159,7 @@ impl Chrome {
                 mark(ui, 16.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(158.0, 28.0),
+                        egui::vec2(HOME_DATES_WIDTH, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         dates,
                     );
@@ -431,5 +447,31 @@ mod tests {
         let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
         assert_eq!((zoomed.controls, zoomed.height), (314, 68));
         assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
+    }
+
+    #[test]
+    fn narrow_home_dates_fit_below_the_caption_at_larger_zoom() {
+        let context = Context::default();
+        let mut chrome = Chrome::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(212.5, 400.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut rendered = false;
+        let mut output = context.run_ui(input, |ui| {
+            let right = ui.max_rect().right();
+            chrome.home_header(ui, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(HOME_DATES_WIDTH, 24.0), Sense::click());
+                assert!(rect.top() >= CAPTION_HEIGHT);
+                assert!(rect.right() <= right + 0.5);
+                rendered = true;
+            });
+        });
+        output.textures_delta.clear();
+        assert!(rendered);
     }
 }
