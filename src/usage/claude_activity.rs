@@ -9,7 +9,7 @@ use std::path::{Component, Path, Prefix};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, SYNCHRONIZE,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
@@ -19,6 +19,7 @@ use crate::session_activity::State;
 
 const RECORD_BYTES: u64 = 64 * 1024;
 const RECORD_LIMIT: usize = 256;
+const DIRECTORY_LIMIT: usize = 4 * RECORD_LIMIT;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const LEASE_MS: i64 = 30_000;
 
@@ -119,6 +120,35 @@ fn recorded_start_ms(value: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
+fn is_local_directory(path: &Path) -> bool {
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_RAMDISK: u32 = 6;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
+    if !matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK
+    ) {
+        return false;
+    }
+
+    let parents: Vec<_> = path.ancestors().filter(|dir| dir.is_absolute()).collect();
+    parents.into_iter().rev().all(|dir| {
+        fs::symlink_metadata(dir).is_ok_and(|info| {
+            info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        })
+    })
+}
+
 pub(super) fn read(
     claude_home: &Path,
     user_home: &Path,
@@ -126,17 +156,11 @@ pub(super) fn read(
     observed_ms: i64,
     cancelled: impl Fn() -> bool,
 ) -> Option<BTreeMap<String, Lease>> {
-    let local_drive = matches!(
-        claude_home.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    );
-    if sessions.is_empty() || !local_drive || !claude_home.is_absolute() {
+    if sessions.is_empty() {
         return None;
     }
     let directory = claude_home.join("sessions");
-    let info = fs::symlink_metadata(&directory).ok()?;
-    if !info.is_dir() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if !is_local_directory(&directory) {
         return None;
     }
     let probes = [
@@ -145,7 +169,12 @@ pub(super) fn read(
     ]
     .map(|path| path.to_string_lossy().replace('/', "\\"));
     let mut verified = BTreeMap::<String, (i64, State)>::new();
-    for entry in fs::read_dir(directory).ok()?.take(RECORD_LIMIT).flatten() {
+    let mut records = 0;
+    for entry in fs::read_dir(directory)
+        .ok()?
+        .take(DIRECTORY_LIMIT)
+        .flatten()
+    {
         if cancelled() {
             return Some(BTreeMap::new());
         }
@@ -161,6 +190,10 @@ pub(super) fn read(
         if name != format!("{pid}.json").as_str() {
             continue;
         }
+        if records == RECORD_LIMIT {
+            break;
+        }
+        records += 1;
         let Some(record) = read_record(&entry.path()) else {
             continue;
         };
@@ -285,5 +318,30 @@ mod tests {
     fn a_remote_registry_is_outside_the_windows_process_scope() {
         let path = Path::new(r"\\wsl.localhost\fixture\claude");
         assert!(read(path, path, &BTreeSet::from(["fixture"]), 1, || false).is_none());
+    }
+
+    #[test]
+    fn a_registry_beneath_a_junction_is_outside_the_process_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("claude");
+        fs::create_dir_all(original.join("sessions")).unwrap();
+        let alias = temp.path().join("alias");
+        let result = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&original)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let readings = read(&alias, temp.path(), &BTreeSet::from(["fixture"]), 1, || {
+            false
+        });
+        fs::remove_dir(alias).unwrap();
+        assert!(readings.is_none());
     }
 }
