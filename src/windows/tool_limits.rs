@@ -498,24 +498,27 @@ impl Limits {
 
     pub(super) fn benchmark_accounts(&mut self, fixture: &str) {
         self.close();
-        let (source, result) =
-            if let Ok(team) = serde_json::from_str::<TeamAccountsFixture>(fixture) {
-                (Source::ZaiTeam, team.read())
-            } else if let Ok(qoder) = serde_json::from_str::<QoderAccountsFixture>(fixture) {
-                (Source::Web(web::Provider::Qoder), qoder.read())
-            } else if let Ok(sub2api) =
-                serde_json::from_str::<third_party::Sub2ApiAccountsFixture>(fixture)
-            {
-                (
-                    Source::ThirdParty(third_party::Mode::Sub2Api),
-                    sub2api.read(),
-                )
-            } else {
-                (
-                    Source::Ark,
-                    readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
-                )
-            };
+        let (source, result) = if let Ok(team) =
+            serde_json::from_str::<TeamAccountsFixture>(fixture)
+        {
+            (Source::ZaiTeam, team.read())
+        } else if let Ok(qoder) = serde_json::from_str::<QoderAccountsFixture>(fixture) {
+            (Source::Web(web::Provider::Qoder), qoder.read())
+        } else if let Ok(workbuddy) = serde_json::from_str::<WorkBuddyAccountsFixture>(fixture) {
+            (Source::Web(web::Provider::WorkBuddyCn), workbuddy.read())
+        } else if let Ok(sub2api) =
+            serde_json::from_str::<third_party::Sub2ApiAccountsFixture>(fixture)
+        {
+            (
+                Source::ThirdParty(third_party::Mode::Sub2Api),
+                sub2api.read(),
+            )
+        } else {
+            (
+                Source::Ark,
+                readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
+            )
+        };
         if let Some(index) = PROVIDERS
             .iter()
             .position(|provider| provider.source == source)
@@ -791,6 +794,31 @@ impl QoderAccountsFixture {
         };
         let mut snapshot = check(global)?;
         snapshot.rows.extend(check(cn)?.rows);
+        Ok(snapshot)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WorkBuddyAccountsFixture {
+    workbuddy: [serde_json::Value; 2],
+}
+
+impl WorkBuddyAccountsFixture {
+    fn read(self) -> Result<Snapshot, Error> {
+        let [cn, international] = self.workbuddy;
+        let check = |provider: web::Provider, quota: serde_json::Value| {
+            let payload = serde_json::to_vec(&quota).map_err(|_| Error::Invalid)?;
+            provider.check_with(
+                "workbuddy-fixture-token",
+                "",
+                &AtomicBool::new(false),
+                |_, _, _, _| Ok(payload.clone()),
+            )
+        };
+        let mut snapshot = check(web::Provider::WorkBuddyCn, cn)?;
+        snapshot
+            .rows
+            .extend(check(web::Provider::WorkBuddyInternational, international)?.rows);
         Ok(snapshot)
     }
 }

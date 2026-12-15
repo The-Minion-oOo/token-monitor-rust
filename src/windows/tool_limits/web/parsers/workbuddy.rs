@@ -2,11 +2,42 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+use super::super::verified_provider_id;
 use super::{Amount, Error, Reading, field, meter, number};
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
+use crate::windows::tool_limits::readings::identify;
+
+const ID_FIELDS: [[&str; 2]; 4] = [
+    ["AccountId", "accountId"],
+    ["UserId", "userId"],
+    ["Uid", "uid"],
+    ["TenantId", "tenantId"],
+];
+
+fn account_candidate(package: &Value) -> Option<&Value> {
+    ID_FIELDS.iter().flatten().find_map(|key| {
+        package
+            .get(key)
+            .filter(|value| !value.is_null() && value.as_str() != Some(""))
+    })
+}
+
+fn aliases_disagree(package: &Value, keys: [&str; 2]) -> bool {
+    let [first, second] = keys.map(|key| {
+        package
+            .get(key)
+            .filter(|value| !value.is_null() && value.as_str() != Some(""))
+    });
+    match (first, second) {
+        (Some(first), Some(second)) => verified_provider_id(first) != verified_provider_id(second),
+        _ => false,
+    }
+}
 
 pub(in crate::windows::tool_limits::web) fn workbuddy(
     body: &Value,
     page_size: usize,
+    international: bool,
 ) -> Result<Vec<Reading>, Error> {
     if let Some(code) = body.get("code") {
         match number(code) {
@@ -59,6 +90,15 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
         return Err(Error::Unavailable);
     }
 
+    let first_response_id = packages
+        .iter()
+        .find_map(|package| {
+            account_candidate(package)
+                .filter(|id| !id.as_str().is_some_and(|id| id.trim().is_empty()))
+        })
+        .and_then(verified_provider_id);
+    let mut corroborated = false;
+    let mut ambiguous = false;
     let mut identities = [None, None, None, None];
     let mut total_credits = 0.0;
     let mut used_credits = 0.0;
@@ -72,12 +112,16 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
         if !status.is_null() && number(status).ok_or(Error::Invalid)? != 0.0 {
             continue;
         }
-        for (known, keys) in identities.iter_mut().zip([
-            ["AccountId", "accountId"],
-            ["UserId", "userId"],
-            ["Uid", "uid"],
-            ["TenantId", "tenantId"],
-        ]) {
+        if let Some(value) = account_candidate(package) {
+            let id = verified_provider_id(value);
+            if id.is_some() && id == first_response_id {
+                corroborated = true;
+            } else {
+                ambiguous = true;
+            }
+        }
+        for (known, keys) in identities.iter_mut().zip(ID_FIELDS) {
+            ambiguous |= aliases_disagree(package, keys);
             let value = field(package, &keys);
             let id = match value {
                 Value::Null => continue,
@@ -142,5 +186,16 @@ pub(in crate::windows::tool_limits::web) fn workbuddy(
     row.detail = Some(format!(
         "{used_credits} of {total_credits} credits used · {remaining_credits} remaining"
     ));
-    Ok(vec![row])
+    // Javis picks the first response ID. An expired package cannot establish
+    // that identity unless a current package confirms it.
+    let account = first_response_id
+        .filter(|_| corroborated && !ambiguous)
+        .map(|id| {
+            let realm = if international { "ai:" } else { "" };
+            AccountIdentity::from_verified_parts(
+                AccountProvider::WorkBuddy,
+                &[&format!("{realm}account:{id}")],
+            )
+        });
+    Ok(identify(vec![row], account))
 }
