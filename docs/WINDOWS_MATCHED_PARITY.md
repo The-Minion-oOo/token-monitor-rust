@@ -505,3 +505,16 @@ Both apps read the same generated usage, prices, and payment dates. The $240 ann
 I changed the current top-up to $30 in the widget. The separate Dashboard updated to $90 and kept it after closing the window and restarting the app. The next-month replay showed $60 in active plans and cleared the prior month's API cost.
 
 The separate billing calendar, year-to-date and lifetime cashflow, and native layout captures are still open.
+
+### Separate Windows Dashboard Live Velocity
+
+The separate Dashboard has a Live Velocity switch under Settings. It starts on. Turning it off gives the Overview headline the full row and moves the running-session count there. The setting stays with the Dashboard when the window or the app closes.
+
+| Generated check | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Live Velocity on with a new Codex reply | Live reading | Live reading |
+| Live Velocity off with one running session | 1 active in the headline | 1 active in the headline |
+| Next reply with Live Velocity off | 630 tokens | 630 tokens |
+| Leave Live Velocity off and restart | Off | Off |
+
+The widget's live rate and the Dashboard switch are independent. Open app settings brings the main Settings page forward. The remaining Dashboard settings and side-by-side native layout captures are still open.

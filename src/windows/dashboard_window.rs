@@ -133,7 +133,23 @@ enum Frame {
     Subscriptions(billing::Frame),
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
+struct Preferences {
+    show_velocity: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            show_velocity: true,
+        }
+    }
+}
+
 struct WindowContent {
+    preferences: Preferences,
+    settings_error: bool,
     pane: Pane,
     period: Period,
     trends: dashboard_trends::View,
@@ -144,7 +160,26 @@ struct WindowContent {
     observation: Option<ViewportObservation>,
 }
 
+impl WindowContent {
+    fn new(preferences: Preferences) -> Self {
+        Self {
+            preferences,
+            settings_error: false,
+            pane: Pane::Overview,
+            period: Period::Today,
+            trends: dashboard_trends::View::default(),
+            overview: Overview::default(),
+            billing_list: billing::List::default(),
+            reported_billing: None,
+            frame: None,
+            observation: None,
+        }
+    }
+}
+
 pub(super) struct Window {
+    preferences_file: PathBuf,
+    preferences: Preferences,
     file: PathBuf,
     saved: Option<Placement>,
     observed: Option<Placement>,
@@ -169,11 +204,15 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn load(root: &Path, sender: Sender<Action>, billing: Arc<Mutex<Billing>>) -> Self {
+        let preferences_file = root.join("dashboard-settings.json");
+        let preferences = profile_json::read::<Preferences>(&preferences_file).unwrap_or_default();
         let file = root.join("dashboard-window.json");
         let saved = profile_json::read::<Placement>(&file)
             .ok()
             .filter(Placement::valid);
         Self {
+            preferences_file,
+            preferences,
             file,
             saved,
             observed: saved,
@@ -185,16 +224,7 @@ impl Window {
             pane: Pane::Overview,
             trend_query: dashboard_trends::Query::default(),
             activity: ActivityView::default(),
-            content: Arc::new(Mutex::new(WindowContent {
-                pane: Pane::Overview,
-                period: Period::Today,
-                trends: dashboard_trends::View::default(),
-                overview: Overview::default(),
-                billing_list: billing::List::default(),
-                reported_billing: None,
-                frame: None,
-                observation: None,
-            })),
+            content: Arc::new(Mutex::new(WindowContent::new(preferences))),
             sender,
             billing,
             demand: None,
@@ -218,16 +248,7 @@ impl Window {
             self.period = Period::Today;
             self.trend_query = dashboard_trends::Query::default();
             let mut content = self.content.lock().expect("Dashboard content");
-            *content = WindowContent {
-                pane: Pane::Overview,
-                period: Period::Today,
-                trends: dashboard_trends::View::default(),
-                overview: Overview::default(),
-                billing_list: billing::List::default(),
-                reported_billing: None,
-                frame: None,
-                observation: None,
-            };
+            *content = WindowContent::new(self.preferences);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -318,8 +339,30 @@ impl Window {
                         refresh = ui
                             .button(desktop_locale::text(ui, Text::RefreshUsage))
                             .clicked();
+                        ui.menu_button(desktop_locale::text(ui, Text::Settings), |ui| {
+                            if ui
+                                .checkbox(
+                                    &mut content.preferences.show_velocity,
+                                    desktop_locale::text(ui, Text::DashboardLiveVelocity),
+                                )
+                                .changed()
+                            {
+                                send(Action::DashboardVelocity(content.preferences.show_velocity));
+                            }
+                            if ui
+                                .button(desktop_locale::text(ui, Text::OpenAppSettings))
+                                .clicked()
+                            {
+                                ui.close();
+                                send(Action::Settings);
+                            }
+                        });
                     });
+                    if content.settings_error {
+                        ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
+                    }
                     ui.add_space(8.0);
+                    let show_velocity = content.preferences.show_velocity;
                     let WindowContent {
                         frame,
                         overview,
@@ -336,7 +379,7 @@ impl Window {
                             if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
-                                open = frame.draw(ui, overview, benchmark);
+                                open = frame.draw(ui, overview, benchmark, Some(show_velocity));
                             } else {
                                 ui.small("Reading local usage…");
                             }
@@ -387,6 +430,26 @@ impl Window {
                 send(Action::NavigateFromDashboardWindow(open));
             }
         });
+    }
+
+    pub(super) fn show_velocity(&self) -> bool {
+        self.preferences.show_velocity && self.overview_period().is_some()
+    }
+
+    pub(super) fn set_show_velocity(&mut self, ctx: &Context, enabled: bool) {
+        let pending = Preferences {
+            show_velocity: enabled,
+        };
+        let saved = profile_json::write(&self.preferences_file, &pending).is_ok();
+        if saved {
+            self.preferences = pending;
+        }
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.settings_error = !saved;
+        content.preferences = self.preferences;
+        if self.shown() {
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn set_period(&mut self, period: Period) {
@@ -708,6 +771,36 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn velocity_is_saved_independently_of_window_placement() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        let mut window = load();
+        assert!(!window.show_velocity());
+        window.open(&ctx);
+        assert!(window.show_velocity());
+        window.set_pane(&ctx, Pane::Trends);
+        assert!(!window.show_velocity());
+        window.set_pane(&ctx, Pane::Overview);
+        assert!(window.show_velocity());
+        window.set_show_velocity(&ctx, false);
+        assert!(!window.show_velocity());
+        assert!(window.observed.is_none());
+        let mut reopened = load();
+        reopened.open(&ctx);
+        assert!(!reopened.show_velocity());
+        reopened.set_show_velocity(&ctx, true);
+        assert!(reopened.show_velocity());
+        assert!(!reopened.content.lock().unwrap().settings_error);
+    }
 
     #[test]
     fn saves_normal_bounds_and_keeps_an_open_window_when_opened_again() {

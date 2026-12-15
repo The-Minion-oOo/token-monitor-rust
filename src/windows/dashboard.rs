@@ -34,6 +34,7 @@ pub(super) struct Overview {
     burn: bool,
     device_collapsed: bool,
     reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
+    reported_velocity: Option<(bool, usize, bool)>,
 }
 
 pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
@@ -139,7 +140,7 @@ impl TrayApp {
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
         self.prepare_dashboard_overview(period, details)
-            .draw(ui, overview, self.benchmark)
+            .draw(ui, overview, self.benchmark, None)
     }
 
     pub(super) fn prepare_dashboard_overview(
@@ -248,7 +249,9 @@ impl OverviewFrame {
         ui: &mut Ui,
         overview: &mut Overview,
         benchmark: bool,
+        separate_velocity: Option<bool>,
     ) -> Option<Destination> {
+        let show_velocity = separate_velocity.unwrap_or(true);
         let Self {
             period,
             totals,
@@ -274,7 +277,9 @@ impl OverviewFrame {
             )
         });
         let now = Instant::now();
-        let reading = self.reading.filter(|rate| rate.expires > now);
+        let reading = self
+            .reading
+            .filter(|rate| show_velocity && rate.expires > now);
         if let Some(rate) = reading {
             ui.ctx()
                 .request_repaint_after(rate.expires.saturating_duration_since(now));
@@ -294,6 +299,19 @@ impl OverviewFrame {
         {
             ui.ctx().request_repaint_after(expiry);
         }
+        let running_in_hero = if show_velocity { 0 } else { running };
+        let velocity_state = (show_velocity, running_in_hero, reading.is_some());
+        if benchmark
+            && separate_velocity.is_some()
+            && overview.reported_velocity != Some(velocity_state)
+        {
+            overview.reported_velocity = Some(velocity_state);
+            super::emit_benchmark(super::BenchmarkEvent::DashboardVelocity {
+                visible: show_velocity,
+                running_in_hero,
+                has_rate: reading.is_some(),
+            });
+        }
         let mut open = None;
         let mut open_limits = false;
         egui::ScrollArea::vertical()
@@ -308,13 +326,16 @@ impl OverviewFrame {
                         parts,
                         self.by_tool.as_ref(),
                         metrics,
+                        running_in_hero,
                     );
                 };
                 let mut velocity = |ui: &mut Ui| {
                     velocity_card(ui, &mut overview.burn, reading, self.sampled, running);
                 };
                 let wide = ui.available_width() > 930.0;
-                if wide {
+                if !show_velocity {
+                    hero(ui);
+                } else if wide {
                     overview_columns(ui, hero, velocity);
                 } else {
                     hero(ui);
@@ -459,6 +480,7 @@ fn usage_card(
     parts: Option<[u128; 4]>,
     by_tool: Option<&ByTool<u128>>,
     metrics: OverviewCounts,
+    running: usize,
 ) {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
@@ -498,6 +520,12 @@ fn usage_card(
                 ui.vertical(figures);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), details);
             });
+        }
+        if running > 0 {
+            let active = language
+                .text(Text::DashboardActiveCount)
+                .replace("{count}", &language.count(running as u128));
+            ui.small(RichText::new(active).color(palette.accent));
         }
         if let Some(parts) = parts {
             ui.add_space(5.0);
@@ -1216,7 +1244,7 @@ mod tests {
                             screen_rect: Some(viewport),
                             ..Default::default()
                         },
-                        |ui| usage_card(ui, Some(tokens), None, None, None, metrics),
+                        |ui| usage_card(ui, Some(tokens), None, None, None, metrics, 0),
                     );
                     output.textures_delta.clear();
                     for label in [
