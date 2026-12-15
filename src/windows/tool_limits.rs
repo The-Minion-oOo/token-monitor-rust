@@ -504,6 +504,9 @@ impl Limits {
             (Source::ZaiTeam, team.read())
         } else if let Ok(qoder) = serde_json::from_str::<QoderAccountsFixture>(fixture) {
             (Source::Web(web::Provider::Qoder), qoder.read())
+        } else if let Ok(command_code) = serde_json::from_str::<CommandCodeAccountsFixture>(fixture)
+        {
+            (Source::Web(web::Provider::CommandCode), command_code.read())
         } else if let Ok(workbuddy) = serde_json::from_str::<WorkBuddyAccountsFixture>(fixture) {
             (Source::Web(web::Provider::WorkBuddyCn), workbuddy.read())
         } else if let Ok(sub2api) =
@@ -794,6 +797,41 @@ impl QoderAccountsFixture {
         };
         let mut snapshot = check(global)?;
         snapshot.rows.extend(check(cn)?.rows);
+        Ok(snapshot)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CommandCodeAccountsFixture {
+    commandcode: [CommandCodeAccountFixture; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct CommandCodeAccountFixture {
+    quota: serde_json::Value,
+    subscription: serde_json::Value,
+}
+
+impl CommandCodeAccountsFixture {
+    fn read(self) -> Result<Snapshot, Error> {
+        let [first, second] = self.commandcode;
+        let check = |fixture: CommandCodeAccountFixture| {
+            web::Provider::CommandCode.check_with(
+                "commandcode_prod_.session_token=fixture-command",
+                "",
+                &AtomicBool::new(false),
+                |_, route, _, _| {
+                    let body = match route {
+                        web::COMMAND_CODE_CREDITS => &fixture.quota,
+                        web::COMMAND_CODE_SUBSCRIPTION => &fixture.subscription,
+                        _ => return Err(http::Error::Transport),
+                    };
+                    serde_json::to_vec(body).map_err(|_| http::Error::Transport)
+                },
+            )
+        };
+        let mut snapshot = check(first)?;
+        snapshot.rows.extend(check(second)?.rows);
         Ok(snapshot)
     }
 }
