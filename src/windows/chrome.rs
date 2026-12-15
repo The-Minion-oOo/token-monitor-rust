@@ -143,7 +143,7 @@ impl Chrome {
                 egui::vec2(ui.available_width(), 28.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.add_space((ui.available_width() - HOME_DATES_WIDTH).max(0.0));
+                    ui.add_space((ui.available_width() - HOME_DATES_WIDTH).max(0.0) / 2.0);
                     dates(ui);
                 },
             );
@@ -452,6 +452,11 @@ mod tests {
     #[test]
     fn narrow_home_dates_fit_below_the_caption_at_larger_zoom() {
         let context = Context::default();
+        context.style_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size *= 1.2;
+            }
+        });
         let mut chrome = Chrome::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -460,15 +465,19 @@ mod tests {
             )),
             ..egui::RawInput::default()
         };
+        let mut selected = super::super::Period::Today;
         let mut rendered = false;
         let mut output = context.run_ui(input, |ui| {
-            let right = ui.max_rect().right();
-            chrome.home_header(ui, |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(HOME_DATES_WIDTH, 24.0), Sense::click());
-                assert!(rect.top() >= CAPTION_HEIGHT);
-                assert!(rect.right() <= right + 0.5);
-                rendered = true;
+            egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+                let right = ui.max_rect().right();
+                chrome.home_header(ui, |ui| {
+                    let response = ui
+                        .scope(|ui| super::super::home_dates(ui, &mut selected))
+                        .response;
+                    assert!(response.rect.top() >= CAPTION_HEIGHT);
+                    assert!(response.rect.right() <= right + 0.5, "{:?}", response.rect);
+                    rendered = true;
+                });
             });
         });
         output.textures_delta.clear();

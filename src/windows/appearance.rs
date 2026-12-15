@@ -456,6 +456,7 @@ impl Settings {
             ui.add(
                 egui::Slider::new(&mut self.draft.zoom.0, Zoom::RANGE)
                     .step_by(5.0)
+                    .clamping(egui::SliderClamping::Edits)
                     .suffix("%"),
             );
             if ui.button("Reset zoom").clicked() {
@@ -503,6 +504,23 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn opening_appearance_preserves_an_imported_zoom_between_slider_steps() {
+        let root = tempfile::tempdir().unwrap();
+        profile_json::write(
+            &root.path().join("appearance.json"),
+            &serde_json::json!({ "zoom": 123 }),
+        )
+        .unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| settings.ui(ui));
+        output.textures_delta.clear();
+        assert_eq!(settings.saved.zoom.0, 123);
+        assert_eq!(settings.draft.zoom.0, 123);
+        assert_eq!(ctx.zoom_factor(), 1.23);
+    }
 
     #[test]
     fn zoom_saves_separately_from_text_size_and_keeps_other_draft_changes() {
