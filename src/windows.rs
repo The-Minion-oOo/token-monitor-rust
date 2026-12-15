@@ -73,6 +73,7 @@ enum Action {
     Show,
     MoveBubble(bubble::Position),
     Settings,
+    SettingsGeneral,
     Sessions,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
@@ -400,6 +401,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "settings" => Action::Settings,
+                "settings-general" => Action::SettingsGeneral,
                 "sessions" => Action::Sessions,
                 "codex-limits" => Action::CodexLimits,
                 "confirm-codex-profile" => {
@@ -2708,7 +2710,7 @@ impl TrayApp {
                         desktop_locale::text(ui, label)
                     };
                     let button = egui::Button::new(name);
-                    let button = if compact {
+                    let button = if compact || is_settings {
                         button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
                     } else {
                         button
@@ -2776,46 +2778,43 @@ impl TrayApp {
                                 }
                             }
                         });
-                    if compact {
+                    if compact || is_settings {
                         switcher.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
                                 true,
-                                format!("{name} view and refresh menu"),
+                                if is_settings {
+                                    format!("{name} view menu")
+                                } else {
+                                    format!("{name} view and refresh menu")
+                                },
                             )
                         });
                         menu_chevron(ui, switcher.rect.right_center() - egui::vec2(12.0, 0.0));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact {
-                            if chrome::settings_button(ui).clicked() {
-                                self.set_page(Page::Settings, ui.ctx());
+                        if compact || is_settings {
+                            if chrome::settings_button(ui, is_settings).clicked() {
+                                self.set_page(
+                                    if is_settings { current } else { Page::Settings },
+                                    ui.ctx(),
+                                );
                             }
                             return;
                         }
-                        let settings_label = if is_settings {
-                            Text::CloseSettings
-                        } else {
-                            Text::Settings
-                        };
                         if ui
-                            .selectable_label(is_settings, desktop_locale::text(ui, settings_label))
+                            .button(desktop_locale::text(ui, Text::Settings))
                             .clicked()
                         {
-                            self.set_page(
-                                if is_settings { current } else { Page::Settings },
-                                ui.ctx(),
-                            );
+                            self.set_page(Page::Settings, ui.ctx());
                         }
-                        if !is_settings
-                            && !matches!(
-                                current,
-                                Page::Subscriptions
-                                    | Page::TopUps
-                                    | Page::ProviderStatus
-                                    | Page::Plugins
-                            )
-                            && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked()
+                        if !matches!(
+                            current,
+                            Page::Subscriptions
+                                | Page::TopUps
+                                | Page::ProviderStatus
+                                | Page::Plugins
+                        ) && ui.button(desktop_locale::text(ui, Text::Refresh)).clicked()
                         {
                             if let Some(limits) = self.limits(current) {
                                 limits.refresh(ui.ctx());
@@ -3237,7 +3236,10 @@ impl eframe::App for TrayApp {
                 }
                 Action::Show => self.open_home(ctx),
                 Action::MoveBubble(position) => self.bubble.move_to(position),
-                Action::Settings => {
+                Action::Settings | Action::SettingsGeneral => {
+                    if matches!(action, Action::SettingsGeneral) {
+                        self.settings.open_general();
+                    }
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -3288,6 +3290,7 @@ impl eframe::App for TrayApp {
                     self.report_plugins_after_draw = true;
                 }
                 Action::Language(choice) if self.benchmark => {
+                    self.settings.open_general();
                     self.language.choose(choice, ctx);
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);

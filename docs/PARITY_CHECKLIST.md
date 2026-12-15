@@ -101,6 +101,10 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare Claude Code prompt groups, duplicate replies, recorded token categories, and cost at compact and wide sizes. [Issue #243](https://github.com/The-Minion-oOo/token-monitor-rust/issues/243) · [PR #244](https://github.com/The-Minion-oOo/token-monitor-rust/pull/244) · [Results](WINDOWS_MATCHED_PARITY.md#session-prompt-groups)
   - [ ] Match date-scoped reply filtering and check multiple expanded groups.
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
+  - [x] Compare section order, the compact usage footer, accordion navigation, keyboard focus, and return to Home. [Issue #245](https://github.com/The-Minion-oOo/token-monitor-rust/issues/245) · [PR #246](https://github.com/The-Minion-oOo/token-monitor-rust/pull/246) · [Results](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
+  - [ ] Compare expanded General, Main, and Window controls.
+  - [ ] Compare Appearance themes, text sizes, and window scaling.
+  - [ ] Compare expanded Collection, AI Tool Limits, Subscriptions, Multi-device Sync, and Plugins controls.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
 - [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.

@@ -58,7 +58,7 @@ def replay(exe, scanner, root):
                        value='0,000073' if localized else '0.000073')
 
     with running(exe, profile, env, root / 'language.log', scanner=scanner) as (command, wait):
-        command('settings')
+        command('settings-general' if os.name == 'nt' else 'settings')
         expect(wait, 'en')
         for tag in DATES:
             if tag != 'en':
@@ -67,7 +67,7 @@ def replay(exe, scanner, root):
         assert json.loads(saved.read_text(encoding='utf-8'))['language'] == 'es'
 
     with running(exe, profile, env, root / 'restart.log', scanner=scanner) as (command, wait):
-        command('settings')
+        command('settings-general' if os.name == 'nt' else 'settings')
         expect(wait, 'es')
         command('language en')
         expect(wait, 'en')
