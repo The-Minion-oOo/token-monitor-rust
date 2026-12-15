@@ -350,6 +350,10 @@ Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens w
 
 The matched window capture and native keyboard checks remain open.
 
+## Expanded Tools model order
+
+The generated Codex rows used 401 tokens and $1.51. Javis v0.109.0 and Rust ordered the models as delta (101 tokens), beta and gamma (100 tokens and $0.70 each), then alpha (100 tokens and $0.10). Equal token counts use the recorded cost. The model ID breaks a remaining tie.
+
 ## Windows Models view
 
 The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude first by tokens and Daily Codex first by estimated cost. The generated total was split 260 and 140 tokens, with estimated costs of $0.17 and $0.42. The fixture also included 35 unpriced Codex tokens. Searching for `daily co` kept Daily Codex in the Rust list. [Rust layout test](../src/windows.rs)

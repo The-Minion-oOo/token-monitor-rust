@@ -4,9 +4,11 @@ use super::{
     show_cost_metric, usage_bar,
 };
 use crate::desktop_locale;
+use crate::scanner_report::ModelUsage;
 use crate::usage::Tool;
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
 pub(super) struct BenchmarkRow {
@@ -15,6 +17,19 @@ pub(super) struct BenchmarkRow {
     cost: Option<f64>,
     unpriced: Option<u64>,
     models: Vec<(String, u64)>,
+}
+
+fn ordered_models(models: &BTreeMap<String, ModelUsage>) -> Vec<(&String, &ModelUsage)> {
+    let mut rows: Vec<_> = models.iter().collect();
+    rows.sort_unstable_by(|(left_name, left), (right_name, right)| {
+        right
+            .tokens
+            .total()
+            .cmp(&left.tokens.total())
+            .then_with(|| right.cost_usd.total_cmp(&left.cost_usd))
+            .then_with(|| left_name.cmp(right_name))
+    });
+    rows
 }
 
 fn report_tools(
@@ -37,7 +52,7 @@ fn report_tools(
                 unpriced: price.map(|price| price.unpriced_tokens),
                 models: models
                     .into_iter()
-                    .flatten()
+                    .flat_map(ordered_models)
                     .map(|(name, usage)| {
                         (
                             model_settings::label(aliases, name).to_owned(),
@@ -139,11 +154,7 @@ impl TrayApp {
                             }
                             if let Some(models) = report.and_then(|report| report.models.get(&tool))
                             {
-                                let mut rows: Vec<_> = models.iter().collect();
-                                rows.sort_by_key(|(model, value)| {
-                                    (Reverse(value.tokens.total()), *model)
-                                });
-                                for (model, value) in rows {
+                                for (model, value) in ordered_models(models) {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(model_settings::label(aliases, model))
                                             .on_hover_text(model);
@@ -160,5 +171,43 @@ impl TrayApp {
                     usage_bar(ui, tokens as f64, peak as f64, palette.tool_color(tool));
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner_report::Tokens;
+
+    #[test]
+    fn expanded_models_sort_by_tokens_then_cost_then_id() {
+        let models = [
+            ("gamma", 100, 0.70),
+            ("alpha", 100, 0.10),
+            ("delta", 101, 0.01),
+            ("beta", 100, 0.70),
+        ]
+        .map(|(name, input, cost_usd)| {
+            (
+                name.to_owned(),
+                ModelUsage {
+                    tokens: Tokens {
+                        input,
+                        ..Default::default()
+                    },
+                    cost_usd,
+                    ..Default::default()
+                },
+            )
+        });
+        let models = BTreeMap::from(models);
+        let rows = ordered_models(&models);
+        let names: Vec<_> = rows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["delta", "beta", "gamma", "alpha"]);
+        assert_eq!(
+            rows.iter().map(|(_, row)| row.tokens.total()).sum::<u64>(),
+            401
+        );
+        assert!((rows.iter().map(|(_, row)| row.cost_usd).sum::<f64>() - 1.51).abs() < 1e-12);
     }
 }
