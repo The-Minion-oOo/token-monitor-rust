@@ -1,6 +1,6 @@
 use super::{
-    Action, Period, RangeUsage, TITLE, UsageView, appearance::muted, currency, dispatch,
-    format_tokens, icon_pixels, profile_json,
+    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView, appearance::muted, currency,
+    dispatch, format_tokens, icon_pixels, profile_json,
 };
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
@@ -11,7 +11,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const TOOLTIP_LENGTH: usize = 127;
@@ -209,11 +209,61 @@ impl Settings {
     }
 }
 
+struct MenuCommands {
+    refresh: MenuItem,
+    views: Submenu,
+    settings: MenuItem,
+    quit: MenuItem,
+}
+
+type MenuAction = (MenuId, fn() -> Action);
+
+impl MenuCommands {
+    fn new() -> tray_icon::menu::Result<(Self, Vec<MenuAction>)> {
+        let mut callbacks = Vec::new();
+        let mut item = |label, action: fn() -> Action| {
+            let item = MenuItem::new(label, true, None);
+            callbacks.push((item.id().clone(), action));
+            item
+        };
+        let views = Submenu::new("Open View", true);
+        views.append(&item("Home", || Action::Show))?;
+        views.append(&item("Dashboard", || Action::Dashboard(None)))?;
+        views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
+        views.append(&item("Sessions", || Action::Sessions))?;
+        views.append(&item("Limits", || Action::CodexLimits))?;
+        views.append(&item("Trends", || Action::Dashboard(Some(Period::Last30))))?;
+        views.append(&item("Status", || Action::ProviderStatus))?;
+        let commands = Self {
+            refresh: item("Refresh Now", || Action::Refresh),
+            views,
+            settings: item("Settings…", || Action::Settings),
+            quit: item("Quit", || Action::Quit),
+        };
+        Ok((commands, callbacks))
+    }
+
+    fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
+        let menu = Menu::new();
+        menu.append(&self.refresh)?;
+        menu.append(&self.views)?;
+        menu.append(&PredefinedMenuItem::separator())?;
+        for row in rows {
+            menu.append(row)?;
+        }
+        if !rows.is_empty() {
+            menu.append(&PredefinedMenuItem::separator())?;
+        }
+        menu.append(&self.settings)?;
+        menu.append(&self.quit)?;
+        Ok(menu)
+    }
+}
+
 pub(super) struct Surface {
     icon: TrayIcon,
-    actions: [MenuItem; 6],
-    readouts: [MenuItem; 3],
-    separator: PredefinedMenuItem,
+    commands: MenuCommands,
+    readouts: Vec<MenuItem>,
     settings: Settings,
     last_currency: Option<currency::Display>,
     expiry: Option<Instant>,
@@ -228,29 +278,20 @@ impl Surface {
         sender: &Sender<Action>,
         root: &Path,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let actions = [
-            "Open Home",
-            "Dashboard",
-            "Session history",
-            "Settings",
-            "Refresh",
-            "Quit",
-        ]
-        .map(|title| MenuItem::new(title, true, None));
-        let ids = actions.each_ref().map(|item| item.id().clone());
+        let (commands, callbacks) = MenuCommands::new()?;
+
+        let icon = TrayIconBuilder::new()
+            .with_menu(Box::new(commands.menu(&[])?))
+            .with_menu_on_left_click(false)
+            .with_tooltip(TITLE)
+            .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
+            .build()?;
         let menu_ctx = ctx.clone();
         let menu_sender = sender.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            let action = match ids.iter().position(|id| *id == event.id) {
-                Some(0) => Action::Show,
-                Some(1) => Action::Dashboard(None),
-                Some(2) => Action::Sessions,
-                Some(3) => Action::Settings,
-                Some(4) => Action::Refresh,
-                Some(5) => Action::Quit,
-                _ => return,
-            };
-            dispatch(&menu_sender, &menu_ctx, action);
+            if let Some((_, action)) = callbacks.iter().find(|(id, _)| *id == event.id) {
+                dispatch(&menu_sender, &menu_ctx, action());
+            }
         })));
         let tray_ctx = ctx.clone();
         let tray_sender = sender.clone();
@@ -266,19 +307,10 @@ impl Surface {
                 dispatch(&tray_sender, &tray_ctx, Action::Toggle);
             }
         }));
-        let readouts = std::array::from_fn(|_| MenuItem::new("", false, None));
-        let separator = PredefinedMenuItem::separator();
-        let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(Self::menu(&actions, &[], &separator)?))
-            .with_menu_on_left_click(false)
-            .with_tooltip(TITLE)
-            .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
-            .build()?;
         Ok(Self {
             icon,
-            actions,
-            readouts,
-            separator,
+            commands,
+            readouts: Vec::new(),
             settings: Settings::open(root),
             last_currency: None,
             expiry: None,
@@ -286,24 +318,6 @@ impl Surface {
             dirty: true,
             rows: Vec::new(),
         })
-    }
-
-    fn menu(
-        actions: &[MenuItem; 6],
-        rows: &[MenuItem],
-        separator: &PredefinedMenuItem,
-    ) -> tray_icon::menu::Result<Menu> {
-        let menu = Menu::new();
-        for row in rows {
-            menu.append(row)?;
-        }
-        if !rows.is_empty() {
-            menu.append(separator)?;
-        }
-        for action in actions {
-            menu.append(action)?;
-        }
-        Ok(menu)
     }
 
     pub(super) fn settings_ui(&mut self, ui: &mut Ui) -> bool {
@@ -377,15 +391,20 @@ impl Surface {
             return false;
         }
         if self.rows.len() != rows.len() {
-            let Ok(menu) = Self::menu(&self.actions, &self.readouts[..rows.len()], &self.separator)
-            else {
+            let readouts: Vec<_> = rows
+                .iter()
+                .map(|row| MenuItem::new(row, false, None))
+                .collect();
+            let Ok(menu) = self.commands.menu(&readouts) else {
                 return false;
             };
             self.icon.set_menu(Some(Box::new(menu)));
-        }
-        for (index, (item, row)) in self.readouts.iter().zip(&rows).enumerate() {
-            if self.rows.get(index) != Some(row) {
-                item.set_text(row);
+            self.readouts = readouts;
+        } else {
+            for ((item, previous), next) in self.readouts.iter().zip(&self.rows).zip(&rows) {
+                if previous != next {
+                    item.set_text(next);
+                }
             }
         }
         self.rows = rows;
@@ -424,6 +443,80 @@ mod tests {
     use super::*;
     use crate::usage::{ModelReport, ModelUsage, Tokens};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn replacing_readout_rows_keeps_the_native_views_and_routes() {
+        use tray_icon::menu::{ContextMenu, MenuItemKind};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetSubMenu, HMENU,
+        };
+
+        let view_ids = |menu: &Menu, expected_count| {
+            let root = menu.hpopupmenu() as HMENU;
+            let submenu = unsafe { GetSubMenu(root, 1) };
+            assert_eq!(unsafe { GetMenuItemCount(root) }, expected_count);
+            assert!(!submenu.is_null());
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
+            (0..7)
+                .map(|index| unsafe { GetMenuItemID(submenu, index) })
+                .collect::<Vec<_>>()
+        };
+        let (commands, callbacks) = MenuCommands::new().unwrap();
+        let initial = commands.menu(&[]).unwrap();
+        let original_ids = view_ids(&initial, 5);
+        assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
+        assert_eq!(
+            original_ids
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            7
+        );
+        let rows = (1..=5)
+            .map(|index| MenuItem::new(format!("Readout {index}"), false, None))
+            .collect::<Vec<_>>();
+        let expanded = commands.menu(&rows).unwrap();
+        drop(initial);
+        assert_eq!(view_ids(&expanded, 11), original_ids);
+        let collapsed = commands.menu(&[]).unwrap();
+        drop(expanded);
+        assert_eq!(view_ids(&collapsed, 5), original_ids);
+
+        let mut names = Vec::new();
+        for item in commands.views.items() {
+            let MenuItemKind::MenuItem(item) = item else {
+                panic!("Expected a working tray command");
+            };
+            let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
+            let name = item.text();
+            assert!(
+                matches!(
+                    (name.as_str(), action()),
+                    ("Home", Action::Show)
+                        | ("Dashboard", Action::Dashboard(None))
+                        | ("Projects", Action::Projects(ProjectRange::Today))
+                        | ("Sessions", Action::Sessions)
+                        | ("Limits", Action::CodexLimits)
+                        | ("Trends", Action::Dashboard(Some(Period::Last30)))
+                        | ("Status", Action::ProviderStatus)
+                ),
+                "Incorrect route for {name}"
+            );
+            names.push(name);
+        }
+        assert_eq!(
+            names,
+            [
+                "Home",
+                "Dashboard",
+                "Projects",
+                "Sessions",
+                "Limits",
+                "Trends",
+                "Status"
+            ]
+        );
+    }
 
     #[test]
     fn readout_distinguishes_unavailable_and_zero_and_marks_partial_cost() {
