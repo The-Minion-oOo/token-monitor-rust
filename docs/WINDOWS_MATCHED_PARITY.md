@@ -152,6 +152,10 @@ I replayed the same generated workspaces and custom prices with Javis v0.109.0 a
 
 Local project estimates use workspace data from the source logs. Cross-device project grouping and the updated Light and Dark captures remain open. [Project replay](../benchmarks/windows_dashboard_projects.py)
 
+### Cross-device project groups
+
+Two generated device reports spelled Café with different case and Unicode forms. The Javis renderer and the Rust receiver grouped them under **Café** with 100 tokens, $0.40 in estimated cost, and 40 unpriced tokens. The Rust receiver returned the same rows from the Rust and Javis Hubs. The local Windows project stayed private in the same replay. [Hub replay](../benchmarks/windows_hub_projects.py)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
