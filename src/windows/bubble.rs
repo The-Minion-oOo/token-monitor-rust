@@ -38,16 +38,26 @@ enum Content {
     Icon,
     Tokens,
     Cost,
+    Both,
 }
 
 impl Content {
-    const CHOICES: [Self; 3] = [Self::Icon, Self::Tokens, Self::Cost];
+    const CHOICES: [Self; 4] = [Self::Icon, Self::Tokens, Self::Cost, Self::Both];
+
+    fn shows_tokens(self) -> bool {
+        matches!(self, Self::Tokens | Self::Both)
+    }
+
+    fn shows_cost(self) -> bool {
+        matches!(self, Self::Cost | Self::Both)
+    }
 
     fn label(self) -> &'static str {
         match self {
             Self::Icon => "Icon only",
             Self::Tokens => "Tokens",
             Self::Cost => "Estimated cost",
+            Self::Both => "Tokens and estimated cost",
         }
     }
 }
@@ -161,12 +171,22 @@ struct CostReadout {
 }
 
 impl Readout {
-    fn text(&self) -> String {
-        if let Some(cost) = &self.cost {
+    fn cost_text(&self) -> Option<String> {
+        self.cost.as_ref().map(|cost| {
             cost.currency
                 .reported_cost(cost.usd, cost.tokens, cost.unpriced)
-        } else {
-            self.tokens.map_or_else(|| "—".into(), compact_tokens)
+        })
+    }
+
+    fn text(&self, content: Content) -> String {
+        let tokens = || self.tokens.map_or_else(|| "—".into(), compact_tokens);
+        match content {
+            Content::Icon | Content::Tokens => tokens(),
+            Content::Cost => self.cost_text().unwrap_or_else(|| "—".into()),
+            Content::Both => {
+                let cost = self.cost_text();
+                format!("{} · {}", tokens(), cost.as_deref().unwrap_or("—"))
+            }
         }
     }
 }
@@ -249,7 +269,7 @@ impl Bubble {
             });
         if content != self.draft.content() {
             self.draft.content = Some(content);
-            self.draft.show_tokens = content == Content::Tokens;
+            self.draft.show_tokens = content.shows_tokens();
         }
         if content != Content::Icon {
             ComboBox::from_label("Usage period")
@@ -298,7 +318,7 @@ impl Bubble {
     }
 
     pub(super) fn cost_watch(&self) -> ModelWatch {
-        if !self.saved.enabled || self.saved.content() != Content::Cost {
+        if !self.saved.enabled || !self.saved.content().shows_cost() {
             return ModelWatch::Off;
         }
         match self.saved.period {
@@ -337,23 +357,21 @@ impl Bubble {
                 .as_ref()
                 .and_then(|usage| usage.totals)
                 .map(|counts| counts.into_iter().sum());
-            let cost = usage
-                .filter(|_| content == Content::Cost)
-                .and_then(|usage| {
-                    let (usd, unpriced) = usage.pricing?.pricing_totals();
-                    (usd.is_finite() && usd >= 0.0).then_some(CostReadout {
-                        currency,
-                        usd,
-                        tokens: tokens?,
-                        unpriced,
-                    })
-                });
+            let cost = usage.filter(|_| content.shows_cost()).and_then(|usage| {
+                let (usd, unpriced) = usage.pricing?.pricing_totals();
+                (usd.is_finite() && usd >= 0.0).then_some(CostReadout {
+                    currency,
+                    usd,
+                    tokens: tokens?,
+                    unpriced,
+                })
+            });
             window.update(
                 &self.saved,
                 Readout {
                     dark: ctx.theme() == Theme::Dark,
                     period,
-                    tokens: tokens.filter(|_| content == Content::Tokens),
+                    tokens: tokens.filter(|_| content.shows_tokens()),
                     cost,
                 },
             );
@@ -364,6 +382,21 @@ impl Bubble {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_bubble_keeps_tokens_visible_while_cost_reconciles() {
+        let raw = r#"{"enabled":true,"showTokens":true,"content":"both","period":"month"}"#;
+        let layout: Layout = serde_json::from_str(raw).unwrap();
+        assert_eq!(layout.content(), Content::Both);
+        assert_eq!(layout.period, TokenPeriod::Month);
+        let reading = Readout {
+            dark: false,
+            period: Some(Period::Month),
+            tokens: Some(660),
+            cost: None,
+        };
+        assert_eq!(reading.text(layout.content()), "660 · —");
+    }
 
     #[test]
     fn saved_bubble_token_count_defaults_to_today_and_preserves_position() {

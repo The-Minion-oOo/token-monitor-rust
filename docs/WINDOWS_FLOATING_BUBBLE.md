@@ -88,4 +88,18 @@ The Windows floating bubble can show estimated cost for Today, This Month, or To
 
 Rust recovered after a Today-only refresh and updated with the main window hidden. Each saved cost mode reopened with the updated amount. The width test measured an extended cost label at 100%, 125%, and 150% scaling. The two-display replay checked placement at 100%. Javis displays $0.00476 as $0.0048 in the fixture. Rust keeps the more precise tray label. [Focused replay](../benchmarks/windows_floating_bubble.py)
 
-Matched window captures, direct pointer behavior, and the combined and quota modes remain open.
+Matched window captures, direct pointer behavior, and quota modes remain open.
+
+## Tokens and cost together
+
+I compared the combined Bubble display in Javis v0.109.0 and Rust with the same generated Codex and Claude Code logs. Both showed the same token counts and underlying USD amounts. The separator matched, and Rust used the existing Windows tray currency precision.
+
+| Range | Tokens before and after one reply | USD before and after one reply |
+| --- | ---: | ---: |
+| Today | 400 → 660 | $0.003 → $0.00476 |
+| This Month | 660 → 920 | $0.00476 → $0.00652 |
+| Total | 920 → 1,180 | $0.00652 → $0.00828 |
+
+Both builds displayed the final Total count as 1.2K. Javis displayed the price as $0.0083 and Rust displayed $0.00828 USD. The Rust replay checked two extended displays at 100%, refreshed the price after a Today scan, updated both figures with Home hidden, and restored the paired label on reopen. [Replay with `--combined-periods`](../benchmarks/windows_floating_bubble.py)
+
+Matched window captures, direct pointer behavior, and quota modes remain open.
