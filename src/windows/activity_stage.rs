@@ -7,6 +7,9 @@ use crate::usage::{ByTool, ModelTrends, Tool};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Pos2, Rect, Ui};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub(super) mod skyline;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +17,13 @@ pub(super) enum Stage {
     #[default]
     Flow,
     Activity2d,
+    Activity3d,
+}
+
+impl Stage {
+    pub(super) fn is_activity(self) -> bool {
+        self != Self::Flow
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -231,10 +241,16 @@ pub(super) struct View {
     return_to_grid: bool,
     restore_focus: bool,
     reported: Option<Presentation>,
+    skyline: skyline::View,
 }
 
 impl View {
-    pub(super) fn close(&mut self) {
+    pub(super) fn leave(&mut self) {
+        self.close();
+        self.skyline.leave();
+    }
+
+    fn close(&mut self) {
         self.detail = None;
         self.focus_detail = false;
         self.return_to_grid = false;
@@ -244,6 +260,10 @@ impl View {
     pub(super) fn benchmark_pick(&mut self, day: Option<NaiveDate>) {
         self.detail = day;
         self.focus_detail = day.is_some();
+    }
+
+    pub(super) fn benchmark_skyline(&mut self, control: skyline::Control) {
+        self.skyline.command(control);
     }
 
     fn open_focused_day(&mut self, frame: &Frame, index: Option<usize>) {
@@ -257,7 +277,8 @@ impl View {
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
-        frame: &Frame,
+        frame: &Arc<Frame>,
+        stage: Stage,
         metric: Metric,
         display: currency::Display,
         benchmark: bool,
@@ -274,6 +295,18 @@ impl View {
         }
         if let Some(status) = frame.status {
             ui.small(status);
+        }
+        if stage == Stage::Activity3d {
+            if let Some(day) = self.skyline.draw(ui, frame, metric, display, palette) {
+                self.detail = Some(day);
+                self.focus_detail = true;
+                self.return_to_grid = false;
+            }
+            self.details(ui, frame, display, palette);
+            if benchmark {
+                self.skyline.report(metric, self.detail);
+            }
+            return;
         }
         self.grid(ui, frame, metric, display, palette);
         let average = if frame.active == 0 {
@@ -664,13 +697,13 @@ mod tests {
 
         let yesterday: NaiveDate = "2026-12-14".parse().unwrap();
         let today = yesterday.succ_opt().unwrap();
-        let frame = Frame::new(
+        let frame = Arc::new(Frame::new(
             today,
             vec![usage_day(yesterday, 140), usage_day(today, 260)],
             None,
             None,
             None,
-        );
+        ));
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let directory = tempfile::tempdir().unwrap();
@@ -678,7 +711,14 @@ mod tests {
         let mut view = View::default();
         let run = |view: &mut View, input| {
             let mut output = ctx.run_ui(input, |ui| {
-                view.draw(ui, &frame, Metric::Tokens, display, false);
+                view.draw(
+                    ui,
+                    &frame,
+                    Stage::Activity2d,
+                    Metric::Tokens,
+                    display,
+                    false,
+                );
             });
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()

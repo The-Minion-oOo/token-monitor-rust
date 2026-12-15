@@ -12,6 +12,8 @@ Overview shows total usage, the token breakdown, and live velocity. Select the v
 
 In the separate Dashboard, switch from **Live Flow** to **2D** for a rolling year of activity. Choose **Tokens** or **Cost**, then open a recorded day to see its totals and tool breakdown. The stage and metric are saved independently of the Overview date range.
 
+Choose **3D** to view the same history as a skyline. Drag to orbit, Shift-drag to pan, and use Ctrl-scroll to zoom. Use **Reset view** to return to the default camera. **Top tool** colors each active tower by the tool with the most tokens on that day.
+
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 
 [Matched Dashboard Overview captures](WINDOWS_MATCHED_PARITY.md#dashboard-overview) · [Previous Overview capture](assets/windows-final-dashboard.jpg)
