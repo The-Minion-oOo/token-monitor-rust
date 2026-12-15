@@ -518,3 +518,11 @@ The separate Dashboard has a Live Velocity switch under Settings. It starts on. 
 | Leave Live Velocity off and restart | Off | Off |
 
 The widget's live rate and the Dashboard switch are independent. Open app settings brings the main Settings page forward. The remaining Dashboard settings and side-by-side native layout captures are still open.
+
+### Separate Windows Dashboard usage bar grouping
+
+Dashboard Settings can group the usage bar by AI tools or Token types. AI tools is the default. The separate Dashboard saves its choice without changing the widget. Focusing the token breakdown exposes exact counts.
+
+With the same generated Codex and Claude Code logs, both apps showed 260 tokens for Today, 140 for Yesterday, and 400 for Week, 7D, 30D, Month, and All Time. Today’s tool slices were 140 Codex and 120 Claude Code. The token slices were 110 input, 80 cache read, 10 cache write, and 60 output.
+
+Both apps kept Yesterday at 140 after the source log was removed. Javis retained the token categories for that day. Rust’s archive kept the amount and showed it as Unclassified. Rust groups the available All Time usage by token type. Retained All Time coverage and matched native window captures remain open.
