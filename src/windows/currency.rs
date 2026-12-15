@@ -235,6 +235,26 @@ fn fixed(value: f64, digits: u32) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct BillingRates {
+    display: Display,
+    rates: [f64; CURRENCIES.len()],
+}
+
+impl BillingRates {
+    pub(super) fn display(self) -> Display {
+        self.display
+    }
+
+    pub(super) fn recorded_usd(self, hundredths: u64, code: &str) -> Option<f64> {
+        let index = CURRENCIES
+            .iter()
+            .position(|currency| currency.code == code)?;
+        let value = (hundredths as f64 / 100.0) / self.rates[index];
+        value.is_finite().then_some(value)
+    }
+}
+
 pub(super) struct Settings {
     path: PathBuf,
     saved: Profile,
@@ -280,10 +300,11 @@ impl Settings {
         self.display_for(&self.saved.currency)
     }
 
-    pub(super) fn recorded_usd(&self, hundredths: u64, code: &str) -> Option<f64> {
-        let _ = price_digits(code)?;
-        let value = (hundredths as f64 / 100.0) / self.display_for(code).rate;
-        value.is_finite().then_some(value)
+    pub(super) fn billing_rates(&self) -> BillingRates {
+        BillingRates {
+            display: self.display(),
+            rates: CURRENCIES.map(|currency| self.display_for(currency.code).rate),
+        }
     }
 
     fn display_for(&self, code: &str) -> Display {

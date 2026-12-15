@@ -488,3 +488,20 @@ Click the Home activity chart or press Enter or Space on it to open Trends in th
 I compared the actual Trends chart and daily breakdown with Javis v0.109.0 on Windows. The generated Codex and Claude Code sessions covered four dates across the 7D, 30D, and 90D ranges. Both apps showed 840, 1,400, and 2,030 tokens respectively. The Codex tool filter showed 980 tokens, and the Claude Sonnet model filter showed 1,050. The 90D K-line used the same generated prices and the ledger totaled $0.01704. After reopening Trends and refreshing, both apps showed 2,170 tokens with the existing selection.
 
 Matched native window captures, Narrator, and the separate Subscriptions tab remain open.
+
+### Separate Windows Dashboard Subscriptions
+
+Subscriptions is the third tab in the separate Dashboard. Plans and top-ups use the same saved records and editors as the widget. The billing month is independent of the Overview and Trends date ranges.
+
+| Generated readout | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Monthly spend | $80 | $80 |
+| Annualized | $960 | $960 |
+| This month's API value | $288 | $288 |
+| This month's value multiple | 3.6× | 3.6× |
+
+Both apps read the same generated usage, prices, and payment dates. The $240 annual plan contributed $20 per month. The $40 monthly plan and this month's $20 top-up brought the total to $80. The prior month's $100 top-up and the observed balance stayed out of the total.
+
+I changed the current top-up to $30 in the widget. The separate Dashboard updated to $90 and kept it after closing the window and restarting the app. The next-month replay showed $60 in active plans and cleared the prior month's API cost.
+
+The separate billing calendar, year-to-date and lifetime cashflow, and native layout captures are still open.

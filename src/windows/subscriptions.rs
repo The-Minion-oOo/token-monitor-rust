@@ -309,6 +309,7 @@ pub(super) struct Subscriptions {
     readable: bool,
     editor: Option<(Option<usize>, Draft)>,
     remove: Option<usize>,
+    owner: Option<egui::ViewportId>,
     message: Option<&'static str>,
     reload_needed: bool,
     benchmark_day: Option<NaiveDate>,
@@ -326,6 +327,7 @@ impl Subscriptions {
             readable,
             editor: None,
             remove: None,
+            owner: None,
             message: (!readable).then_some("Could not read the saved subscriptions."),
             reload_needed: !readable,
             benchmark_day: None,
@@ -401,7 +403,7 @@ impl Subscriptions {
     pub fn monthly_usd(
         &self,
         today: NaiveDate,
-        settings: &currency::Settings,
+        settings: currency::BillingRates,
         provider: Option<Tool>,
     ) -> Option<f64> {
         if !self.readable || self.reload_needed {
@@ -428,7 +430,13 @@ impl Subscriptions {
         self.benchmark_pending = true;
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, settings: &currency::Settings) {
+    pub fn ui(&mut self, ui: &mut Ui, settings: currency::BillingRates) {
+        let viewport = ui.ctx().viewport_id();
+        let owner = self.owner;
+        let can_edit = self.owner.is_none_or(|owner| owner == viewport);
+        if !can_edit {
+            ui.small("An edit is open in the other window.");
+        }
         let today = self.today();
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
@@ -445,6 +453,7 @@ impl Subscriptions {
             ui.label(message);
         }
         if self.reload_needed
+            && can_edit
             && self.editor.is_none()
             && self.remove.is_none()
             && ui.button("Reload saved subscriptions").clicked()
@@ -455,12 +464,20 @@ impl Subscriptions {
                     self.readable = true;
                     self.reload_needed = false;
                     self.message = None;
-                    ui.ctx().request_repaint();
+                    super::billing::repaint(ui.ctx());
                 }
                 Err(_) => self.message = Some("Could not read the saved subscriptions."),
             }
         }
-        if self.editor.is_none() && self.readable && ui.button("Add subscription").clicked() {
+        if self.editor.is_none()
+            && ui
+                .add_enabled(
+                    can_edit && self.readable,
+                    egui::Button::new("Add subscription"),
+                )
+                .clicked()
+        {
+            self.owner = Some(viewport);
             self.editor = Some((None, Draft::new(today)));
             self.remove = None;
             self.message = None;
@@ -492,12 +509,20 @@ impl Subscriptions {
                     }
                     ui.push_id(index, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("Edit").clicked() {
+                            if ui
+                                .add_enabled(can_edit, egui::Button::new("Edit"))
+                                .clicked()
+                            {
+                                self.owner = Some(viewport);
                                 self.editor = Some((Some(index), Draft::from_plan(plan)));
                                 self.remove = None;
                                 self.message = None;
                             }
-                            if ui.button("Remove").clicked() {
+                            if ui
+                                .add_enabled(can_edit, egui::Button::new("Remove"))
+                                .clicked()
+                            {
+                                self.owner = Some(viewport);
                                 self.editor = None;
                                 self.remove = Some(index);
                             }
@@ -505,7 +530,15 @@ impl Subscriptions {
                     });
                 }
             });
-        self.dialogs(ui);
+        if self.owner == Some(viewport) {
+            self.dialogs(ui);
+            if self.editor.is_none() && self.remove.is_none() {
+                self.owner = None;
+            }
+        }
+        if self.owner != owner {
+            super::billing::repaint(ui.ctx());
+        }
         if std::mem::take(&mut self.benchmark_pending) {
             let rows = self
                 .plans
@@ -524,6 +557,16 @@ impl Subscriptions {
                 error: self.message,
             });
         }
+    }
+
+    pub(super) fn close_dialogs(&mut self, viewport: egui::ViewportId) -> bool {
+        if self.owner != Some(viewport) {
+            return false;
+        }
+        self.editor = None;
+        self.remove = None;
+        self.owner = None;
+        true
     }
 
     fn dialogs(&mut self, ui: &Ui) {
@@ -552,7 +595,7 @@ impl Subscriptions {
             let (save, cancel) = response.inner;
             if save {
                 self.message = self.save(index, &draft).err();
-                ui.ctx().request_repaint();
+                super::billing::repaint(ui.ctx());
             }
             if !cancel && (!save || self.message.is_some()) {
                 self.editor = Some((index, draft));
@@ -575,7 +618,7 @@ impl Subscriptions {
             let (remove, cancel) = response.inner;
             if remove {
                 self.message = self.delete(index).err();
-                ui.ctx().request_repaint();
+                super::billing::repaint(ui.ctx());
             }
             if remove || cancel {
                 self.remove = None;

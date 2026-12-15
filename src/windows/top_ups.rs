@@ -167,6 +167,7 @@ pub(super) struct Ledger {
     readable: bool,
     editor: Option<(Option<usize>, Draft)>,
     remove: Option<usize>,
+    owner: Option<egui::ViewportId>,
     message: Option<&'static str>,
     reload_needed: bool,
     fixture_day: Option<NaiveDate>,
@@ -184,6 +185,7 @@ impl Ledger {
             readable,
             editor: None,
             remove: None,
+            owner: None,
             message: (!readable).then_some("Could not read the saved top-ups and balances."),
             reload_needed: !readable,
             fixture_day: None,
@@ -280,11 +282,21 @@ impl Ledger {
             .collect()
     }
 
+    pub(super) fn monthly_expenses(
+        &self,
+        today: NaiveDate,
+        plans: &subscriptions::Subscriptions,
+        settings: currency::BillingRates,
+        costs: [Option<f64>; 2],
+    ) -> [Expense; 2] {
+        self.expenses(today, plans, settings, costs, &self.summaries(today))
+    }
+
     fn expenses(
         &self,
         today: NaiveDate,
         plans: &subscriptions::Subscriptions,
-        settings: &currency::Settings,
+        settings: currency::BillingRates,
         costs: [Option<f64>; 2],
         summary: &[LedgerRow],
     ) -> [Expense; 2] {
@@ -327,35 +339,45 @@ impl Ledger {
     pub fn ui(
         &mut self,
         ui: &mut Ui,
+        today: NaiveDate,
         plans: &subscriptions::Subscriptions,
-        settings: &currency::Settings,
+        settings: currency::BillingRates,
         costs: [Option<f64>; 2],
     ) {
-        let today = self.today();
+        let viewport = ui.ctx().viewport_id();
+        let owner = self.owner;
+        let can_edit = self.owner.is_none_or(|owner| owner == viewport);
+        if !can_edit {
+            ui.small("An edit is open in the other window.");
+        }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
         ui.heading("Top-ups and balances");
         if let Some(message) = self.message {
             ui.label(message);
         }
-        if self.reload_needed && ui.button("Reload saved ledger").clicked() {
+        if self.reload_needed && self.owner.is_none() && ui.button("Reload saved ledger").clicked()
+        {
             match Self::read(&self.path) {
                 Ok(records) => {
                     self.records = records;
                     self.readable = true;
                     self.reload_needed = false;
                     self.message = None;
+                    super::billing::repaint(ui.ctx());
                 }
                 Err(_) => self.message = Some("Could not read the saved ledger."),
             }
         }
-        ui.add_enabled_ui(self.readable, |ui| {
+        ui.add_enabled_ui(can_edit && self.readable, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (kind, label) in [
                     (Kind::TopUp, "Add top-up"),
                     (Kind::Balance, "Record balance"),
                 ] {
                     if ui.button(label).clicked() {
+                        self.owner = Some(viewport);
+                        self.remove = None;
                         self.editor = Some((None, Draft::new(kind, today)));
                         self.message = None;
                     }
@@ -425,12 +447,22 @@ impl Ledger {
                             ui.small(record.day.to_string());
                             ui.push_id(index, |ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.button("Edit").clicked() {
+                                    if ui
+                                        .add_enabled(can_edit, egui::Button::new("Edit"))
+                                        .clicked()
+                                    {
+                                        self.owner = Some(viewport);
+                                        self.remove = None;
                                         self.editor =
                                             Some((Some(index), Draft::from_record(record)));
                                         self.message = None;
                                     }
-                                    if ui.button("Remove").clicked() {
+                                    if ui
+                                        .add_enabled(can_edit, egui::Button::new("Remove"))
+                                        .clicked()
+                                    {
+                                        self.owner = Some(viewport);
+                                        self.editor = None;
                                         self.remove = Some(index);
                                     }
                                 })
@@ -439,7 +471,15 @@ impl Ledger {
                     });
                 }
             });
-        self.dialogs(ui);
+        if self.owner == Some(viewport) {
+            self.dialogs(ui);
+            if self.editor.is_none() && self.remove.is_none() {
+                self.owner = None;
+            }
+        }
+        if self.owner != owner {
+            super::billing::repaint(ui.ctx());
+        }
         if std::mem::take(&mut self.benchmark_pending) {
             emit_benchmark(BenchmarkEvent::TopUps {
                 accounts: summary,
@@ -447,6 +487,16 @@ impl Ledger {
                 error: self.message,
             });
         }
+    }
+
+    pub(super) fn close_dialogs(&mut self, viewport: egui::ViewportId) -> bool {
+        if self.owner != Some(viewport) {
+            return false;
+        }
+        self.editor = None;
+        self.remove = None;
+        self.owner = None;
+        true
     }
 
     fn dialogs(&mut self, ui: &Ui) {
@@ -468,7 +518,7 @@ impl Ledger {
             let (save, cancel) = modal.inner;
             if save {
                 self.message = self.save(index, &draft).err();
-                ui.ctx().request_repaint();
+                super::billing::repaint(ui.ctx());
             }
             if !cancel && (!save || self.message.is_some()) {
                 self.editor = Some((index, draft));
@@ -488,7 +538,7 @@ impl Ledger {
             let (remove, cancel) = modal.inner;
             if remove {
                 self.message = self.delete(index).err();
-                ui.ctx().request_repaint();
+                super::billing::repaint(ui.ctx());
             }
             if remove || cancel {
                 self.remove = None;

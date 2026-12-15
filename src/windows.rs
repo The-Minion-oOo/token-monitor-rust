@@ -1,6 +1,7 @@
 mod activity;
 mod activity_home;
 mod appearance;
+mod billing;
 mod bubble;
 mod chrome;
 mod codex_limits;
@@ -465,6 +466,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
+                "dashboard-window-subscriptions" => {
+                    Action::DashboardWindowTab(dashboard_window::Pane::Subscriptions)
+                }
                 "dashboard-window-overview" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Overview)
                 }
@@ -869,6 +873,9 @@ enum BenchmarkEvent {
         days: usize,
         codex: u128,
         claude: u128,
+    },
+    DashboardBilling {
+        summary: billing::Summary,
     },
     SeparateTrends {
         presentation: dashboard_trends::Presentation,
@@ -1636,8 +1643,7 @@ struct TrayApp {
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
-    subscriptions: subscriptions::Subscriptions,
-    top_ups: top_ups::Ledger,
+    billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
     session_view: SessionView,
     dashboard_tab: DashboardTab,
@@ -1746,6 +1752,7 @@ impl TrayApp {
         if home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled() {
             collector.set_tray_quota(true);
         }
+        let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
         Ok(Self {
             tray,
             edge_dock,
@@ -1777,14 +1784,13 @@ impl TrayApp {
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
-            subscriptions: subscriptions::Subscriptions::open(&state_root),
-            top_ups: top_ups::Ledger::open(&state_root),
+            billing: Arc::clone(&billing),
             page: Page::Usage,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
             dashboard_overview_period: Period::Today,
             overview: dashboard::Overview::default(),
-            dashboard_window: dashboard_window::Window::load(&state_root, sender.clone()),
+            dashboard_window: dashboard_window::Window::load(&state_root, sender.clone(), billing),
             chrome,
             trends: dashboard_trends::View::default(),
             model_trends: None,
@@ -1842,9 +1848,8 @@ impl TrayApp {
         }
     }
 
-    fn top_up_usage_costs(&self) -> [Option<f64>; 2] {
-        let today = Local::now().date_naive();
-        if self.top_ups.today() != today || !self.usage_freshness().covers(Period::Month) {
+    fn top_up_usage_costs(&self, today: NaiveDate) -> [Option<f64>; 2] {
+        if today != Local::now().date_naive() || !self.usage_freshness().covers(Period::Month) {
             return [None; 2];
         }
         let usage = UsageView::current(
@@ -1914,6 +1919,12 @@ impl TrayApp {
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
         if !visible {
+            if self.visible {
+                self.billing
+                    .lock()
+                    .expect("Billing")
+                    .close_dialogs(ctx, egui::ViewportId::ROOT);
+            }
             self.shortcuts.stop_recording();
             self.tool_limits.close();
             self.plugins.close_quota_alert();
@@ -1963,6 +1974,12 @@ impl TrayApp {
     fn set_page(&mut self, page: Page, ctx: &Context) {
         if self.page == page && page != Page::Settings {
             return;
+        }
+        if matches!(self.page, Page::Subscriptions | Page::TopUps) {
+            self.billing
+                .lock()
+                .expect("Billing")
+                .close_dialogs(ctx, egui::ViewportId::ROOT);
         }
         if let Some(limits) = self.limits(self.page) {
             limits.close();
@@ -2282,6 +2299,14 @@ impl TrayApp {
             };
             let frame = self.prepare_trends(query, activity, model, error);
             self.dashboard_window.publish_trends(ctx, frame);
+        } else if self.dashboard_window.showing_subscriptions() {
+            let day = Local::now().date_naive();
+            let frame = billing::Frame {
+                day,
+                rates: self.currency.billing_rates(),
+                costs: self.top_up_usage_costs(day),
+            };
+            self.dashboard_window.publish_subscriptions(ctx, frame);
         }
     }
 
@@ -3536,12 +3561,20 @@ impl eframe::App for TrayApp {
                 }
                 Action::PluginCommand(_) => {}
                 Action::Subscriptions(day, draft) => {
-                    self.subscriptions.benchmark(day, draft);
+                    self.billing
+                        .lock()
+                        .expect("Billing")
+                        .plans
+                        .benchmark(day, draft);
                     self.set_page(Page::Subscriptions, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::TopUps(day, record) => {
-                    self.top_ups.benchmark(day, record);
+                    self.billing
+                        .lock()
+                        .expect("Billing")
+                        .top_ups
+                        .benchmark(day, record);
                     self.set_page(Page::TopUps, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -3629,11 +3662,12 @@ impl eframe::App for TrayApp {
                         .watch(&self.collector, self.detail_view);
                 }
                 Action::DashboardWindowTab(pane) => {
-                    self.dashboard_window.set_pane(pane);
+                    self.dashboard_window.set_pane(ctx, pane);
                     self.sync_detail_visibility(ctx);
                 }
                 Action::DashboardWindowTrendControls(controls) => {
-                    self.dashboard_window.apply_benchmark_controls(controls);
+                    self.dashboard_window
+                        .apply_benchmark_controls(ctx, controls);
                     self.sync_detail_visibility(ctx);
                 }
                 Action::DashboardWindowTrends(query) => {
@@ -3813,6 +3847,7 @@ impl eframe::App for TrayApp {
                 || self.tray.shows_month()
                 || overview_history
                 || self.dashboard_window.trend_query().is_some()
+                || self.dashboard_window.showing_subscriptions()
                 || detail_history,
         );
         let model_watch = self
@@ -3820,6 +3855,7 @@ impl eframe::App for TrayApp {
             .cost_watch()
             .with_recent(
                 detail_history
+                    || self.dashboard_window.showing_subscriptions()
                     || overview_ranges
                         .clone()
                         .any(|period| period != Period::AllTime),
@@ -4064,16 +4100,22 @@ impl eframe::App for TrayApp {
                     Page::Subscriptions => {
                         self.workspace_navigation(ui, Page::Subscriptions);
                         if self.page == Page::Subscriptions {
-                            self.subscriptions.ui(ui, &self.currency);
+                            self.billing
+                                .lock()
+                                .expect("Billing")
+                                .plans
+                                .ui(ui, self.currency.billing_rates());
                         }
                         return;
                     }
                     Page::TopUps => {
                         self.workspace_navigation(ui, Page::TopUps);
                         if self.page == Page::TopUps {
-                            let costs = self.top_up_usage_costs();
-                            self.top_ups
-                                .ui(ui, &self.subscriptions, &self.currency, costs);
+                            let mut billing = self.billing.lock().expect("Billing");
+                            let billing::Billing { plans, top_ups } = &mut *billing;
+                            let today = top_ups.today();
+                            let costs = self.top_up_usage_costs(today);
+                            top_ups.ui(ui, today, plans, self.currency.billing_rates(), costs);
                         }
                         return;
                     }
