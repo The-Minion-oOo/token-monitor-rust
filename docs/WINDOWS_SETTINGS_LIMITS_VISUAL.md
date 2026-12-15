@@ -1,6 +1,6 @@
 # Windows Settings and Codex Limits visual pass
 
-[Current Settings comparison](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Earlier Windows comparison and replay](WINDOWS_FINAL_VISUAL.md)
+[Current Settings comparison](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Current Codex Limits comparison](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states) · [Earlier Windows comparison and replay](WINDOWS_FINAL_VISUAL.md)
 
 I compared both apps at 760 × 700 and 100% scaling. Settings now uses one expandable section list above the usage total. The footer returns to the view that opened Settings. The existing controls sit under General, Main, Window, Appearance, Collection, AI Tool Limits, and Multi-device Sync.
 
@@ -12,7 +12,7 @@ I saved Light, Largest text, and a manual rate of 0.9 EUR per USD in an isolated
 
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
-![Current Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
+![Earlier Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
 
 [Light Codex Limits](assets/windows-codex-limits-light.jpg) · [Settings and pairing](ANDROID_HUB.md#pair-from-windows-settings)
 
