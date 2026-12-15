@@ -136,6 +136,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare indicators, shortcuts, direct pointer behavior, and fullscreen across one and two displays and mixed DPI.
 - [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.
   - [x] Add the Tools destination and compare the Today rows, prices, and model aliases. [Issue #266](https://github.com/The-Minion-oOo/token-monitor-rust/issues/266) · [PR #267](https://github.com/The-Minion-oOo/token-monitor-rust/pull/267) · [Results](WINDOWS_MATCHED_PARITY.md#windows-tools-view)
+  - [x] Match the order of equal-token models using model cost and a stable identifier. [Issue #302](https://github.com/The-Minion-oOo/token-monitor-rust/issues/302) · [PR #303](https://github.com/The-Minion-oOo/token-monitor-rust/pull/303) · [Results](WINDOWS_MATCHED_PARITY.md#expanded-tools-model-order)
   - [ ] Compare the rest of the date controls and native layouts and keyboard navigation at matching sizes.
 - [ ] **V16 Models view.** Compare the standalone model list, usage shares, and range controls using the same model aliases and totals.
   - [x] Add the Models destination and compare token and cost ranking, shares, and alias search in a generated fixture. [Issue #268](https://github.com/The-Minion-oOo/token-monitor-rust/issues/268) · [PR #269](https://github.com/The-Minion-oOo/token-monitor-rust/pull/269) · [Results](WINDOWS_MATCHED_PARITY.md#windows-models-view)
