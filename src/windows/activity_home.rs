@@ -84,7 +84,7 @@ impl HomeActivity {
         open
     }
 
-    pub(super) fn trend(&self, ui: &mut Ui) {
+    pub(super) fn trend(&self, ui: &mut Ui, exact: bool) {
         let palette = Palette::workspace(ui);
         ui.horizontal(|ui| {
             section_label(ui, "TREND", palette.text);
@@ -106,7 +106,7 @@ impl HomeActivity {
             ui.small(RichText::new(status).color(palette.secondary));
             return;
         }
-        draw_trend(ui, &points, palette);
+        draw_trend(ui, &points, palette, exact);
     }
 }
 
@@ -222,7 +222,7 @@ fn draw_grid(ui: &mut Ui, days: &[ChartDay], peak: u128, palette: Palette) -> Op
                 {
                     ui.interact(cell, ui.scope_id().with(day.date), egui::Sense::hover())
                         .on_hover_ui_at_pointer(|ui| {
-                            ui.label(tooltip(day.date, total, language));
+                            ui.label(tooltip(day.date, total, language, false));
                         });
                     paint.rect_stroke(
                         cell,
@@ -277,12 +277,13 @@ fn chart_key_delta<T>(
     })
 }
 
-fn tooltip(date: NaiveDate, total: u128, language: Language) -> String {
-    format!(
-        "{date} · {} {}",
-        compact_tokens(total),
-        language.text(Text::Tokens)
-    )
+fn tooltip(date: NaiveDate, total: u128, language: Language, exact: bool) -> String {
+    let tokens = if exact {
+        language.count(total)
+    } else {
+        compact_tokens(total)
+    };
+    format!("{date} · {tokens} {}", language.text(Text::Tokens))
 }
 
 fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
@@ -307,7 +308,7 @@ fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
     points
 }
 
-fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette) {
+fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: bool) {
     let language = desktop_locale::language(ui);
     let (outer, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 70.0),
@@ -335,7 +336,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette) {
         egui::WidgetInfo::labeled(
             egui::Role::GraphicsObject,
             true,
-            tooltip(day, total, language),
+            tooltip(day, total, language, true),
         )
     });
     let (labels, _) =
@@ -380,13 +381,13 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette) {
             paint.text(
                 outer.left_bottom(),
                 egui::Align2::LEFT_BOTTOM,
-                tooltip(date, total, language),
+                tooltip(date, total, language, exact),
                 egui::FontId::proportional(10.0),
                 palette.text,
             );
         } else {
             response.on_hover_ui_at_pointer(|ui| {
-                ui.label(tooltip(date, total, language));
+                ui.label(tooltip(date, total, language, exact));
             });
         }
     }
@@ -453,6 +454,15 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trend_point_tokens_use_the_saved_label_format() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let total = 1_234_567;
+        assert!(tooltip(day, total, Language::English, false).contains(&compact_tokens(total)));
+        assert!(tooltip(day, total, Language::English, true).contains("1,234,567"));
+        assert!(tooltip(day, total, Language::Spanish, true).contains("1.234.567"));
+    }
 
     #[test]
     fn activity_year_starts_at_the_sunday_before_the_first_month() {
