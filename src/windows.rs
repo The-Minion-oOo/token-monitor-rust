@@ -3,6 +3,7 @@ mod activity_home;
 mod appearance;
 mod billing;
 mod billing_calendar;
+mod billing_history;
 mod bubble;
 mod chrome;
 mod codex_limits;
@@ -127,6 +128,7 @@ enum Action {
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
     DashboardCalendar(billing_calendar::Control),
+    DashboardBillingChart(billing_history::Control),
     DashboardVelocity(bool),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
@@ -542,6 +544,21 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-calendar-next" => {
                     Action::DashboardCalendar(billing_calendar::Control::Later)
                 }
+                "dashboard-billing-cashflow" => Action::DashboardBillingChart(
+                    billing_history::Control::Mode(billing_history::Mode::Cashflow),
+                ),
+                "dashboard-billing-amortized" => Action::DashboardBillingChart(
+                    billing_history::Control::Mode(billing_history::Mode::Amortized),
+                ),
+                "dashboard-billing-6" => Action::DashboardBillingChart(
+                    billing_history::Control::Range(billing_history::Range::Six),
+                ),
+                "dashboard-billing-12" => Action::DashboardBillingChart(
+                    billing_history::Control::Range(billing_history::Range::Twelve),
+                ),
+                "dashboard-billing-all" => Action::DashboardBillingChart(
+                    billing_history::Control::Range(billing_history::Range::All),
+                ),
                 command if command.starts_with("dashboard-calendar-date ") => {
                     let Some(day) =
                         subscriptions::date(&command["dashboard-calendar-date ".len()..])
@@ -976,6 +993,11 @@ enum BenchmarkEvent {
     },
     DashboardCalendar {
         presentation: billing_calendar::Presentation,
+    },
+    DashboardBillingHistory {
+        range: billing_history::Range,
+        mode: billing_history::Mode,
+        months: Vec<billing_history::Month>,
     },
     SeparateTrends {
         presentation: dashboard_trends::Presentation,
@@ -3819,6 +3841,9 @@ impl eframe::App for TrayApp {
                 Action::DashboardCalendar(control) => {
                     let today = self.billing.lock().expect("Billing").top_ups.today();
                     self.dashboard_window.calendar_control(ctx, today, control);
+                }
+                Action::DashboardBillingChart(control) => {
+                    self.dashboard_window.billing_chart_control(ctx, control)
                 }
                 Action::DashboardVelocity(enabled) => {
                     self.dashboard_window.set_show_velocity(ctx, enabled);

@@ -320,6 +320,14 @@ impl Ledger {
         })
     }
 
+    pub(super) fn first_payment(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.records
+            .iter()
+            .filter(|record| record.kind == Kind::TopUp && record.day <= today)
+            .map(|record| record.day)
+            .min()
+    }
+
     pub(super) fn edit_calendar_entry(&mut self, index: usize, ctx: &egui::Context) -> bool {
         let viewport = ctx.viewport_id();
         let Some(record) = self

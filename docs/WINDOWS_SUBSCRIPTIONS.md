@@ -6,6 +6,8 @@ Use the first date you were charged as the billing anchor. Plans can recur every
 
 The separate Dashboard’s **Subscriptions** tab shows charges, top-ups, and upcoming coverage ends on the payment calendar. Select a marked date to see its entries. Select the date again to return to the upcoming list.
 
+The spend chart has six-month, twelve-month and All ranges. **Cashflow** shows recorded top-ups and charges already paid. **Amortized** shows the monthly equivalent of plans that covered any part of the month, plus top-ups.
+
 When auto-renew is off, enter the date coverage ends. With the end date blank, coverage ends after the first billing period. An ended plan still appears in the list. The monthly equivalent includes active plans and uses the existing display currency rates. Each row keeps its original billing price and currency.
 
 Use **Edit** to update a plan. **Remove** asks for confirmation with the provider and account label. If the saved file changes while you edit, the app keeps the draft and asks you to reload the saved plans before trying again.

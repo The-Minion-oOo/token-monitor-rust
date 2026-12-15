@@ -1,11 +1,11 @@
 use super::activity::ActivityView;
 use super::appearance::Palette;
 use super::billing::{self, Billing};
-use super::billing_calendar;
 use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_limits::{Provider, claude_source};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
+use super::{billing_calendar, billing_history};
 use super::{dashboard_dates, dashboard_ribbon, dashboard_trends};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
@@ -568,12 +568,16 @@ impl Window {
                         }
                         Pane::Subscriptions => {
                             if let Some(Frame::Subscriptions(frame)) = frame {
-                                billing.lock().expect("Billing").dashboard(
-                                    ui,
-                                    *frame,
-                                    billing_view,
-                                    benchmark,
-                                );
+                                egui::ScrollArea::vertical()
+                                    .id_salt("dashboard-billing")
+                                    .show(ui, |ui| {
+                                        billing.lock().expect("Billing").dashboard(
+                                            ui,
+                                            *frame,
+                                            billing_view,
+                                            benchmark,
+                                        );
+                                    });
                             } else {
                                 ui.small("Reading subscriptions…");
                             }
@@ -829,6 +833,18 @@ impl Window {
     ) {
         let mut content = self.content.lock().expect("Dashboard content");
         content.billing_view.calendar.apply(today, control);
+        if self.shown() {
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn billing_chart_control(
+        &mut self,
+        ctx: &Context,
+        control: billing_history::Control,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.billing_view.history.apply(control);
         if self.shown() {
             ctx.request_repaint_of(id());
         }

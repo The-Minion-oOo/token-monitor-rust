@@ -1,7 +1,7 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Calendar, Origin},
-    currency, dashboard_window, emit_benchmark,
+    billing_history, currency, dashboard_window, emit_benchmark,
     subscriptions::Subscriptions,
     top_ups::{Expense, Ledger},
 };
@@ -20,6 +20,7 @@ pub(super) enum List {
 pub(super) struct DashboardView {
     list: List,
     pub(super) calendar: Calendar,
+    pub(super) history: billing_history::View,
     summary: Option<Summary>,
 }
 
@@ -142,6 +143,14 @@ impl Billing {
                 });
             });
         });
+        view.history.draw(
+            ui,
+            today,
+            &self.plans,
+            &self.top_ups,
+            frame.rates,
+            benchmark,
+        );
         let old = view.list;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut view.list, List::Plans, "Plans");
