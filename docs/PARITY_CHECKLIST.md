@@ -119,6 +119,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare the saved Normal and Floating window modes from Settings and the caption pin. [Issue #296](https://github.com/The-Minion-oOo/token-monitor-rust/issues/296) · [PR #297](https://github.com/The-Minion-oOo/token-monitor-rust/pull/297) · [Results](WINDOWS_MATCHED_PARITY.md#window-level)
   - [ ] Compare expanded General, Main, and Window controls.
   - [x] Compare saved zoom with independent text size, profile import, and the shortcut recorder. [Issue #276](https://github.com/The-Minion-oOo/token-monitor-rust/issues/276) · [PR #277](https://github.com/The-Minion-oOo/token-monitor-rust/pull/277) · [Results](WINDOWS_MATCHED_PARITY.md#saved-windows-zoom)
+  - [x] Compare compact and exact token counts across Windows detail views, including keyboard switching and localized units. [Issue #333](https://github.com/The-Minion-oOo/token-monitor-rust/issues/333) · [PR #334](https://github.com/The-Minion-oOo/token-monitor-rust/pull/334) · [Results](WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
   - [ ] Compare remaining Appearance controls and window scaling with native input.
   - [ ] Compare expanded Collection, AI Tool Limits, Subscriptions, Multi-device Sync, and Plugins controls.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
