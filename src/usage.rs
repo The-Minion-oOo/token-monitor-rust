@@ -992,7 +992,16 @@ fn run_scanner(
     if cancelled() {
         return Err("The scanner stopped before returning a report.");
     }
-    let extra = config.scan_path_env(wsl.roots.into_iter().chain(wsl.snapshots.roots()));
+    let minimax = wsl
+        .minimax
+        .iter()
+        .map(|stage| (Tool::Mcode, stage.path().to_owned()));
+    let extra = config.scan_path_env(
+        wsl.roots
+            .into_iter()
+            .chain(minimax)
+            .chain(wsl.snapshots.roots()),
+    );
     let mut child = command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)

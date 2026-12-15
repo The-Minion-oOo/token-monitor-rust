@@ -234,7 +234,7 @@ fn cli_archive_roots(home: &Path, xdg: &Path) -> Vec<PathBuf> {
     roots
 }
 
-fn minimax_profile(name: &str) -> bool {
+pub(super) fn minimax_profile(name: &str) -> bool {
     [".minimax", ".mavis"].into_iter().any(|base| {
         name == base
             || name
