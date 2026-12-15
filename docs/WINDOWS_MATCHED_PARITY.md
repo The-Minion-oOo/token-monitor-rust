@@ -319,3 +319,9 @@ The matched window capture and native keyboard checks remain open.
 The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude first by tokens and Daily Codex first by estimated cost. The generated total was split 260 and 140 tokens, with estimated costs of $0.17 and $0.42. The fixture also included 35 unpriced Codex tokens. Searching for `daily co` kept Daily Codex in the Rust list. [Rust layout test](../src/windows.rs)
 
 The paired window captures, date-control comparison, and native keyboard checks remain open.
+
+## Compact and wide header checks
+
+The Rust layout test checks Home date controls and Dashboard tabs and date controls in Light and Dark at 340 × 390 and 900 × 700 logical points. Each English label must fit inside the rendered area, and rendering must preserve the selected Month and Overview. [Rust layout test](../src/windows.rs)
+
+The paired Javis window captures, native keyboard navigation, and mixed-DPI checks remain open.
