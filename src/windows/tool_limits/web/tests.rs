@@ -678,6 +678,113 @@ fn manual_sessions_route_only_the_requested_credentials_to_their_fixed_hosts() {
 }
 
 #[test]
+fn command_code_labels_only_verified_user_ids() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/dashboard_quota_fixtures.json"
+    ))
+    .unwrap();
+    let credits = serde_json::to_vec(&samples["commandcode"]).unwrap();
+    let check = |cookie: &str, body: Value| {
+        let metadata = serde_json::to_vec(&body).unwrap();
+        let reading = Provider::CommandCode
+            .check_with(
+                cookie,
+                "",
+                &AtomicBool::new(false),
+                |host, route, method, headers| {
+                    assert_eq!(host, "api.commandcode.ai");
+                    assert!(matches!(method, http::Method::Get));
+                    assert!(headers.contains(&("Cookie", cookie)));
+                    Ok(match route {
+                        COMMAND_CODE_CREDITS => credits.clone(),
+                        COMMAND_CODE_SUBSCRIPTION => metadata.clone(),
+                        _ => panic!("Unexpected Command Code route"),
+                    })
+                },
+            )
+            .unwrap();
+        expected_meters(&reading.rows, &[25.0, 35.0]);
+        assert_eq!(reading.rows.len(), 4);
+        let account = reading.rows[0].account.clone();
+        assert!(reading.rows.iter().all(|row| row.account == account));
+        account
+    };
+    let original = "commandcode_prod_.session_token=fixture-first";
+    let rotated = "commandcode_prod_.session_token=fixture-replaced";
+    let reading = |data| json!({"success": true, "data": data});
+    let first = check(
+        original,
+        reading(json!({
+            "planId": "sample-plan-a", "id": "sample-subscription-first",
+            "userId": "fixture-user-a", "metadata": {"commandCodeUserId": "fixture-user-a"}
+        })),
+    );
+    assert_eq!(
+        first,
+        Some(AccountIdentity::from_verified_parts(
+            AccountProvider::CommandCode,
+            &["fixture-user-a"]
+        ))
+    );
+    assert_eq!(
+        first,
+        check(
+            rotated,
+            reading(json!({
+                "planId": null, "plan_id": "sample-plan-b", "id": "sample-subscription-next", "user_id": "fixture-user-a"
+            }))
+        )
+    );
+    let second = check(
+        rotated,
+        reading(json!({
+            "planId": "sample-plan-a", "metadata": {"commandCodeUserId": "fixture-user-b"}
+        })),
+    );
+    assert!(second.is_some() && first != second);
+
+    for data in [
+        json!({"planId": "sample-plan-a", "id": "sample-subscription-first"}),
+        json!({"userId": "fixture-user-a"}),
+        json!({"planId": "sample-plan-a", "userId": "", "user_id": "fixture-user-a"}),
+        json!({"planId": "sample-plan-a", "userId": "fixture-user-a", "user_id": "fixture-user-b"}),
+        json!({"planId": "sample-plan-a", "userId": "unknown"}),
+        json!({"planId": "sample-plan-a", "userId": "fixture-first"}),
+        Value::Null,
+    ] {
+        assert!(check(original, reading(data)).is_none());
+    }
+    assert!(
+        check(
+            original,
+            json!({
+                "success": false, "data": {"planId": "sample-plan-a", "userId": "fixture-user-a"}
+            })
+        )
+        .is_none()
+    );
+
+    for error in [http::Error::Status(401), http::Error::Transport] {
+        let mut attempts = 0;
+        let result = Provider::CommandCode.check_with(
+            original,
+            "",
+            &AtomicBool::new(false),
+            |_, route, _, _| {
+                attempts += 1;
+                assert_eq!(route, COMMAND_CODE_CREDITS);
+                Err(match error {
+                    http::Error::Status(status) => http::Error::Status(status),
+                    http::Error::Transport => http::Error::Transport,
+                })
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
+}
+
+#[test]
 fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
     let samples: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/dashboard_quota_fixtures.json"
@@ -720,9 +827,14 @@ fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
                 &AtomicBool::new(false),
                 |actual_host, actual_route, method, headers| {
                     requests += 1;
-                    assert_eq!((actual_host, actual_route), (host, route));
+                    assert_eq!(actual_host, host);
                     assert!(matches!(method, http::Method::Get));
                     assert!(headers.contains(&("Cookie", forwarded)));
+                    if provider == Provider::CommandCode && requests == 2 {
+                        assert_eq!(actual_route, COMMAND_CODE_SUBSCRIPTION);
+                        return Err(http::Error::Transport);
+                    }
+                    assert_eq!(actual_route, route);
                     if provider == Provider::MistralVibe {
                         assert!(headers.contains(&("X-CSRFTOKEN", "fixture-csrf")));
                     }
@@ -730,7 +842,14 @@ fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
                 },
             )
             .unwrap();
-        assert_eq!(requests, 1);
+        assert_eq!(
+            requests,
+            if provider == Provider::CommandCode {
+                2
+            } else {
+                1
+            }
+        );
         expected_meters(&snapshot.rows, percentages);
         match provider {
             Provider::Zed => {
@@ -759,6 +878,7 @@ fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
                     );
                 }
                 assert_eq!(snapshot.rows.len(), 4);
+                assert!(snapshot.rows.iter().all(|row| row.account.is_none()));
             }
             Provider::MistralVibe => {
                 assert_eq!(

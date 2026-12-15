@@ -5,7 +5,7 @@ use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
 
 pub(super) const RESPONSE_LIMIT: usize = 128 * 1024;
-const TIMEOUT_MS: i32 = 4_000;
+const TIMEOUT_MS: u32 = 4_000;
 
 pub(super) enum Error {
     Transport,
@@ -79,6 +79,27 @@ pub(super) fn request(
     headers: &[(&str, &str)],
     response_limit: usize,
 ) -> Result<Vec<u8>, Error> {
+    request_bounded(
+        host,
+        port,
+        route,
+        method,
+        headers,
+        response_limit,
+        TIMEOUT_MS,
+    )
+}
+
+pub(super) fn request_bounded(
+    host: &str,
+    port: u16,
+    route: &str,
+    method: Method<'_>,
+    headers: &[(&str, &str)],
+    response_limit: usize,
+    phase_timeout_ms: u32,
+) -> Result<Vec<u8>, Error> {
+    let timeout = i32::try_from(phase_timeout_ms).map_err(|_| Error::Transport)?;
     let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
     let host = wide(host);
     let route = wide(route);
@@ -117,7 +138,7 @@ pub(super) fn request(
         data.as_ptr().cast()
     };
     let body_len = u32::try_from(data.len()).map_err(|_| Error::Transport)?;
-    let deadline = Instant::now() + Duration::from_secs(16);
+    let deadline = Instant::now() + Duration::from_millis(4 * u64::from(phase_timeout_ms));
     // WinHTTP uses the OS certificate store. Strings are terminated;
     // the handles remain alive for the duration of each dependent request.
     unsafe {
@@ -128,7 +149,7 @@ pub(super) fn request(
             null(),
             0,
         ))?;
-        if WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) == 0 {
+        if WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) == 0 {
             return Err(Error::Transport);
         }
         let connection = HttpHandle::open(WinHttpConnect(session.0, host.as_ptr(), port, 0))?;
@@ -186,6 +207,7 @@ pub(super) fn request(
                 buffer.len() as u32,
                 &mut read,
             ) == 0
+                || Instant::now() >= deadline
             {
                 return Err(Error::Transport);
             }

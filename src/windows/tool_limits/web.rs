@@ -19,6 +19,9 @@ use super::{
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
+pub(super) const COMMAND_CODE_CREDITS: &str = "/internal/billing/credits";
+pub(super) const COMMAND_CODE_SUBSCRIPTION: &str = "/internal/billing/subscriptions";
+const COMMAND_CODE_PHASE_MS: u32 = 1_000;
 const WORKBUDDY_PAGE_SIZE: usize = 100;
 const QODER_CREDITS_ROUTE: &str = "/api/v2/me/usages/big_model_credits";
 const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_credits";
@@ -122,7 +125,19 @@ impl Provider {
             workspace,
             cancel,
             |host, route, method, headers| {
-                http::request(host, 443, route, method, headers, 512 * 1024)
+                if self == Self::CommandCode && route == COMMAND_CODE_SUBSCRIPTION {
+                    http::request_bounded(
+                        host,
+                        443,
+                        route,
+                        method,
+                        headers,
+                        http::RESPONSE_LIMIT,
+                        COMMAND_CODE_PHASE_MS,
+                    )
+                } else {
+                    http::request(host, 443, route, method, headers, 512 * 1024)
+                }
             },
         )
     }
@@ -168,8 +183,23 @@ impl Provider {
                     ("Origin", "https://commandcode.ai"),
                     ("Referer", "https://commandcode.ai/"),
                 ];
-                let body = get("/internal/billing/credits", http::Method::Get, &headers)?;
-                parsers::command_code(&json(&body)?)?
+                let body = get(COMMAND_CODE_CREDITS, http::Method::Get, &headers)?;
+                let rows = parsers::command_code(&json(&body)?)?;
+                let lookup_budget = Duration::from_millis(4 * u64::from(COMMAND_CODE_PHASE_MS));
+                let identity = if !rows.is_empty()
+                    && deadline.saturating_duration_since(Instant::now()) >= lookup_budget
+                {
+                    get(COMMAND_CODE_SUBSCRIPTION, http::Method::Get, &headers)
+                        .ok()
+                        .and_then(|body| json(&body).ok())
+                        .and_then(|body| command_code_identity(&body, credential.header.as_str()))
+                } else {
+                    None
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Unavailable);
+                }
+                identify(rows, identity)
             }
             Self::CursorLegacy => {
                 let headers = [
@@ -457,6 +487,40 @@ fn grok_user_id(input: &str) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:|".contains(&byte)))
     .then_some(input)
+}
+
+fn command_code_identity(body: &Value, cookie: &str) -> Option<AccountIdentity> {
+    let data = body.get("data")?.as_object()?;
+    if body.get("success")?.as_bool() != Some(true) {
+        return None;
+    }
+    verified_provider_id(
+        data.get("planId")
+            .filter(|value| !value.is_null())
+            .or_else(|| data.get("plan_id"))?,
+    )?;
+    let candidates = [
+        data.get("userId"),
+        data.get("user_id"),
+        data.get("metadata")
+            .and_then(|metadata| metadata.get("commandCodeUserId")),
+    ];
+    let mut values = candidates
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_null());
+    let id = verified_provider_id(values.next()?)?;
+    if cookie_pairs(cookie)?
+        .iter()
+        .any(|(_, value)| *value == id.as_str())
+        || values.any(|value| verified_provider_id(value).as_deref() != Some(id.as_str()))
+    {
+        return None;
+    }
+    Some(AccountIdentity::from_verified_parts(
+        AccountProvider::CommandCode,
+        &[&id],
+    ))
 }
 
 fn qoder_identity(body: &Value, host: &str) -> Option<AccountIdentity> {

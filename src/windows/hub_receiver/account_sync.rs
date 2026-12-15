@@ -19,6 +19,7 @@ const JOURNAL_ERROR: &str = "Could not keep the pending account labels on this c
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(in crate::windows) enum Provider {
     Codex,
+    CommandCode,
     Notion,
     OpenDesign,
     Qoder,
@@ -32,6 +33,7 @@ impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
+            Self::CommandCode => "commandcode",
             Self::Notion => "notion",
             Self::OpenDesign => "opendesign",
             Self::Qoder => "qoder",
@@ -72,6 +74,7 @@ struct Edit {
 impl Edit {
     fn account(&self) -> Option<(Provider, &str)> {
         let (provider, key) = match self.key.split_once('/') {
+            Some(("commandcode", key)) => (Provider::CommandCode, key),
             Some(("notion", key)) => (Provider::Notion, key),
             Some(("opendesign", key)) => (Provider::OpenDesign, key),
             Some(("qoder", key)) => (Provider::Qoder, key),

@@ -1,4 +1,4 @@
-"""Replay shared labels and order for generated Ark, Z.ai Team, Qoder, Sub2API and WorkBuddy accounts."""
+"""Replay shared labels and order for generated provider accounts across both Hubs."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -147,6 +147,51 @@ Promise.all(['cn', 'ai'].map((realm, index) => check(realm, bodies[index], 'fixt
     ))
 
 
+def commandcode_fixture_keys(reference, fixture):
+    program = """
+const assert = require('node:assert/strict');
+const { fetchCommandcodeLimits, isCommandcodeServerAccountKey } = require(process.argv[1]);
+const accounts = JSON.parse(process.argv[2]);
+
+async function key(account, session) {
+    const values = { commandcodeCookie: 'commandcode_prod_.session_token=' + session };
+    const result = await fetchCommandcodeLimits(values, {
+        env: {},
+        fetch: async (url, request) => {
+            const endpoint = new URL(url);
+            assert.equal(endpoint.origin, 'https://api.commandcode.ai');
+            assert.equal(request.headers.Cookie, values.commandcodeCookie);
+            const payload = {
+                '/internal/billing/credits': account.quota,
+                '/internal/billing/subscriptions': account.subscription,
+            }[endpoint.pathname];
+            assert.ok(payload);
+            return { ok: true, status: 200, json: async () => payload };
+        }
+    });
+    assert.equal(result.status, 'ok');
+    assert.ok(isCommandcodeServerAccountKey(result.accountKey, values));
+    assert.deepEqual(result.windows.slice(0, 2).map(window => window.usedPercent), [25, 35]);
+    return result.accountKey;
+}
+
+Promise.all(accounts.map((account) => key(account, 'fixture-session')))
+    .then(async (keys) => {
+        const changed = structuredClone(accounts[0]);
+        changed.subscription.data.id = 'fixture-new-subscription';
+        changed.subscription.data.planId = 'fixture-new-plan';
+        assert.equal(await key(changed, 'fixture-rotated-session'), keys[0]);
+        console.log(JSON.stringify(keys));
+    })
+    .catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    source = reference / 'src/shared/providers/commandcode/limits.js'
+    return json.loads(subprocess.check_output(
+        ['node', '-e', program, str(source), json.dumps(fixture['commandcode'])],
+        encoding='utf-8', timeout=10,
+    ))
+
+
 def replay(args, root, mode, fixture, keys, private):
     hub = HubFixture(args, root / 'hub', mode)
     client_root = root / 'client'
@@ -159,6 +204,8 @@ def replay(args, root, mode, fixture, keys, private):
         if args.provider == 'volcengine'
         else ('East workspace', 'West workspace', 'West desktop', 1)
     )
+    if args.provider == 'commandcode':
+        position = 4  # Four Rust meters belong to the first account.
     clear_label = args.provider != 'volcengine'
     untouched = {'labels': {'fixture-other-account': 'Other workspace'}, 'order': []}
 
@@ -222,6 +269,24 @@ def replay(args, root, mode, fixture, keys, private):
 
 
 def provider_fixture(provider):
+    if provider == 'commandcode':
+        source = Path(__file__).with_name('dashboard_quota_fixtures.json')
+        quota = json.loads(source.read_text(encoding='utf-8'))['commandcode']
+        east, west = 'fixture-command-user-east', 'fixture-command-user-west'
+        accounts = [
+            {'quota': quota, 'subscription': {'success': True, 'data': {
+                'planId': 'fixture-plan-a', 'id': 'fixture-east-subscription',
+                'userId': east, 'metadata': {'commandCodeUserId': east},
+            }}},
+            {'quota': quota, 'subscription': {'success': True, 'data': {
+                'plan_id': 'fixture-plan-b', 'id': 'fixture-west-subscription',
+                'user_id': west,
+            }}},
+        ]
+        return {'commandcode': accounts}, None, (
+            east, west, 'fixture-east-subscription', 'fixture-west-subscription',
+            'fixture-session', 'fixture-rotated-session', 'fixture-command',
+        )
     if provider == 'workbuddy':
         source = Path(__file__).with_name('workbuddy_quota_fixture.json')
         quota = json.loads(source.read_text(encoding='utf-8'))
@@ -277,14 +342,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty', 'workbuddy'),
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty', 'workbuddy', 'commandcode'),
                         default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     args = parser.parse_args()
     for option in ('exe', 'scanner', 'reference'):
         setattr(args, option, getattr(args, option).resolve(strict=True))
-    assert sha(args.scanner) == SCANNER_SHA256
+    expected_scanner = ('b918e0aba9354280cc01b0a9400bcf02c2e0dc7bc8eb2696bda24e334c6d3c37'
+                        if args.provider == 'commandcode' else SCANNER_SHA256)
+    assert sha(args.scanner) == expected_scanner
     fixture, inputs, private = provider_fixture(args.provider)
     if args.provider == 'qoder':
         keys = qoder_fixture_keys(args.reference, fixture)
@@ -292,6 +359,8 @@ def main():
         keys = sub2api_fixture_keys(args.reference, fixture)
     elif args.provider == 'workbuddy':
         keys = workbuddy_fixture_keys(args.reference, fixture)
+    elif args.provider == 'commandcode':
+        keys = commandcode_fixture_keys(args.reference, fixture)
     else:
         keys = fixture_keys(args.reference, args.provider, inputs)
     assert len(set(keys)) == 2
@@ -309,6 +378,8 @@ def main():
         proof['reference_qoder_sha256'] = sha(args.reference / 'src/shared/providers/qoder/limits.js')
     if args.provider == 'thirdparty':
         proof['reference_thirdparty_sha256'] = sha(args.reference / 'src/shared/providers/thirdparty/limits.js')
+    if args.provider == 'commandcode':
+        proof['reference_commandcode_sha256'] = sha(args.reference / 'src/shared/providers/commandcode/limits.js')
     if args.provider == 'workbuddy':
         proof['reference_workbuddy_sha256'] = sha(args.reference / 'src/shared/providers/workbuddy/limits.js')
     args.output.write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
