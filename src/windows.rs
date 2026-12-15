@@ -784,6 +784,7 @@ enum BenchmarkEvent {
     Appearance {
         dark: bool,
         text_size: TextSize,
+        zoom: u8,
         tools: Vec<Tool>,
         total: u128,
     },
@@ -1522,7 +1523,7 @@ struct TrayApp {
     reported_total: Option<u64>,
     reported_history: Option<(NaiveDate, [u128; 3])>,
     reported_currency: Option<String>,
-    reported_appearance: Option<(bool, TextSize, ToolRows, u128)>,
+    reported_appearance: Option<(bool, TextSize, u8, ToolRows, u128)>,
 }
 
 impl TrayApp {
@@ -2636,13 +2637,15 @@ impl TrayApp {
                                 if self.benchmark && self.period == Period::Today {
                                     let dark = ui.visuals().dark_mode;
                                     let text_size = self.appearance.text_size();
+                                    let zoom = (ui.ctx().zoom_factor() * 100.0).round() as u8;
                                     let total = totals.into_iter().sum();
-                                    let state = (dark, text_size, tools, total);
+                                    let state = (dark, text_size, zoom, tools, total);
                                     if self.reported_appearance != Some(state) {
                                         self.reported_appearance = Some(state);
                                         emit_benchmark(BenchmarkEvent::Appearance {
                                             dark,
                                             text_size,
+                                            zoom,
                                             tools: tools.visible().collect(),
                                             total,
                                         });
@@ -3669,6 +3672,7 @@ impl eframe::App for TrayApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.plugins.begin_frame();
+        self.appearance.zoom_shortcuts(ui.ctx());
         if std::mem::take(&mut self.tray_start) {
             // eframe shows the root after its first paint. Hide it on the next pass.
             self.hide_after_frame = true;
