@@ -3,10 +3,11 @@ use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
 use crate::desktop_ui::usage_row;
+use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
-use crate::usage::{Session, Tokens, Tool};
-use chrono::{Local, NaiveDate};
+use crate::usage::{HomeSession, Session, Tokens, Tool};
+use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::fmt::Write as _;
 
@@ -243,6 +244,7 @@ impl SessionView {
         today: NaiveDate,
         models: &ModelSettings,
         currency: currency::Display,
+        recent: &[HomeSession],
     ) -> Option<usize> {
         self.sync_period(today);
         if self.selected.is_none() {
@@ -342,7 +344,7 @@ impl SessionView {
         if let Some(position) = self.selected {
             self.detail(ui, position, models, currency, scope);
         } else {
-            self.list(ui, &models.aliases, currency, scope);
+            self.list(ui, &models.aliases, currency, scope, recent);
         }
         changed.then_some(self.matches.len())
     }
@@ -353,6 +355,7 @@ impl SessionView {
         aliases: &Aliases,
         currency: currency::Display,
         scope: (SessionRange, NaiveDate),
+        recent: &[HomeSession],
     ) {
         let index = self.index.as_ref().expect("session list has an index");
         let palette = Palette::workspace(ui);
@@ -378,12 +381,32 @@ impl SessionView {
             + 2.0 * ui.text_style_height(&egui::TextStyle::Small)
             + 16.0;
         let mut focus_result = self.focus_result.take();
+        let now = Utc::now();
         list.show_rows(ui, height, self.matches.len(), |ui, visible| {
             for position in visible {
                 let i = self.matches[position];
                 let row = &index.rows[i];
-                let response =
-                    session_row(ui, row, height, self.max_tokens, aliases, currency, scope);
+                let mut state = State::Idle;
+                if scope.0 != SessionRange::Yesterday
+                    && !row.is_retained()
+                    && let Some(item) = recent
+                        .iter()
+                        .find(|item| item.key.0 == row.session.tool && item.key.1 == row.session.id)
+                {
+                    state = item.state(now);
+                    if let Some(expires) = item.expires_after(now) {
+                        ui.ctx().request_repaint_after(expires);
+                    }
+                }
+                let response = session_row(
+                    ui,
+                    row,
+                    height,
+                    self.max_tokens,
+                    aliases,
+                    currency,
+                    (scope.0, scope.1, state),
+                );
                 if focus_result
                     .as_ref()
                     .is_some_and(|(tool, id)| row.session.tool == *tool && row.session.id == *id)
@@ -613,7 +636,7 @@ fn session_row(
     max: u64,
     aliases: &Aliases,
     currency: currency::Display,
-    scope: (SessionRange, NaiveDate),
+    (range, today, state): (SessionRange, NaiveDate, State),
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
     let color = palette.tool_color(row.session.tool);
@@ -626,11 +649,15 @@ fn session_row(
     let top = area.top() + 3.0;
     let body = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let (day, tokens) = row.coverage(scope.0, scope.1).unwrap_or_default();
+    let (day, tokens) = row.coverage(range, today).unwrap_or_default();
     let activity = if row.is_retained() {
         std::borrow::Cow::Owned(day.map_or_else(|| row.activity.clone(), |day| day.to_string()))
     } else {
-        std::borrow::Cow::Borrowed(row.activity.as_str())
+        match state {
+            State::Running => std::borrow::Cow::Owned(format!("Running · {}", row.activity)),
+            State::Waiting => std::borrow::Cow::Owned(format!("Waiting · {}", row.activity)),
+            State::Idle => std::borrow::Cow::Borrowed(row.activity.as_str()),
+        }
     };
     let amount = if row.session.usage_available() {
         format_tokens(tokens)
@@ -1254,7 +1281,7 @@ mod tests {
                     290,
                     &Aliases::default(),
                     currency,
-                    (SessionRange::AllDates, today),
+                    (SessionRange::AllDates, today, State::Waiting),
                 );
             });
             let texts: Vec<_> = output
@@ -1267,6 +1294,11 @@ mod tests {
                 .collect();
             assert!(texts.contains(&"290"), "{texts:?}");
             assert_eq!(texts.contains(&"2 calls · 40%"), shows_metrics, "{texts:?}");
+            assert_eq!(
+                texts.iter().any(|text| text.starts_with("Waiting")),
+                shows_metrics,
+                "{texts:?}"
+            );
             output.textures_delta.clear();
         }
     }
