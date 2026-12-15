@@ -16,7 +16,7 @@ You can save an edit while that Hub reconnects. The app keeps the edit across a 
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, Z.ai Team, or Qoder. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
+Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, or WorkBuddy Personal. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
 
@@ -43,6 +43,14 @@ A successful Sub2API balance check uses the deployment address and verified acco
 Two generated deployments returned the same account ID. Javis v0.109.0 produced distinct keys for the deployments and kept the first key after token rotation. The Rust desktop matched those keys against both Hubs. It applied the saved ordering, replayed an edit after restarting, and cleared the label without changing the other provider. Neither deployment addresses nor account IDs or access tokens appeared in the pending edit journal. [Replay with `--provider thirdparty`](../benchmarks/windows_hub_provider_labels.py) · [Javis Sub2API adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/thirdparty/limits.js)
 
 The replay provides two generated cards together. A regular balance check reads the deployment entered in Tool quotas.
+
+### WorkBuddy account labels
+
+A successful WorkBuddy Personal quota check can use a shared label when an active package confirms the account ID. China and International keep separate labels even when their quota replies carry the same ID. A new access token keeps the label for the same verified account. A reading can still display credits when there is no confirmed label.
+
+I used the same generated response in both regions and rotated the access tokens. Javis v0.109.0 returned a different key for each region and kept both keys after rotation. The Rust desktop matched the keys against the Rust and Javis Hubs, applied a changed order, replayed a saved edit after restarting, and cleared the label. The pending edit file used the hashed key. Neither the fixture account ID nor the credentials appeared in that file.
+
+The replay supplies both regions together. A regular WorkBuddy check uses the selected region. [Replay with `--provider workbuddy`](../benchmarks/windows_hub_provider_labels.py) · [Javis WorkBuddy adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/workbuddy/limits.js)
 
 ## Windows replay
 
