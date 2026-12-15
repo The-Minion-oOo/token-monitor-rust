@@ -5,6 +5,7 @@ from contextlib import closing, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -17,6 +18,8 @@ import websocket
 from windows_baseline import (APP_PAGE, DevTools, RenderEvents, fixture_timestamps, json_lines, port_for_run,
                               read_json, repeat_until, roots_and_settings, send_command,
                               write_fixture)
+from windows_model_pricing import settings as set_custom_prices
+from windows_saved_hubs import after_event
 from windows_session_search import SCANNER_SHA, digest
 
 
@@ -44,7 +47,19 @@ def write_project_fixture(root):
     return today
 
 
-def rust_dashboard(process, counts):
+def verify_project_costs(rows, count):
+    expected = [(210 * count, 0.00156 * count, 0), (140 * count, 0.00132 * count, 0)]
+    if len(rows) != len(expected):
+        raise ValueError(f'Expected two priced project rows: {rows}')
+    for (tokens, cost, unpriced), (expected_tokens, expected_cost, expected_unpriced) in zip(
+        sorted(rows), sorted(expected)
+    ):
+        if (tokens != expected_tokens or unpriced != expected_unpriced
+                or not math.isclose(cost, expected_cost, rel_tol=0, abs_tol=1e-9)):
+            raise ValueError(f'Project tokens, prices, or unpriced tokens differ: {rows}')
+
+
+def rust_dashboard(process, counts, check_costs=False):
     events = RenderEvents(process)
     events.wait(0, render={'tokens': 350 * counts['today']})
     trends = {}
@@ -59,15 +74,18 @@ def rust_dashboard(process, counts):
         count = counts[period]
         mark = time.perf_counter()
         send_command(process, f'projects-{period}')
-        signals = events.wait(mark, projects={'groups': 2, 'codex': 140 * count, 'claude': 210 * count})
-        projects[period] = {'groups': 2, 'codex': 140 * count, 'claude': 210 * count,
-                            'readyMs': round(1000 * (signals['projects'] - mark))}
+        expected = {'groups': 2, 'codex': 140 * count, 'claude': 210 * count}
+        ready, event = after_event(events, mark, 'projects', expected)
+        projects[period] = {**expected, 'readyMs': round(1000 * (ready - mark))}
+        if check_costs:
+            verify_project_costs(event['estimates'], count)
+            projects[period]['estimates'] = event['estimates']
     send_command(process, 'quit')
     process.wait(timeout=10)
     return {'trends': trends, 'projects': projects}
 
 
-def javis_dashboard(process, port, counts, dates):
+def javis_dashboard(process, port, counts, dates, check_costs=False):
     url = f'http://127.0.0.1:{port}'
 
     def target():
@@ -105,7 +123,10 @@ def javis_dashboard(process, port, counts, dates):
                 const rows = window.TokenMonitorProjectRows.projectRowsForPeriod(stats?.periods?.today, {
                     nativeProjects: stats?.nativeProjects?.today || {}
                 });
-                return rows.map(row => ({label: row.name, tokens: row.value, clients: row.clientTokens}));
+                return rows.map(row => ({
+                    label: row.name, tokens: row.value, clients: row.clientTokens, cost: row.cost,
+                    unpriced: row.unpricedTokens ?? 0
+                }));
             })()''')
             return last_projects if len(last_projects) == 2 else None
 
@@ -118,6 +139,15 @@ def javis_dashboard(process, port, counts, dates):
         expected = {'benchmark': 210 * counts['today'], 'synthetic-project': 140 * counts['today']}
         if labels != expected:
             raise ValueError(f'Javis project labels or totals differ from the fixture: {labels}')
+        if check_costs:
+            verify_project_costs(
+                [(row['tokens'], row['cost'], row['unpriced']) for row in projects],
+                counts['today'],
+            )
+        else:
+            for row in projects:
+                row.pop('cost', None)
+                row.pop('unpriced', None)
 
         def history_ready():
             daily = widget.evaluate('''(async () => {
@@ -150,13 +180,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('electron', 'rust'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
+    parser.add_argument('--check-costs', action='store_true')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
 
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
     scanner_sha = digest(scanner)
-    if scanner_sha != SCANNER_SHA:
+    if scanner_sha != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     exe = install / 'Token Monitor.exe' if args.engine == 'electron' else args.rust_exe.resolve(strict=True)
 
@@ -168,6 +201,8 @@ def main():
         if today != counts['today'] * 350:
             raise RuntimeError('The generated fixture differs from the replay counts')
         profile, env = roots_and_settings(root)
+        if args.check_costs:
+            set_custom_prices(root, profile, args.engine == 'rust')
         if args.engine == 'electron':
             settings_file = profile / 'settings.json'
             settings = json.loads(settings_file.read_text(encoding='utf-8'))
@@ -186,7 +221,8 @@ def main():
                                        stdin=subprocess.PIPE if rust else subprocess.DEVNULL,
                                        stdout=subprocess.PIPE if rust else log)
             try:
-                result = rust_dashboard(process, counts) if rust else javis_dashboard(process, port, counts, dates)
+                result = (rust_dashboard(process, counts, args.check_costs) if rust
+                          else javis_dashboard(process, port, counts, dates, args.check_costs))
             finally:
                 if process.poll() is None:
                     with suppress(psutil.NoSuchProcess):
@@ -202,6 +238,8 @@ def main():
             raise RuntimeError('The local date changed during the replay')
     result = {'engine': args.engine, 'date': dates['today'].isoformat(),
               'scannerSha256': scanner_sha, 'exeSha256': digest(exe), **result}
+    if args.engine == 'electron' and args.check_costs:
+        result['appAsarSha256'] = digest(install / 'resources/app.asar')
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result))
 

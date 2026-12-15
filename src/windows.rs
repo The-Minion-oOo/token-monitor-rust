@@ -827,6 +827,7 @@ enum BenchmarkEvent {
         groups: usize,
         codex: u128,
         claude: u128,
+        estimates: Vec<(u64, f64, u64)>,
     },
     ToolUsage {
         period: Period,
@@ -1128,11 +1129,31 @@ impl ProjectView {
             .and_then(|(_, key)| report.rows.iter().position(|project| project.key == *key))
     }
 
+    fn cost_text(
+        project: &crate::projects::Project,
+        currency: currency::Display,
+        language: Language,
+    ) -> String {
+        let tokens = project.tokens.total();
+        let unpriced = project.cost.unpriced;
+        let mut text = currency.localized_cost(
+            language,
+            project.cost.usd,
+            u128::from(tokens),
+            u128::from(unpriced),
+        );
+        if unpriced > 0 && unpriced < tokens {
+            text.push_str(" (partial)");
+        }
+        text
+    }
+
     fn results_ui(
         &mut self,
         ui: &mut Ui,
         today: NaiveDate,
         aliases: &Aliases,
+        currency: currency::Display,
     ) -> Option<(usize, ByTool<u128>)> {
         if let Some(error) = self.error {
             ui.label(error);
@@ -1147,6 +1168,7 @@ impl ProjectView {
             ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
         }
         let palette = Palette::workspace(ui);
+        let language = desktop_locale::language(ui);
         let totals = report.totals;
         token_total(ui, totals.iter().sum(), palette.text, palette.secondary);
         let search_label = ui.label("Search projects");
@@ -1213,17 +1235,24 @@ impl ProjectView {
                             let sessions = project.session_count();
                             let label = if sessions == 1 { "session" } else { "sessions" };
                             ui.label(format!(
-                                "{} tokens · {} {label}",
+                                "{} tokens · {} {label} · {}",
                                 format_tokens(project.tokens.total()),
-                                format_tokens(sessions)
+                                format_tokens(sessions),
+                                Self::cost_text(project, currency, language),
                             ));
                             for (tool, tokens) in &project.tools {
                                 ui.horizontal(|ui| {
                                     ui.strong(tool.name());
                                     ui.label(format!("{} tokens", format_tokens(tokens.total())));
                                 });
+                                let mut visible_models = BTreeMap::<&str, u64>::new();
                                 for (model, tokens) in &project.models[tool] {
-                                    usage_row(ui, model_label(aliases, model), tokens.total());
+                                    *visible_models
+                                        .entry(model_label(aliases, model))
+                                        .or_default() += tokens.total();
+                                }
+                                for (model, tokens) in visible_models {
+                                    usage_row(ui, model, tokens);
                                 }
                             }
                         });
@@ -1256,11 +1285,15 @@ impl ProjectView {
                     |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
                 );
                 let tokens = project.tokens.total();
+                let estimate = Self::cost_text(project, currency, language);
                 let width = ui.available_width();
                 let row = ui.add_sized(
                     [width, height],
                     egui::Button::new(RichText::new(title.as_ref()).monospace())
-                        .right_text(RichText::new(format_tokens(tokens)).monospace())
+                        .right_text(
+                            RichText::new(format!("{} · {estimate}", format_tokens(tokens)))
+                                .monospace(),
+                        )
                         .frame_when_inactive(selected)
                         .selected(selected)
                         .truncate(),
@@ -2022,12 +2055,26 @@ impl TrayApp {
             ui,
             Local::now().date_naive(),
             &self.model_settings.aliases,
+            self.currency.display(),
         ) && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::Projects {
                 groups,
                 codex,
                 claude,
+                estimates: self
+                    .project_view
+                    .report
+                    .iter()
+                    .flat_map(|report| &report.rows)
+                    .map(|project| {
+                        (
+                            project.tokens.total(),
+                            project.cost.usd,
+                            project.cost.unpriced,
+                        )
+                    })
+                    .collect(),
             });
         }
     }
@@ -2954,18 +3001,21 @@ impl TrayApp {
         self.recent_models = None;
         self.lifetime_error = None;
         self.recent_models_error = None;
-        self.invalidate_trend_pricing();
+        self.invalidate_detail_pricing();
         self.publish_hub();
     }
 
-    fn invalidate_trend_pricing(&mut self) {
-        if matches!(
+    fn invalidate_detail_pricing(&mut self) {
+        self.project_view.report = None;
+        let active_trends = matches!(
             self.detail_view,
             Some(DetailView::ModelTrends { pricing: true, .. })
-        ) {
-            self.refresh_detail();
-        } else if let Some(report) = &mut self.model_trends {
+        );
+        if !active_trends && let Some(report) = &mut self.model_trends {
             report.pricing = None;
+        }
+        if active_trends || matches!(self.detail_view, Some(DetailView::Projects(_))) {
+            self.refresh_detail();
         }
     }
 
@@ -3253,7 +3303,7 @@ impl eframe::App for TrayApp {
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
                     if result.is_ok() {
-                        self.invalidate_trend_pricing();
+                        self.invalidate_detail_pricing();
                     }
                     self.price_message = Some(match result {
                         Ok(()) => "Pricing catalogs refreshed.",
