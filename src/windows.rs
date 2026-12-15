@@ -2716,7 +2716,7 @@ impl TrayApp {
                         }
                         home::Section::Trends => {
                             if let Some(activity) = &activity {
-                                activity.trend(ui);
+                                activity.trend(ui, self.home_settings.show_exact_trend_tokens());
                             }
                         }
                         home::Section::Activity => {

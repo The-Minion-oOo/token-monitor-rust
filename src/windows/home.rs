@@ -339,6 +339,8 @@ struct Layout {
     show_live_rate: bool,
     #[serde(default = "limits_default")]
     show_limits: bool,
+    #[serde(default)]
+    show_exact_trend_tokens: bool,
 }
 
 fn limits_default() -> bool {
@@ -358,6 +360,7 @@ impl Default for Layout {
             default_range: Period::Today,
             show_live_rate: false,
             show_limits: true,
+            show_exact_trend_tokens: false,
         }
     }
 }
@@ -433,6 +436,10 @@ impl Settings {
         self.saved.show_live_rate
     }
 
+    pub(super) fn show_exact_trend_tokens(&self) -> bool {
+        self.saved.show_exact_trend_tokens
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft;
@@ -457,6 +464,11 @@ impl Settings {
             .inner;
         ui.checkbox(&mut self.draft.show_limits, "Show Codex limits");
         ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Trend point values");
+            ui.selectable_value(&mut self.draft.show_exact_trend_tokens, false, "Compact");
+            ui.selectable_value(&mut self.draft.show_exact_trend_tokens, true, "Exact");
+        });
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
         let labels = self.draft.order.map(Section::label);
@@ -557,6 +569,7 @@ mod tests {
         assert!(!previous_layout.unreadable);
         assert!(!previous_layout.show_live_rate());
         assert!(previous_layout.show_limits());
+        assert!(!previous_layout.show_exact_trend_tokens());
         let mut draft = previous_layout.saved;
         draft.move_row(3, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
@@ -564,10 +577,12 @@ mod tests {
         draft.hidden[2] = true;
         draft.default_range = Period::Month;
         draft.show_live_rate = true;
+        draft.show_exact_trend_tokens = true;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
         assert!(reopened.show_live_rate());
+        assert!(reopened.show_exact_trend_tokens());
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [Section::Activity, Section::Models, Section::Summary]
