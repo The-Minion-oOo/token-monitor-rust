@@ -789,9 +789,9 @@ mod tests {
                     | (4, Shortcut::Side(Edge::Right))
             ));
         }
-        assert!(dock.apply_shortcut(Shortcut::Toggle));
-        dock.apply_shortcut(Shortcut::AutoHide(false));
-        dock.apply_shortcut(Shortcut::Side(Edge::Left));
+        assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Ok(true));
+        assert_eq!(dock.apply_shortcut(Shortcut::AutoHide(false)), Ok(false));
+        assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         let reopened = edge_dock::Dock::open(root.path(), sender, true);
         commands.sync_dock(&reopened);
         let updated = commands

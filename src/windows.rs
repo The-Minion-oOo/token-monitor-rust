@@ -3374,8 +3374,14 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::TrayDock(shortcut) => {
-                    if self.edge_dock.apply_shortcut(shortcut) {
-                        self.sync_quota_sources();
+                    match self.edge_dock.apply_shortcut(shortcut) {
+                        Ok(true) => self.sync_quota_sources(),
+                        Ok(false) => (),
+                        Err(_) => {
+                            self.settings.open_edge_dock();
+                            self.set_page(Page::Settings, ctx);
+                            self.set_visible(ctx, true);
+                        }
                     }
                     self.tray.sync_dock(&self.edge_dock);
                 }

@@ -63,7 +63,15 @@ impl Navigation {
     }
 
     pub(super) fn open_tray(&mut self) {
-        self.window = WindowSection::Tray;
+        self.open_window(WindowSection::Tray);
+    }
+
+    pub(super) fn open_edge_dock(&mut self) {
+        self.open_window(WindowSection::EdgeDock);
+    }
+
+    fn open_window(&mut self, window: WindowSection) {
+        self.window = window;
         self.section = Some(Section::Window);
         self.scroll_to = self.section;
     }

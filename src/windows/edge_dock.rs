@@ -35,6 +35,9 @@ pub(super) enum Shortcut {
     Side(Edge),
 }
 
+const SAVE_FAILED: &str = "Could not save Edge Dock settings.";
+const READ_FAILED: &str = "Could not read saved Edge Dock settings.";
+
 impl Default for Layout {
     fn default() -> Self {
         Self {
@@ -117,9 +120,9 @@ impl Dock {
         }
     }
 
-    pub(super) fn apply_shortcut(&mut self, shortcut: Shortcut) -> bool {
+    pub(super) fn apply_shortcut(&mut self, shortcut: Shortcut) -> Result<bool, &'static str> {
         if self.unreadable {
-            return false;
+            return Err(READ_FAILED);
         }
         let previous = self.saved.clone();
         let mut next = previous.clone();
@@ -128,18 +131,21 @@ impl Dock {
             Shortcut::AutoHide(value) => next.auto_hide = value,
             Shortcut::Side(edge) => next.edge = edge,
         }
-        if next == previous || !self.save_layout(next) {
-            return false;
+        if next == previous {
+            return Ok(false);
+        }
+        if !self.save_layout(next) {
+            return Err(SAVE_FAILED);
         }
         if self.draft == previous {
             self.draft = self.saved.clone();
         }
-        previous.enabled != self.saved.enabled
+        Ok(previous.enabled != self.saved.enabled)
     }
 
     fn save_layout(&mut self, layout: Layout) -> bool {
         if profile_json::write(&self.path, &layout).is_err() {
-            self.message = Some("Could not save Edge Dock settings.");
+            self.message = Some(SAVE_FAILED);
             return false;
         }
         self.saved = layout;
@@ -204,14 +210,11 @@ impl Dock {
         {
             ui.ctx().request_repaint();
         }
-        if let Some(message) = if self.unavailable {
-            Some("Could not open the Edge Dock window.")
-        } else {
-            self.message.or(self
-                .unreadable
-                .then_some("Could not read saved Edge Dock settings."))
-        } {
+        if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
             ui.label(message);
+        }
+        if self.unavailable {
+            ui.label("Could not open the Edge Dock window.");
         }
         if self.enabled() {
             ui.separator();
@@ -368,7 +371,7 @@ mod tests {
             ..saved.clone()
         };
         let draft = dock.draft.clone();
-        assert!(!dock.apply_shortcut(Shortcut::Side(Edge::Left)));
+        assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         assert!(dock.checked(Shortcut::Side(Edge::Left)));
         assert_eq!(dock.draft, draft);
         let reopened = Dock::open(root.path(), sender, true);
@@ -381,7 +384,7 @@ mod tests {
         );
 
         dock.path = dock.path.join("unwritable.json");
-        assert!(!dock.apply_shortcut(Shortcut::Toggle));
+        assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Err(SAVE_FAILED));
         assert!(!dock.checked(Shortcut::Toggle));
         assert_eq!(dock.draft, draft);
     }
