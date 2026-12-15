@@ -69,8 +69,19 @@ def check_rust(root, command, displays, secondary, check_order):
     def launch(edged, selected, primary, auto_hide, prior, order):
         def collect(process):
             events = RenderEvents(process)
-            placed = wait_event(process, events, 'dockplacement', lambda _: True)
-            readings = wait_event(process, events, 'dockreadouts', lambda item: item['rail'] == ['400', '2', '65%'] and len(item['cards'][0]) == 4)
+            initial = {}
+
+            def initial_state(item):
+                name = item['event']
+                if name == 'dockplacement' or (
+                    name == 'dockreadouts' and item['rail'] == ['400', '2', '65%']
+                    and len(item['cards'][0]) == 4
+                ):
+                    initial[name] = item
+                return len(initial) == 2
+
+            wait_event(process, events, None, initial_state)
+            placed, readings = initial['dockplacement'], initial['dockreadouts']
             verify_placement(placed, displays, edged, primary, auto_hide)
             assert readings['cards'][0] == ['400 tokens', 'Codex · 140 tokens', 'Claude Code · 260 tokens', '$0.003 USD']
             assert readings['cards'][2] == ['5h 65% left', '7d 80% left'] and len(readings['cards'][1]) == 2
