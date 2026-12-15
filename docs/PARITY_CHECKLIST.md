@@ -94,7 +94,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare per-project cost and project grouping across devices.
 - [ ] **V8 Sessions list and search.**
   - [x] Compare local date controls, sorting, tool filters, title search, and Settings return. [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237) · [PR #238](https://github.com/The-Minion-oOo/token-monitor-rust/pull/238) · [Results](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search)
-  - [x] Compare retained session rows and date totals after source logs are removed. [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239) · [Results](WINDOWS_MATCHED_PARITY.md#retained-sessions-after-source-logs-are-removed)
+  - [x] Compare retained session rows and date totals after source logs are removed. [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239) · [PR #240](https://github.com/The-Minion-oOo/token-monitor-rust/pull/240) · [Results](WINDOWS_MATCHED_PARITY.md#retained-sessions-after-source-logs-are-removed)
   - [ ] Match retained session titles when the native source still has the saved title.
   - [ ] Compare recorded call counts, cache share, and live activity in the session rows.
 - [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.
