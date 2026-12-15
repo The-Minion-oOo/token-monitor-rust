@@ -823,45 +823,45 @@ mod tests {
                 (
                     day,
                     OverviewDay {
-                        tokens: core_counts(140, 0),
+                        tokens: core_counts(0, 210),
                         counts: OverviewCounts {
-                            messages: Some(2),
-                            active_ms: Some(480_004),
+                            messages: Some(1),
+                            active_ms: Some(0),
                         },
                     },
                 ),
                 (
                     next,
                     OverviewDay {
-                        tokens: core_counts(0, 210),
+                        tokens: core_counts(280, 210),
                         counts: OverviewCounts {
-                            messages: Some(1),
-                            active_ms: Some(59_999),
+                            messages: Some(3),
+                            active_ms: Some(480_004),
                         },
                     },
                 ),
             ]),
         };
-        let day_counts = overview_counts(&recent, [(day, Some(core_counts(140, 0)))]);
+        let day_counts = overview_counts(&recent, [(next, Some(core_counts(280, 210)))]);
         assert_eq!(
             day_counts,
             OverviewCounts {
-                messages: Some(2),
+                messages: Some(3),
                 active_ms: Some(480_004)
             }
         );
         let month = overview_counts(
             &recent,
             [
-                (day, Some(core_counts(140, 0))),
-                (next, Some(core_counts(0, 210))),
+                (day, Some(core_counts(0, 210))),
+                (next, Some(core_counts(280, 210))),
             ],
         );
         assert_eq!(
             month,
             OverviewCounts {
-                messages: Some(3),
-                active_ms: Some(540_003)
+                messages: Some(4),
+                active_ms: Some(480_004)
             }
         );
         assert_eq!(
@@ -877,7 +877,7 @@ mod tests {
             overview_counts(
                 &recent,
                 [
-                    (day, Some(core_counts(140, 0))),
+                    (day, Some(core_counts(0, 210))),
                     (retained, Some(core_counts(10, 0)))
                 ]
             ),
@@ -888,12 +888,12 @@ mod tests {
             overview_counts(
                 &recent,
                 [
-                    (day, Some(core_counts(140, 0))),
-                    (next, Some(core_counts(0, 210)))
+                    (day, Some(core_counts(0, 210))),
+                    (next, Some(core_counts(280, 210)))
                 ]
             ),
             OverviewCounts {
-                messages: Some(3),
+                messages: Some(4),
                 active_ms: None
             }
         );
@@ -904,35 +904,43 @@ mod tests {
 
     #[test]
     fn overview_card_keeps_active_time_and_message_counts_visible() {
-        let metrics = OverviewCounts {
-            messages: Some(3),
-            active_ms: Some(480_004),
-        };
-        for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
-            for width in [340.0, 900.0] {
-                let ctx = egui::Context::default();
-                ctx.set_theme(theme);
-                let viewport =
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(viewport),
-                        ..Default::default()
-                    },
-                    |ui| usage_card(ui, Some(490), None, None, None, metrics),
-                );
-                output.textures_delta.clear();
-                for label in ["Active time", "8m", "Messages", "3"] {
-                    assert!(
-                        output.shapes.iter().any(|draw| {
-                            matches!(&draw.shape, egui::epaint::Shape::Text(text)
-                            if text.galley.text() == label
-                            && viewport.intersect(draw.clip_rect).contains_rect(
-                                text.galley.rect.translate(text.pos.to_vec2())
-                            ))
-                        }),
-                        "{label} in {theme:?} at {width} points"
+        for (tokens, messages) in [(490_u128, 3_u64), (700, 4)] {
+            let metrics = OverviewCounts {
+                messages: Some(messages),
+                active_ms: Some(480_004),
+            };
+            for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+                for width in [340.0, 900.0] {
+                    let ctx = egui::Context::default();
+                    ctx.set_theme(theme);
+                    let viewport =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(viewport),
+                            ..Default::default()
+                        },
+                        |ui| usage_card(ui, Some(tokens), None, None, None, metrics),
                     );
+                    output.textures_delta.clear();
+                    for label in [
+                        "Active time",
+                        "8m",
+                        "Messages",
+                        &messages.to_string(),
+                        &tokens.to_string(),
+                    ] {
+                        assert!(
+                            output.shapes.iter().any(|draw| {
+                                matches!(&draw.shape, egui::epaint::Shape::Text(text)
+                                if text.galley.text() == label
+                                && viewport.intersect(draw.clip_rect).contains_rect(
+                                    text.galley.rect.translate(text.pos.to_vec2())
+                                ))
+                            }),
+                            "{label} in {theme:?} at {width} points"
+                        );
+                    }
                 }
             }
         }
