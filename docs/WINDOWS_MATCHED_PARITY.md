@@ -256,6 +256,12 @@ The Rust replay found the name in the native SQLite index, picked up a rename fr
 
 [Retained title search](assets/windows-retained-codex-titles/rust-search.jpg) · [Issue #241](https://github.com/The-Minion-oOo/token-monitor-rust/issues/241)
 
+## Claude Code process activity
+
+For existing local Claude Code rows, Windows can use Running, Waiting, or Idle from a registry record after it verifies the process ID and creation time. An Idle reading can override recent transcript activity. The transcript state returns when the registry reading expires or the process is gone.
+
+The Rust tests used a controlled Windows process and temporary registry. They checked termination, a mismatched creation time, lease expiry, and a registry behind a junction. The Javis v0.109.0 comparison used generated registry records and supplied process start times to its reader. Native Claude installations and the other process activity providers remain open.
+
 ## Session prompt groups
 
 I opened the same generated Claude Code session in both apps on Day, in Dark mode at 100% Windows scaling. Both showed 290 tokens across two prompts. The first prompt kept one 130-token reply and one Read action after I repeated the reply in the transcript. The second kept a 160-token reply. I checked both groups at 900 × 700 and 340 × 550. A pointer click on the Rust group switched the expanded reply while Windows accessibility was active.
