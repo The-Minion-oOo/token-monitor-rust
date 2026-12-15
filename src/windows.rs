@@ -3001,22 +3001,21 @@ impl TrayApp {
         self.recent_models = None;
         self.lifetime_error = None;
         self.recent_models_error = None;
-        self.invalidate_trend_pricing();
-        self.project_view.report = None;
-        if matches!(self.detail_view, Some(DetailView::Projects(_))) {
-            self.refresh_detail();
-        }
+        self.invalidate_detail_pricing();
         self.publish_hub();
     }
 
-    fn invalidate_trend_pricing(&mut self) {
-        if matches!(
+    fn invalidate_detail_pricing(&mut self) {
+        self.project_view.report = None;
+        let active_trends = matches!(
             self.detail_view,
             Some(DetailView::ModelTrends { pricing: true, .. })
-        ) {
-            self.refresh_detail();
-        } else if let Some(report) = &mut self.model_trends {
+        );
+        if !active_trends && let Some(report) = &mut self.model_trends {
             report.pricing = None;
+        }
+        if active_trends || matches!(self.detail_view, Some(DetailView::Projects(_))) {
+            self.refresh_detail();
         }
     }
 
@@ -3304,7 +3303,7 @@ impl eframe::App for TrayApp {
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
                     if result.is_ok() {
-                        self.invalidate_trend_pricing();
+                        self.invalidate_detail_pricing();
                     }
                     self.price_message = Some(match result {
                         Ok(()) => "Pricing catalogs refreshed.",
