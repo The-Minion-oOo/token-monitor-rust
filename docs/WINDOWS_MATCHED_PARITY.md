@@ -69,6 +69,12 @@ At 340 × 690, the most recent months were in view on open. In Rust I moved back
 
 Rust uses token intensity. Javis offers cost intensity as a separate setting and can include cost in its tooltip. The captures use the same metrics and chart inputs and show the remaining differences in typography and spacing. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
 
+### Home trend labels
+
+Settings → Main remembers whether the selected Home trend point uses compact or exact tokens. With 1,234,567 generated tokens, Javis v0.109.0 and Rust showed 1.2M in compact mode and 1,234,567 in exact mode. The Rust tests also checked the same exact count as 1.234.567 in Spanish.
+
+The trend point announces the full count in either mode. Native pointer and keyboard checks at matching sizes remain open.
+
 ## Dashboard Overview
 
 I checked the same generated Codex and Claude Code logs on Windows at 900 × 700, 100% scaling, and in Light mode. Both apps showed 290 tokens for Day and 530 for Month. Day had 130 input, 92 cache read, 8 cache write, and 60 output tokens, with a 40% cache hit rate.
