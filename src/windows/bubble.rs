@@ -5,6 +5,7 @@ use super::{
     profile_json,
     surface::{Rect, px},
 };
+use crate::usage::CostWatch;
 use eframe::egui::{ComboBox, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -294,6 +295,16 @@ impl Bubble {
         self.saved.enabled
             && self.saved.content() != Content::Icon
             && self.saved.period == TokenPeriod::Month
+    }
+
+    pub(super) fn cost_watch(&self) -> CostWatch {
+        if !self.saved.enabled || self.saved.content() != Content::Cost {
+            return CostWatch::Off;
+        }
+        match self.saved.period {
+            TokenPeriod::Today | TokenPeriod::Month => CostWatch::Recent,
+            TokenPeriod::AllTime => CostWatch::Lifetime,
+        }
     }
 
     pub(super) fn update<'a>(

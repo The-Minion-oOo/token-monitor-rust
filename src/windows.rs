@@ -3707,6 +3707,14 @@ impl eframe::App for TrayApp {
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
         self.collector
             .watch_month_readout(self.bubble.shows_month() || self.tray.shows_month());
+        let cost_watch = self.bubble.cost_watch();
+        let cost_missing = match cost_watch {
+            crate::usage::CostWatch::Off => false,
+            crate::usage::CostWatch::Recent => !self.recent_reconciled,
+            crate::usage::CostWatch::Lifetime => !self.lifetime_reconciled,
+        };
+        self.collector
+            .watch_cost_readout(cost_watch, snapshot.is_some() && cost_missing);
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),

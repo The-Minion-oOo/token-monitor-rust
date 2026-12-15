@@ -95,26 +95,30 @@ impl Window {
         let content_changed = state.layout.content() != content;
         let needs_placement =
             content_changed || state.layout.position != layout.position || state.data.is_none();
-        if content_changed || state.data.as_ref() != Some(&data) {
+        let changed = content_changed || state.data.as_ref() != Some(&data);
+        if changed {
             let label = data.text();
             state.price_size_pending |= content == Content::Cost && state.label != label;
-            if state.benchmark {
-                emit_benchmark(BenchmarkEvent::BubbleReadout {
-                    show_tokens: content == Content::Tokens,
-                    show_cost: content == Content::Cost,
-                    period: data.period,
-                    tokens: data.tokens,
-                    cost: data.cost.as_ref().map(|_| label.clone()),
-                });
-            }
             state.data = Some(data);
             state.label = label;
             invalidate(window);
         }
         if needs_placement {
             state.restore(window, layout);
-        } else if state.price_size_pending && state.press.is_none() {
+        } else if state.needs_price_resize() && state.press.is_none() {
             state.reflow(window);
+        }
+        if changed
+            && state.benchmark
+            && let Some(data) = &state.data
+        {
+            emit_benchmark(BenchmarkEvent::BubbleReadout {
+                show_tokens: content == Content::Tokens,
+                show_cost: content == Content::Cost,
+                period: data.period,
+                tokens: data.tokens,
+                cost: data.cost.as_ref().map(|_| state.label.clone()),
+            });
         }
     }
 
@@ -172,6 +176,11 @@ impl State {
             let dpi = u64::from(dpi);
             (width as u64 * u64::from(self.dpi)).div_ceil(dpi) as i32
         })
+    }
+
+    fn needs_price_resize(&self) -> bool {
+        self.layout.content() == Content::Cost
+            && (self.price_size_pending || self.cost_width.is_some_and(|(dpi, _)| dpi != self.dpi))
     }
 
     fn place(&mut self, window: HWND, target: usize, bounds: Rect) {
@@ -341,7 +350,7 @@ impl State {
             }
             (self.action)(None);
         }
-        if self.price_size_pending {
+        if self.needs_price_resize() {
             self.reflow(window);
         }
     }

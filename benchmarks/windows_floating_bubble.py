@@ -85,6 +85,16 @@ def run_case(root, command, display_count, position, show_tokens, period=None, s
             if position is None or display_count == 1:
                 assert x + width == work_x + work_width
             if change_usage:
+                if show_cost:
+                    send_command(process, 'overview')
+                    wait_event(
+                        process, events, 'bubblereadout',
+                        lambda event: event.get('show_cost') and event.get('cost') is None,
+                    )
+                    observed['costAfterTodayRefresh'] = wait_event(
+                        process, events, 'bubblereadout',
+                        lambda event: matches_readout(event, False),
+                    )
                 send_command(process, 'hide')
                 wait_event(process, events, 'hidden', lambda _: True)
                 append_turn(prior)
