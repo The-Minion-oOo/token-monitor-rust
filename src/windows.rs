@@ -961,6 +961,13 @@ impl<'a> UsageView<'a> {
         chart_days(period, self.today, self.history, self.snapshot)
     }
 
+    fn for_period(self, period: Period) -> RangeUsage<'a> {
+        match period {
+            Period::Today | Period::AllTime => self.range(period, None),
+            period => self.selected_range(period).1,
+        }
+    }
+
     fn selected_range(self, period: Period) -> (Vec<ChartDay>, RangeUsage<'a>) {
         let days = self.days(period);
         let range = self.range(period, range_totals(&days));
@@ -1923,11 +1930,7 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let usage = if self.model_period == Period::Month {
-            data.selected_range(self.model_period).1
-        } else {
-            data.range(self.model_period, None)
-        };
+        let usage = data.for_period(self.model_period);
         self.show_period_total(ui, &usage, true);
         if self.model_period != Period::AllTime && self.snapshot_saved && self.snapshot.is_some() {
             ui.small("Showing saved usage for today.");
@@ -2909,10 +2912,7 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        match period {
-            Period::Today | Period::AllTime => current.range(period, None),
-            period => current.selected_range(period).1,
-        }
+        current.for_period(period)
     }
 
     fn show_period_total(&self, ui: &mut Ui, usage: &RangeUsage<'_>, include_cost_breakdown: bool) {
