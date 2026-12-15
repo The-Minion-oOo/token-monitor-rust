@@ -591,3 +591,16 @@ I compared a generated February 2028 with a monthly Codex plan, an annual Claude
 | February 29 | $120 USD annual and $20 USD monthly projected charges |
 
 The matched replay covered month and year navigation, selecting a marked day and clearing it, two payments on one day, projecting and recording the same charge before and after month roll, and moving a renewal to a new billing anchor. The February total includes projected charges. Cashflow and native layout captures remain on the visual checklist.
+
+### Separate Windows Dashboard spend history
+
+Amortized shows the monthly equivalent for overlapping subscription plans, plus recorded top-ups. Cashflow shows charges already paid and recorded top-ups. A balance observation does not add spend. Both use the same payment schedule as the calendar.
+
+| Generated February 2028 | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Amortized, February 15 | $85 USD | $85 USD |
+| Cashflow, February 15 | $25 USD | $25 USD |
+| February cashflow, checked on March 1 | $165 USD | $165 USD |
+| All range for the generated plans | 49 months | 49 months |
+
+The comparison checked six-month, twelve-month and All ranges, preserving the selected mode across tabs, and resetting after the separate window closed. The legend uses current service order, while stacks use the visible history. Native captures, multiple periods per saved plan and other billing sources remain open.

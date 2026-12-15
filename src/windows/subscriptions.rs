@@ -504,6 +504,31 @@ impl Subscriptions {
         Some(entries)
     }
 
+    pub(super) fn first_payment(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.plans
+            .iter()
+            .map(|plan| plan.first_charge)
+            .filter(|&day| day <= today)
+            .min()
+    }
+
+    pub(super) fn amortized_costs(
+        &self,
+        rates: currency::BillingRates,
+    ) -> Option<impl Iterator<Item = Option<super::billing_history::PlanCost>>> {
+        (self.readable && !self.reload_needed).then(|| {
+            self.plans.iter().map(move |plan| {
+                Some(super::billing_history::PlanCost {
+                    tool: plan.tool,
+                    first: plan.first_charge,
+                    end: plan.coverage_end(),
+                    monthly: rates.recorded_usd(plan.hundredths, &plan.currency)?
+                        / f64::from(plan.months()),
+                })
+            })
+        })
+    }
+
     pub(super) fn edit_calendar_entry(&mut self, index: usize, ctx: &egui::Context) -> bool {
         let viewport = ctx.viewport_id();
         let Some(plan) = self

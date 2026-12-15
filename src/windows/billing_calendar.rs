@@ -332,7 +332,7 @@ fn payment_row(ui: &mut Ui, entry: &Entry<'_>, show_date: bool) -> bool {
     ui.button(caption.trim_end()).clicked()
 }
 
-fn first_of_month(day: NaiveDate) -> NaiveDate {
+pub(super) fn first_of_month(day: NaiveDate) -> NaiveDate {
     day.with_day(1).expect("every valid month has a first day")
 }
 
