@@ -293,6 +293,12 @@ Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays s
 
 I replayed the Windows Appearance settings with generated Codex and Claude Code usage. Javis v0.109.0 and Rust both reopened at 125% zoom with Largest text and 400 Today tokens. The Javis renderer reported a device scale of 1.25 at 100% Windows scaling. The Rust layout test checked the date controls at the logical width of a 340-pixel window with Largest text and 160% zoom. The zoom shortcuts leave the recorded key combination available while the shortcut recorder is open. Native drag, mixed-DPI interaction, and updated captures remain open. [Appearance replay](../benchmarks/windows_appearance.py) · [Profile import replay](../benchmarks/desktop_import_replay.py)
 
+### Window level
+
+The Windows caption pin and Settings → Window share the saved Normal and Floating selection. The tests reopened both modes, checked an unreadable preference, and verified that a failed save keeps the existing selection.
+
+Javis v0.109.0 starts in Floating. Rust keeps Normal as the default for existing profiles. Desktop Pinned, matched window captures, and native window ordering remain open.
+
 ## Windows Codex Limits states
 
 I opened Limits on the same generated 290-token Day in Javis v0.109.0 and Rust. Both windows were in Dark mode at 100% Windows scaling. At 900 × 700, both showed 65% remaining for Session, 80% for Weekly, and 84 credits from the same generated App Server reading. Both used the same reset timestamps. The countdowns round at different precisions.
