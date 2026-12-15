@@ -110,6 +110,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Finish the detail layout and compare reply prices and row spacing in both themes at compact and wide sizes.
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
   - [x] Compare section order, the compact usage footer, accordion navigation, keyboard focus, and return to Home. [Issue #245](https://github.com/The-Minion-oOo/token-monitor-rust/issues/245) · [PR #246](https://github.com/The-Minion-oOo/token-monitor-rust/pull/246) · [Results](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
+  - [x] Compare the saved Home trend label format in Settings → Main. [Issue #294](https://github.com/The-Minion-oOo/token-monitor-rust/issues/294) · [PR #295](https://github.com/The-Minion-oOo/token-monitor-rust/pull/295) · [Results](WINDOWS_MATCHED_PARITY.md#home-trend-labels)
   - [ ] Compare expanded General, Main, and Window controls.
   - [x] Compare saved zoom with independent text size, profile import, and the shortcut recorder. [Issue #276](https://github.com/The-Minion-oOo/token-monitor-rust/issues/276) · [PR #277](https://github.com/The-Minion-oOo/token-monitor-rust/pull/277) · [Results](WINDOWS_MATCHED_PARITY.md#saved-windows-zoom)
   - [ ] Compare remaining Appearance controls and window scaling with native input.
