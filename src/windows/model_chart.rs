@@ -4,8 +4,27 @@ use eframe::egui::Color32;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-const UNAVAILABLE: &str = "Model unavailable";
+pub(super) const UNAVAILABLE: &str = "Model unavailable";
 type Counts<'a> = BTreeMap<&'a str, u128>;
+
+pub(super) fn reconcile_tool_models(
+    rows: Option<&BTreeMap<String, u64>>,
+    target: u128,
+) -> (Option<&BTreeMap<String, u64>>, u128) {
+    let attributed: u128 = rows
+        .into_iter()
+        .flat_map(|rows| rows.values())
+        .copied()
+        .map(u128::from)
+        .sum();
+    if attributed <= target {
+        (rows, target - attributed)
+    } else {
+        // A scanner update can lead the daily totals. Keep the full amount
+        // visible without scaling parts from a different snapshot.
+        (None, target)
+    }
+}
 
 fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
     let mut counts = Counts::new();
@@ -14,25 +33,12 @@ fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
     };
     for (tool, target) in Tool::ALL.into_iter().zip(totals) {
         let target = u128::from(target);
-        let rows = models.and_then(|models| models.get(&tool));
-        let attributed: u128 = rows
-            .into_iter()
-            .flat_map(|rows| rows.values())
-            .copied()
-            .map(u128::from)
-            .sum();
-        if attributed <= target {
-            for (model, tokens) in rows.into_iter().flatten() {
-                *counts.entry(model).or_default() += u128::from(*tokens);
-            }
+        let (rows, remainder) =
+            reconcile_tool_models(models.and_then(|models| models.get(&tool)), target);
+        for (model, tokens) in rows.into_iter().flatten() {
+            *counts.entry(model).or_default() += u128::from(*tokens);
         }
-        // A newer scan can lead the regular history totals. Do not fit the
-        // new rows into an older total by dropping or scaling a model.
-        *counts.entry(UNAVAILABLE).or_default() += if attributed <= target {
-            target - attributed
-        } else {
-            target
-        };
+        *counts.entry(UNAVAILABLE).or_default() += remainder;
     }
     counts.retain(|_, tokens| *tokens != 0);
     counts

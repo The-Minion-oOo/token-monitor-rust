@@ -1892,10 +1892,14 @@ impl TrayApp {
                     Some(DetailView::Sessions)
                 }
                 (Page::Projects, _) => Some(DetailView::Projects(self.project_view.range)),
-                (Page::Dashboard, DashboardTab::Overview) => {
+                (Page::Dashboard, DashboardTab::Overview) => Some(
                     dashboard::project_range(self.dashboard_overview_period)
                         .map(DetailView::Projects)
-                }
+                        .unwrap_or(DetailView::ModelTrends {
+                            pricing: false,
+                            extended: false,
+                        }),
+                ),
                 (Page::Dashboard, DashboardTab::Activity) => Some(DetailView::Activity),
                 (Page::Dashboard, DashboardTab::Trends)
                     if self.trend_breakdown == TrendBreakdown::Tool
