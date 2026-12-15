@@ -1,6 +1,6 @@
 # Windows tray readouts
 
-Open **Settings → Window → Tray** to show Today, This Month, or All Time in the Windows tray. Choose tokens, estimated cost, or both, and show Codex and Claude Code together or on separate rows. Costs use the currency selected in Settings. Clear all three readout options for the icon alone. The saved layout reopens with the app.
+From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for per-tool rows and local Codex quota. Costs use the currency selected in Settings. The saved layout reopens with the app.
 
 Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
@@ -28,6 +28,18 @@ flowchart LR
 ```
 
 I used the same generated Codex and Claude Code sessions and custom prices in both apps. Today went from 400 tokens and $0.00300 to 660 tokens and $0.00476 after a new reply. The Rust menu also accepted four tool rows and a quota row together. The Win32 test verifies the seven submenu command IDs and their destinations as the menu is rebuilt with zero, five, and zero readouts. The Javis comparison uses its Windows menu template and the running tray composer. Taskbar placement, hover, and keyboard delivery still need a desktop check. [Windows tray replay](../benchmarks/windows_tray_readouts.py) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+
+## Tray Display presets
+
+```mermaid
+flowchart LR
+    Tray["Tray Display"] --> Presets["Today · This Month · Total"]
+    Presets --> Usage["Tokens · Cost · Tokens + Cost"]
+    Tray --> Icon["App Icon Only"]
+    Tray --> Custom["Custom → Windows Settings"]
+```
+
+I checked the labels and selected state for all eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and preserve a custom draft through a quick preset change. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
 ## Earlier comparison with Javis
 
