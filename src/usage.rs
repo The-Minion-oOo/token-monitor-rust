@@ -1197,6 +1197,7 @@ enum Request {
     PricingChanged,
     TrayQuota(bool),
     HomeSessions,
+    MonthReadout,
     HubSessionDays,
     HubTitles,
     Refresh {
@@ -1261,6 +1262,7 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicBool>,
+    watching_month: Arc<AtomicBool>,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -1299,6 +1301,8 @@ impl Collector {
         let watch_titles = Arc::clone(&watching_sessions);
         let watching_home = Arc::new(AtomicBool::new(false));
         let show_home = Arc::clone(&watching_home);
+        let watching_month = Arc::new(AtomicBool::new(false));
+        let show_month = Arc::clone(&watching_month);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
@@ -1469,6 +1473,7 @@ impl Collector {
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
                 let mut next_history = Some(next_today);
+                let mut history_current = false;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
                 let mut next_detail = Some(next_today);
@@ -1512,6 +1517,11 @@ impl Collector {
                                     next_recent = Some(now);
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
+                                Ok(Request::MonthReadout)
+                                    if !history_current && show_month.load(Ordering::Relaxed) =>
+                                {
+                                    next_history = Some(now);
+                                }
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
                                 Ok(Request::HubTitles) => next_shared_titles = Some(now),
                                 Ok(Request::Detail { revision, view }) => {
@@ -1565,6 +1575,7 @@ impl Collector {
                         active = Some((calendar, store));
                         next_today = now;
                         next_history = Some(now);
+                        history_current = false;
                         next_lifetime = Some(now);
                         next_recent = next_lifetime;
                         next_detail = Some(now);
@@ -1628,6 +1639,7 @@ impl Collector {
                         }
                         match update {
                             Ok((snapshot, counters)) => {
+                                history_current = false;
                                 let rate = enabled.then_some(RateReport {
                                     counters,
                                     observed_at: Instant::now(),
@@ -1656,10 +1668,16 @@ impl Collector {
                                 let finished = Instant::now();
                                 next_today = finished + interval;
                                 let source_changed = std::mem::take(&mut smart_dirty);
+                                let after_today = finished + HISTORY_QUIET;
+                                if show_month.load(Ordering::Relaxed) {
+                                    next_history = Some(
+                                        next_history
+                                            .map_or(after_today, |due| due.min(after_today)),
+                                    );
+                                }
                                 if smart {
                                     // Every new Today observation invalidates export readiness.
                                     // A today-only refresh must wake these scans too in Smart mode.
-                                    let after_today = finished + HISTORY_QUIET;
                                     next_history.get_or_insert(after_today);
                                     next_lifetime.get_or_insert(after_today);
                                     next_recent.get_or_insert(after_today);
@@ -1948,6 +1966,7 @@ impl Collector {
                                     {
                                         rows.push(extra);
                                     }
+                                    history_current = saved;
                                     send(Update::History {
                                         history: store.history(calendar.day),
                                         reconciled: saved,
@@ -1975,6 +1994,7 @@ impl Collector {
                                     next_history = delay.map(|delay| Instant::now() + delay);
                                 }
                                 Err(message) => {
+                                    history_current = false;
                                     send(Update::HistoryError(message));
                                     next_history = Some(Instant::now() + HISTORY_RETRY);
                                 }
@@ -2007,6 +2027,12 @@ impl Collector {
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::HomeSessions) => next_home = Some(Instant::now()),
+                        Ok(Request::MonthReadout) => {
+                            if !history_current && show_month.load(Ordering::Relaxed) {
+                                let soon = Instant::now() + HISTORY_QUIET;
+                                next_history = Some(next_history.map_or(soon, |due| due.min(soon)));
+                            }
+                        }
                         Ok(Request::HubSessionDays) => next_history = Some(Instant::now()),
                         Ok(Request::HubTitles) => next_shared_titles = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
@@ -2084,6 +2110,7 @@ impl Collector {
             turn_revision,
             watching_sessions,
             watching_home,
+            watching_month,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -2117,6 +2144,15 @@ impl Collector {
     pub(crate) fn watch_home_sessions(&self, enabled: bool) {
         if self.watching_home.swap(enabled, Ordering::Relaxed) != enabled {
             let _ = self.requests.send(Request::HomeSessions);
+        }
+    }
+
+    pub(crate) fn watch_month_readout(&self, enabled: bool) {
+        if self.watching_month.load(Ordering::Relaxed) != enabled {
+            self.watching_month.store(enabled, Ordering::Relaxed);
+            if enabled {
+                let _ = self.requests.send(Request::MonthReadout);
+            }
         }
     }
 

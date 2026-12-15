@@ -209,6 +209,10 @@ impl Bubble {
         }
     }
 
+    pub(super) fn shows_month(&self) -> bool {
+        self.saved.enabled && self.saved.show_tokens && self.saved.period == TokenPeriod::Month
+    }
+
     pub(super) fn update<'a>(&mut self, ctx: &Context, usage: impl FnOnce() -> UsageView<'a>) {
         if !self.saved.enabled {
             self.window = None;

@@ -3706,6 +3706,8 @@ impl eframe::App for TrayApp {
             .snapshot
             .as_ref()
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
+        self.collector
+            .watch_month_readout(self.bubble.shows_month() || self.tray.shows_month());
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
