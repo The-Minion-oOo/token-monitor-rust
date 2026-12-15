@@ -108,6 +108,7 @@ enum Action {
         Option<(Option<usize>, subscriptions::Draft)>,
     ),
     Dashboard(Option<Period>),
+    Overview(Period),
     ModelTrends(Period, Option<dashboard_trends::ExtendedRange>),
     Activity,
     Projects(ProjectRange),
@@ -438,6 +439,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "subscriptions" => Action::Subscriptions(None, None),
                 "top-ups" => Action::TopUps(None, None),
                 "overview" => Action::Dashboard(None),
+                line if line.starts_with("overview ") => {
+                    let Ok(period) = serde_json::from_str(&line["overview ".len()..]) else {
+                        continue;
+                    };
+                    Action::Overview(period)
+                }
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-last7" => Action::Dashboard(Some(Period::Last7)),
                 "models-last30" => Action::ModelTrends(Period::Last30, None),
@@ -627,6 +634,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    OverviewMetrics {
+        period: Period,
+        tokens: Option<u128>,
+        messages: Option<u64>,
+        active_ms: Option<u64>,
+    },
     HubClient {
         status: &'static str,
         today: Option<u64>,
@@ -3581,6 +3594,12 @@ impl eframe::App for TrayApp {
                         self.dashboard_tab = DashboardTab::Overview;
                     }
                     self.reported_dashboard = None;
+                    self.set_page(Page::Dashboard, ctx);
+                    self.set_visible(ctx, true);
+                }
+                Action::Overview(period) => {
+                    self.dashboard_tab = DashboardTab::Overview;
+                    self.dashboard_overview_period = period;
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }

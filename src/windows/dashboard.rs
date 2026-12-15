@@ -32,6 +32,7 @@ pub(super) struct Overview {
     flow_tool: Option<Tool>,
     burn: bool,
     device_collapsed: bool,
+    reported_metrics: Option<(Period, Option<u128>, OverviewCounts)>,
 }
 
 pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
@@ -116,6 +117,15 @@ impl TrayApp {
             self.usage_freshness(),
             range_usage.pricing.is_some(),
         );
+        if self.benchmark && self.overview.reported_metrics != Some((period, totals, metrics)) {
+            self.overview.reported_metrics = Some((period, totals, metrics));
+            super::emit_benchmark(super::BenchmarkEvent::OverviewMetrics {
+                period,
+                tokens: totals,
+                messages: metrics.messages,
+                active_ms: metrics.active_ms,
+            });
+        }
         let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
             report
                 .filter(|_| report_matches)
