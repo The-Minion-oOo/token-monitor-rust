@@ -6,7 +6,7 @@ Make the changes and choose **Save to Hub**. If another client saved a newer rev
 
 Use **Load Windows entries into draft** to start a shared model alias or pricing edit from Windows. Use **Copy saved Hub entries to Windows** to apply the saved entries to the local app. Other local models and tier-specific pricing stay in place.
 
-The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. Quota cards use shared labels when the provider returns a verified identity the app can match. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
+The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. Quota cards use shared labels when a successful quota check identifies an account, plan, or project. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
 
 ## Codex account labels
 
@@ -16,9 +16,11 @@ You can save an edit while that Hub reconnects. The app keeps the edit across a 
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, or Volcengine Ark. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan.
+Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, or Z.ai Team. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
+
+I used two generated Z.ai Team projects against the Rust and Javis v0.108.0 Hubs. Both tests matched the reference project keys, applied a changed order, replayed a desktop label edit after restart, and saved an explicit clear. The other provider's labels and the saved order were preserved. The fixture uses generated quota replies. The app checks one selected Team project at a time. [Replay with `--provider zaiteam`](../benchmarks/windows_hub_provider_labels.py) · [Javis project identity](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/zaiteam/limits.js)
 
 ## Windows replay
 
