@@ -739,6 +739,7 @@ enum BenchmarkEvent {
     DockReadouts {
         rail: [String; 3],
         cards: [Vec<String>; 3],
+        order: [&'static str; 3],
     },
     DockPlacement {
         bounds: [i32; 4],

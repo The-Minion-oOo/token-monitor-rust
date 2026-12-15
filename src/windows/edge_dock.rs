@@ -5,7 +5,7 @@ mod native;
 use super::{
     Action,
     appearance::{TextSize, muted},
-    compact_tokens, currency, dispatch, format_tokens, profile_json, snapshot_totals,
+    compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json, snapshot_totals,
     surface::{Display, displays},
 };
 use crate::tray_quota::Observation;
@@ -26,6 +26,8 @@ struct Layout {
     display: Option<String>,
     auto_hide: bool,
     hide_on_fullscreen: bool,
+    #[serde(deserialize_with = "read_order")]
+    order: [Card; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -46,8 +48,32 @@ impl Default for Layout {
             display: None,
             auto_hide: true,
             hide_on_fullscreen: true,
+            order: Card::ALL,
         }
     }
+}
+
+fn read_order<'de, D>(deserializer: D) -> Result<[Card; 3], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let cards = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str())
+        .map(|name| serde_json::Value::String(name.to_ascii_lowercase()))
+        .filter_map(|value| Card::deserialize(value).ok());
+    let mut order = Card::ALL;
+    let mut seen = 0;
+    for card in cards.chain(Card::ALL) {
+        if !order[..seen].contains(&card) {
+            order[seen] = card;
+            seen += 1;
+        }
+    }
+    Ok(order)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +231,10 @@ impl Dock {
             "Auto-hide to a small edge handle",
         );
         ui.checkbox(&mut self.draft.hide_on_fullscreen, "Hide during fullscreen");
+        ui.label("Rail order");
+        if let Some((from, to)) = ordered_rows::edit(ui, self.draft.order.map(Card::label), None) {
+            self.draft.order.swap(from, to);
+        }
         ui.label(RichText::new("Hover over the edge handle or rail for Today, recent sessions, and local Codex quota.").color(muted(ui)));
         if ui
             .add_enabled(
@@ -360,6 +390,7 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn tray_shortcut_keeps_saved_display_fullscreen_choice_and_custom_draft() {
@@ -410,5 +441,37 @@ mod tests {
         assert!(!previous.auto_hide);
         let opted_out: Layout = serde_json::from_str(r#"{"hideOnFullscreen":false}"#).unwrap();
         assert!(!opted_out.hide_on_fullscreen);
+    }
+
+    #[test]
+    fn saved_rail_order_preserves_other_preferences() {
+        let profile = json!({
+            "enabled": true,
+            "edge": "left",
+            "display": "Own display",
+            "autoHide": false,
+            "hideOnFullscreen": false
+        });
+        let legacy: Layout = serde_json::from_value(profile.clone()).unwrap();
+        assert_eq!(legacy.order, Card::ALL);
+        for value in [json!(false), json!(null), json!(["unknown", 4])] {
+            let mut raw = profile.clone();
+            raw["order"] = value;
+            assert_eq!(serde_json::from_value::<Layout>(raw).unwrap(), legacy);
+        }
+        let mut raw = profile;
+        raw["order"] = json!(["LIMITS", {"usage": null}, "unknown", "limits", "sessions"]);
+        let reordered = serde_json::from_value::<Layout>(raw).unwrap();
+        assert_eq!(reordered.order, [Card::Limits, Card::Sessions, Card::Usage]);
+        assert_eq!(
+            reordered,
+            Layout {
+                order: reordered.order,
+                ..legacy
+            }
+        );
+        let saved = serde_json::to_value(&reordered).unwrap();
+        assert_eq!(saved["order"], json!(["limits", "sessions", "usage"]));
+        assert_eq!(serde_json::from_value::<Layout>(saved).unwrap(), reordered);
     }
 }

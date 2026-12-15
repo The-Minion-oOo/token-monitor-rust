@@ -3,15 +3,19 @@ use eframe::egui::{self, Ui};
 pub(super) fn edit<const N: usize>(
     ui: &mut Ui,
     labels: [&'static str; N],
-    hidden: &mut [bool; N],
+    mut hidden: Option<&mut [bool; N]>,
 ) -> Option<(usize, usize)> {
     let mut movement = None;
     for (index, label) in labels.into_iter().enumerate() {
         ui.push_id(label, |ui| {
             ui.horizontal(|ui| {
-                let mut shown = !hidden[index];
-                ui.checkbox(&mut shown, label);
-                hidden[index] = !shown;
+                if let Some(hidden) = &mut hidden {
+                    let mut shown = !hidden[index];
+                    ui.checkbox(&mut shown, label);
+                    hidden[index] = !shown;
+                } else {
+                    ui.label(label);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(index + 1 < N, egui::Button::new("Down"))

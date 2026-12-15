@@ -1,7 +1,9 @@
 pub(super) use crate::edge_geometry::Edge;
 use crate::windows::surface::{Rect, px};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) enum Card {
     Usage,
     Sessions,
@@ -10,6 +12,10 @@ pub(super) enum Card {
 
 impl Card {
     pub const ALL: [Self; 3] = [Self::Usage, Self::Sessions, Self::Limits];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -89,7 +95,7 @@ impl Geometry {
         }
     }
 
-    pub fn rail_item(self, screen_x: i32, screen_y: i32) -> Option<Card> {
+    pub fn rail_item(self, screen_x: i32, screen_y: i32, order: [Card; 3]) -> Option<Card> {
         let (x, y) = (screen_x - self.window.x, screen_y - self.window.y);
         if !self.rail.contains(x, y)
             || x < self.rail.x + self.hit_margin
@@ -97,7 +103,7 @@ impl Geometry {
         {
             return None;
         }
-        Card::ALL
+        order
             .into_iter()
             .enumerate()
             .find_map(|(index, card)| self.rail_row(index).contains(&y).then_some(card))
@@ -112,6 +118,39 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_saved_rail_order_hit_tests_the_painted_rows() {
+        use Card::{Limits, Sessions, Usage};
+        let orders = [
+            [Usage, Sessions, Limits],
+            [Usage, Limits, Sessions],
+            [Sessions, Usage, Limits],
+            [Sessions, Limits, Usage],
+            [Limits, Usage, Sessions],
+            [Limits, Sessions, Usage],
+        ];
+        let work = Rect {
+            x: -1600,
+            y: -60,
+            width: 1600,
+            height: 940,
+        };
+        for edge in [Edge::Left, Edge::Right] {
+            for dpi in [96, 120, 144] {
+                let dock = Geometry::new(work, edge, dpi, false, true);
+                let x = dock.window.x + dock.rail.x + dock.rail.width / 2;
+                for order in orders {
+                    for (index, card) in order.into_iter().enumerate() {
+                        let row = dock.rail_row(index);
+                        for y in [row.start, row.end - 1] {
+                            assert_eq!(dock.rail_item(x, dock.window.y + y, order), Some(card));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn each_rail_keeps_its_edge_when_the_card_opens() {
@@ -137,11 +176,14 @@ mod tests {
             };
             assert!(small.window.contains(x, small.window.y));
             assert!(big.edge_wake.contains(x, big.window.y));
-            assert!(big.rail_item(x, big.window.y).is_none());
+            assert!(big.rail_item(x, big.window.y, Card::ALL).is_none());
             let center = big.window.x + big.rail.x + big.rail.width / 2;
-            assert_eq!(big.rail_item(center, big.window.y), Some(Card::Usage));
             assert_eq!(
-                big.rail_item(center, big.window.y + big.window.height - 1),
+                big.rail_item(center, big.window.y, Card::ALL),
+                Some(Card::Usage)
+            );
+            assert_eq!(
+                big.rail_item(center, big.window.y + big.window.height - 1, Card::ALL),
                 Some(Card::Limits)
             );
             assert!(big.window.x >= work.x);
@@ -177,7 +219,10 @@ mod tests {
         for (index, card) in Card::ALL.into_iter().enumerate() {
             let row = dock.rail_row(index);
             for y in [row.start, row.end - 1] {
-                assert_eq!(dock.rail_item(center, dock.window.y + y), Some(card));
+                assert_eq!(
+                    dock.rail_item(center, dock.window.y + y, Card::ALL),
+                    Some(card)
+                );
             }
         }
     }

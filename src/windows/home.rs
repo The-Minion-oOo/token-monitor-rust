@@ -460,7 +460,7 @@ impl Settings {
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
         let labels = self.draft.order.map(Section::label);
-        if let Some((from, to)) = ordered_rows::edit(ui, labels, &mut self.draft.hidden) {
+        if let Some((from, to)) = ordered_rows::edit(ui, labels, Some(&mut self.draft.hidden)) {
             self.draft.move_row(from, to);
         }
         if self.draft != previous {

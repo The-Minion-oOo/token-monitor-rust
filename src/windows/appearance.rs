@@ -294,7 +294,7 @@ impl ToolRows {
 
     fn ui(&mut self, ui: &mut Ui) {
         if let Some((from, to)) =
-            ordered_rows::edit(ui, self.order.map(Tool::name), &mut self.hidden)
+            ordered_rows::edit(ui, self.order.map(Tool::name), Some(&mut self.hidden))
         {
             self.order.swap(from, to);
             self.hidden.swap(from, to);
