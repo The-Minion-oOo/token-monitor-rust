@@ -44,7 +44,7 @@ def run_case(root, command, display_count, position, show_tokens):
             x, y, width, height = placed['bounds']
             work_x, work_y, work_width, work_height = placed['work_area']
             dpi = placed['dpi']
-            assert (width, height) == (((78 if show_tokens else 18) * dpi + 48) // 96, (34 * dpi + 48) // 96), placed
+            assert (width, height) == (((78 if show_tokens else 34) * dpi + 48) // 96, (34 * dpi + 48) // 96), placed
             assert work_x <= x <= work_x + work_width - width and work_y <= y <= work_y + work_height - height
             if position is None or display_count == 1:
                 assert x + width == work_x + work_width

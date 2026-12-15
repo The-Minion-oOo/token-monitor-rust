@@ -44,10 +44,12 @@ impl Position {
     }
 }
 
+const ICON_SIZE: i32 = 34;
+
 fn dimensions(work: Rect, dpi: u32, show_tokens: bool) -> (i32, i32) {
     (
-        px(if show_tokens { 78 } else { 18 }, dpi).min(work.width),
-        px(34, dpi).min(work.height),
+        px(if show_tokens { 78 } else { ICON_SIZE }, dpi).min(work.width),
+        px(ICON_SIZE, dpi).min(work.height),
     )
 }
 
@@ -216,7 +218,7 @@ mod tests {
         let moved = Rect {
             x: -1230,
             y: 370,
-            width: 18,
+            width: 34,
             height: 34,
         };
         let saved = Position::from_bounds("display".into(), work, moved);
@@ -246,12 +248,31 @@ mod tests {
             height: 40,
         };
         let start = placement(work, 96, false, None);
-        assert_eq!(start.values(), [2002, -197, 18, 34]);
+        assert_eq!(start.values(), [1986, -197, 34, 34]);
         let saved = Position {
             display: "display".into(),
             x: 65535,
             y: 65535,
         };
         assert_eq!(placement(work, 192, true, Some(&saved)), work);
+    }
+
+    #[test]
+    fn icon_bubble_scales_evenly_until_limited_by_the_work_area() {
+        let work = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        for (dpi, size) in [(96, 34), (120, 43), (144, 51)] {
+            assert_eq!(dimensions(work, dpi, false), (size, size));
+        }
+        let small = Rect {
+            width: 30,
+            height: 20,
+            ..work
+        };
+        assert_eq!(placement(small, 144, false, None), small);
     }
 }
