@@ -1,5 +1,7 @@
+use super::activity::ActivityView;
 use super::appearance::Palette;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
+use super::dashboard_trends;
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
@@ -116,10 +118,24 @@ impl ViewportObservation {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Pane {
+    #[default]
+    Overview,
+    Trends,
+}
+
+enum Frame {
+    Overview(Box<OverviewFrame>),
+    Trends(dashboard_trends::Frame),
+}
+
 struct WindowContent {
+    pane: Pane,
     period: Period,
+    trends: dashboard_trends::View,
     overview: Overview,
-    frame: Option<OverviewFrame>,
+    frame: Option<Frame>,
     observation: Option<ViewportObservation>,
 }
 
@@ -132,6 +148,9 @@ pub(super) struct Window {
     builder: Option<ViewportBuilder>,
     minimized: bool,
     pub(super) period: Period,
+    pane: Pane,
+    trend_query: dashboard_trends::Query,
+    pub(super) activity: ActivityView,
     content: Arc<Mutex<WindowContent>>,
     sender: Sender<Action>,
     demand: Option<DetailView>,
@@ -157,8 +176,13 @@ impl Window {
             builder: None,
             minimized: false,
             period: Period::Today,
+            pane: Pane::Overview,
+            trend_query: dashboard_trends::Query::default(),
+            activity: ActivityView::default(),
             content: Arc::new(Mutex::new(WindowContent {
+                pane: Pane::Overview,
                 period: Period::Today,
+                trends: dashboard_trends::View::default(),
                 overview: Overview::default(),
                 frame: None,
                 observation: None,
@@ -181,7 +205,18 @@ impl Window {
             self.builder = Some(self.initial_builder(ctx));
             self.minimized = false;
             self.restore_position = self.saved.is_some();
-            self.content.lock().expect("Dashboard content").observation = None;
+            self.pane = Pane::Overview;
+            self.period = Period::Today;
+            self.trend_query = dashboard_trends::Query::default();
+            let mut content = self.content.lock().expect("Dashboard content");
+            *content = WindowContent {
+                pane: Pane::Overview,
+                period: Period::Today,
+                trends: dashboard_trends::View::default(),
+                overview: Overview::default(),
+                frame: None,
+                observation: None,
+            };
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -234,7 +269,9 @@ impl Window {
             if observation.closed || observation.minimized {
                 return;
             }
+            let mut pane = content.pane;
             let mut period = content.period;
+            let query = content.trends.query();
             let mut refresh = false;
             let mut open = None;
             let palette = Palette::workspace(ui);
@@ -245,29 +282,62 @@ impl Window {
                     ui.set_min_size(ui.available_size());
                     palette.workspace_style(ui);
                     ui.horizontal_wrapped(|ui| {
-                        ui.heading(desktop_locale::text(ui, Text::Overview));
+                        ui.selectable_value(
+                            &mut pane,
+                            Pane::Overview,
+                            desktop_locale::text(ui, Text::Overview),
+                        );
+                        ui.selectable_value(
+                            &mut pane,
+                            Pane::Trends,
+                            desktop_locale::text(ui, Text::Trends),
+                        );
                         refresh = ui
                             .button(desktop_locale::text(ui, Text::RefreshUsage))
                             .clicked();
                     });
-                    dashboard::ranges(ui, &mut period);
                     ui.add_space(8.0);
-                    let current_period = content.period;
                     let WindowContent {
-                        frame, overview, ..
+                        frame,
+                        overview,
+                        trends,
+                        period: previous_period,
+                        ..
                     } = &mut *content;
-                    if period == current_period
-                        && let Some(frame) = frame
-                    {
-                        open = frame.draw(ui, overview, benchmark);
-                    } else {
-                        ui.small("Reading local usage…");
+                    match pane {
+                        Pane::Overview => {
+                            dashboard::ranges(ui, &mut period);
+                            ui.add_space(8.0);
+                            if period == *previous_period
+                                && let Some(Frame::Overview(frame)) = frame
+                            {
+                                open = frame.draw(ui, overview, benchmark);
+                            } else {
+                                ui.small("Reading local usage…");
+                            }
+                        }
+                        Pane::Trends => {
+                            let frame = match frame {
+                                Some(Frame::Trends(frame)) => Some(&*frame),
+                                _ => None,
+                            };
+                            trends.draw(ui, frame, benchmark, true);
+                        }
                     }
                 });
+            if pane != content.pane {
+                content.pane = pane;
+                content.frame = None;
+                send(Action::DashboardWindowTab(pane));
+            }
             if period != content.period {
                 content.period = period;
                 content.frame = None;
                 send(Action::DashboardWindowRange(period));
+            }
+            if content.trends.query() != query {
+                content.frame = None;
+                send(Action::DashboardWindowTrends(content.trends.query()));
             }
             if refresh {
                 send(Action::Refresh);
@@ -287,10 +357,62 @@ impl Window {
         }
     }
 
-    pub(super) fn publish(&self, ctx: &Context, frame: OverviewFrame) {
+    pub(super) fn set_pane(&mut self, pane: Pane) {
+        self.pane = pane;
         let mut content = self.content.lock().expect("Dashboard content");
-        if content.period == self.period {
-            content.frame = Some(frame);
+        if content.pane != pane {
+            content.pane = pane;
+            content.frame = None;
+        }
+    }
+
+    pub(super) fn set_trends(&mut self, query: dashboard_trends::Query) {
+        self.trend_query = query;
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.trends.query() != query {
+            content.trends.set_query(query);
+            content.frame = None;
+        }
+    }
+
+    pub(super) fn apply_benchmark_controls(
+        &mut self,
+        controls: dashboard_trends::BenchmarkControls,
+    ) {
+        self.set_pane(Pane::Trends);
+        self.trend_query = controls.query;
+        let mut content = self.content.lock().expect("Dashboard content");
+        let previous = content.trends.query();
+        content.trends.apply_benchmark_controls(controls);
+        if previous != self.trend_query {
+            content.frame = None;
+        }
+    }
+
+    pub(super) fn overview_period(&self) -> Option<Period> {
+        (self.reading() && self.pane == Pane::Overview).then_some(self.period)
+    }
+
+    pub(super) fn trend_query(&self) -> Option<dashboard_trends::Query> {
+        (self.reading() && self.pane == Pane::Trends).then_some(self.trend_query)
+    }
+
+    pub(super) fn publish_overview(&self, ctx: &Context, frame: OverviewFrame) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Overview && content.period == self.period {
+            if let Some(Frame::Overview(stored)) = &mut content.frame {
+                **stored = frame;
+            } else {
+                content.frame = Some(Frame::Overview(Box::new(frame)));
+            }
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn publish_trends(&self, ctx: &Context, frame: dashboard_trends::Frame) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Trends && content.trends.query() == frame.query {
+            content.frame = Some(Frame::Trends(frame));
             ctx.request_repaint_of(id());
         }
     }
@@ -414,6 +536,7 @@ impl Window {
         self.projects = None;
         self.models = None;
         self.fetch_error = None;
+        self.activity = ActivityView::default();
     }
 
     pub(super) fn restart_detail(&mut self, collector: &Collector, primary: Option<DetailView>) {
@@ -430,14 +553,18 @@ impl Window {
     }
 
     fn desired_detail(&self) -> Option<DetailView> {
-        self.reading().then(|| {
-            dashboard::project_range(self.period)
-                .map(DetailView::Projects)
-                .unwrap_or(DetailView::ModelTrends {
-                    pricing: false,
-                    extended: false,
-                })
-        })
+        if let Some(query) = self.trend_query() {
+            query.detail(true)
+        } else {
+            self.overview_period().map(|period| {
+                dashboard::project_range(period)
+                    .map(DetailView::Projects)
+                    .unwrap_or(DetailView::ModelTrends {
+                        pricing: false,
+                        extended: false,
+                    })
+            })
+        }
     }
 
     pub(super) fn shares_detail(&self, primary: Option<DetailView>) -> bool {
@@ -452,22 +579,53 @@ impl Window {
             self.projects = None;
             self.models = None;
             self.fetch_error = None;
+            if matches!(
+                demand,
+                Some(DetailView::Activity | DetailView::ModelTrends { extended: true, .. })
+            ) {
+                self.activity.load();
+            }
             self.revision = collector.watch_detail(DetailSurface::Dashboard, demand);
         }
     }
 
     pub(super) fn accept(&mut self, revision: u64, result: Result<DetailReport, &'static str>) {
         if self.demand.is_some() && self.revision == revision {
-            self.clear_detail();
+            self.projects = None;
+            self.models = None;
+            self.fetch_error = None;
             match result {
                 Ok(DetailReport::Projects(report)) => self.projects = Some(Arc::from(report)),
-                Ok(DetailReport::ModelTrends { report, .. }) => {
-                    self.models = Some(Arc::new(report))
+                Ok(DetailReport::Activity { history, warning }) => {
+                    self.activity.update(history, warning)
                 }
-                Err(error) => self.fetch_error = Some(error),
-                Ok(_) => (),
+                Ok(DetailReport::ModelTrends { report, activity }) => {
+                    self.models = Some(Arc::new(report));
+                    if let Some((history, warning)) = activity {
+                        self.activity.update(history, warning);
+                    }
+                }
+                Err(error) => {
+                    self.fetch_error = Some(error);
+                    if matches!(
+                        self.demand,
+                        Some(DetailView::Activity | DetailView::ModelTrends { extended: true, .. })
+                    ) {
+                        self.activity.fail(error);
+                    }
+                }
+                Ok(DetailReport::Sessions(_)) => (),
             }
         }
+    }
+
+    pub(super) fn trend_details(
+        &self,
+    ) -> (
+        Option<&Arc<crate::usage::ModelTrends>>,
+        Option<&'static str>,
+    ) {
+        (self.models.as_ref(), self.fetch_error)
     }
 
     pub(super) fn overview_details(&self) -> OverviewDetails<'_> {

@@ -1285,6 +1285,7 @@ mod tests {
                 ),
             ]),
             pricing: None,
+            pricing_error: None,
         };
         let yesterday = ToolFlow::new(&days[..1], Some(&report));
         assert_eq!(

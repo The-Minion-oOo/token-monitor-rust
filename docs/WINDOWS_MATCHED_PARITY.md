@@ -480,3 +480,11 @@ Open the view switcher and choose **Open Dashboard window**. The Overview has it
 I used one generated Codex session and Claude Code sessions from Today and yesterday. Javis v0.109.0 and Rust both showed 350 tokens for Today and 560 for Week. A new Codex reply brought Week to 700 in both apps. The Rust test kept the widget hidden while the separate Dashboard was minimized, restored, and updated. Closing the Dashboard left Today at 490 when the widget was shown again.
 
 The separate Trends and Subscriptions tabs, Dashboard settings, native taskbar input, Narrator, and matching window captures remain open. The window placement test covers the saved normal bounds and a monitor with a negative horizontal coordinate.
+
+## Separate Windows Dashboard Trends
+
+Click the Home activity chart or press Enter or Space on it to open Trends in the widget. The arrow keys still move between recorded dates. Use **Open Dashboard window**, then choose **Trends** in the separate window. Reopening an already open Dashboard keeps its tab, range, chart mode, and filters.
+
+I compared the actual Trends chart and daily breakdown with Javis v0.109.0 on Windows. The generated Codex and Claude Code sessions covered four dates across the 7D, 30D, and 90D ranges. Both apps showed 840, 1,400, and 2,030 tokens respectively. The Codex tool filter showed 980 tokens, and the Claude Sonnet model filter showed 1,050. The 90D K-line used the same generated prices and the ledger totaled $0.01704. After reopening Trends and refreshing, both apps showed 2,170 tokens with the existing selection.
+
+Matched native window captures, Narrator, and the separate Subscriptions tab remain open.

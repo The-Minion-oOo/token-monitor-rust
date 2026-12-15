@@ -212,6 +212,7 @@ mod tests {
             through: date,
             pricing: None,
             days: [(date, [(Tool::Codex, [("gpt".into(), 30)].into())].into())].into(),
+            pricing_error: None,
         };
         let chart = ModelChart::new(
             &[ChartDay {
@@ -250,6 +251,7 @@ mod tests {
             through: date,
             pricing: None,
             days: [(date, [(Tool::Codex, rows)].into())].into(),
+            pricing_error: None,
         };
         let chart = ModelChart::new(
             &[ChartDay {

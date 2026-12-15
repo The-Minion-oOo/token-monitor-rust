@@ -503,6 +503,15 @@ pub struct ModelTrends {
     pub through: NaiveDate,
     pub days: BTreeMap<NaiveDate, DailyModels>,
     pub pricing: Option<BTreeMap<NaiveDate, ModelReport>>,
+    pub pricing_error: Option<&'static str>,
+}
+
+impl ModelTrends {
+    #[cfg(windows)]
+    pub(crate) fn clear_pricing(&mut self) {
+        self.pricing = None;
+        self.pricing_error = None;
+    }
 }
 
 fn parse_lifetime(
@@ -1076,9 +1085,13 @@ fn scan_model_trends(
     let bytes = scan_with_sources(config, graph, &cancelled)?;
     let graph: Graph = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable model trends.")?;
-    let pricing = include_pricing
+    let (pricing, pricing_error) = match include_pricing
         .then(|| daily_model_prices(config, calendar, first, &graph, &cancelled))
-        .transpose()?;
+    {
+        Some(Ok(prices)) => (Some(prices), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
     let mut days = BTreeMap::<_, DailyModels>::new();
     for day in graph.contributions {
         if !(first..=calendar.day).contains(&day.date) {
@@ -1106,6 +1119,7 @@ fn scan_model_trends(
         through: calendar.day,
         days,
         pricing,
+        pricing_error,
     })
 }
 
@@ -2099,6 +2113,11 @@ impl Collector {
                                     activity: Some((_, Some(_))),
                                     ..
                                 }) => Some(HISTORY_RETRY),
+                                Ok(DetailReport::ModelTrends { report, .. })
+                                    if report.pricing_error.is_some() =>
+                                {
+                                    Some(HISTORY_RETRY)
+                                }
                                 Ok(DetailReport::Sessions(index)) if index.more_titles => {
                                     Some(HISTORY_QUIET)
                                 }
