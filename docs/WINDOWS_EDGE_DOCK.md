@@ -29,6 +29,19 @@ flowchart LR
 
 I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three fixed Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
+### Reveal and card timing
+
+With auto-hide on, the dock shows a 6 × 72 DIP handle centered on the rail's resting position. The handle reveals the rail before a card opens. Moving between rows switches cards immediately once a card is open.
+
+```mermaid
+flowchart LR
+    Handle["Edge handle"] -->|"60 ms on handle or 140 ms in wake zone"| Rail["Rail"]
+    Rail -->|"70 ms over a row"| Card["Readout card"]
+    Card -->|"320 ms away"| Handle
+```
+
+The timing tests use the same pointer states and elapsed times as Javis v0.109.0's intent function. They cover interrupted dwell, moving between rows, and returning to the rail during hide grace. Native pointer delivery, mixed-DPI movement, and updated captures remain open. [Javis reveal timing](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
+
 ## Earlier Windows display results
 
 I tested one active display and two extended displays on the same Windows desktop. Each panel was 2560 × 1440 at 100% scaling. The dock stayed within the usable screen area and preserved focus in all seven scripted placement cases. With the main window hidden, every case picked up a new Claude Code turn and moved from 400 tokens and $0.003 USD to 660 tokens and $0.00476 USD. The cards also showed two recent sessions and both local Codex quota windows.
