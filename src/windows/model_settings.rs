@@ -593,6 +593,10 @@ mod tests {
             Settings::open(temp.path(), temp.path()).ranking_error(),
             Some("Could not read the saved model ranking.")
         );
+        fs::remove_dir(&settings.ranking_path).unwrap();
+        settings.toggle_ranking();
+        assert_eq!(settings.ranking_error(), None);
+        assert!(Settings::open(temp.path(), temp.path()).ranks_by_cost());
     }
 
     #[test]
