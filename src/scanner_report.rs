@@ -568,6 +568,8 @@ pub(crate) struct Graph {
 pub(crate) struct Contribution {
     pub(crate) date: NaiveDate,
     pub(crate) clients: Vec<GraphRow>,
+    #[serde(default, rename = "activeTimeMs", deserialize_with = "graph_counter")]
+    pub(crate) active_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -578,6 +580,15 @@ pub(crate) struct GraphRow {
     pub(crate) tokens: ScannerTokens,
     pub(crate) cost: f64,
     pub(crate) cost_provenance: Option<Provenance>,
+    #[serde(default, deserialize_with = "graph_counter")]
+    pub(crate) messages: Option<u64>,
+}
+
+fn graph_counter<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
 }
 
 #[derive(Deserialize)]

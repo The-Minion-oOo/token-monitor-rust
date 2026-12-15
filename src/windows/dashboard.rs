@@ -7,7 +7,9 @@ use crate::desktop_locale::{self, Text};
 use crate::desktop_ui::compact_tokens;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
-use crate::usage::{ByTool, HomeSession, ModelTrends, Tokens, Tool};
+use crate::usage::{
+    ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
+};
 use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
@@ -107,6 +109,19 @@ impl TrayApp {
             .filter(|r| r.day == today && Some(r.range) == range);
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
+        let metrics = usage
+            .recent
+            .filter(|_| self.recent_models_error.is_none())
+            .map(|recent| match period {
+                Period::Today => {
+                    overview_counts(recent, [(today, snapshot.map(super::snapshot_totals))])
+                }
+                Period::Month if range_usage.pricing.is_some() => {
+                    overview_counts(recent, days.iter().map(|day| (day.date, day.tokens)))
+                }
+                _ => OverviewCounts::default(),
+            })
+            .unwrap_or_default();
         let parts = snapshot.map(|s| token_parts(s.tools.values())).or_else(|| {
             report
                 .filter(|_| report_matches)
@@ -153,6 +168,7 @@ impl TrayApp {
                         cost.as_ref(),
                         parts,
                         range_usage.totals.as_ref(),
+                        metrics,
                     );
                 };
                 let mut velocity = |ui: &mut Ui| {
@@ -251,12 +267,54 @@ pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
     (base != 0).then(|| (read * 100 + base / 2) / base)
 }
 
+fn overview_counts(
+    recent: &RecentModelReports,
+    days: impl IntoIterator<Item = (chrono::NaiveDate, Option<ByTool<u64>>)>,
+) -> OverviewCounts {
+    let mut result = OverviewCounts {
+        messages: Some(0),
+        active_ms: Some(0),
+    };
+    let mut covered = false;
+    for (date, tokens) in days {
+        let row = match (recent.overview.get(&date), tokens) {
+            (Some(row), Some(tokens)) if row.tokens == tokens => row,
+            (None, Some(tokens)) if tokens.iter().all(|&count| count == 0) => continue,
+            _ => return OverviewCounts::default(),
+        };
+        covered = true;
+        result.messages = result
+            .messages
+            .zip(row.counts.messages)
+            .and_then(|(sum, value)| sum.checked_add(value));
+        result.active_ms = result
+            .active_ms
+            .zip(row.counts.active_ms)
+            .and_then(|(sum, value)| sum.checked_add(value));
+    }
+    if covered {
+        result
+    } else {
+        OverviewCounts::default()
+    }
+}
+
+fn duration_label(milliseconds: u64) -> String {
+    let minutes = milliseconds / 60_000 + u64::from(milliseconds % 60_000 >= 30_000);
+    if minutes < 60 {
+        format!("{minutes}m")
+    } else {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    }
+}
+
 fn usage_card(
     ui: &mut Ui,
     total: Option<u128>,
     cost: Option<&(String, u128)>,
     parts: Option<[u128; 4]>,
     by_tool: Option<&ByTool<u128>>,
+    metrics: OverviewCounts,
 ) {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
@@ -281,8 +339,12 @@ fn usage_card(
             );
         };
         let details = |ui: &mut Ui| {
-            metric(ui, "Active time", "—");
-            metric(ui, "Messages", "—");
+            let active = metrics.active_ms.map_or_else(|| "—".into(), duration_label);
+            let messages = metrics
+                .messages
+                .map_or_else(|| "—".into(), |count| language.count(count));
+            metric(ui, "Active time", &active);
+            metric(ui, "Messages", &messages);
         };
         if ui.available_width() < 480.0 {
             figures(ui);
@@ -743,6 +805,102 @@ fn flow_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_counts_sum_only_graph_rows_that_match_the_selected_usage() {
+        use crate::usage::{ModelReport, OverviewDay, core_counts};
+        let day = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let next = day.succ_opt().unwrap();
+        let model_report = || ModelReport {
+            day: next,
+            tools: BTreeMap::new(),
+            models: BTreeMap::new(),
+        };
+        let mut recent = RecentModelReports {
+            today: model_report(),
+            month: model_report(),
+            overview: BTreeMap::from([
+                (
+                    day,
+                    OverviewDay {
+                        tokens: core_counts(140, 0),
+                        counts: OverviewCounts {
+                            messages: Some(2),
+                            active_ms: Some(480_004),
+                        },
+                    },
+                ),
+                (
+                    next,
+                    OverviewDay {
+                        tokens: core_counts(0, 210),
+                        counts: OverviewCounts {
+                            messages: Some(1),
+                            active_ms: Some(59_999),
+                        },
+                    },
+                ),
+            ]),
+        };
+        let day_counts = overview_counts(&recent, [(day, Some(core_counts(140, 0)))]);
+        assert_eq!(
+            day_counts,
+            OverviewCounts {
+                messages: Some(2),
+                active_ms: Some(480_004)
+            }
+        );
+        let month = overview_counts(
+            &recent,
+            [
+                (day, Some(core_counts(140, 0))),
+                (next, Some(core_counts(0, 210))),
+            ],
+        );
+        assert_eq!(
+            month,
+            OverviewCounts {
+                messages: Some(3),
+                active_ms: Some(540_003)
+            }
+        );
+        assert_eq!(
+            overview_counts(&recent, [(day, None)]),
+            OverviewCounts::default()
+        );
+        assert_eq!(
+            overview_counts(&recent, [(next, Some(core_counts(140, 70)))]),
+            OverviewCounts::default()
+        );
+        let retained = next.succ_opt().unwrap();
+        assert_eq!(
+            overview_counts(
+                &recent,
+                [
+                    (day, Some(core_counts(140, 0))),
+                    (retained, Some(core_counts(10, 0)))
+                ]
+            ),
+            OverviewCounts::default()
+        );
+        recent.overview.get_mut(&day).unwrap().counts.active_ms = None;
+        assert_eq!(
+            overview_counts(
+                &recent,
+                [
+                    (day, Some(core_counts(140, 0))),
+                    (next, Some(core_counts(0, 210)))
+                ]
+            ),
+            OverviewCounts {
+                messages: Some(3),
+                active_ms: None
+            }
+        );
+        assert_eq!(duration_label(480_004), "8m");
+        assert_eq!(duration_label(3_570_000), "1h 0m");
+        assert_eq!(duration_label(0), "0m");
+    }
 
     #[test]
     fn cache_hit_excludes_output_and_hides_when_only_output_exists() {
