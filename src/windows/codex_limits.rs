@@ -4,8 +4,9 @@ pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
-use super::{BenchmarkEvent, emit_benchmark, proxy};
+use super::{BenchmarkEvent, emit_benchmark, home, proxy};
 use crate::desktop_plugins::QuotaReading;
+use crate::usage::Tool;
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
@@ -421,13 +422,9 @@ impl Limits {
         let now = Utc::now();
         let mut rows = Vec::new();
         let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {
-            if let Some(accounts) = &mut self.accounts
-                && let Some(action) = accounts.ui(ui, self.switching.is_some(), matches!(self.state, State::Reading(_)))
-            {
-                self.start_switch(action, ui.ctx());
-            }
             let status = match &self.state {
                 State::Idle | State::Reading(_) => "reading",
+                State::Failed(rpc::Error::SignedOut) => "signed-out",
                 State::Failed(_) => "unavailable",
                 State::Loaded(reading) if !fresh(reading.snapshot.checked, now) => "stale",
                 State::Loaded(reading) if reading.snapshot.windows.is_empty() && reading.snapshot.credits.is_none() => "empty",
@@ -436,28 +433,43 @@ impl Limits {
             let account_key = self.verified_presentation_key(now);
             let account_label = account_key.and_then(|key| hub.account_label(key)).map(str::to_owned);
             ui.horizontal(|ui| {
-                let label = match self.source { Source::Codex => "Codex", Source::Claude => "Claude Code" };
+                let label = match self.source {
+                    Source::Codex => {
+                        let (mark, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                        home::tool_mark(ui, mark.center(), Tool::Codex, palette.text);
+                        "Codex"
+                    }
+                    Source::Claude => "Claude Code",
+                };
                 ui.label(RichText::new(label).strong().monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match status {
                         "reading" => "Reading…",
+                        "signed-out" => "Signed out",
                         "unavailable" => "Unavailable",
                         "stale" => "Out of date",
                         "empty" => "No quota windows",
                         _ if self.source == Source::Claude => "Latest status line",
-                        _ => account_label.as_deref().unwrap_or("Current account"),
+                        _ => account_label.as_deref().unwrap_or(""),
                     };
-                    ui.small(RichText::new(label).monospace().color(palette.secondary));
+                    let response = ui.small(RichText::new(label).monospace().color(palette.secondary));
+                    if matches!((&self.source, &self.state), (Source::Codex, State::Failed(rpc::Error::Unavailable))) {
+                        let hint = "Codex limits unavailable. Check that Codex is signed in, then refresh.";
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint));
+                        response.on_hover_text(hint);
+                    }
                 });
             });
             match &self.state {
                 State::Idle | State::Reading(_) => {}
+                State::Failed(rpc::Error::Unavailable) if self.source == Source::Codex => {}
                 State::Failed(error) => {
                     ui.small(match (self.source, error) {
                         (Source::Claude, rpc::Error::Missing) => "Set up the Claude Code status line, then refresh after a reply.",
                         (Source::Claude, _) => "Could not read the Claude Code status line. Check the setup, then refresh.",
                         (_, rpc::Error::Missing) => "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh.",
                         (_, rpc::Error::Start) => "Could not start Codex. Check the installation, then refresh.",
+                        (_, rpc::Error::SignedOut) => "Sign in to Codex, then refresh.",
                         (_, rpc::Error::Unavailable) => "Check that Codex is signed in, then refresh.",
                         (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
                         (_, rpc::Error::DifferentAccount) => "This profile’s account changed. Check the profile and confirm again.",
@@ -468,8 +480,18 @@ impl Limits {
                 State::Loaded(record) => {
                     let reading = &record.snapshot;
                     let time_label = match self.source { Source::Codex => "Checked", Source::Claude => "Captured" };
-                    ui.small(RichText::new(format!("{time_label} {}", local_time(reading.checked))).monospace().color(palette.secondary));
-                    if status == "stale" {
+                    let exact = format!("{time_label} {}", local_time(reading.checked));
+                    let age = (now - reading.checked).num_minutes();
+                    let stale = status == "stale";
+                    let updated = match (self.source, stale, age) {
+                        (Source::Codex, false, 0) => "Updated just now".to_owned(),
+                        (Source::Codex, false, 1) => "Updated 1 minute ago".to_owned(),
+                        (Source::Codex, false, 2..=59) => format!("Updated {age} minutes ago"),
+                        _ => exact.clone(),
+                    };
+                    ui.small(RichText::new(updated).monospace().color(palette.secondary))
+                        .on_hover_text(exact);
+                    if stale {
                         ui.label(match self.source {
                             Source::Codex => "Refresh to check the current limits.",
                             Source::Claude => "Get a new reply in Claude Code, then refresh.",
@@ -490,9 +512,11 @@ impl Limits {
                                 rpc::Credits::Balance(balance) => format!("{balance} credits"),
                                 rpc::Credits::Unlimited => "Unlimited".into(),
                             };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Codex reported credits");
-                                ui.strong(&label);
+                            ui.horizontal(|ui| {
+                                ui.small(RichText::new("Credits").monospace().color(palette.secondary));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.small(RichText::new(&label).monospace().strong());
+                                });
                             });
                             if benchmark {
                                 rows.extend(["Codex reported credits".to_owned(), label]);
@@ -510,6 +534,11 @@ impl Limits {
             }
             ui.add_space(6.0);
             ui.separator();
+            if let Some(accounts) = &mut self.accounts
+                && let Some(action) = accounts.ui(ui, self.switching.is_some(), matches!(self.state, State::Reading(_)))
+            {
+                self.start_switch(action, ui.ctx());
+            }
             status
         }).inner;
         if benchmark {
