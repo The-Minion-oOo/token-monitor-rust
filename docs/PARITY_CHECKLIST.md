@@ -118,6 +118,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Compare handle, rail, and card timing with generated pointer states. [Issue #262](https://github.com/The-Minion-oOo/token-monitor-rust/issues/262) · [PR #263](https://github.com/The-Minion-oOo/token-monitor-rust/pull/263) · [Results](WINDOWS_EDGE_DOCK.md#reveal-and-card-timing)
   - [ ] Compare card controls and direct pointer movement with one and two displays at matching and mixed DPI.
 - [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.
+  - [x] Compare the icon-only and count sizes, placement, and reopening on two extended displays at 100%. [Issue #264](https://github.com/The-Minion-oOo/token-monitor-rust/issues/264) · [PR #265](https://github.com/The-Minion-oOo/token-monitor-rust/pull/265) · [Results](WINDOWS_FLOATING_BUBBLE.md#icon-only-comparison)
+  - [ ] Compare indicators, shortcuts, direct pointer behavior, and fullscreen across one and two displays and mixed DPI.
 - [ ] **V15 Tools view.** Compare the reference’s standalone tools list using Codex and Claude Code, then wire it into the Windows view switcher.
 - [ ] **V16 Models view.** Compare the standalone model list, usage shares, and range controls using the same model aliases and totals.
 - [ ] **V17 Windows visual acceptance.** Repeat the shared view captures in Light and Dark at compact and wide sizes, check keyboard navigation, and record any remaining differences.
