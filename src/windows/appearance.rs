@@ -545,7 +545,6 @@ mod tests {
 
         settings.draft.theme = ThemeChoice::Light;
         let input = egui::RawInput {
-            modifiers: egui::Modifiers::CTRL,
             events: vec![egui::Event::Key {
                 key: egui::Key::Plus,
                 physical_key: None,

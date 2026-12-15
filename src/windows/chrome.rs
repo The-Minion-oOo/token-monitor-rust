@@ -452,11 +452,13 @@ mod tests {
     #[test]
     fn narrow_home_dates_fit_below_the_caption_at_larger_zoom() {
         let context = Context::default();
-        context.style_mut(|style| {
-            for font in style.text_styles.values_mut() {
-                font.size *= 1.2;
-            }
-        });
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            context.style_mut_of(theme, |style| {
+                for font in style.text_styles.values_mut() {
+                    font.size *= 1.2;
+                }
+            });
+        }
         let mut chrome = Chrome::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
