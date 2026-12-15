@@ -85,6 +85,18 @@ At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust
 
 Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, the extra summary panels, and alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
 
+## Dashboard Trends token charts
+
+I used the same generated Codex and Claude Code logs on Windows at 900 × 700, 100% scaling, and in Light mode. The model replay matched all daily entries. Both apps showed 51,520 tokens over 30 days and 11,970 over seven days. The 30-day chart covered November 15 through December 14, 2026 and showed 25 days with recorded usage.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Dashboard Trends and daily model breakdown](assets/windows-dashboard-trends/javis-dashboard-trends-models.jpg) | ![Rust Dashboard Trends and daily model breakdown](assets/windows-dashboard-trends/rust-dashboard-trends-models.jpg) |
+
+With GPT-5.4 selected, both K-line windows showed 280 tokens on December 14 and 0 for that model on December 13. In Rust I switched to the Codex tool filter, returned to the saved model selection, and cleared it. The tool selection stayed in place. [Javis K-line](assets/windows-dashboard-trends/javis-dashboard-trends-kline.jpg) · [Rust K-line](assets/windows-dashboard-trends/rust-dashboard-trends-kline.jpg)
+
+On a separate year-long fixture, both views had 43 recorded days in the 90-day range and 176 recorded days in the 365-day range. Rust flags calendar days whose totals are unavailable. Daily costs, longer model ranges, and the All Time chart are still open. [Rust 365-day window](assets/windows-dashboard-trends/rust-dashboard-trends-year.jpg) · [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
