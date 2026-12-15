@@ -779,7 +779,7 @@ impl QoderAccountsFixture {
                 "session=fixture",
                 &fixture.url,
                 &AtomicBool::new(false),
-                |_, _, _, _| Ok(payload),
+                |_, _, _, _| Ok(payload.clone()),
             )
         };
         let mut snapshot = check(global)?;
