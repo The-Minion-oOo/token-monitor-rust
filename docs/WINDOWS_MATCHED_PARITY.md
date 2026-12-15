@@ -619,3 +619,17 @@ In Overview, choose **2D** for a rolling year of local activity or **Live Flow**
 | Peak caption, with higher usage before the grid | 1,140 tokens | 1,140 tokens |
 
 The replay checked both color scales, selecting the first recorded day, changing the Overview period, returning to Live Flow, and reopening 2D with the saved metric after restart. The higher lifetime peak stays out of the grid's color scale. Rust tests cover the 370-day data window, a recorded zero, a missing day, partial pricing, and opening a day through AccessKit and restoring focus with Escape. The 3D view, device-scoped history and matched native captures remain open.
+
+### Separate Windows Dashboard 3D Activity
+
+Choose **3D** in the separate Dashboard to show activity as a skyline. Tower height uses the largest value in the visible grid. Heat uses the daily history scale. **Top tool** uses the tool with the most tokens on that day, including when the metric is Cost.
+
+| Generated history and interaction | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Previous day | 140 tokens · Claude | 140 tokens · Claude |
+| Current day | 260 tokens · Codex | 260 tokens · Codex |
+| Default camera yaw and pitch | 0.26 · 0.54 rad | 0.26 · 0.54 rad |
+| After a 32-point horizontal and 20-point vertical drag | 0.084 · 0.636 rad | 0.084 · 0.636 rad |
+| After panning right and zooming in | 18 points · 1.15× | 18 points · 1.15× |
+
+The replay checks day selection, returning to 3D from Flow and restarting with the saved metric. Camera and coloring return to their defaults after opening a new Dashboard window. The projection, pointer selection and ordinary wheel routing also have Rust tests. Animated camera easing, matched native captures, and device-scoped history remain open.
