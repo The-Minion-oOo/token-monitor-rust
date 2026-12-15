@@ -767,10 +767,7 @@ pub struct PromptGroup {
     pub title: Option<String>,
     pub replies: std::ops::Range<usize>,
     pub reply_count: usize,
-    pub unavailable: bool,
-    pub tokens: u128,
     pub first_reply_at: Option<DateTime<Utc>>,
-    pub tool_count: usize,
 }
 
 #[derive(Default)]
@@ -1150,11 +1147,10 @@ fn finish_turns(
             row.reply_number = reply_number;
         }
     }
-    let mut total = 0;
+    let total = rows.iter().map(Turn::total).sum();
     let mut groups = Vec::new();
     let mut start = 0;
     for group in rows.chunk_by(|left, right| left.prompt == right.prompt) {
-        let tokens = group.iter().map(Turn::total).sum();
         let end = start + group.len();
         groups.push(PromptGroup {
             title: group[0]
@@ -1164,22 +1160,14 @@ fn finish_turns(
                 .filter(|title| !title.is_empty()),
             replies: start..end,
             reply_count: group.iter().filter(|row| row.operation.is_none()).count(),
-            unavailable: group.iter().any(|row| row.unavailable),
-            tokens,
             first_reply_at: group
                 .iter()
                 .filter(|row| row.operation.is_none())
                 .filter_map(|row| row.time)
                 .min()
                 .or_else(|| group.iter().filter_map(|row| row.time).min()),
-            tool_count: group
-                .iter()
-                .flat_map(|row| row.tools.iter())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
         });
         start = end;
-        total += tokens;
     }
     Turns {
         rows,

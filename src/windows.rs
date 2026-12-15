@@ -1299,9 +1299,8 @@ struct SessionView {
     select_first: bool,
     home_target: Option<(Tool, String)>,
     home_target_missing: bool,
-    open_group: Option<usize>,
+    prompts: sessions::PromptRows,
     prompts_by_tokens: bool,
-    prompt_order: Vec<usize>,
     turn_source: Option<Transcript>,
     turn_revision: u64,
     turns: Option<Result<Turns, &'static str>>,
@@ -1326,7 +1325,7 @@ impl SessionView {
                     self.home_target_missing = self.selected.is_none();
                     self.focus_details = self.selected.is_some();
                     self.focus_search = self.selected.is_none();
-                    self.open_group = self.selected.map(|_| 0);
+                    self.prompts.open_on_load = self.selected.is_some();
                 }
                 self.index = Some(index);
                 self.filtered_day = None;
@@ -1346,6 +1345,7 @@ impl SessionView {
         self.reset_scroll = true;
         self.select_first = false;
         self.focus_result = None;
+        self.prompts = sessions::PromptRows::default();
         self.turns = None;
         self.home_target = target;
         self.home_target_missing = false;
@@ -1360,6 +1360,7 @@ impl SessionView {
         self.filtered_day = None;
         self.period = None;
         self.error = None;
+        self.prompts = sessions::PromptRows::default();
         self.turns = None;
     }
 
@@ -1379,7 +1380,7 @@ impl SessionView {
             self.turn_revision = collector.watch_turns(source.clone());
             self.turn_source = source;
             self.turns = None;
-            self.prompt_order.clear();
+            self.prompts.invalidate();
         }
     }
 }
@@ -1942,8 +1943,11 @@ impl TrayApp {
             self.hub_receiver.sessions_ui(ui);
             return;
         }
-        if self.session_view.selected.is_some() && self.session_view.turns.is_some() {
-            self.model_settings.prepare_reply_prices();
+        if self.session_view.selected.is_some() {
+            self.period_total(ui, self.session_view.selected_period());
+            if self.session_view.turns.is_some() {
+                self.model_settings.prepare_reply_prices();
+            }
         }
         if let Some(matches) = self.session_view.results_ui(
             ui,
@@ -2848,7 +2852,15 @@ impl TrayApp {
     }
 
     fn workspace_total(&self, ui: &mut Ui) {
-        self.period_total(ui, self.period);
+        let period = if self.page == Page::Settings
+            && self.settings.return_to == Page::Sessions
+            && !self.hub_receiver.remote_sessions()
+        {
+            self.session_view.selected_period()
+        } else {
+            self.period
+        };
+        self.period_total(ui, period);
     }
 
     fn period_total(&self, ui: &mut Ui, period: Period) {
@@ -3170,7 +3182,9 @@ impl eframe::App for TrayApp {
                                 Err(_) => (),
                             }
                         }
-                        self.session_view.prompt_order.clear();
+                        self.session_view
+                            .prompts
+                            .keep_expanded_after(result.as_ref().ok());
                         self.session_view.turns = Some(result);
                     }
                 }

@@ -99,7 +99,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare recorded call counts, cache share, and live activity in the session rows.
 - [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.
   - [x] Compare Claude Code prompt groups, duplicate replies, recorded token categories, and cost at compact and wide sizes. [Issue #243](https://github.com/The-Minion-oOo/token-monitor-rust/issues/243) · [PR #244](https://github.com/The-Minion-oOo/token-monitor-rust/pull/244) · [Results](WINDOWS_MATCHED_PARITY.md#session-prompt-groups)
-  - [ ] Match date-scoped reply filtering and check multiple expanded groups.
+  - [x] Compare date-scoped replies across midnight and month rollover, and keep multiple prompt groups open during new replies. [Issue #249](https://github.com/The-Minion-oOo/token-monitor-rust/issues/249) · [PR #250](https://github.com/The-Minion-oOo/token-monitor-rust/pull/250) · [Results](WINDOWS_MATCHED_PARITY.md#session-detail-date-ranges)
+  - [ ] Finish the detail layout and compare reply prices and row spacing in both themes at compact and wide sizes.
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
   - [x] Compare section order, the compact usage footer, accordion navigation, keyboard focus, and return to Home. [Issue #245](https://github.com/The-Minion-oOo/token-monitor-rust/issues/245) · [PR #246](https://github.com/The-Minion-oOo/token-monitor-rust/pull/246) · [Results](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
   - [ ] Compare expanded General, Main, and Window controls.
