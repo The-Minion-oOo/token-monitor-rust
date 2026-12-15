@@ -1,4 +1,4 @@
-use super::{Layout, Position, Readout, dimensions, placement};
+use super::{ICON_SIZE, Layout, Position, Readout, dimensions, placement};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -163,8 +163,15 @@ impl State {
             }
             self.bounds = Some(bounds);
             if resized {
-                let diameter = px(if self.layout.show_tokens { 13 } else { 18 }, self.dpi)
-                    .min(bounds.width.min(bounds.height));
+                let diameter = px(
+                    if self.layout.show_tokens {
+                        13
+                    } else {
+                        ICON_SIZE
+                    },
+                    self.dpi,
+                )
+                .min(bounds.width.min(bounds.height));
                 let region = unsafe {
                     CreateRoundRectRgn(
                         0,
@@ -392,6 +399,18 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
         height,
     };
     fill(dc, rect(bounds), palette.card);
+    if !show_tokens {
+        unsafe { SetBkMode(dc, TRANSPARENT as i32) };
+        text(
+            dc,
+            &Font::new(scale(13), 700),
+            rect(bounds),
+            "Σ",
+            palette.text,
+            true,
+        );
+        return;
+    }
     let icon_x = scale(4);
     let baseline = height / 2 + scale(5);
     for (column, bar) in [5, 8, 11].into_iter().enumerate() {
@@ -407,7 +426,7 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
             palette.accent,
         );
     }
-    if show_tokens && width > scale(28) {
+    if width > scale(28) {
         let label = data.tokens.map_or_else(|| "—".into(), compact_tokens);
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(

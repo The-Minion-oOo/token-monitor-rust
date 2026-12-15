@@ -44,7 +44,7 @@ def run_case(root, command, display_count, position, show_tokens):
             x, y, width, height = placed['bounds']
             work_x, work_y, work_width, work_height = placed['work_area']
             dpi = placed['dpi']
-            assert (width, height) == (((78 if show_tokens else 18) * dpi + 48) // 96, (34 * dpi + 48) // 96), placed
+            assert (width, height) == (((78 if show_tokens else 34) * dpi + 48) // 96, (34 * dpi + 48) // 96), placed
             assert work_x <= x <= work_x + work_width - width and work_y <= y <= work_y + work_height - height
             if position is None or display_count == 1:
                 assert x + width == work_x + work_width
@@ -71,11 +71,15 @@ def main():
     parser.add_argument('--display-count', type=int, choices=(1, 2), required=True)
     parser.add_argument('--secondary-display', default=r'\\.\DISPLAY2')
     parser.add_argument('--exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
-    assert digest(scanner) == SCANNER_SHA, 'Tokscale differs from the pinned baseline'
+    scanner_sha = digest(scanner)
+    if scanner_sha != args.scanner_sha256:
+        raise RuntimeError('Tokscale differs from the pinned Windows baseline')
     app = args.exe.resolve(strict=True)
     command = [str(app), '--benchmark', '--scanner', str(scanner)]
     with tempfile.TemporaryDirectory(prefix='token-monitor-bubble-') as folder:
@@ -85,7 +89,7 @@ def main():
             run_case(root / 'saved', command, args.display_count,
                      {'display': args.secondary_display, 'x': 250, 'y': 750}, True),
         ]
-    result = {'appSha256': digest(app), 'scannerSha256': SCANNER_SHA, 'displayCount': args.display_count, 'cases': cases}
+    result = {'appSha256': digest(app), 'scannerSha256': scanner_sha, 'displayCount': args.display_count, 'cases': cases}
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
 
 

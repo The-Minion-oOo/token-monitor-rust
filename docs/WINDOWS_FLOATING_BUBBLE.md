@@ -14,7 +14,19 @@ Javis v0.108.0 can collapse its dashboard into a draggable capsule after it lose
 
 In the focused replay both apps showed 400 Today tokens from the same logs. The Javis Tokens Today bubble settled at 45 × 39 pixels and opened a 340 × 650 dashboard when clicked. Rust measured 18 × 34 pixels in icon mode and 78 × 34 with the token count at 100% scaling.
 
-## Windows display checks
+### Icon size
+
+The icon-only bubble is a 34 × 34 DIP circle with a centered **Σ**. I ran the icon renderer from Javis v0.109.0 with generated state and observed the same glyph and size. Windows confirmed a 34 × 34 pixel Rust icon at 100% scaling across launch and relaunch.
+
+```mermaid
+flowchart LR
+    Icon["Icon only · Σ · 34 × 34"] --> Restore["Same position after restart"]
+    Tokens["Today tokens · 78 × 34"] --> Restore
+```
+
+The automated replay covered the default icon and a saved position on the second active display. Both cases preserved focus and reopened at the same coordinates. The token mode updated from 400 to 660 while Home was hidden. The placement test also checks 34, 43, and 51 physical pixels at 100%, 125%, and 150% scaling. Direct pointer, mixed-DPI, and one-display checks for this build remain open. [Floating bubble replay](../benchmarks/windows_floating_bubble.py) · [Javis icon renderer](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/renderer/app.js#L11235)
+
+## Earlier Windows display checks
 
 | Check | One active display | Two extended displays |
 | --- | ---: | ---: |
