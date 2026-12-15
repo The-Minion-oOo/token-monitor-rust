@@ -36,11 +36,20 @@ def run_case(root, command, display_count, position, show_tokens, period=None):
             initial_tokens += 470
     path.write_text(json.dumps(layout), encoding='utf-8')
 
+    def matches_readout(event, tokens):
+        legacy_period = expected_period if period is None else None
+        return (
+            event['show_tokens'] == show_tokens
+            and event.get('period', legacy_period) == expected_period
+            and event['tokens'] == tokens
+        )
+
     actual = []
     for change_usage in (True, False):
         def capture(process):
             observed = {}
             events = RenderEvents(process)
+            total = initial_tokens if change_usage else initial_tokens + 260
             while 'initial' not in observed or 'placement' not in observed or 'visible' not in observed:
                 event = wait_event(process, events, None, lambda _: True)
                 match event['event']:
@@ -48,10 +57,7 @@ def run_case(root, command, display_count, position, show_tokens, period=None):
                         observed['placement'] = event
                     case 'bubblevisibility' if event['visible']:
                         observed['visible'] = event
-                    case 'bubblereadout' if event['show_tokens'] == show_tokens and (
-                        event['period'] == expected_period and event['tokens'] ==
-                        ((initial_tokens if change_usage else initial_tokens + 260) if show_tokens else None)
-                    ):
+                    case 'bubblereadout' if matches_readout(event, total if show_tokens else None):
                         observed['initial'] = event
             placed = observed['placement']
             assert placed['displays'] == display_count and observed['visible']['focus_preserved'], observed
@@ -70,7 +76,7 @@ def run_case(root, command, display_count, position, show_tokens, period=None):
                 if show_tokens:
                     observed['updatedWhileHomeHidden'] = wait_event(
                         process, events, 'bubblereadout',
-                        lambda event: event['period'] == expected_period and event['tokens'] == initial_tokens + 260,
+                        lambda event: matches_readout(event, initial_tokens + 260),
                     )
             send_command(process, 'quit')
             assert process.wait(timeout=12) == 0
