@@ -1163,9 +1163,7 @@ impl Period {
 }
 
 fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64>> {
-    let days = &history?.days;
-    let row = days[days.binary_search_by_key(&date, |d| d.day).ok()?];
-    Some(row.tokens)
+    history?.daily(date).map(|row| row.tokens)
 }
 
 #[derive(Clone)]
@@ -5705,10 +5703,7 @@ mod tests {
         assert_eq!(Period::Week.dates(monday), Some((sunday, monday)));
         let history = History {
             through: sunday,
-            days: Arc::from([DailyTotal {
-                day: saturday,
-                tokens: crate::usage::core_counts(140, 0),
-            }]),
+            days: Arc::from([DailyTotal::new(saturday, crate::usage::core_counts(140, 0))]),
         };
         let snapshot = Snapshot {
             day: sunday,
@@ -5749,10 +5744,7 @@ mod tests {
                         day if day == previous => 110,
                         _ => 0,
                     };
-                    DailyTotal {
-                        day,
-                        tokens: core_counts(tokens, 0),
-                    }
+                    DailyTotal::new(day, core_counts(tokens, 0))
                 })
                 .collect(),
         };
@@ -5843,14 +5835,8 @@ mod tests {
         let history = History {
             through: today,
             days: Arc::from([
-                DailyTotal {
-                    day: today - Days::new(1),
-                    tokens: [0; Tool::ALL.len()],
-                },
-                DailyTotal {
-                    day: today,
-                    tokens: crate::usage::core_counts(10, 25),
-                },
+                DailyTotal::new(today - Days::new(1), [0; Tool::ALL.len()]),
+                DailyTotal::new(today, crate::usage::core_counts(10, 25)),
             ]),
         };
         let mut snapshot = Snapshot {

@@ -365,10 +365,7 @@ mod tests {
         let mut totals = empty_tool_counts();
         totals[Tool::Claude.index()] = tokens;
         SessionDay {
-            totals: DailyTotal {
-                day: date,
-                tokens: totals,
-            },
+            totals: DailyTotal::new(date, totals),
             sessions: (tokens > 0)
                 .then_some(SessionCount {
                     tool: Tool::Claude,

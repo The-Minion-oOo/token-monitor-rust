@@ -1,8 +1,11 @@
 pub(crate) use crate::calendar::activity_start;
-use crate::usage::{ByTool, Session, Snapshot, Tokens, Tool, empty_tool_counts};
+use crate::usage::{
+    ByTool, Session, Snapshot, Tokens, Tool, dashboard_token_parts, empty_tool_counts,
+};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -27,12 +30,32 @@ pub fn window_start(through: NaiveDate) -> NaiveDate {
 pub struct DailyTotal {
     pub day: NaiveDate,
     pub tokens: ByTool<u64>,
+    pub(crate) parts: [u64; 4],
+}
+
+impl DailyTotal {
+    pub(crate) fn new(day: NaiveDate, tokens: ByTool<u64>) -> Self {
+        Self {
+            day,
+            tokens,
+            parts: [0; 4],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct History {
     pub through: NaiveDate,
     pub days: Arc<[DailyTotal]>,
+}
+
+impl History {
+    pub(crate) fn daily(&self, date: NaiveDate) -> Option<&DailyTotal> {
+        self.days
+            .binary_search_by_key(&date, |row| row.day)
+            .ok()
+            .map(|index| &self.days[index])
+    }
 }
 
 pub(crate) const MAX_SHARED_SESSIONS: usize = 16_384;
@@ -56,11 +79,10 @@ pub(crate) struct SessionCount {
 
 impl SessionDay {
     pub(crate) fn today(snapshot: &Snapshot, room: &mut usize) -> Option<Self> {
-        let totals = DailyTotal {
-            day: snapshot.day,
-            tokens: Tool::ALL
-                .map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total())),
-        };
+        let totals = DailyTotal::new(
+            snapshot.day,
+            Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total())),
+        );
         Self::from_scan(snapshot, totals, room, |_| true)
     }
 
@@ -107,10 +129,73 @@ struct Today<T> {
     snapshot: T,
 }
 
+type Parts = [u64; 4];
+
+fn load_session_parts<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<String, Parts>, D::Error> {
+    let raw = <&RawValue>::deserialize(input)?;
+    // Ignore malformed optional evidence without buffering its contents as a value tree.
+    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get()).unwrap_or_default();
+    Ok(fields
+        .into_iter()
+        .filter_map(|(session, parts)| Some((session, serde_json::from_str(parts.get()).ok()?)))
+        .collect())
+}
+
+fn load_unattributed_parts<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Parts>, D::Error> {
+    let raw = <&RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str(raw.get()).ok())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct ToolDay {
     sessions: BTreeMap<String, u64>,
     unattributed: u64,
+    #[serde(
+        default,
+        deserialize_with = "load_session_parts",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    session_parts: BTreeMap<String, Parts>,
+    #[serde(
+        default,
+        deserialize_with = "load_unattributed_parts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    unattributed_parts: Option<Parts>,
+}
+
+impl ToolDay {
+    fn total(&self) -> io::Result<(u64, Parts)> {
+        let mut total = self.unattributed;
+        let mut parts = matched_parts(self.unattributed_parts, total).unwrap_or_default();
+        for (id, &value) in &self.sessions {
+            total = total.checked_add(value).ok_or_else(invalid)?;
+            if let Some(observed) = matched_parts(self.session_parts.get(id).copied(), value) {
+                add_parts(&mut parts, observed)?;
+            }
+        }
+        Ok((total, parts))
+    }
+
+    fn clear_parts(&mut self) {
+        self.session_parts.clear();
+        self.unattributed_parts = None;
+    }
+}
+
+fn matched_parts(parts: Option<Parts>, total: u64) -> Option<Parts> {
+    parts.filter(|parts| parts.iter().copied().try_fold(0_u64, u64::checked_add) == Some(total))
+}
+
+fn add_parts(parts: &mut Parts, addition: Parts) -> io::Result<()> {
+    for (current, amount) in parts.iter_mut().zip(addition) {
+        *current = current.checked_add(amount).ok_or_else(invalid)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,27 +270,28 @@ impl Day {
 
     fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
         let mut tokens = empty_tool_counts();
+        let mut tool_parts: ByTool<Parts> = empty_tool_counts();
         for (&tool, counts) in self.matching_tools(sources) {
-            tokens[tool.index()] = counts
-                .sessions
-                .values()
-                .copied()
-                .try_fold(counts.unattributed, u64::checked_add)
-                .ok_or_else(invalid)?;
+            (tokens[tool.index()], tool_parts[tool.index()]) = counts.total()?;
         }
         tokens
             .into_iter()
             .try_fold(0, u64::checked_add)
             .ok_or_else(invalid)?;
+        let parts = tool_parts.into_iter().try_fold([0; 4], |mut parts, tool| {
+            add_parts(&mut parts, tool)?;
+            Ok::<_, io::Error>(parts)
+        })?;
         Ok(DailyTotal {
             day: self.day,
             tokens,
+            parts,
         })
     }
 
     fn observe(&mut self, snapshot: &Snapshot, sources: &Sources) -> io::Result<bool> {
         let mut changed = false;
-        let mut identified = BTreeMap::<Tool, u64>::new();
+        let mut identified = BTreeMap::<Tool, (u64, Parts)>::new();
         let mut cursor = source_day(
             &mut self.cursor,
             sources.cursor.as_deref(),
@@ -233,23 +319,38 @@ impl Day {
             };
             let Some(counts) = counts else { continue };
             let value = checked_tokens(&session.tokens)?;
-            let sum = identified.entry(session.tool).or_default();
+            let parts = dashboard_token_parts(&session.tokens).map(|part| part as u64);
+            let (sum, observed) = identified.entry(session.tool).or_default();
             *sum = sum.checked_add(value).ok_or_else(invalid)?;
+            add_parts(observed, parts)?;
             if counts.sessions.get(&session.id) != Some(&value) {
                 counts.sessions.insert(session.id.clone(), value);
                 changed = true;
             }
+            if counts.session_parts.get(&session.id) != Some(&parts) {
+                counts.session_parts.insert(session.id.clone(), parts);
+                changed = true;
+            }
         }
         for tool in Tool::ALL.into_iter().filter(|&tool| sources.tracks(tool)) {
-            let total = snapshot
-                .tools
-                .get(&tool)
-                .map(checked_tokens)
-                .transpose()?
-                .unwrap_or(0);
-            let unattributed = total
-                .checked_sub(identified.get(&tool).copied().unwrap_or(0))
-                .ok_or_else(invalid)?;
+            let tool_tokens = snapshot.tools.get(&tool);
+            let total = tool_tokens.map(checked_tokens).transpose()?.unwrap_or(0);
+            let (identified_tokens, identified_parts) =
+                identified.get(&tool).copied().unwrap_or_default();
+            let unattributed = total.checked_sub(identified_tokens).ok_or_else(invalid)?;
+            let parts = tool_tokens
+                .and_then(|tokens| {
+                    let mut residual = [0; 4];
+                    for ((part, whole), identified) in residual
+                        .iter_mut()
+                        .zip(dashboard_token_parts(tokens))
+                        .zip(identified_parts)
+                    {
+                        *part = (whole as u64).checked_sub(identified)?;
+                    }
+                    matched_parts(Some(residual), unattributed)
+                })
+                .filter(|_| unattributed > 0);
             let counts = match tool {
                 Tool::Cursor => cursor.as_deref_mut(),
                 Tool::Antigravity => antigravity.as_deref_mut(),
@@ -260,11 +361,42 @@ impl Day {
                 _ => None,
             };
             if let Some(counts) = counts {
-                changed |= counts.unattributed != unattributed;
+                changed |=
+                    counts.unattributed != unattributed || counts.unattributed_parts != parts;
                 counts.unattributed = unattributed;
+                counts.unattributed_parts = parts;
             }
         }
         Ok(changed)
+    }
+
+    fn clear_parts(&mut self) {
+        for counts in self
+            .tools
+            .values_mut()
+            .chain(self.cursor.values_mut())
+            .chain(self.antigravity.values_mut())
+            .chain(self.amp.values_mut())
+        {
+            counts.clear_parts();
+        }
+    }
+
+    fn clear_matching_parts(&mut self, sources: &Sources) {
+        for (tool, counts) in &mut self.tools {
+            if sources.tracks(*tool) {
+                counts.clear_parts();
+            }
+        }
+        for (source, days) in [
+            (&sources.cursor, &mut self.cursor),
+            (&sources.antigravity, &mut self.antigravity),
+            (&sources.amp, &mut self.amp),
+        ] {
+            if let Some(counts) = source.as_ref().and_then(|key| days.get_mut(key)) {
+                counts.clear_parts();
+            }
+        }
     }
 }
 
@@ -374,17 +506,39 @@ impl Store {
 
     // Caller owns the scope lock. A crash can leave a staging file, which the
     // next writer reuses. rename replaces the target atomically on Windows.
-    fn write<T: Serialize>(&self, path: &Path, value: T) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&Scoped {
+    fn encode<T: Serialize>(&self, value: T) -> io::Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&Scoped {
             scope: self.scope.clone(),
             value,
-        })?;
+        })?)
+    }
+
+    fn encode_day(&self, day: &mut Day, limit: u64) -> io::Result<(Vec<u8>, bool)> {
+        let bytes = self.encode(&*day)?;
+        if bytes.len() as u64 <= limit {
+            return Ok((bytes, true));
+        }
+        // First protect the saved breakdowns that belong to inactive source profiles.
+        day.clear_matching_parts(&self.sources);
+        let bytes = self.encode(&*day)?;
+        if bytes.len() as u64 <= limit {
+            return Ok((bytes, false));
+        }
+        day.clear_parts();
+        let bytes = self.encode(&*day)?;
+        if bytes.len() as u64 > limit {
+            return Err(invalid());
+        }
+        Ok((bytes, false))
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         if bytes.len() as u64 > FILE_LIMIT {
             return Err(invalid());
         }
         let staging = self.dir.join("pending.tmp");
         let mut file = File::create(&staging)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         fs::rename(staging, path)
@@ -421,22 +575,27 @@ impl Store {
         let _lock = self.lock()?;
         self.write(
             &self.dir.join("today.json"),
-            Today {
+            &self.encode(Today {
                 snapshot,
                 scanner_key: scanner_key.into(),
-            },
+            })?,
         )
     }
 
     pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {
         if let Some(live) = &mut self.live {
             let mut tokens = empty_tool_counts();
+            let mut parts = [0; 4];
             for (&tool, counts) in snapshot
                 .tools
                 .iter()
                 .filter(|&(&tool, _)| self.sources.tracks(tool))
             {
                 tokens[tool.index()] = checked_tokens(counts)?;
+                add_parts(
+                    &mut parts,
+                    dashboard_token_parts(counts).map(|part| part as u64),
+                )?;
             }
             tokens
                 .into_iter()
@@ -445,6 +604,7 @@ impl Store {
             let total = DailyTotal {
                 day: snapshot.day,
                 tokens,
+                parts,
             };
             live.insert(total.day, total);
             return Ok(total);
@@ -466,10 +626,14 @@ impl Store {
             Err(error) => return Err(error),
         };
         let changed = data.observe(snapshot, &self.sources)?;
-        let total = data.total(&self.sources)?;
+        let mut total = data.total(&self.sources)?;
         let path = self.day_path(day);
         if changed || new_day {
-            self.write(&path, data)?;
+            let (bytes, kept_parts) = self.encode_day(&mut data, FILE_LIMIT)?;
+            if !kept_parts {
+                total.parts = [0; 4];
+            }
+            self.write(&path, &bytes)?;
         }
         if let Ok(metadata) = path.metadata()
             && let Ok(stamp) = metadata.modified()
@@ -497,16 +661,16 @@ impl Store {
         snapshot: &Snapshot,
         room: &mut usize,
     ) -> Option<SessionDay> {
-        let totals = DailyTotal {
-            day: snapshot.day,
-            tokens: Tool::ALL.map(|tool| {
+        let totals = DailyTotal::new(
+            snapshot.day,
+            Tool::ALL.map(|tool| {
                 snapshot
                     .tools
                     .get(&tool)
                     .filter(|_| self.sources.tracks(tool))
                     .map_or(0, |tokens| tokens.total())
             }),
-        };
+        );
         self.session_day(snapshot, totals, room)
     }
 
@@ -912,6 +1076,97 @@ mod tests {
     }
 
     #[test]
+    fn retained_parts_follow_the_observed_session_revision_across_restart() {
+        use Tool::*;
+        let temp = Fixture::new();
+        let date = "2026-12-01";
+        let usage = |[input, read, write, output]: Parts| Tokens {
+            input,
+            cache_read: read,
+            cache_write: write,
+            output,
+            ..Tokens::default()
+        };
+
+        let mut first = snapshot(
+            date,
+            &[
+                (Codex, Some("same"), 35),
+                (Claude, Some("same"), 50),
+                (Codex, None, 30),
+            ],
+        );
+        first.sessions[0].tokens = usage([10, 20, 0, 5]);
+        first.sessions[1].tokens = usage([20, 10, 5, 15]);
+        first.tools = BTreeMap::from([
+            (Codex, usage([40, 20, 0, 5])),
+            (Claude, first.sessions[1].tokens),
+        ]);
+        let first = temp.store().record(&first).unwrap();
+        assert_eq!(first.parts, [60, 30, 5, 20]);
+
+        let mut next = snapshot(date, &[(Codex, Some("same"), 35)]);
+        let replacement = usage([7, 23, 0, 5]);
+        next.sessions[0].tokens = replacement;
+        next.tools.insert(Codex, replacement);
+        let current = temp.store().record(&next).unwrap();
+        assert_eq!(current.parts, [27, 33, 5, 20]);
+        assert_eq!(current.tokens, crate::usage::core_counts(35, 50));
+        assert_eq!(
+            temp.store()
+                .history(current.day)
+                .daily(current.day)
+                .unwrap()
+                .parts,
+            current.parts
+        );
+    }
+
+    #[test]
+    fn malformed_and_legacy_categories_do_not_discard_saved_totals() {
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let date = "2026-12-01";
+        let day = date.parse().unwrap();
+        fs::create_dir_all(&store.dir).unwrap();
+        let malformed = (0..192).fold(serde_json::Value::Null, |value, _| {
+            serde_json::Value::Array(vec![value])
+        });
+        let archive = serde_json::json!({
+            "day": date,
+            "tools": {
+                "codex": {
+                    "sessions": { "legacy": 25, "bad": 15, "wrong": 8, "overflow": 6, "known": 12 },
+                    "unattributed": 9,
+                    "session_parts": {
+                        "bad": malformed,
+                        "wrong": [0, 0, 0, 7],
+                        "overflow": [u64::MAX, 1, 0, 0],
+                        "known": [2, 3, 4, 3],
+                        "orphan": [800, 0, 0, 0]
+                    },
+                    "unattributed_parts": [1, 2]
+                },
+                "claude": { "sessions": { "older": 5 }, "unattributed": 0, "session_parts": true }
+            }
+        });
+        fs::write(store.day_path(day), store.encode(archive).unwrap()).unwrap();
+        let restored = store.history(day);
+        let prior = restored.daily(day).unwrap();
+        assert_eq!(prior.tokens, crate::usage::core_counts(75, 5));
+        assert_eq!(prior.parts, [2, 3, 4, 3]);
+
+        let reappeared = snapshot(date, &[(Tool::Codex, Some("legacy"), 25)]);
+        let refreshed = store.record(&reappeared).unwrap();
+        assert_eq!(refreshed.tokens, crate::usage::core_counts(66, 5));
+        assert_eq!(refreshed.parts, [27, 3, 4, 3]);
+        assert_eq!(
+            temp.store().history(day).daily(day).unwrap().parts,
+            refreshed.parts
+        );
+    }
+
+    #[test]
     fn cached_usage_sources_keep_separate_history_in_the_same_desktop_profile() {
         use Tool::*;
         let temp = Fixture::new();
@@ -941,6 +1196,7 @@ mod tests {
             second.activity(date).days[0].tokens,
             crate::usage::core_counts(10, 0)
         );
+        assert_eq!(second.activity(date).days[0].parts, [10, 0, 0, 0]);
         second
             .record(&snapshot(
                 day,
@@ -965,6 +1221,40 @@ mod tests {
         assert_eq!(retained("second")[Antigravity.index()], 50);
         assert_eq!(retained("first")[Amp.index()], 60);
         assert_eq!(retained("second")[Amp.index()], 70);
+    }
+
+    #[test]
+    fn archive_size_fallback_drops_active_categories_before_inactive_sources() {
+        let temp = Fixture::new();
+        let date = "2026-12-01";
+        let day = date.parse().unwrap();
+        let source = |name: &str| Sources {
+            cursor: Some(name.into()),
+            ..Sources::default()
+        };
+        temp.store()
+            .with_sources(source("inactive"))
+            .record(&snapshot(date, &[(Tool::Cursor, Some("saved"), 40)]))
+            .unwrap();
+        let mut active = temp.store().with_sources(source("active"));
+        active
+            .record(&snapshot(date, &[(Tool::Cursor, Some("current"), 80)]))
+            .unwrap();
+        let mut trimmed = active.read_day(day).unwrap();
+        trimmed.clear_matching_parts(&active.sources);
+        let limit = active.encode(&trimmed).unwrap().len() as u64;
+
+        let mut data = active.read_day(day).unwrap();
+        let (bytes, kept) = active.encode_day(&mut data, limit).unwrap();
+        assert!(!kept);
+        assert!(bytes.len() as u64 <= limit);
+        let archived: Scoped<Day> = serde_json::from_slice(&bytes).unwrap();
+        let inactive = archived.value.total(&source("inactive")).unwrap();
+        assert_eq!(inactive.tokens[Tool::Cursor.index()], 40);
+        assert_eq!(inactive.parts, [40, 0, 0, 0]);
+        let current = archived.value.total(&active.sources).unwrap();
+        assert_eq!(current.tokens[Tool::Cursor.index()], 80);
+        assert_eq!(current.parts, [0; 4]);
     }
 
     #[test]

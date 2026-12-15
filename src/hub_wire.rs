@@ -268,7 +268,7 @@ fn local_report(
     let date = snapshot.day;
     let mut days = BTreeMap::new();
     if let Some(history) = history.filter(|h| h.through == date) {
-        for &DailyTotal { day, tokens } in history.days.iter().filter(|row| row.day < date) {
+        for &DailyTotal { day, tokens, .. } in history.days.iter().filter(|row| row.day < date) {
             days.insert(
                 day,
                 Breakdown {
@@ -402,9 +402,11 @@ mod tests {
             through: day,
             days: prior
                 .iter()
-                .map(|&(date, codex, claude)| DailyTotal {
-                    day: date.parse().unwrap(),
-                    tokens: crate::usage::core_counts(codex, claude),
+                .map(|&(date, codex, claude)| {
+                    DailyTotal::new(
+                        date.parse().unwrap(),
+                        crate::usage::core_counts(codex, claude),
+                    )
                 })
                 .collect(),
         };
@@ -653,10 +655,10 @@ mod tests {
         };
         let history = History {
             through: day,
-            days: vec![DailyTotal {
-                day: previous_day,
-                tokens: crate::usage::core_counts(900, 0),
-            }]
+            days: vec![DailyTotal::new(
+                previous_day,
+                crate::usage::core_counts(900, 0),
+            )]
             .into(),
         };
         let observed = "2027-01-01T15:00:00Z".parse().unwrap();

@@ -551,14 +551,23 @@ fn range_token_parts(
                 .snapshot
                 .filter(|snapshot| day.tokens == Some(crate::usage::snapshot_totals(snapshot)))
                 .map(|snapshot| token_parts(snapshot.tools.values()))
-        } else if freshness.history && freshness.recent && !retained.contains(&day.date) {
-            usage
-                .recent
-                .and_then(|reports| reports.overview.get(&day.date))
-                .filter(|row| day.tokens == Some(row.tokens))
-                .map(|row| row.parts)
         } else {
-            None
+            let live = if freshness.history && freshness.recent && !retained.contains(&day.date) {
+                usage
+                    .recent
+                    .and_then(|reports| reports.overview.get(&day.date))
+                    .filter(|row| day.tokens == Some(row.tokens))
+                    .map(|row| row.parts)
+            } else {
+                None
+            };
+            live.or_else(|| {
+                usage
+                    .history?
+                    .daily(day.date)
+                    .filter(|row| day.tokens == Some(row.tokens))
+                    .map(|row| row.parts.map(u128::from))
+            })
         };
         if let Some(known) = known {
             for (sum, part) in parts.iter_mut().zip(known) {
@@ -1085,7 +1094,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn range_ribbon_keeps_retained_tokens_out_of_classified_categories() {
+    fn range_ribbon_uses_retained_categories_only_with_matching_saved_totals() {
         use crate::usage::{ModelReport, OverviewDay, Snapshot, core_counts};
         use chrono::NaiveDate;
 
@@ -1168,6 +1177,28 @@ mod tests {
         days[1].tokens = Some(core_counts(49, 0));
         let parts = range_token_parts(usage, &days, fresh, &[retained]);
         assert_eq!(token_anatomy(204, parts), [30, 60, 10, 20, 84]);
+        let history = crate::history::History {
+            through: today,
+            days: Arc::from([crate::history::DailyTotal {
+                day: retained,
+                tokens: core_counts(35, 0),
+                parts: [7, 23, 0, 5],
+            }]),
+        };
+        let retained_usage = UsageView {
+            history: Some(&history),
+            ..usage
+        };
+        let cached = super::super::export::Freshness {
+            history: false,
+            recent: false,
+            ..fresh
+        };
+        let parts = range_token_parts(retained_usage, &days, cached, &[retained]);
+        assert_eq!(token_anatomy(204, parts), [37, 83, 10, 25, 49]);
+        days[0].tokens = Some(core_counts(36, 0));
+        let parts = range_token_parts(retained_usage, &days, cached, &[retained]);
+        assert_eq!(token_anatomy(205, parts), [30, 60, 10, 20, 85]);
         assert_eq!(token_anatomy(10, [30, 60, 10, 20]), [0, 0, 0, 0, 10]);
     }
 
@@ -1284,16 +1315,18 @@ mod tests {
             days: window_start(today)
                 .iter_days()
                 .take_while(|&date| date < today)
-                .map(|day| DailyTotal {
-                    day,
-                    tokens: core_counts(
-                        0,
-                        if offsets.iter().any(|&offset| day == previous(offset)) {
-                            210
-                        } else {
-                            0
-                        },
-                    ),
+                .map(|day| {
+                    DailyTotal::new(
+                        day,
+                        core_counts(
+                            0,
+                            if offsets.iter().any(|&offset| day == previous(offset)) {
+                                210
+                            } else {
+                                0
+                            },
+                        ),
+                    )
                 })
                 .collect(),
         };
