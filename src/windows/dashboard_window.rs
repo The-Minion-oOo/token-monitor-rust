@@ -1,8 +1,10 @@
 use super::activity::ActivityView;
 use super::appearance::Palette;
 use super::billing::{self, Billing};
+use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
-use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
+use super::dashboard_limits::{Provider, claude_source};
+use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
 use super::{dashboard_dates, dashboard_ribbon, dashboard_trends};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
@@ -140,6 +142,7 @@ pub(super) struct Preferences {
     pub(super) show_velocity: bool,
     pub(super) show_limits: bool,
     pub(super) highlight_low_limits: bool,
+    pub(super) preferred_limit_provider: Option<Provider>,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     date_buttons: dashboard_dates::Choices,
 }
@@ -150,6 +153,7 @@ impl Default for Preferences {
             show_velocity: true,
             show_limits: true,
             highlight_low_limits: true,
+            preferred_limit_provider: None,
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
             date_buttons: dashboard_dates::Choices::default(),
         }
@@ -159,6 +163,7 @@ impl Default for Preferences {
 struct WindowContent {
     preferences: Preferences,
     settings_error: bool,
+    claude_quota: Option<DashboardQuota>,
     pane: Pane,
     period: Period,
     range_buttons: Vec<Period>,
@@ -176,6 +181,7 @@ impl WindowContent {
         Self {
             preferences,
             settings_error: false,
+            claude_quota: None,
             pane: Pane::Overview,
             period,
             range_buttons,
@@ -203,6 +209,7 @@ pub(super) struct Window {
     preferences_file: PathBuf,
     preferences: Preferences,
     main_ranges: dashboard_dates::Main,
+    claude_source: claude_source::Source,
     file: PathBuf,
     saved: Option<Placement>,
     observed: Option<Placement>,
@@ -226,7 +233,12 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn load(root: &Path, sender: Sender<Action>, billing: Arc<Mutex<Billing>>) -> Self {
+    pub(super) fn load(
+        root: &Path,
+        claude_home: &Path,
+        sender: Sender<Action>,
+        billing: Arc<Mutex<Billing>>,
+    ) -> Self {
         let preferences_file = root.join("dashboard-settings.json");
         let mut preferences =
             profile_json::read::<Preferences>(&preferences_file).unwrap_or_default();
@@ -242,6 +254,7 @@ impl Window {
             preferences_file,
             preferences,
             main_ranges,
+            claude_source: claude_source::Source::new(claude_home.to_owned()),
             file,
             saved,
             observed: saved,
@@ -400,6 +413,31 @@ impl Window {
                             {
                                 send(Action::DashboardLimitsHighlight(highlight));
                             }
+                            egui::CollapsingHeader::new(desktop_locale::text(
+                                ui,
+                                Text::DashboardLimitProviderOrder,
+                            ))
+                            .show(ui, |ui| {
+                                let first = content.preferences.preferred_limit_provider;
+                                let order = Provider::order(first);
+                                if ordered_rows::edit(ui, order.map(Provider::label), None)
+                                    .is_some()
+                                {
+                                    send(Action::DashboardLimitsOrder(Some(order[1])));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        first.is_some(),
+                                        egui::Button::new(desktop_locale::text(
+                                            ui,
+                                            Text::DashboardLimitAutomaticOrder,
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    send(Action::DashboardLimitsOrder(None));
+                                }
+                            });
                             let date_buttons = content.preferences.date_buttons;
                             let mut follow = date_buttons.follow_main;
                             ui.label(desktop_locale::text(ui, Text::DashboardRangeButtons));
@@ -497,6 +535,7 @@ impl Window {
                         }
                     }
                     let preferences = content.preferences;
+                    let claude_quota = content.claude_quota;
                     let WindowContent {
                         frame,
                         overview,
@@ -511,7 +550,13 @@ impl Window {
                             if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
-                                open = frame.draw(ui, overview, benchmark, Some(preferences));
+                                open = frame.draw(
+                                    ui,
+                                    overview,
+                                    benchmark,
+                                    Some(preferences),
+                                    claude_quota,
+                                );
                             } else {
                                 ui.small("Reading local usage…");
                             }
@@ -572,6 +617,30 @@ impl Window {
 
     pub(super) fn show_limits(&self) -> bool {
         self.preferences.show_limits && self.overview_period().is_some()
+    }
+
+    pub(super) fn sync_claude_limits(&mut self, ctx: &Context) {
+        let active = self.show_limits();
+        let current = self.claude_source.sync(ctx, active);
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.claude_quota != current {
+            content.claude_quota = current;
+            if self.reading() {
+                ctx.request_repaint_of(id());
+            }
+        }
+    }
+
+    pub(super) fn set_limit_provider_order(&mut self, ctx: &Context, preferred: Option<Provider>) {
+        if self.preferences.preferred_limit_provider != preferred {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    preferred_limit_provider: preferred,
+                    ..self.preferences
+                },
+            );
+        }
     }
 
     pub(super) fn set_show_limits(&mut self, ctx: &Context, enabled: bool) {
@@ -1002,6 +1071,7 @@ mod tests {
         let load = || {
             Window::load(
                 directory.path(),
+                directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
             )
@@ -1033,6 +1103,7 @@ mod tests {
         let load = || {
             Window::load(
                 directory.path(),
+                directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
             )
@@ -1060,6 +1131,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ctx = Context::default();
         let mut window = Window::load(
+            directory.path(),
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
@@ -1117,6 +1189,7 @@ mod tests {
         window.close(&ctx, false);
         assert!(!window.shown());
         let reopened = Window::load(
+            directory.path(),
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),

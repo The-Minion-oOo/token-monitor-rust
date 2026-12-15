@@ -41,6 +41,8 @@ catalog! {
     Sync => ["Multi-device Sync", "多裝置同步", "多设备同步", "기기 간 동기화", "デバイス間の同期", "Sincronização entre dispositivos", "Sincronización entre dispositivos"],
     Limits => ["Limits", "用量上限", "用量上限", "한도", "利用上限", "Limites", "Límites"],
     DashboardLimitsHighlight => ["Highlight low limits", "標示即將用盡的額度", "标出即将用尽的额度", "남은 한도가 적을 때 강조", "残りが少ない上限を強調", "Destacar limites baixos", "Resaltar límites bajos"],
+    DashboardLimitProviderOrder => ["Limit provider order", "額度供應商順序", "额度提供商顺序", "한도 공급자 순서", "利用上限のプロバイダー順", "Ordem dos provedores de limites", "Orden de proveedores de límites"],
+    DashboardLimitAutomaticOrder => ["Use automatic order", "使用自動排序", "使用自动排序", "자동 정렬 사용", "自動並べ替えを使う", "Usar ordem automática", "Usar orden automático"],
     DashboardLimitsRemaining => ["Remaining", "剩餘", "剩余", "남은 양", "残り", "Restante", "Restante"],
     DashboardLimitsEmpty => ["No live limit windows yet", "尚無即時額度", "暂无实时额度", "아직 실시간 한도가 없음", "利用上限のライブデータはありません", "Sem dados de limites em tempo real", "Sin datos de límites en tiempo real"],
     CodexLimits => ["Codex limits", "Codex 用量上限", "Codex 用量上限", "Codex 한도", "Codex の利用上限", "Limites do Codex", "Límites de Codex"],

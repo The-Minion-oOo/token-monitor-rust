@@ -216,9 +216,23 @@ pub(super) struct LimitMarker {
 
 impl LimitRow {
     fn new(window: Window, now: DateTime<Utc>) -> Self {
-        let percent = 100.0 - window.used_percent;
-        let until = window.reset_at().map(|reset| reset - now);
-        let duration = i64::from(window.window_minutes) * 60_000;
+        Self::from_window(
+            window.window_minutes,
+            window.used_percent,
+            window.reset_at(),
+            now,
+        )
+    }
+
+    pub(super) fn from_window(
+        minutes: u32,
+        used: f64,
+        reset: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let percent = 100.0 - used;
+        let until = reset.map(|reset| reset - now);
+        let duration = i64::from(minutes) * 60_000;
         let pace = until
             .map(|until| until.num_milliseconds())
             .and_then(|left| {
@@ -226,14 +240,14 @@ impl LimitRow {
                     .then(|| left as f32 / duration as f32)
             });
         Self {
-            name: match window.window_minutes {
+            name: match minutes {
                 300 => "Session".into(),
                 10080 => "Weekly".into(),
                 minutes => duration_label(minutes),
             },
             reset: until.map_or_else(String::new, limit_countdown),
             reading: format!("{}%", percent.round() as u8),
-            window_minutes: window.window_minutes,
+            window_minutes: minutes,
             remaining_percent: percent,
             pace,
         }

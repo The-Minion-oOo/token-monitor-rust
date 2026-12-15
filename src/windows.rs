@@ -128,6 +128,7 @@ enum Action {
     DashboardVelocity(bool),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
+    DashboardLimitsOrder(Option<dashboard_limits::Provider>),
     DashboardLimitsRestartCollector,
     DashboardRibbon(dashboard_ribbon::RibbonGrouping),
     DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
@@ -488,6 +489,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-limits-hide" => Action::DashboardLimitsVisible(false),
                 "dashboard-window-limits-highlight" => Action::DashboardLimitsHighlight(true),
                 "dashboard-window-limits-normal" => Action::DashboardLimitsHighlight(false),
+                "dashboard-window-limits-order-codex" => {
+                    Action::DashboardLimitsOrder(Some(dashboard_limits::Provider::Codex))
+                }
+                "dashboard-window-limits-order-claude" => {
+                    Action::DashboardLimitsOrder(Some(dashboard_limits::Provider::Claude))
+                }
+                "dashboard-window-limits-order-auto" => Action::DashboardLimitsOrder(None),
                 "dashboard-window-limits-restart-collector" => {
                     Action::DashboardLimitsRestartCollector
                 }
@@ -1810,6 +1818,7 @@ impl TrayApp {
                 .state_root()
                 .join("claude-quota-history.json"),
         );
+        let claude_home = options.config.claude_home.clone();
         let collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
@@ -1867,7 +1876,12 @@ impl TrayApp {
             dashboard_tab: DashboardTab::Overview,
             dashboard_overview_period: Period::Today,
             overview: dashboard::Overview::default(),
-            dashboard_window: dashboard_window::Window::load(&state_root, sender.clone(), billing),
+            dashboard_window: dashboard_window::Window::load(
+                &state_root,
+                &claude_home,
+                sender.clone(),
+                billing,
+            ),
             chrome,
             trends: dashboard_trends::View::default(),
             model_trends: None,
@@ -3794,6 +3808,9 @@ impl eframe::App for TrayApp {
                 Action::DashboardLimitsHighlight(enabled) => {
                     self.dashboard_window.set_highlight_limits(ctx, enabled);
                 }
+                Action::DashboardLimitsOrder(preferred) => self
+                    .dashboard_window
+                    .set_limit_provider_order(ctx, preferred),
                 Action::DashboardLimitsRestartCollector => self.restart_collection(ctx),
                 Action::DashboardRibbon(grouping) => {
                     self.dashboard_window.set_ribbon_grouping(ctx, grouping);
@@ -3929,6 +3946,7 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
+        self.dashboard_window.sync_claude_limits(ctx);
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;
