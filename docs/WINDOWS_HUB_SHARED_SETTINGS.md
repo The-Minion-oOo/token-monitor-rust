@@ -16,7 +16,7 @@ You can save an edit while that Hub reconnects. The app keeps the edit across a 
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, or WorkBuddy Personal. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
+Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, Z.ai Team, Qoder, Sub2API, WorkBuddy Personal, or Command Code. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
 
@@ -78,3 +78,11 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden CPU | 25.7 CPU seconds per minute | 5-second interval, extrapolated |
 
 [Raw Windows benchmark](../benchmarks/windows_hub_shared_settings_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+
+### Command Code account labels
+
+A verified Command Code account can use a shared label. The label follows the account across cookie rotation and subscription changes. The quota check still shows its meters when the account lookup fails or returns no usable user ID.
+
+I compared two generated replies with Javis v0.109.0. The Rust desktop matched the reference keys, applied the saved card order, replayed an offline edit after restarting, and cleared a label against both Hubs. The other provider's label stayed in place. The pending edit journal held the shared key and label without the input credentials or the connection address.
+
+The replay loads two generated accounts together. A regular Windows quota check uses the selected account. Live Command Code sign-in remains open. [Replay with `--provider commandcode`](../benchmarks/windows_hub_provider_labels.py) · [Javis Command Code adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/commandcode/limits.js)
