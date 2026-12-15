@@ -116,6 +116,7 @@ impl TrayApp {
             &days,
             self.usage_freshness(),
             range_usage.pricing.is_some(),
+            self.lifetime_overview.as_ref(),
         );
         if self.benchmark && self.overview.reported_metrics != Some((period, totals, metrics)) {
             self.overview.reported_metrics = Some((period, totals, metrics));
@@ -277,7 +278,20 @@ fn overview_metrics(
     days: &[ChartDay],
     fresh: super::export::Freshness,
     month_priced: bool,
+    lifetime: Option<&crate::usage::LifetimeOverview>,
 ) -> OverviewCounts {
+    if period == Period::AllTime {
+        return lifetime
+            .filter(|report| {
+                fresh.snapshot
+                    && fresh.lifetime
+                    && usage.lifetime.is_some()
+                    && usage
+                        .snapshot
+                        .is_some_and(|snapshot| report.today == super::snapshot_totals(snapshot))
+            })
+            .map_or_else(OverviewCounts::default, |report| report.counts);
+    }
     let Some(recent) = usage.recent.filter(|_| fresh.snapshot && fresh.recent) else {
         return OverviewCounts::default();
     };
@@ -286,7 +300,6 @@ fn overview_metrics(
             recent,
             [(usage.today, usage.snapshot.map(super::snapshot_totals))],
         ),
-        Period::AllTime => OverviewCounts::default(),
         period if fresh.history && (period != Period::Month || month_priced) => {
             overview_counts(recent, days.iter().map(|day| (day.date, day.tokens)))
         }
@@ -298,10 +311,7 @@ fn overview_counts(
     recent: &RecentModelReports,
     days: impl IntoIterator<Item = (chrono::NaiveDate, Option<ByTool<u64>>)>,
 ) -> OverviewCounts {
-    let mut result = OverviewCounts {
-        messages: Some(0),
-        active_ms: Some(0),
-    };
+    let mut result = OverviewCounts::ZERO;
     let mut covered = false;
     for (date, tokens) in days {
         let row = match (recent.overview.get(&date), tokens) {
@@ -310,14 +320,7 @@ fn overview_counts(
             _ => return OverviewCounts::default(),
         };
         covered = true;
-        result.messages = result
-            .messages
-            .zip(row.counts.messages)
-            .and_then(|(sum, value)| sum.checked_add(value));
-        result.active_ms = result
-            .active_ms
-            .zip(row.counts.active_ms)
-            .and_then(|(sum, value)| sum.checked_add(value));
+        result = result.add(row.counts);
     }
     if covered {
         result
@@ -1046,7 +1049,7 @@ mod tests {
             let (days, range) = usage.selected_range(period);
             assert_eq!(range.totals.unwrap().iter().sum::<u128>(), tokens);
             assert_eq!(
-                overview_metrics(usage, period, &days, fresh(), period == Period::Month),
+                overview_metrics(usage, period, &days, fresh(), period == Period::Month, None),
                 OverviewCounts {
                     messages: Some(messages),
                     active_ms: Some(active_ms)
@@ -1069,12 +1072,12 @@ mod tests {
             },
         ] {
             assert_eq!(
-                overview_metrics(usage, Period::Last30, &days, readiness, false),
+                overview_metrics(usage, Period::Last30, &days, readiness, false, None),
                 OverviewCounts::default(),
             );
         }
         assert_eq!(
-            overview_metrics(usage, Period::AllTime, &days, fresh(), false),
+            overview_metrics(usage, Period::AllTime, &days, fresh(), false, None),
             OverviewCounts::default(),
         );
     }

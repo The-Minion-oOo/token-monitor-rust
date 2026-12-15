@@ -571,6 +571,11 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    #[cfg(windows)]
+    pub(crate) fn reported_active_ms(&self) -> Option<u64> {
+        self.total_active_ms
+    }
+
     pub(crate) fn omitted_daily_active_ms(&self) -> Option<u64> {
         let total = self.total_active_ms?;
         let daily = self

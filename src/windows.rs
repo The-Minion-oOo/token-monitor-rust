@@ -1539,6 +1539,7 @@ struct TrayApp {
     recent_reconciled: bool,
     lifetime_reconciled: bool,
     lifetime: Option<ModelReport>,
+    lifetime_overview: Option<crate::usage::LifetimeOverview>,
     lifetime_error: Option<&'static str>,
     recent_models: Option<RecentModelReports>,
     recent_models_error: Option<&'static str>,
@@ -1682,6 +1683,7 @@ impl TrayApp {
             recent_reconciled: false,
             lifetime_reconciled: false,
             lifetime: None,
+            lifetime_overview: None,
             lifetime_error: None,
             recent_models: None,
             recent_models_error: None,
@@ -3051,6 +3053,7 @@ impl TrayApp {
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
         self.lifetime = None;
+        self.lifetime_overview = None;
         self.recent_models = None;
         self.lifetime_error = None;
         self.recent_models_error = None;
@@ -3092,6 +3095,7 @@ impl TrayApp {
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
         self.lifetime = None;
+        self.lifetime_overview = None;
         self.lifetime_error = None;
         self.recent_models = None;
         self.recent_models_error = None;
@@ -3342,9 +3346,9 @@ impl eframe::App for TrayApp {
                 Update::Lifetime(revision, result) if self.collector.is_current_price(revision) => {
                     publish_hub |= self.lifetime.is_some() || result.is_ok();
                     self.lifetime_reconciled = result.is_ok();
-                    (self.lifetime, self.lifetime_error) = match result {
-                        Ok(report) => (Some(report), None),
-                        Err(message) => (None, Some(message)),
+                    (self.lifetime, self.lifetime_overview, self.lifetime_error) = match result {
+                        Ok(report) => (Some(report.models), report.overview, None),
+                        Err(message) => (None, None, Some(message)),
                     };
                 }
                 Update::RecentModels(revision, result)
@@ -3736,7 +3740,8 @@ impl eframe::App for TrayApp {
         let model_watch = self
             .bubble
             .cost_watch()
-            .with_recent(overview_period.is_some_and(|period| period != Period::AllTime));
+            .with_recent(overview_period.is_some_and(|period| period != Period::AllTime))
+            .with_lifetime(overview_period == Some(Period::AllTime));
         let models_missing = (model_watch.includes(crate::usage::ModelWatch::Recent)
             && !self.recent_reconciled)
             || (model_watch.includes(crate::usage::ModelWatch::Lifetime)
