@@ -49,13 +49,14 @@ def write_project_fixture(root):
 
 def verify_project_costs(rows, count):
     expected = [(210 * count, 0.00156 * count, 0), (140 * count, 0.00132 * count, 0)]
-    assert len(rows) == len(expected), rows
+    if len(rows) != len(expected):
+        raise ValueError(f'Expected two priced project rows: {rows}')
     for (tokens, cost, unpriced), (expected_tokens, expected_cost, expected_unpriced) in zip(
         sorted(rows), sorted(expected)
     ):
-        assert tokens == expected_tokens, rows
-        assert math.isclose(cost, expected_cost, rel_tol=0, abs_tol=1e-9), rows
-        assert unpriced == expected_unpriced, rows
+        if (tokens != expected_tokens or unpriced != expected_unpriced
+                or not math.isclose(cost, expected_cost, rel_tol=0, abs_tol=1e-9)):
+            raise ValueError(f'Project tokens, prices, or unpriced tokens differ: {rows}')
 
 
 def rust_dashboard(process, counts, check_costs=False):
@@ -123,7 +124,8 @@ def javis_dashboard(process, port, counts, dates, check_costs=False):
                     nativeProjects: stats?.nativeProjects?.today || {}
                 });
                 return rows.map(row => ({
-                    label: row.name, tokens: row.value, clients: row.clientTokens, cost: row.cost
+                    label: row.name, tokens: row.value, clients: row.clientTokens, cost: row.cost,
+                    unpriced: row.unpricedTokens ?? 0
                 }));
             })()''')
             return last_projects if len(last_projects) == 2 else None
@@ -138,10 +140,14 @@ def javis_dashboard(process, port, counts, dates, check_costs=False):
         if labels != expected:
             raise ValueError(f'Javis project labels or totals differ from the fixture: {labels}')
         if check_costs:
-            verify_project_costs([(row['tokens'], row['cost'], 0) for row in projects], counts['today'])
+            verify_project_costs(
+                [(row['tokens'], row['cost'], row['unpriced']) for row in projects],
+                counts['today'],
+            )
         else:
             for row in projects:
                 row.pop('cost', None)
+                row.pop('unpriced', None)
 
         def history_ready():
             daily = widget.evaluate('''(async () => {
