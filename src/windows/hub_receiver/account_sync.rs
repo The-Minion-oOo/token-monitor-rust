@@ -21,6 +21,7 @@ pub(in crate::windows) enum Provider {
     Codex,
     Notion,
     OpenDesign,
+    Qoder,
     Volcengine,
     ZaiTeam,
 }
@@ -31,6 +32,7 @@ impl Provider {
             Self::Codex => "codex",
             Self::Notion => "notion",
             Self::OpenDesign => "opendesign",
+            Self::Qoder => "qoder",
             Self::Volcengine => "volcengine",
             Self::ZaiTeam => "zaiteam",
         }
@@ -68,6 +70,7 @@ impl Edit {
         let (provider, key) = match self.key.split_once('/') {
             Some(("notion", key)) => (Provider::Notion, key),
             Some(("opendesign", key)) => (Provider::OpenDesign, key),
+            Some(("qoder", key)) => (Provider::Qoder, key),
             Some(("volcengine", key)) => (Provider::Volcengine, key),
             Some(("zaiteam", key)) => (Provider::ZaiTeam, key),
             Some(_) => return None,

@@ -236,6 +236,85 @@ fn qoder_checks_only_the_copied_usage_url_and_uses_its_quota() {
 }
 
 #[test]
+fn qoder_names_only_accounts_identified_by_the_quota_response() {
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../../benchmarks/qoder_quota_fixtures.json"
+    ))
+    .unwrap();
+    let replay = |host: &str, route: &str, cookie: &str, body: &Value| {
+        Provider::Qoder.check_with(
+            cookie,
+            &format!("https://{host}{route}"),
+            &AtomicBool::new(false),
+            |_, _, _, _| Ok(serde_json::to_vec(body).unwrap()),
+        )
+    };
+    let mut personal = fixtures["personal"].clone();
+    personal["userId"] = json!(" user-1 ");
+    let mut team = fixtures["team"].clone();
+    team["data"]["user_id"] = json!("user-1");
+
+    for (host, digest) in [
+        (
+            "qoder.com",
+            "sha256:65a10997bd922c39c4d7013d896e09ab181eacb35a1f781f106e533df1ecb65f",
+        ),
+        (
+            "qoder.com.cn",
+            "sha256:8665aa2e24f94f195fca379093eabedca41daecb1df63b25cc188d73d1bc62fd",
+        ),
+    ] {
+        for (route, body) in [(QODER_CREDITS_ROUTE, &personal), (QODER_TEAM_ROUTE, &team)] {
+            for cookie in ["session=fixture-original", "session=fixture-rotated"] {
+                let report = replay(host, route, cookie, body).unwrap();
+                let account = report.rows[0].account.as_ref().unwrap();
+                assert_eq!(account.provider, AccountProvider::Qoder);
+                assert_eq!(account.key, digest);
+            }
+        }
+    }
+
+    for (camel, snake) in [
+        (Value::Null, Value::Null),
+        (json!("unknown"), Value::Null),
+        (json!("user-1"), json!("other-user")),
+        (json!("user-1"), json!({})),
+        (json!(9_007_199_254_740_992_u64), Value::Null),
+    ] {
+        personal["userId"] = camel;
+        personal["user_id"] = snake;
+        let report = replay(
+            "qoder.com",
+            QODER_CREDITS_ROUTE,
+            "qoderuid=fixture",
+            &personal,
+        )
+        .unwrap();
+        assert_eq!(report.rows[0].amount, Amount::Used(25.0));
+        assert!(report.rows[0].account.is_none());
+    }
+    personal["userId"] = json!(1234);
+    personal["user_id"] = json!("1234");
+    let report = replay(
+        "qoder.com",
+        QODER_CREDITS_ROUTE,
+        "session=fixture",
+        &personal,
+    )
+    .unwrap();
+    assert!(report.rows[0].account.is_some());
+    assert_eq!(
+        replay(
+            "qoder.com",
+            QODER_CREDITS_ROUTE,
+            "session=fixture",
+            &json!({"userId":"user-1"})
+        ),
+        Err(Error::Invalid)
+    );
+}
+
+#[test]
 fn qoder_rejects_unbound_urls_and_unsafe_cookie_input_before_sending() {
     let valid = format!("https://qoder.com{QODER_CREDITS_ROUTE}");
     let long = format!(
