@@ -1,3 +1,4 @@
+mod date_tabs;
 pub(super) mod model_rows;
 pub(super) mod session_rows;
 
@@ -329,7 +330,7 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
     order: [Section; 4],
@@ -337,6 +338,8 @@ struct Layout {
     default_range: Period,
     #[serde(default = "default_middle_range")]
     middle_range: Period,
+    #[serde(default, deserialize_with = "date_tabs::deserialize_order")]
+    date_tabs: Vec<Period>,
     #[serde(default)]
     show_live_rate: bool,
     #[serde(default = "limits_default")]
@@ -365,6 +368,7 @@ impl Default for Layout {
             hidden: [false; 4],
             default_range: Period::Today,
             middle_range: default_middle_range(),
+            date_tabs: Vec::new(),
             show_live_rate: false,
             show_limits: true,
             show_exact_trend_tokens: false,
@@ -393,7 +397,7 @@ impl Layout {
         atomic_file::write(path, &serde_json::to_vec(self)?)
     }
 
-    fn visible(self) -> impl Iterator<Item = Section> {
+    fn visible(&self) -> impl Iterator<Item = Section> + use<> {
         self.order
             .into_iter()
             .zip(self.hidden)
@@ -412,6 +416,7 @@ pub(super) struct Settings {
     draft: Layout,
     unreadable: bool,
     message: Option<&'static str>,
+    date_tabs_save_failed: bool,
 }
 
 impl Settings {
@@ -423,15 +428,61 @@ impl Settings {
         };
         Self {
             path,
+            draft: saved.clone(),
             saved,
-            draft: saved,
             unreadable,
             message: None,
+            date_tabs_save_failed: false,
         }
     }
 
     pub(super) fn default_range(&self) -> Period {
-        self.saved.default_range
+        self.visible_range(self.saved.default_range)
+    }
+
+    pub(super) fn visible_range(&self, selected: Period) -> Period {
+        date_tabs::visible_range(self.date_tabs(), selected)
+    }
+
+    pub(super) fn date_tabs(&self) -> &[Period] {
+        &self.saved.date_tabs
+    }
+
+    pub(super) fn date_tab_settings(&mut self, ui: &mut Ui, selected: &mut Period) {
+        if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
+            self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
+        }
+        if self.date_tabs_save_failed {
+            ui.label(RichText::new("Could not save date tabs. Try again.").color(muted(ui)));
+        }
+    }
+
+    fn save_date_tabs(&mut self, order: Vec<Period>, selected: &mut Period) -> io::Result<()> {
+        if order == self.saved.date_tabs {
+            return Ok(());
+        }
+        let saved = Layout {
+            date_tabs: order,
+            ..self.saved.clone()
+        };
+        self.save_date_preference(saved)?;
+        *selected = if self.saved.date_tabs.is_empty() && Period::MIDDLE.contains(selected) {
+            self.saved.middle_range
+        } else {
+            self.visible_range(*selected)
+        };
+        Ok(())
+    }
+
+    fn save_date_preference(&mut self, layout: Layout) -> io::Result<()> {
+        if self.unreadable {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        layout.save(&self.path)?;
+        self.draft.middle_range = layout.middle_range;
+        self.draft.date_tabs.clone_from(&layout.date_tabs);
+        self.saved = layout;
+        Ok(())
     }
 
     pub(super) fn middle_range(&self) -> Period {
@@ -445,17 +496,10 @@ impl Settings {
         if self.saved.middle_range == period {
             return Ok(());
         }
-        if self.unreadable {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let saved = Layout {
+        self.save_date_preference(Layout {
             middle_range: period,
-            ..self.saved
-        };
-        saved.save(&self.path)?;
-        self.saved = saved;
-        self.draft.middle_range = period;
-        Ok(())
+            ..self.saved.clone()
+        })
     }
 
     pub(super) fn sections(&self) -> impl Iterator<Item = Section> + use<> {
@@ -476,7 +520,7 @@ impl Settings {
 
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
-        let previous = self.draft;
+        let previous = self.draft.clone();
         ui.heading("Home layout");
         let range = ui
             .horizontal_wrapped(|ui| {
@@ -524,7 +568,7 @@ impl Settings {
                     Ok(()) => {
                         new_range = (self.saved.default_range != self.draft.default_range)
                             .then_some(self.draft.default_range);
-                        self.saved = self.draft;
+                        self.saved.clone_from(&self.draft);
                         self.unreadable = false;
                         self.message = Some("Home layout saved.");
                         if !save.clicked_by(egui::PointerButton::Primary) {
@@ -537,6 +581,7 @@ impl Settings {
             if ui.button("Reset defaults").clicked() {
                 self.draft = Layout {
                     middle_range: self.saved.middle_range,
+                    date_tabs: self.saved.date_tabs.clone(),
                     ..Layout::default()
                 };
                 self.message = None;
@@ -556,6 +601,101 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn date_tabs_keep_layout_drafts_and_restore_the_remembered_range() {
+        use Period::*;
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.remember_middle_range(Last30).unwrap();
+        settings.draft.show_live_rate = true;
+
+        let mut selected = Today;
+        let order = vec![Week, Last30, AllTime, Last7, Month, Yesterday];
+        settings
+            .save_date_tabs(order.clone(), &mut selected)
+            .unwrap();
+        assert_eq!(selected, Week);
+        assert_eq!(settings.default_range(), Week);
+        assert_eq!(settings.middle_range(), Last30);
+        assert!(settings.draft.show_live_rate);
+        assert!(!settings.saved.show_live_rate);
+
+        let mut reopened = Settings::open(root.path());
+        assert_eq!(reopened.date_tabs(), order);
+        assert_eq!(reopened.default_range(), Week);
+        let path = root.path().join("home-layout.json");
+        let backup = root.path().join("backup.json");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(reopened.save_date_tabs(Vec::new(), &mut selected).is_err());
+        assert_eq!(reopened.date_tabs(), order);
+        assert_eq!(selected, Week);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&backup, &path).unwrap();
+
+        let without_day = vec![AllTime, Last30, Week];
+        reopened
+            .save_date_tabs(without_day.clone(), &mut selected)
+            .unwrap();
+        assert_eq!(selected, Week);
+        assert_eq!(reopened.default_range(), AllTime);
+        reopened
+            .save_date_tabs(vec![AllTime, Last30, Last7], &mut selected)
+            .unwrap();
+        assert_eq!(selected, AllTime);
+        selected = Last7;
+        reopened.save_date_tabs(Vec::new(), &mut selected).unwrap();
+        assert_eq!(selected, Last30);
+        assert_eq!(reopened.default_range(), Today);
+        assert!(Settings::open(root.path()).date_tabs().is_empty());
+    }
+
+    #[test]
+    fn invalid_or_future_date_tabs_keep_other_home_preferences() {
+        use Period::*;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home-layout.json");
+        for (tabs, expected) in [
+            (serde_json::json!(["week", null, "later", "week"]), &[][..]),
+            (serde_json::json!({"week": true}), &[][..]),
+            (
+                serde_json::json!(["today", {"week": null}, "allTime"]),
+                &[][..],
+            ),
+            (
+                serde_json::json!([
+                    "last7",
+                    "week",
+                    "last7",
+                    "today",
+                    "last30",
+                    "allTime",
+                    "month",
+                    "yesterday"
+                ]),
+                &[Last7, Week, Today, Last30, AllTime, Month][..],
+            ),
+            (
+                serde_json::json!(["today", "last30", "allTime"]),
+                &[Today, Last30, AllTime][..],
+            ),
+        ] {
+            let mut layout = serde_json::to_value(Layout {
+                show_live_rate: true,
+                middle_range: Last30,
+                ..Layout::default()
+            })
+            .unwrap();
+            layout["dateTabs"] = tabs;
+            fs::write(&path, serde_json::to_vec(&layout).unwrap()).unwrap();
+            let settings = Settings::open(root.path());
+            assert!(!settings.unreadable);
+            assert!(settings.show_live_rate());
+            assert_eq!(settings.middle_range(), Last30);
+            assert_eq!(settings.date_tabs(), expected);
+        }
+    }
 
     #[test]
     fn home_quota_rounds_remaining_and_keeps_short_reset_labels() {
@@ -627,7 +767,7 @@ mod tests {
             .remember_middle_range(Period::Last7)
             .unwrap();
         assert_eq!(Settings::open(&root).middle_range(), Period::Last7);
-        let mut draft = previous_layout.saved;
+        let mut draft = previous_layout.saved.clone();
         draft.move_row(3, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
         draft.hidden[0] = false;

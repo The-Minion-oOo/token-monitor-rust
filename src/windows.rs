@@ -3861,11 +3861,23 @@ impl eframe::App for TrayApp {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
                 if matches!(self.page, Page::Usage | Page::Tools | Page::Models) {
+                    let order = self.home_settings.date_tabs();
+                    self.period = self.home_settings.visible_range(self.period);
                     let mut remembered = None;
-                    self.chrome.home_header(ui, |ui| {
-                        remembered =
-                            usage_dates(ui, &mut self.period, self.home_settings.middle_range());
-                    });
+                    if order.is_empty() {
+                        self.chrome.home_header(ui, |ui| {
+                            remembered = usage_dates(
+                                ui,
+                                &mut self.period,
+                                self.home_settings.middle_range(),
+                            );
+                        });
+                    } else {
+                        let width = custom_date_tabs_width(ui, order);
+                        self.chrome.home_header_with_dates_width(ui, width, |ui| {
+                            custom_date_tabs(ui, &mut self.period, order);
+                        });
+                    }
                     if let Some(period) = remembered {
                         const SAVE_ERROR: &str = "Could not remember the date range.";
                         if self.home_settings.remember_middle_range(period).is_err() {
@@ -4071,8 +4083,8 @@ fn format_rate(value: f64) -> String {
     }
 }
 
-fn date_tab(period: Period, selected: Period, language: Language) -> egui::Button<'static> {
-    let label = match period {
+fn date_tab_label(period: Period, language: Language) -> String {
+    match period {
         Period::Today => language.text(Text::Day).to_uppercase(),
         Period::Month => language.text(Text::Month).to_uppercase(),
         Period::AllTime => language.text(Text::Total).to_uppercase(),
@@ -4080,8 +4092,17 @@ fn date_tab(period: Period, selected: Period, language: Language) -> egui::Butto
         Period::Week => "WEEK".into(),
         Period::Last7 => "7D".into(),
         Period::Last30 => "30D".into(),
-    };
-    egui::Button::selectable(period == selected, RichText::new(label).monospace().small())
+    }
+}
+
+fn date_tab_text(period: Period, language: Language) -> RichText {
+    RichText::new(date_tab_label(period, language))
+        .monospace()
+        .small()
+}
+
+fn date_tab(period: Period, selected: Period, language: Language) -> egui::Button<'static> {
+    egui::Button::selectable(period == selected, date_tab_text(period, language))
         .min_size(egui::vec2(42.0, 22.0))
 }
 
@@ -4099,6 +4120,44 @@ fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             content(ui)
         })
         .inner
+}
+
+fn custom_date_tabs_width(ui: &Ui, order: &[Period]) -> f32 {
+    let language = desktop_locale::language(ui);
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let tab_widths: f32 = order
+        .iter()
+        .map(|&period| {
+            let title = egui::WidgetText::from(date_tab_text(period, language));
+            let galley = title.into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Button,
+            );
+            (galley.size().x + padding).max(42.0)
+        })
+        .sum();
+    tab_widths + 2.0 * order.len() as f32 + 4.0
+}
+
+fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
+    let language = desktop_locale::language(ui);
+    date_bar(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for &period in order {
+                let tab = ui
+                    .add(
+                        date_tab(period, *selected, language).wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                    .on_hover_text(language.text(period.title()));
+                if tab.clicked() {
+                    *selected = period;
+                    tab.request_focus();
+                }
+            }
+        });
+    });
 }
 
 fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option<Period> {
