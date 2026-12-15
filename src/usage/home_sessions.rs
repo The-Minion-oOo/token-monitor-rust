@@ -267,6 +267,7 @@ mod tests {
             projects: Default::default(),
             local_cost: Default::default(),
             native_total: None,
+            recorded_calls: None,
         };
         let day = |year, month, number, sessions| Snapshot {
             day: NaiveDate::from_ymd_opt(year, month, number).unwrap(),

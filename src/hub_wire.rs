@@ -390,6 +390,7 @@ mod tests {
                 projects: ["private-project".into()].into(),
                 local_cost: Default::default(),
                 native_total: None,
+                recorded_calls: None,
             }],
         }
     }

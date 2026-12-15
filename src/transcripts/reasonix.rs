@@ -279,6 +279,7 @@ pub(crate) fn append_sessions(
                     },
                 },
                 native_total: total,
+                recorded_calls: None,
             };
             if latest
                 .get(&id)
