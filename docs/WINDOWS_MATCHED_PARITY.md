@@ -429,3 +429,16 @@ I checked Javis v0.109.0 with the generated Tools fixture. Last 30 Days stayed s
 Rust uses the same date selection across those three views. The running fixture kept 920 tokens and two model rows when moving between Tools and Models. With Day set as the startup range, the reopened profile showed 400 tokens and kept 30D in the middle. Rust applies the saved default range at startup and when opening Home from the tray. [Default range](WINDOWS_HOME.md)
 
 The middle button selects its range on the first click and opens the menu when clicked again. The egui test exercised mouse clicks, Arrow Up and Down, Enter, Escape, Tab, and Shift-Tab. The profile test kept unsaved layout edits separate from the date preference and retried a failed save. Native keyboard checks and matched window captures remain open.
+
+## Custom usage date tabs
+
+Open Settings → Main → Date tabs to choose three to six ranges for Home, Tools, and Models. Click a tab to move it between Shown and Available. Drag the tabs or use Alt+Left and Alt+Right to change the order. Reset date tabs restores the three default buttons and the remembered middle range.
+
+| Check | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Show, hide, and reorder tabs | Up to six distinct ranges. | Up to six distinct ranges. |
+| Remove the active range | Selects the first shown range. | Selects the first shown range. |
+| Reopen with the initial range hidden | Opens the first shown range. | Opens the first shown range and keeps the configured startup choice for when it becomes visible. |
+| Reset while a custom middle range is selected | Restores the remembered middle range. | Restores the remembered middle range. |
+
+The Javis run used an isolated profile. Rust tests exercised pointer and keyboard input in egui, both themes at 212.5, 340, and 900 logical pixels, a failed settings write, and reopening. With Day configured and hidden, the running Rust fixture showed Week with 660 tokens in Tools and Models. With Last 30 Days configured and shown, both views reported 920 tokens. Matched Windows captures and native input checks remain open.
