@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod tests;
 
 use super::{
-    Error, http,
-    readings::{Amount, Reading, Snapshot, meter, number},
+    AccountIdentity, AccountProvider, Error, http,
+    readings::{Amount, Reading, Snapshot, identify, meter, number},
     valid_key,
 };
 
@@ -111,10 +111,10 @@ impl Draft {
         } else {
             mode.endpoint()
         };
-        let base = if mode == Mode::Custom {
-            origin.base.as_str()
-        } else {
-            origin.base.strip_suffix("/v1").unwrap_or(&origin.base)
+        let base = match mode {
+            Mode::Custom => origin.base.as_str(),
+            Mode::Sub2Api => sub2api_base_path(&origin.base),
+            _ => origin.base.strip_suffix("/v1").unwrap_or(&origin.base),
         };
         let route = format!("{base}{route}");
         let user_id = self.user_id.trim();
@@ -245,6 +245,19 @@ fn positive_id(value: &str) -> bool {
         && value.bytes().any(|byte| byte != b'0')
 }
 
+fn sub2api_base_path(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    let split = path.len().saturating_sub(3);
+    if path
+        .get(split..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("/v1"))
+    {
+        &path[..split]
+    } else {
+        path
+    }
+}
+
 fn optional_field(path: &str) -> Option<Option<Vec<String>>> {
     if path.trim().is_empty() {
         Some(None)
@@ -268,6 +281,38 @@ struct Custom {
     currency: String,
     divisor: f64,
     api_key_header: bool,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Sub2ApiAccountsFixture {
+    sub2api: [Sub2ApiAccountFixture; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct Sub2ApiAccountFixture {
+    server: String,
+    quota: Value,
+}
+
+impl Sub2ApiAccountsFixture {
+    pub(super) fn read(self) -> Result<Snapshot, Error> {
+        let [first, second] = self.sub2api;
+        let check = |fixture: Sub2ApiAccountFixture| {
+            let request = Draft {
+                server: fixture.server,
+                ..Draft::default()
+            }
+            .request(Mode::Sub2Api)
+            .ok_or(Error::Invalid)?;
+            let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
+            request.check_with("fixture-key", &AtomicBool::new(false), |_, _, _, _| {
+                Ok(payload.clone())
+            })
+        };
+        let mut snapshot = check(first)?;
+        snapshot.rows.extend(check(second)?.rows);
+        Ok(snapshot)
+    }
 }
 
 impl Request {
@@ -326,6 +371,7 @@ impl Request {
         };
         let data = read(&self.route, Some(auth))?;
         let rows = self.parse(&data, unit)?;
+        let rows = identify(rows, self.sub2api_identity(&data["data"]["id"]));
         let notices =
             if unit.is_none() && matches!(self.mode, Mode::NewApiAccount | Mode::NewApiKey) {
                 vec!["The server did not supply a conversion rate. Amounts use its quota units."]
@@ -338,6 +384,38 @@ impl Request {
             spending_enabled: None,
             notices,
         })
+    }
+
+    fn sub2api_identity(&self, id: &Value) -> Option<AccountIdentity> {
+        if self.mode != Mode::Sub2Api {
+            return None;
+        }
+        let id = if let Some(id) = id.as_str().filter(|id| positive_id(id)) {
+            id.trim_start_matches('0').to_owned()
+        } else {
+            const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+            id.as_u64()
+                .filter(|id| (1..=JS_MAX_SAFE_INTEGER).contains(id))?
+                .to_string()
+        };
+        let host = self.origin.host.to_ascii_lowercase();
+        // JavaScript URL normalization also accepts shorthand IPv4 addresses.
+        // Only link a numeric host when Rust can verify the same canonical address.
+        let last = host.rsplit('.').next()?;
+        let numeric_host = last.bytes().all(|byte| byte.is_ascii_digit())
+            || last.strip_prefix("0x").is_some_and(|hex| {
+                !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+        if numeric_host && host.parse::<std::net::Ipv4Addr>().is_err() {
+            return None;
+        }
+        let base = self.route.strip_suffix(Mode::Sub2Api.endpoint())?;
+        let authority = self.origin().to_ascii_lowercase();
+        let url = format!("https://{authority}{base}");
+        Some(AccountIdentity::from_verified_parts(
+            AccountProvider::ThirdParty,
+            &["sub2api", &url, &id],
+        ))
     }
 
     fn parse(&self, payload: &Value, unit: Option<f64>) -> Result<Vec<Reading>, Error> {

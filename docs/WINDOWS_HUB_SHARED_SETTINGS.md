@@ -36,6 +36,14 @@ flowchart LR
 
 I used generated personal and team replies with 25% and 20% used. Javis v0.109.0's Qoder adapter produced the two keys from those replies. The Rust desktop applied the saved ordering, replayed a queued edit after restart, and cleared a label against both the Rust and Javis Hubs. The unrelated provider kept its original entry. The replay supplies two cards together. A regular quota check uses the selected URL. [Replay with `--provider qoder`](../benchmarks/windows_hub_provider_labels.py) · [Javis Qoder adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/qoder/limits.js)
 
+### Sub2API account labels
+
+A successful Sub2API balance check uses the deployment address and verified account ID to find the shared label. The same account ID on another deployment has its own label. Changing the access token keeps the label when the deployment and verified ID stay the same.
+
+Two generated deployments returned the same account ID. Javis v0.109.0 produced distinct keys for the deployments and kept the first key after token rotation. The Rust desktop matched those keys against both Hubs. It applied the saved ordering, replayed an edit after restarting, and cleared the label without changing the other provider. Neither deployment addresses nor account IDs or access tokens appeared in the pending edit journal. [Replay with `--provider thirdparty`](../benchmarks/windows_hub_provider_labels.py) · [Javis Sub2API adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/thirdparty/limits.js)
+
+The replay provides two generated cards together. A regular balance check reads the deployment entered in Tool quotas.
+
 ## Windows replay
 
 I ran two Windows clients against both the Rust and Javis v0.108.0 Node Hubs. For every document, both clients could read a saved revision. A stale save returned `409` with the current value. The retry saved the next revision. Two simultaneous saves against the same revision returned one `200` and one `409`.

@@ -1,4 +1,4 @@
-"""Replay shared labels and order for generated Ark, Z.ai Team and Qoder accounts."""
+"""Replay shared labels and order for generated Ark, Z.ai Team, Qoder and Sub2API accounts."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -65,6 +65,47 @@ Promise.all([key('global', personal, 'Credits', 25), key('cn', withoutId, 'Team 
     source = reference / 'src/shared/providers/qoder/limits.js'
     return json.loads(subprocess.check_output(
         ['node', '-e', program, str(source), json.dumps(fixture['qoder'])],
+        encoding='utf-8', timeout=10,
+    ))
+
+
+def sub2api_fixture_keys(reference, fixture):
+    program = """
+const assert = require('node:assert/strict');
+const { fetchThirdPartyLimits } = require(process.argv[1]);
+const accounts = JSON.parse(process.argv[2]);
+async function key(account, accessToken) {
+    const resolved = [];
+    const [result] = await fetchThirdPartyLimits({ thirdPartyProfiles: {
+        'Fixture account': { adapter: 'sub2api', baseUrl: account.server, accessToken }
+    } }, {
+        env: {},
+        fetch: async (url) => {
+            const path = new URL(url).pathname;
+            if (path.endsWith('/api/v1/auth/me')) {
+                return { ok: true, status: 200, json: async () => account.quota };
+            }
+            if (path.endsWith('/api/v1/usage/stats') || path.endsWith('/api/v1/usage/dashboard/stats')) {
+                return { ok: false, status: 404 };
+            }
+            throw new Error('Unexpected fixture route');
+        },
+        onThirdPartyAccountKeyResolved: ({ accountKey }) => resolved.push(accountKey)
+    });
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(resolved, [result.accountKey]);
+    return result.accountKey;
+}
+Promise.all(accounts.map((account) => key(account, 'fixture-token')))
+    .then(async (keys) => {
+        assert.equal(await key(accounts[0], 'rotated-token'), keys[0]);
+        console.log(JSON.stringify(keys));
+    })
+    .catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    source = reference / 'src/shared/providers/thirdparty/limits.js'
+    return json.loads(subprocess.check_output(
+        ['node', '-e', program, str(source), json.dumps(fixture['sub2api'])],
         encoding='utf-8', timeout=10,
     ))
 
@@ -144,6 +185,19 @@ def replay(args, root, mode, fixture, keys, private):
 
 
 def provider_fixture(provider):
+    if provider == 'thirdparty':
+        source = Path(__file__).with_name('third_party_quota_fixtures.json')
+        quota = json.loads(source.read_text(encoding='utf-8'))['sub2api']
+        account = '000123450987654321'
+        quota['data']['id'] = account
+        servers = [
+            'https://QUOTA.example.invalid:8443/east/V1/',
+            'https://quota.example.invalid:9443/west',
+        ]
+        return {'sub2api': [dict(server=server, quota=quota) for server in servers]}, None, (
+            account, account.lstrip('0'), *servers, 'https://quota.example.invalid:8443/east',
+            'fixture-token', 'rotated-token', 'fixture-key',
+        )
     if provider == 'qoder':
         source = Path(__file__).with_name('qoder_quota_fixtures.json')
         quotas = json.loads(source.read_text(encoding='utf-8'))
@@ -180,7 +234,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder'), default='volcengine')
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty'),
+                        default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     args = parser.parse_args()
@@ -188,8 +243,12 @@ def main():
         setattr(args, option, getattr(args, option).resolve(strict=True))
     assert sha(args.scanner) == SCANNER_SHA256
     fixture, inputs, private = provider_fixture(args.provider)
-    keys = (qoder_fixture_keys(args.reference, fixture) if args.provider == 'qoder'
-            else fixture_keys(args.reference, args.provider, inputs))
+    if args.provider == 'qoder':
+        keys = qoder_fixture_keys(args.reference, fixture)
+    elif args.provider == 'thirdparty':
+        keys = sub2api_fixture_keys(args.reference, fixture)
+    else:
+        keys = fixture_keys(args.reference, args.provider, inputs)
     assert len(set(keys)) == 2
     with tempfile.TemporaryDirectory(prefix='token-monitor-provider-labels-') as temp:
         root = Path(temp)
@@ -203,6 +262,8 @@ def main():
              'windows_build': platform.version()}
     if args.provider == 'qoder':
         proof['reference_qoder_sha256'] = sha(args.reference / 'src/shared/providers/qoder/limits.js')
+    if args.provider == 'thirdparty':
+        proof['reference_thirdparty_sha256'] = sha(args.reference / 'src/shared/providers/thirdparty/limits.js')
     args.output.write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(results))
 
