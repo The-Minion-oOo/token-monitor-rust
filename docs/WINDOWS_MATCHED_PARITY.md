@@ -180,3 +180,15 @@ I removed the generated Codex transcript after both apps had read it, then resta
 Javis kept the saved title **Warehouse count audit** and its model. Rust showed **Retained Codex session** with the recorded day and token count. Opening the row showed which details were unavailable after the transcript was removed. The Rust list showed one row after I restarted it with retention turned off.
 
 The archive test checks the same session ID in two tools, totals measured over different daily ranges, and matching the displayed date in a search. A corrupt archive day flags a partial result. [Retention tests](../src/history.rs) · [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239)
+
+## Saved Codex titles in retained Sessions
+
+I deleted the same generated Codex transcript and reopened both apps at 900 × 700 in Light mode and 100% Windows scaling. Both kept **Warehouse count audit** with 240 tokens alongside the 290-token Claude Code session. Rust also found the archived row when I searched **codex warehouse**.
+
+| Javis v0.109.0 after restart | Rust after restart |
+| --- | --- |
+| ![Javis Sessions retaining the saved Codex title and 240 tokens](assets/windows-retained-codex-titles/javis-wide.jpg) | ![Rust Sessions with the saved Codex title and retained usage](assets/windows-retained-codex-titles/rust-wide.jpg) |
+
+The Rust replay found the name in the native SQLite index, picked up a rename from the Codex session index, and displayed a generic retained title after both metadata sources were removed. The lookup runs within one local Codex source. Ambiguous IDs, extra Codex roots and WSL keep the generic label for retained rows.
+
+[Retained title search](assets/windows-retained-codex-titles/rust-search.jpg) · [Issue #241](https://github.com/The-Minion-oOo/token-monitor-rust/issues/241)
