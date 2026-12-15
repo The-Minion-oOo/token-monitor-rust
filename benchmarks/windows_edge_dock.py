@@ -121,6 +121,11 @@ def check_javis(root, env, profile, command, url):
                         return None
                     raise
             result = repeat_until(sample, 'Javis Edge Dock usage readout', process, timeout=45)
+        x, y, width, height = result['bounds']
+        left, top, work_width, work_height = result['display']
+        assert width == 64
+        assert x == (left if edge == 'left' else left + work_width - width)
+        assert y == top + 8 + ((work_height - height - 16) * 3 + 5) // 10
         with closing(DevTools(read_json(f'{url}/json/version')['webSocketDebuggerUrl'])) as browser:
             with suppress(OSError, websocket.WebSocketException):
                 browser.call('Browser.close')
@@ -131,7 +136,7 @@ def check_javis(root, env, profile, command, url):
     saved_settings = profile / 'settings.json'
     for edge in ('left', 'right'):
         saved = json.loads(saved_settings.read_text(encoding='utf-8'))
-        saved.update(edgeDockEnabled=True, edgeDockMode='always', edgeDockSide=edge,
+        saved.update(edgeDockEnabled=True, edgeDockMode='always', edgeDockSide=edge, edgeDockOffset=0.3,
                      edgeDockItems=[{'type': 'stat', 'metric': 'today'}])
         saved_settings.write_text(json.dumps(saved), encoding='utf-8')
         results.append(run_app(root, env, command, lambda process: collect(process, edge), False))
