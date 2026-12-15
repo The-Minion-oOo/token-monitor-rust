@@ -331,8 +331,14 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     } else if stored.is_some() {
         ui.data_mut(|data| data.remove::<NaiveDate>(response.id));
     }
+    let chart = outer.shrink2(egui::vec2(outer.width() * 0.01, 4.0));
+    let hovered = response.hover_pos().map(|pos| {
+        (((pos.x - chart.left()) / chart.width()).clamp(0.0, 1.0) * last as f32).round() as usize
+    });
+    let focused = response.has_focus();
+    let active = focused.then_some(selected).or(hovered);
     response.widget_info(|| {
-        let (day, total) = days[selected];
+        let (day, total) = days[active.unwrap_or(last)];
         egui::WidgetInfo::labeled(
             egui::Role::GraphicsObject,
             true,
@@ -344,7 +350,6 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     if !ui.is_rect_visible(outer.union(labels)) {
         return;
     }
-    let chart = outer.shrink2(egui::vec2(outer.width() * 0.01, 4.0));
     let peak = days
         .iter()
         .map(|(_, total)| *total)
@@ -368,11 +373,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
         .collect();
     let paint = ui.painter_at(outer);
     paint_line(&paint, &points, chart.bottom());
-    let hovered = response.hover_pos().map(|pos| {
-        (((pos.x - chart.left()) / chart.width()).clamp(0.0, 1.0) * last as f32).round() as usize
-    });
-    let focused = response.has_focus();
-    if let Some(index) = focused.then_some(selected).or(hovered) {
+    if let Some(index) = active {
         let marker = points[index];
         paint.vline(marker.x, chart.y_range(), (1.0, BLUE.gamma_multiply(0.5)));
         paint.circle(marker, 3.5, BLUE, (1.0, palette.panel));
