@@ -163,8 +163,15 @@ impl State {
             }
             self.bounds = Some(bounds);
             if resized {
-                let diameter = px(if self.layout.show_tokens { 13 } else { ICON_SIZE }, self.dpi)
-                    .min(bounds.width.min(bounds.height));
+                let diameter = px(
+                    if self.layout.show_tokens {
+                        13
+                    } else {
+                        ICON_SIZE
+                    },
+                    self.dpi,
+                )
+                .min(bounds.width.min(bounds.height));
                 let region = unsafe {
                     CreateRoundRectRgn(
                         0,
