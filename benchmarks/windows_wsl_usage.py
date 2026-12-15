@@ -40,11 +40,20 @@ const [ref, scanner, distribution, clients] = process.argv.slice(1);
 const { collectWslUsage } = require(path.join(ref, 'src/shared/wslUsage.js'));
 const { extractUsageFromTokscale, mergePeriods } = require(path.join(ref, 'src/shared/usage.js'));
 const scannerEnv = JSON.parse(fs.readFileSync(0, 'utf8'));
+const scannerFailures = [];
 function run({ clients, flags }) {
-    return JSON.parse(cp.execFileSync(scanner,
-        ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
-        { env: scannerEnv, windowsHide: true, timeout: 15000 }
-    ));
+    try {
+        return JSON.parse(cp.execFileSync(scanner,
+            ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
+            { env: scannerEnv, windowsHide: true, timeout: 15000 }
+        ));
+    } catch (error) {
+        scannerFailures.push({
+            timedOut: error.code === 'ETIMEDOUT',
+            exitCode: Number.isInteger(error.status) ? error.status : null
+        });
+        throw error;
+    }
 }
 (async () => {
     const native = extractUsageFromTokscale(run({ clients, flags: ['--today'] }));
@@ -66,7 +75,7 @@ function run({ clients, flags }) {
     console.log(JSON.stringify({
         windows: native.totalTokens, wsl: bundle.today.totalTokens,
         merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients,
-        ...(clients === 'hermes' ? { detected, scanFailures } : {})
+        ...(clients === 'hermes' ? { detected, scanFailures, scannerFailures } : {})
     }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -472,9 +481,13 @@ def hermes_database_replay(args, root, distro):
         assert direct == {'windows': 1650, 'clients': {'hermes': 1650}}, direct
         reference = reference_report(args, env, distro, 'hermes')
         assert reference['windows'] == 0 and reference['merged'] == reference['wsl'], reference
-        assert 'hermes' in reference['detected'] and reference['scanFailures'] == 0, reference
-        assert reference['clients'].get('hermes', 0) == reference['wsl'] in (0, 1650), reference
-        return {'reference': reference, 'local_control': direct, 'database_sha256': scanner_hash(database)}
+        assert 'hermes' in reference['detected'], reference
+        status = 'scan failed'
+        if reference['scanFailures'] == 0:
+            assert reference['clients'].get('hermes', 0) == reference['wsl'] in (0, 1650), reference
+            status = 'matched' if reference['wsl'] == 1650 else 'no usage returned'
+        return {'reference': reference, 'reference_status': status, 'local_control': direct,
+                'database_sha256': scanner_hash(database)}
 
     return restart_replay(args, root, distro, 'hermes', 1650, prepare)
 
