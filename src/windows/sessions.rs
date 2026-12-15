@@ -1146,6 +1146,77 @@ mod tests {
     }
 
     #[test]
+    fn source_and_retained_rows_keep_totals_while_showing_only_known_cache_share() {
+        use crate::history::{RetainedSession, RetainedSessions};
+        use crate::session_history::SessionIndex;
+        use egui::epaint::Shape;
+
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let today = Local::now().date_naive();
+        let session = Session {
+            tool: Tool::Claude,
+            id: "generated".into(),
+            last_active_ms: Some(Local::now().timestamp_millis()),
+            tokens: Tokens {
+                input: 130,
+                output: 60,
+                cache_read: 92,
+                cache_write: 8,
+                reasoning: 0,
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+        };
+        let mut index = SessionIndex::new(vec![session], Default::default());
+        index.add_retained(
+            RetainedSessions {
+                rows: vec![RetainedSession {
+                    tool: Tool::Claude,
+                    id: "generated-retained".into(),
+                    samples: vec![(today, 290)],
+                }],
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        for (row, shows_cache) in index.rows.iter().zip([true, false]) {
+            let context = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(340.0, 550.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                session_row(
+                    ui,
+                    row,
+                    62.0,
+                    290,
+                    &Aliases::default(),
+                    currency,
+                    (SessionRange::AllDates, today),
+                );
+            });
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(texts.contains(&"290"), "{texts:?}");
+            assert_eq!(texts.contains(&"40%"), shows_cache, "{texts:?}");
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn prompt_price_uses_known_replies_and_counts_unknown_tokens_separately() {
         use crate::transcripts::Turn;
 
