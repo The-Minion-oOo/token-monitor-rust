@@ -292,7 +292,7 @@ The unit test covers missing and partial usage, numbering the visible replies, a
 
 ### Unpriced replies
 
-The generated mixed prompt showed a known USD 0.25 estimate and 100 measured tokens with no price. Javis v0.109.0 and Rust both kept the known amount alongside the unpriced count. A known zero stayed visible. A reply with unavailable usage kept its price field blank.
+The generated mixed prompt showed a known amount of USD 0.25 and 100 measured tokens with no price. Javis v0.109.0 and Rust both kept the known amount alongside the unpriced count. A known zero stayed visible. A reply with unavailable usage kept its price field blank.
 
 The Rust reply label fits within the layout at 340 and 900 egui points in Light and Dark. The matched window captures, row spacing, and provider rate comparisons remain open. [Rust reply layout check](../src/windows/sessions.rs)
 
