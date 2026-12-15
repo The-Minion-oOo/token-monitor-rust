@@ -37,6 +37,21 @@ def publication(ref, rows):
     return json.loads(result.stdout)
 
 
+def reference_grouping(ref, sessions):
+    script = """
+const path = require('node:path');
+const { projectRowsForPeriod } = require(path.join(process.argv[1], 'src/electron/renderer/projectRows.js'));
+const input = JSON.parse(process.argv[2]);
+const rows = projectRowsForPeriod({ sessions: input });
+console.log(JSON.stringify(Object.fromEntries(rows.map(row => [
+  row.key, [row.name, row.value, row.cost, row.unpricedTokens || 0]
+]))));
+"""
+    result = subprocess.run(['node', '-e', script, str(ref), json.dumps(sessions)],
+                            check=True, capture_output=True, text=True, encoding='utf-8', timeout=15)
+    return json.loads(result.stdout)
+
+
 def device(identifier, today, month, lifetime, projects=True):
     return {'deviceId': identifier, 'hostname': identifier,
             'updatedAt': datetime.now(timezone.utc).isoformat(),
@@ -63,7 +78,7 @@ def page(revision, index, rows):
     return {'revision': revision, 'page': index, 'pageCount': 2, 'rows': rows}
 
 
-def wait_projects(events, mark, period, expected, incomplete):
+def wait_projects(events, mark, period, expected, incomplete, unpriced=None):
     last = None
     deadline = time.perf_counter() + 35
     while time.perf_counter() < deadline:
@@ -84,7 +99,13 @@ def wait_projects(events, mark, period, expected, incomplete):
                   for key, row in report['rows'].items()}
         last = actual, report['incomplete']
         if last == (expected, incomplete):
-            return {'rows': actual, 'incomplete': incomplete}
+            verified = {'rows': actual, 'incomplete': incomplete}
+            if unpriced is not None:
+                missing = {key: row['unpricedTokens'] for key, row in report['rows'].items()
+                           if row.get('unpricedTokens', 0) > 0}
+                assert missing == unpriced, missing
+                verified['unpricedTokens'] = missing
+            return verified
     raise TimeoutError(f'Expected {period} projects {expected} with incomplete={incomplete}. Last result {last}')
 
 
@@ -191,6 +212,24 @@ def replay(args, client, events, port, secret, rust):
     assert call(port, secret, '/api/devices/project-b', method='DELETE')[0] == 200
     assert call_page(port, secret, 'project-b')[0] == 404
     totals['removed'] = wait_projects(events, mark, 'allTime', {'atlas': ['Atlas', 100, 1]}, False)
+    first_unicode = {'sessionId': 'unicode', 'client': 'codex', 'projectLabel': ' Café ', 'totalTokens': 80,
+                     'costUsd': .25, 'unpricedTokens': 40}
+    second_unicode = {'sessionId': 'unicode', 'client': 'claude', 'projectLabel': 'café', 'totalTokens': 20, 'costUsd': .15}
+    reference_rows = reference_grouping(args.reference, {'codex:unicode': first_unicode,
+                                                          'claude:unicode': second_unicode})
+    assert reference_rows == {'café': ['Café', 100, .4, 40]}, reference_rows
+    for payload, session, usage in [(a, 'codex:unicode', first_unicode),
+                                      (b, 'claude:unicode', second_unicode)]:
+        today = payload['today']
+        today['totalTokens'] += usage['totalTokens']
+        today['sessions'][session] = usage
+        payload['updatedAt'] = datetime.now(timezone.utc).isoformat()
+        upload(port, secret, payload)
+    mark = time.perf_counter()
+    send_command(client, 'hub-projects-today')
+    totals['unicode_today'] = wait_projects(
+        events, mark, 'today', {'atlas': ['Atlas', 14, .14], 'café': reference_rows['café'][:3]},
+        False, unpriced={'café': 40})
     if rust:
         status, response = call(port, secret, '/api/devices')
         assert status == 200
@@ -234,7 +273,7 @@ def main():
                 javis_result = replay(args, client, events, javis_port, javis_secret, False)
                 assert rust_result == javis_result
                 write_fixture(rust_root, 'small')
-                ready(rust_port, rust_secret, 361, 'Rust local project fixture', rust)
+                ready(rust_port, rust_secret, 465, 'Rust and generated device Today total', rust)
                 status, device_list = call(rust_port, rust_secret, '/api/devices')
                 assert status == 200
                 local = next(device for device in device_list['devices'] if device['deviceId'] == 'rust-desktop')
@@ -253,6 +292,7 @@ def main():
         app_exe_sha256=sha(args.exe), scanner_sha256=sha(args.scanner),
         reference_hub_sha256=sha(args.reference / 'src/hub/server.js'),
         reference_project_client_sha256=sha(args.reference / 'src/shared/projectPageClient.js'),
+        reference_project_renderer_sha256=sha(args.reference / 'src/electron/renderer/projectRows.js'),
     )
     args.output.write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(results, indent=2))
