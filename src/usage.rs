@@ -6,7 +6,7 @@ pub(crate) use crate::scanner_report::{
 };
 use crate::scanner_report::{
     Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
-    read_model_report, scanner_tool,
+    read_matched_model_report, read_model_report, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -19,7 +19,7 @@ use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
 use crate::live_rate::{Counters, ModelCounters};
 use crate::projects::{Project, ProjectRange, ProjectReport};
-use crate::session_history::SessionIndex;
+use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
@@ -348,6 +348,20 @@ pub struct RecentModelReports {
     pub today: ModelReport,
     pub month: ModelReport,
     pub(crate) overview: BTreeMap<NaiveDate, OverviewDay>,
+    pub(crate) ranges: Vec<(SessionRange, ModelReport)>,
+}
+
+impl RecentModelReports {
+    pub(crate) fn range(&self, range: SessionRange) -> Option<&ModelReport> {
+        self.ranges
+            .iter()
+            .find(|(entry, _)| *entry == range)
+            .map(|(_, report)| report)
+    }
+}
+
+pub(crate) fn snapshot_totals(snapshot: &Snapshot) -> ByTool<u64> {
+    Tool::ALL.map(|tool| snapshot.tools.get(&tool).map_or(0, |tokens| tokens.total()))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -514,14 +528,39 @@ pub fn month_start(day: NaiveDate) -> NaiveDate {
         .expect("every calendar month has a first day")
 }
 
-fn parse_recent_models(
-    bytes: &[u8],
-    graph: Option<&[u8]>,
-    day: NaiveDate,
-) -> Result<RecentModelReports, &'static str> {
-    let mut batch: WindowBatch<ScannerModelReport> = serde_json::from_slice(bytes)
-        .map_err(|_| "The scanner returned unreadable Today and Month model reports.")?;
-    if batch.schema_version != 1 || batch.windows.len() != 2 {
+const BASE_MODEL_WINDOWS: [(&str, SessionRange); 2] = [
+    ("today", SessionRange::Today),
+    ("month", SessionRange::ThisMonth),
+];
+
+const EXTRA_MODEL_WINDOWS: [(&str, SessionRange); 4] = [
+    ("yesterday", SessionRange::Yesterday),
+    ("week", SessionRange::ThisWeek),
+    ("last7", SessionRange::Last7Days),
+    ("last30", SessionRange::Last30Days),
+];
+
+struct RecentModelWindows {
+    today: ScannerModelReport,
+    month: ScannerModelReport,
+    extra: BTreeMap<String, ScannerModelReport>,
+}
+
+fn decode_recent_model_windows(bytes: &[u8]) -> Result<RecentModelWindows, &'static str> {
+    let mut batch = serde_json::from_slice::<WindowBatch<ScannerModelReport>>(bytes)
+        .or_else(|_| {
+            // A malformed optional window must not discard the original reports.
+            serde_json::from_slice::<WindowBatch<serde_json::Value>>(bytes).map(|raw| WindowBatch {
+                schema_version: raw.schema_version,
+                windows: raw
+                    .windows
+                    .into_iter()
+                    .filter_map(|(key, value)| Some((key, serde_json::from_value(value).ok()?)))
+                    .collect(),
+            })
+        })
+        .map_err(|_| "The scanner returned unreadable recent model reports.")?;
+    if batch.schema_version != 1 {
         return Err("The scanner returned incomplete model windows.");
     }
     let today = batch
@@ -532,20 +571,55 @@ fn parse_recent_models(
         .windows
         .remove("month")
         .ok_or("The Month model window is missing.")?;
+    Ok(RecentModelWindows {
+        today,
+        month,
+        extra: batch.windows,
+    })
+}
+
+fn parse_recent_models(
+    mut windows: RecentModelWindows,
+    graph: Option<&[u8]>,
+    day: NaiveDate,
+) -> Result<RecentModelReports, &'static str> {
     let graph: Option<Graph> = graph
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable monthly pricing graph.")?;
     let dates = graph.iter().flat_map(|graph| &graph.contributions);
+    let overview = overview_days(graph.as_ref(), history::window_start(day), day);
     let first = month_start(day);
+    let ranges = EXTRA_MODEL_WINDOWS
+        .into_iter()
+        .filter_map(|(name, range)| {
+            let window = windows.extra.remove(name)?;
+            let (first, last) = range.bounds(day)?;
+            let graph_days = graph
+                .as_ref()?
+                .contributions
+                .iter()
+                .filter(|row| (first..=last).contains(&row.date));
+            if graph_days
+                .clone()
+                .any(|row| !overview.contains_key(&row.date))
+            {
+                return None;
+            }
+            read_matched_model_report(window, graph_days, day)
+                .ok()
+                .map(|report| (range, report))
+        })
+        .collect();
     Ok(RecentModelReports {
-        overview: overview_days(graph.as_ref(), history::window_start(day), day),
-        today: read_model_report(today, dates.clone().filter(|d| d.date == day), day)?,
+        overview,
+        today: read_model_report(windows.today, dates.clone().filter(|d| d.date == day), day)?,
         month: read_model_report(
-            month,
+            windows.month,
             dates.filter(|d| first <= d.date && d.date <= day),
             day,
         )?,
+        ranges,
     })
 }
 
@@ -937,7 +1011,14 @@ fn scan_lifetime(
     calendar: &Calendar,
     cancelled: impl Fn() -> bool,
 ) -> Result<LifetimeReport, &'static str> {
-    let ModelInputs { report, graph } = scan_model_inputs(config, calendar, false, cancelled)?;
+    let report = run_report(
+        config,
+        &calendar.zone,
+        "client,model",
+        std::iter::empty::<&str>(),
+        &cancelled,
+    )?;
+    let graph = scan_model_graph(config, graph_command(config, calendar), cancelled)?;
     parse_lifetime(&report, graph.as_deref(), calendar.day)
 }
 
@@ -946,8 +1027,35 @@ fn scan_recent_models(
     calendar: &Calendar,
     cancelled: impl Fn() -> bool,
 ) -> Result<RecentModelReports, &'static str> {
-    let ModelInputs { report, graph } = scan_model_inputs(config, calendar, true, cancelled)?;
-    parse_recent_models(&report, graph.as_deref(), calendar.day)
+    let read = |extra| {
+        let ranges = BASE_MODEL_WINDOWS
+            .iter()
+            .chain(EXTRA_MODEL_WINDOWS.iter().filter(|_| extra));
+        let arguments = ranges
+            .filter_map(|&(name, range)| {
+                let (first, last) = range.bounds(calendar.day)?;
+                (first <= last).then(|| format!("{name}:{first}:{last}"))
+            })
+            .flat_map(|window| ["--window".to_owned(), window]);
+        let bytes = run_report(
+            config,
+            &calendar.zone,
+            "client,model",
+            arguments,
+            &cancelled,
+        )?;
+        decode_recent_model_windows(&bytes)
+    };
+    let windows = read(true).or_else(|error| if cancelled() { Err(error) } else { read(false) })?;
+    let mut graph = graph_command(config, calendar);
+    graph.args([
+        "--since",
+        &history::window_start(calendar.day).to_string(),
+        "--until",
+        &calendar.day.to_string(),
+    ]);
+    let graph = scan_model_graph(config, graph, cancelled)?;
+    parse_recent_models(windows, graph.as_deref(), calendar.day)
 }
 
 fn scan_model_trends(
@@ -1064,53 +1172,20 @@ fn graph_command(config: &Config, calendar: &Calendar) -> Command {
     graph
 }
 
-struct ModelInputs {
-    report: Vec<u8>,
-    graph: Option<Vec<u8>>,
-}
-
-fn scan_model_inputs(
+fn scan_model_graph(
     config: &Config,
-    calendar: &Calendar,
-    recent: bool,
+    graph: Command,
     cancelled: impl Fn() -> bool,
-) -> Result<ModelInputs, &'static str> {
-    let common = [
-        "--offline",
-        "--bucket-timezone",
-        &calendar.zone,
-        "--no-spinner",
-    ];
-    let mut model = Command::new(&config.scanner);
-    model
-        .args(common)
-        .args(["--json", "--group-by", "client,model"]);
-    let mut graph = graph_command(config, calendar);
-    if recent {
-        let day = calendar.day;
-        let first = month_start(day);
-        model
-            .arg("--window")
-            .arg(format!("today:{day}:{day}"))
-            .arg("--window")
-            .arg(format!("month:{first}:{day}"));
-        graph.args([
-            "--since",
-            &history::window_start(day).to_string(),
-            "--until",
-            &day.to_string(),
-        ]);
-    }
-    let report = scan_with_sources(config, model, &cancelled)?;
+) -> Result<Option<Vec<u8>>, &'static str> {
     if cancelled() {
         return Err("Model scan interrupted.");
     }
-    // A missing graph still leaves verifiable token counts for these windows.
+    // A missing graph still leaves verifiable token counts for the base windows.
     let graph = scan_with_sources(config, graph, &cancelled).ok();
     if cancelled() {
         return Err("Model scan interrupted.");
     }
-    Ok(ModelInputs { report, graph })
+    Ok(graph)
 }
 
 fn scan_with_sources(
@@ -1349,6 +1424,7 @@ pub enum Update {
     History {
         history: History,
         reconciled: bool,
+        retained_days: Vec<NaiveDate>,
     },
     HistoryError(&'static str),
     HubSessionDays(
@@ -1687,6 +1763,7 @@ impl Collector {
                         send(Update::History {
                             history: store.history(calendar.day),
                             reconciled: false,
+                            retained_days: Vec::new(),
                         });
                         home.clear(calendar.day);
                         next_home = None;
@@ -1775,6 +1852,7 @@ impl Collector {
                                     send(Update::History {
                                         history: store.history(calendar.day),
                                         reconciled: false,
+                                        retained_days: Vec::new(),
                                     });
                                     first_today = false;
                                 }
@@ -2054,6 +2132,7 @@ impl Collector {
                                     home.history(&days, calendar.day);
                                     next_home = Some(Instant::now());
                                     let mut saved = true;
+                                    let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
                                     for day in days {
@@ -2062,6 +2141,9 @@ impl Collector {
                                         }
                                         match store.record(&day) {
                                             Ok(totals) => {
+                                                if totals.tokens != snapshot_totals(&day) {
+                                                    retained_days.push(day.day);
+                                                }
                                                 if let Some(Ok(rows)) = &mut shared {
                                                     if let Some(day) =
                                                         store.session_day(&day, totals, &mut room)
@@ -2094,6 +2176,7 @@ impl Collector {
                                     send(Update::History {
                                         history: store.history(calendar.day),
                                         reconciled: saved,
+                                        retained_days,
                                     });
                                     if share_days.load(Ordering::Relaxed) {
                                         let rows = if saved {
@@ -2702,6 +2785,85 @@ mod tests {
     }
 
     #[test]
+    fn optional_model_windows_use_their_own_dates_and_preserve_the_base_reports() {
+        let day: NaiveDate = "2027-01-03".parse().unwrap(); // Sunday
+        let (today, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let (yesterday, mut prior) = sample_cost(0.75, json!({"kind":"providerReported"}));
+        graph["contributions"][0]["date"] = json!(day);
+        prior["contributions"][0]["date"] = json!(day.pred_opt().unwrap());
+        graph["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .push(prior["contributions"][0].clone());
+        let mut month = today.clone();
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            month["entries"][0][field] = json!(2 * today["entries"][0][field].as_u64().unwrap());
+        }
+        month["entries"][0]["cost"] = json!(1.0);
+        let batch = json!({"schemaVersion":1, "windows": {
+            "today": today, "month": month, "yesterday": yesterday,
+            "week": today, "last7": month, "last30": {"entries": "unreadable"}
+        }});
+        let windows = decode_recent_model_windows(&serde_json::to_vec(&batch).unwrap()).unwrap();
+        let graph = serde_json::to_vec(&graph).unwrap();
+        let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
+        assert_eq!(reports.today.pricing_totals(), (0.25, 0));
+        assert_eq!(reports.month.pricing_totals(), (1.0, 0));
+        for (range, expected) in [
+            (SessionRange::Yesterday, 0.75),
+            (SessionRange::ThisWeek, 0.25),
+            (SessionRange::Last7Days, 1.0),
+        ] {
+            assert_eq!(
+                reports.range(range).unwrap().pricing_totals(),
+                (expected, 0)
+            );
+        }
+        assert!(reports.range(SessionRange::Last30Days).is_none());
+
+        let mut mismatched = batch.clone();
+        mismatched["windows"]["yesterday"]["entries"][0]["model"] = json!("other-model");
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&mismatched).unwrap()).unwrap();
+        let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
+        assert!(reports.range(SessionRange::ThisWeek).is_some());
+        assert_eq!(reports.today.pricing_totals(), (0.25, 0));
+
+        let mut unpaired_charge = batch;
+        let mut row = unpaired_charge["windows"]["yesterday"]["entries"][0].clone();
+        row["model"] = json!("charge-only");
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            row[field] = json!(0);
+        }
+        unpaired_charge["windows"]["yesterday"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(row);
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&unpaired_charge).unwrap()).unwrap();
+        let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
+
+        let mut graph: Value = serde_json::from_slice(&graph).unwrap();
+        let mut graph_charge = graph["contributions"][1]["clients"][0].clone();
+        graph_charge["modelId"] = json!("charge-only");
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            graph_charge["tokens"][field] = json!(0);
+        }
+        graph["contributions"][1]["clients"]
+            .as_array_mut()
+            .unwrap()
+            .push(graph_charge);
+        unpaired_charge["windows"]["yesterday"]["entries"][1]["cost"] = json!(0);
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&unpaired_charge).unwrap()).unwrap();
+        let reports =
+            parse_recent_models(windows, Some(&serde_json::to_vec(&graph).unwrap()), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
+    }
+
+    #[test]
     fn recent_model_windows_use_local_calendar_dates_and_distinct_coverage() {
         for (day, first, previous, next, previous_covered) in [
             ("2024-02-29", "2024-02-01", "2024-01-31", "2024-03-01", true),
@@ -2737,7 +2899,12 @@ mod tests {
             let windows = json!({"schemaVersion":1,"windows":{"today":today,"month":month}});
             let windows = serde_json::to_vec(&windows).unwrap();
             let graph = serde_json::to_vec(&graph).unwrap();
-            let reports = parse_recent_models(&windows, Some(&graph), day).unwrap();
+            let reports = parse_recent_models(
+                decode_recent_model_windows(&windows).unwrap(),
+                Some(&graph),
+                day,
+            )
+            .unwrap();
             assert_eq!(
                 reports.overview.contains_key(&previous.parse().unwrap()),
                 previous_covered
@@ -2770,7 +2937,9 @@ mod tests {
             assert_eq!(today.cost_usd, 0.25);
             assert_eq!(month.cost_usd, 0.25);
             assert_eq!(month.unpriced_tokens, 11);
-            let offline = parse_recent_models(&windows, None, day).unwrap();
+            let offline =
+                parse_recent_models(decode_recent_model_windows(&windows).unwrap(), None, day)
+                    .unwrap();
             assert_eq!(
                 offline.month.models[&Tool::Codex]["sample"].unpriced_tokens,
                 22

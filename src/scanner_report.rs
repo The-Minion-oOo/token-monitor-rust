@@ -672,6 +672,24 @@ pub(crate) fn read_model_report<'a>(
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
 ) -> Result<ModelReport, &'static str> {
+    read_model_report_inner(report, dates, day, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn read_matched_model_report<'a>(
+    report: ScannerModelReport,
+    dates: impl Iterator<Item = &'a Contribution>,
+    day: NaiveDate,
+) -> Result<ModelReport, &'static str> {
+    read_model_report_inner(report, dates, day, true)
+}
+
+fn read_model_report_inner<'a>(
+    report: ScannerModelReport,
+    dates: impl Iterator<Item = &'a Contribution>,
+    day: NaiveDate,
+    require_match: bool,
+) -> Result<ModelReport, &'static str> {
     if report.group_by != "client,model" {
         return Err("The scanner did not return usage by model.");
     }
@@ -703,11 +721,18 @@ pub(crate) fn read_model_report<'a>(
         let label = shared_model_label(tool.model_label(&row.model)).to_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
-        let covered = prices.remove(&(row.client, row.model)).filter(|m| {
+        let graph_price = prices.remove(&(row.client, row.model));
+        let covered = graph_price.as_ref().filter(|m| {
             m.tokens == tokens
                 && (m.reported_cost - row.cost).abs()
                     <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
         });
+        if require_match
+            && covered.is_none()
+            && (graph_price.is_some() || tokens.total() != 0 || row.cost != 0.0)
+        {
+            return Err("Model details do not match the dated usage graph.");
+        }
         let (cost_usd, unpriced_tokens) = match covered {
             Some(model) if model.unavailable_tokens == 0 => (row.cost, 0),
             Some(model) => (model.estimated_cost, model.unavailable_tokens),
@@ -725,6 +750,13 @@ pub(crate) fn read_model_report<'a>(
             .entry(label)
             .or_default()
             .add(usage)?;
+    }
+    if require_match
+        && prices
+            .values()
+            .any(|cost| cost.tokens.total() != 0 || cost.reported_cost != 0.0)
+    {
+        return Err("The dated usage graph has extra model rows.");
     }
     for rows in models.values_mut() {
         limit_models(rows)?;

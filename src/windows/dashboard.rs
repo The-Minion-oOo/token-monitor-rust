@@ -847,6 +847,7 @@ mod tests {
             models: BTreeMap::new(),
         };
         let mut recent = RecentModelReports {
+            ranges: Vec::new(),
             today: model_report(),
             month: model_report(),
             overview: BTreeMap::from([
@@ -1013,6 +1014,7 @@ mod tests {
             );
         }
         let recent = RecentModelReports {
+            ranges: Vec::new(),
             today: ModelReport {
                 tools: snapshot
                     .tools

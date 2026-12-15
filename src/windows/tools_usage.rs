@@ -86,7 +86,11 @@ impl TrayApp {
             return;
         }
         let period = self.period;
-        let usage = self.usage_for_period(period);
+        let usage = self.current_usage().tools_for_period(
+            period,
+            self.usage_freshness(),
+            &self.retained_history_days,
+        );
         self.show_period_total(ui, &usage, true);
         if !matches!(period, Period::Today | Period::Month | Period::AllTime) {
             ui.small(desktop_locale::text(ui, period.title()));
