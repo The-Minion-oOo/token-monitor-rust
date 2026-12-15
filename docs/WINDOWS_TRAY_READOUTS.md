@@ -41,6 +41,19 @@ flowchart LR
 
 I checked the labels and selected state for all eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and preserve a custom draft through a quick preset change. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
+## Edge Dock from the tray
+
+Open the tray menu and choose **Edge Dock** to show or hide the dock, switch between Auto-hide and Always visible, or move it from one edge to the other. The display and fullscreen choice stay in **Settings → Window → Edge Dock**.
+
+```mermaid
+flowchart LR
+    Tray["Tray → Edge Dock"] --> Show["Show Edge Dock"]
+    Tray --> Mode["Auto-hide · Always visible"]
+    Tray --> Side["Left · Right"]
+```
+
+I compared the five shared labels, checkmarks, and callbacks with Javis v0.109.0's Windows menu template. The Rust tests checked native command IDs after rebuilding the tray menu and reopening with saved controls. Changing the edge from the tray kept the pending display and auto-hide edits. Saving those edits kept the edge selected from the tray. A failed save opens Edge Dock settings with the existing warning. Native taskbar delivery and the remaining Window Presentation controls stay open. [Edge Dock settings](WINDOWS_EDGE_DOCK.md) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+
 ## Earlier comparison with Javis
 
 I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)

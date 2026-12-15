@@ -77,6 +77,7 @@ enum Action {
     SettingsGeneral,
     SettingsTray,
     TrayDisplay(tray::Layout),
+    TrayDock(edge_dock::Shortcut),
     Sessions,
     Tools,
     CodexLimits,
@@ -1536,6 +1537,7 @@ impl TrayApp {
         let appearance = appearance::Settings::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
+        tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
@@ -3370,6 +3372,18 @@ impl eframe::App for TrayApp {
                 Action::Tools => {
                     self.set_page(Page::Tools, ctx);
                     self.set_visible(ctx, true);
+                }
+                Action::TrayDock(shortcut) => {
+                    match self.edge_dock.apply_shortcut(shortcut) {
+                        Ok(true) => self.sync_quota_sources(),
+                        Ok(false) => (),
+                        Err(_) => {
+                            self.settings.open_edge_dock();
+                            self.set_page(Page::Settings, ctx);
+                            self.set_visible(ctx, true);
+                        }
+                    }
+                    self.tray.sync_dock(&self.edge_dock);
                 }
                 Action::Sessions => {
                     self.hub_receiver.local_sessions();

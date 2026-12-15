@@ -63,7 +63,15 @@ impl Navigation {
     }
 
     pub(super) fn open_tray(&mut self) {
-        self.window = WindowSection::Tray;
+        self.open_window(WindowSection::Tray);
+    }
+
+    pub(super) fn open_edge_dock(&mut self) {
+        self.open_window(WindowSection::EdgeDock);
+    }
+
+    fn open_window(&mut self, window: WindowSection) {
+        self.window = window;
         self.section = Some(Section::Window);
         self.scroll_to = self.section;
     }
@@ -246,7 +254,11 @@ impl TrayApp {
                 ui.separator();
                 let update_quota = match self.settings.window {
                     WindowSection::Tray => self.tray.settings_ui(ui),
-                    WindowSection::EdgeDock => self.edge_dock.ui(ui, self.quota),
+                    WindowSection::EdgeDock => {
+                        let update_quota = self.edge_dock.ui(ui, self.quota);
+                        self.tray.sync_dock(&self.edge_dock);
+                        update_quota
+                    }
                     WindowSection::Bubble => {
                         self.bubble.ui(ui);
                         false
