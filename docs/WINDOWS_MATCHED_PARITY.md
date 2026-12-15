@@ -454,3 +454,11 @@ Open a local session and select **Copy ID** beside the ID. Codex uses the conver
 | Missing Codex transcript with an ambiguous filename | Hid the ID and sort controls. | Hides Copy ID for ambiguous or path-like keys and shows sorting only when there are prompt rows. |
 
 The running Rust fixture reopened one reply from each tool. Codex reported 100 input and 40 output tokens. Claude Code reported 150 input and 60 output tokens. The egui tests verified copying the full ID and pressing Enter on Back after loading. The controls fit at 212.5, 340, and 900 logical pixels with 120% text in both themes. Matched Windows captures and native clipboard checks remain open.
+
+## Session detail refresh and scroll position
+
+When a local session refreshes, the prompt or expanded reply already in view keeps its position within the list. Matching groups stay expanded as new replies arrive. When the row disappears, the list keeps the previous scroll offset within the new bounds. A refresh at the top stays at the top.
+
+I used a generated Codex transcript with 24 prompts in Javis v0.109.0. After appending a prompt, the same expanded reply stayed at the same offset. I also checked a refresh at the top and a refresh after removing the visible row. In the running Rust fixture, the same generated transcript went from 24 prompts and replies to 25 after refresh.
+
+Rust’s egui scroll-area test moved the viewport by one row when a prompt appeared above it and verified that the next frame held the same position. Separate tests covered repeated prompts, an earlier usage entry receiving its first reply, and a change of sort or date range. Native Windows scrolling and matched captures remain open.

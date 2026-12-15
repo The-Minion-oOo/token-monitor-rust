@@ -1,18 +1,74 @@
 use crate::session_history::SessionRange;
-use crate::transcripts::{Turn, Turns};
+use crate::transcripts::{Operation, PromptGroup, Turn, Turns};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Identity = (Option<DateTime<Utc>>, Option<String>);
+type View = (SessionRange, NaiveDate, bool);
+
+#[derive(Clone)]
+struct PromptKey {
+    time: Option<DateTime<Utc>>,
+    title: Option<String>,
+    occurrence: usize,
+}
+
+impl PromptKey {
+    fn new(group: &PromptGroup, occurrence: usize) -> Self {
+        Self {
+            time: group.started_at,
+            title: group.title.clone(),
+            occurrence,
+        }
+    }
+
+    fn parts(&self) -> (Option<DateTime<Utc>>, Option<&str>, usize) {
+        (self.time, self.title.as_deref(), self.occurrence)
+    }
+}
+
+fn prompts_with_occurrence(turns: &Turns) -> impl Iterator<Item = (usize, &PromptGroup, usize)> {
+    let mut counts = BTreeMap::new();
+    turns
+        .groups
+        .iter()
+        .enumerate()
+        .map(move |(source, prompt)| {
+            let count = counts
+                .entry((prompt.started_at, prompt.title.as_deref()))
+                .or_insert(0);
+            let occurrence = *count;
+            *count += 1;
+            (source, prompt, occurrence)
+        })
+}
+
+#[derive(PartialEq)]
+struct ReplyKey {
+    ordinal: usize,
+    time: Option<DateTime<Utc>>,
+    operation: Option<Operation>,
+}
+
+struct ScrollAnchor {
+    view: View,
+    prompt: PromptKey,
+    reply: Option<ReplyKey>,
+    offset_from_row: f32,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Row {
     Prompt(usize),
-    Reply { index: usize, number: usize },
+    Reply {
+        group: usize,
+        index: usize,
+        number: usize,
+    },
 }
 
 pub(super) struct Group {
     pub(super) source: usize,
+    occurrence: usize,
     pub(super) replies: Vec<usize>,
     pub(super) reply_count: usize,
     pub(super) measured: bool,
@@ -27,8 +83,10 @@ pub(crate) struct PromptRows {
     pub(in crate::windows) open_on_load: bool,
     pub(super) groups: Vec<Group>,
     pub(super) rows: Vec<Row>,
-    expanded: BTreeMap<usize, Identity>,
-    scope: Option<(SessionRange, NaiveDate, bool)>,
+    expanded: BTreeMap<usize, PromptKey>,
+    scope: Option<View>,
+    anchor: Option<ScrollAnchor>,
+    restore_after_refresh: bool,
 }
 
 impl PromptRows {
@@ -37,13 +95,21 @@ impl PromptRows {
     }
 
     pub(in crate::windows) fn keep_expanded_after(&mut self, latest: Option<&Turns>) {
-        if let Some(latest) = latest {
-            self.expanded.retain(|&index, (time, title)| {
-                latest
-                    .groups
-                    .get(index)
-                    .is_some_and(|group| group.first_reply_at == *time && group.title == *title)
-            });
+        self.restore_after_refresh = latest.is_some() && self.anchor.is_some();
+        if let Some(latest) = latest
+            && !self.expanded.is_empty()
+        {
+            let keys: BTreeMap<_, _> = self
+                .expanded
+                .values()
+                .map(|key| (key.parts(), key))
+                .collect();
+            self.expanded = prompts_with_occurrence(latest)
+                .filter_map(|(source, prompt, occurrence)| {
+                    keys.get(&(prompt.started_at, prompt.title.as_deref(), occurrence))
+                        .map(|key| (source, (*key).clone()))
+                })
+                .collect();
         }
         self.invalidate();
     }
@@ -56,7 +122,7 @@ impl PromptRows {
         self.scope = Some(view);
         self.groups.clear();
         let window = scope.0.bounds(scope.1);
-        for (source, group) in turns.groups.iter().enumerate() {
+        for (source, group, occurrence) in prompts_with_occurrence(turns) {
             let replies: Vec<_> = group
                 .replies
                 .clone()
@@ -76,6 +142,7 @@ impl PromptRows {
             let measured = || records().filter(|row| !row.unavailable);
             self.groups.push(Group {
                 source,
+                occurrence,
                 reply_count: assistant().count(),
                 measured: measured().next().is_some(),
                 unavailable: records().any(|row| row.unavailable),
@@ -115,7 +182,11 @@ impl PromptRows {
                 let mut number = 0;
                 for &index in &group.replies {
                     number += usize::from(turns.rows[index].operation.is_none());
-                    self.rows.push(Row::Reply { index, number });
+                    self.rows.push(Row::Reply {
+                        group: group_index,
+                        index,
+                        number,
+                    });
                 }
             }
         }
@@ -133,9 +204,76 @@ impl PromptRows {
     }
 
     fn expand(&mut self, source: usize, turns: &Turns) {
-        let group = &turns.groups[source];
-        self.expanded
-            .insert(source, (group.first_reply_at, group.title.clone()));
+        if let Some(group) = self.groups.iter().find(|group| group.source == source) {
+            self.expanded.insert(
+                source,
+                PromptKey::new(&turns.groups[source], group.occurrence),
+            );
+        }
+    }
+
+    fn row_identity<'a>(
+        &self,
+        turns: &'a Turns,
+        row: Row,
+    ) -> (&'a PromptGroup, usize, Option<ReplyKey>) {
+        let (group, index) = match row {
+            Row::Prompt(group) => (group, None),
+            Row::Reply { group, index, .. } => (group, Some(index)),
+        };
+        let group = &self.groups[group];
+        let prompt = &turns.groups[group.source];
+        let reply = index.map(|index| ReplyKey {
+            ordinal: index - prompt.replies.start,
+            time: turns.rows[index].time,
+            operation: turns.rows[index].operation,
+        });
+        (prompt, group.occurrence, reply)
+    }
+
+    pub(super) fn remember_scroll(&mut self, turns: &Turns, offset: f32, height: f32, pitch: f32) {
+        let Some(view) = self.scope.filter(|_| offset > 0.0) else {
+            self.anchor = None;
+            return;
+        };
+        let row = (offset / pitch).floor() as usize;
+        let position = row + usize::from(offset - row as f32 * pitch >= height);
+        let Some(&row) = self.rows.get(position) else {
+            self.anchor = None;
+            return;
+        };
+        let (prompt, occurrence, reply) = self.row_identity(turns, row);
+        let offset_from_row = offset - position as f32 * pitch;
+        if let Some(anchor) = &mut self.anchor
+            && anchor.view == view
+            && anchor.prompt.parts() == (prompt.started_at, prompt.title.as_deref(), occurrence)
+            && anchor.reply == reply
+        {
+            anchor.offset_from_row = offset_from_row;
+        } else {
+            self.anchor = Some(ScrollAnchor {
+                view,
+                prompt: PromptKey::new(prompt, occurrence),
+                reply,
+                offset_from_row,
+            });
+        }
+    }
+
+    pub(super) fn restored_scroll(&mut self, turns: &Turns, pitch: f32) -> Option<f32> {
+        if !std::mem::take(&mut self.restore_after_refresh) {
+            return None;
+        }
+        let anchor = self
+            .anchor
+            .as_ref()
+            .filter(|anchor| Some(anchor.view) == self.scope)?;
+        let index = self.rows.iter().position(|&row| {
+            let (prompt, occurrence, reply) = self.row_identity(turns, row);
+            anchor.prompt.parts() == (prompt.started_at, prompt.title.as_deref(), occurrence)
+                && anchor.reply == reply
+        })?;
+        Some((index as f32 * pitch + anchor.offset_from_row).max(0.0))
     }
 }
 
@@ -156,6 +294,153 @@ mod tests {
         turn
     }
 
+    fn fixture(groups: Vec<(&str, Vec<Turn>)>) -> Turns {
+        let mut rows = Vec::new();
+        let groups = groups
+            .into_iter()
+            .map(|(title, replies)| {
+                let start = rows.len();
+                let count = replies
+                    .iter()
+                    .filter(|reply| reply.operation.is_none())
+                    .count();
+                let started_at = replies.iter().filter_map(|reply| reply.time).min();
+                rows.extend(replies);
+                PromptGroup {
+                    title: Some(title.to_owned()),
+                    replies: start..rows.len(),
+                    reply_count: count,
+                    started_at,
+                }
+            })
+            .collect();
+        Turns {
+            canonical_session_id: None,
+            total: rows.iter().map(Turn::total).sum(),
+            rows,
+            groups,
+            complete: true,
+        }
+    }
+
+    #[test]
+    fn session_scroll_keeps_the_reordered_expanded_reply_and_its_inset() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let scope = (SessionRange::AllDates, day);
+        let mut operation = reply(day, 1, 10, "Edit");
+        operation.operation = Some(Operation::ToolUsage);
+        let mut turns = fixture(vec![
+            ("Editing", vec![operation, reply(day, 2, 90, "Edit")]),
+            ("Reading", vec![reply(day, 3, 250, "Read")]),
+        ]);
+        let mut view = PromptRows::default();
+        view.prepare(&turns, scope, true);
+        view.toggle(0, &turns);
+        view.remember_scroll(&turns, 95.0, 26.0, 30.0);
+
+        turns.rows[1].input = 300;
+        view.invalidate();
+        view.keep_expanded_after(Some(&turns));
+        view.prepare(&turns, scope, true);
+        assert_eq!(view.restored_scroll(&turns, 30.0), Some(65.0));
+        assert_eq!(view.restored_scroll(&turns, 30.0), None);
+
+        view.remember_scroll(&turns, 28.0, 26.0, 30.0);
+        turns.rows[2].input = 400;
+        view.keep_expanded_after(Some(&turns));
+        view.prepare(&turns, scope, true);
+        assert_eq!(view.restored_scroll(&turns, 30.0), Some(58.0));
+    }
+
+    #[test]
+    fn session_scroll_keeps_an_operation_when_its_first_reply_arrives() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let scope = (SessionRange::AllDates, day);
+        let make_turns = |has_reply| {
+            let mut operation = reply(day, 1, 10, "Edit");
+            operation.operation = Some(Operation::ToolUsage);
+            let mut editing = vec![operation];
+            if has_reply {
+                editing.push(reply(day, 3, 300, "Edit"));
+            }
+            fixture(vec![
+                ("Editing", editing),
+                ("Reading", vec![reply(day, 2, 150, "Read")]),
+            ])
+        };
+        let first = make_turns(false);
+        let mut view = PromptRows::default();
+        view.prepare(&first, scope, true);
+        view.toggle(0, &first);
+        view.remember_scroll(&first, 65.0, 26.0, 30.0);
+
+        let refreshed = make_turns(true);
+        view.keep_expanded_after(Some(&refreshed));
+        view.prepare(&refreshed, scope, true);
+        assert!(view.is_expanded(0));
+        assert_eq!(view.restored_scroll(&refreshed, 30.0), Some(35.0));
+    }
+
+    #[test]
+    fn session_scroll_matches_repeated_prompts_after_source_indices_shift() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let scope = (SessionRange::AllDates, day);
+        let missing_time = |tokens| {
+            let mut turn = Turn::default();
+            turn.input = tokens;
+            turn
+        };
+        let turns = fixture(vec![
+            ("Unused earlier prompt", vec![missing_time(1)]),
+            ("Repeated prompt", vec![missing_time(80)]),
+            ("Repeated prompt", vec![missing_time(160)]),
+        ]);
+        let mut view = PromptRows::default();
+        view.prepare(&turns, scope, false);
+        view.toggle(2, &turns);
+        view.remember_scroll(&turns, 33.0, 26.0, 30.0);
+
+        let mut refreshed = fixture(vec![
+            ("Repeated prompt", vec![missing_time(80)]),
+            ("Repeated prompt", vec![missing_time(160)]),
+            ("New prompt", vec![reply(day, 4, 60, "Read")]),
+        ]);
+        view.keep_expanded_after(Some(&refreshed));
+        view.prepare(&refreshed, scope, false);
+        assert!(view.is_expanded(1));
+        assert!(!view.is_expanded(0));
+        assert_eq!(view.restored_scroll(&refreshed, 30.0), Some(63.0));
+
+        view.remember_scroll(&refreshed, 63.0, 26.0, 30.0);
+        refreshed.groups[1].title = Some("Replacement".to_owned());
+        view.keep_expanded_after(Some(&refreshed));
+        view.prepare(&refreshed, scope, false);
+        assert_eq!(view.restored_scroll(&refreshed, 30.0), None);
+    }
+
+    #[test]
+    fn session_scroll_leaves_top_manual_sort_and_date_navigation_alone() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let scope = (SessionRange::AllDates, day);
+        let turns = fixture(vec![
+            ("Earlier", vec![reply(day, 1, 50, "Read")]),
+            ("Later", vec![reply(day, 3, 20, "Read")]),
+        ]);
+        let mut view = PromptRows::default();
+        view.prepare(&turns, scope, false);
+        view.remember_scroll(&turns, 0.0, 26.0, 30.0);
+        view.keep_expanded_after(Some(&turns));
+        view.prepare(&turns, scope, false);
+        assert_eq!(view.restored_scroll(&turns, 30.0), None);
+
+        view.remember_scroll(&turns, 34.0, 26.0, 30.0);
+        view.prepare(&turns, scope, true);
+        assert_eq!(view.restored_scroll(&turns, 30.0), None);
+        view.keep_expanded_after(Some(&turns));
+        view.prepare(&turns, (SessionRange::Today, day), true);
+        assert_eq!(view.restored_scroll(&turns, 30.0), None);
+    }
+
     #[test]
     fn filters_replies_without_discarding_prompts_or_open_groups_on_refresh() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
@@ -171,7 +456,7 @@ mod tests {
             title: Some(title.to_owned()),
             replies: start..end,
             reply_count: end - start,
-            first_reply_at: rows[start].time,
+            started_at: rows[start].time,
         };
         let groups = vec![
             group(0, 1, "First prompt"),
@@ -215,14 +500,16 @@ mod tests {
             row,
             Row::Reply {
                 index: 2,
-                number: 1
+                number: 1,
+                ..
             }
         )));
         assert!(view.rows.iter().any(|row| matches!(
             row,
             Row::Reply {
                 index: 3,
-                number: 1
+                number: 1,
+                ..
             }
         )));
 
@@ -236,7 +523,8 @@ mod tests {
             row,
             Row::Reply {
                 index: 4,
-                number: 2
+                number: 2,
+                ..
             }
         )));
         view.toggle(1, &turns);

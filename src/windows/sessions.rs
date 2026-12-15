@@ -1002,7 +1002,12 @@ fn show_turns(
         .unwrap_or(1)
         .max(1);
     let mut toggle = None;
-    egui::ScrollArea::vertical()
+    let pitch = height + ui.spacing().item_spacing.y;
+    let mut area = egui::ScrollArea::vertical();
+    if let Some(offset) = groups.restored_scroll(turns, pitch) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let scroll = area
         .id_salt(("session-turns", session.tool.name(), &session.id))
         .auto_shrink([false, false])
         .show_rows(ui, height, groups.rows.len(), |ui, visible| {
@@ -1011,7 +1016,7 @@ fn show_turns(
                 ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
                     let group_index = match groups.rows[position] {
-                        DetailRow::Reply { index, number } => {
+                        DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
                             let usd = reply_price(turn, models, fallback);
                             let unpriced = if usd.is_none() && !turn.unavailable {
@@ -1189,6 +1194,7 @@ fn show_turns(
                 });
             }
         });
+    groups.remember_scroll(turns, scroll.state.clamped_offset().y, height, pitch);
     if let Some(source) = toggle {
         groups.toggle(source, turns);
     }
@@ -1462,6 +1468,101 @@ mod tests {
                 assert!(confirmation.platform_output.commands.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn session_detail_scroll_area_keeps_its_reader_position_after_refresh() {
+        use crate::transcripts::{PromptGroup, Turn};
+        use egui::{Context, Event, IdSalt, Pos2, Rect};
+
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let settings = ModelSettings::open(root.path(), root.path());
+        let currency = super::currency::Settings::open(root.path()).display();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let scope = (SessionRange::AllDates, day);
+        let session = Session {
+            tool: Tool::Codex,
+            id: "generated-scroll-session".to_owned(),
+            last_active_ms: None,
+            tokens: Tokens {
+                input: 120,
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let mut turns = Turns {
+            canonical_session_id: None,
+            rows: Vec::new(),
+            groups: Vec::new(),
+            complete: true,
+            total: 120,
+        };
+        let append = |turns: &mut Turns, number: i64| {
+            let time = Some(chrono::DateTime::from_timestamp(1_700_000_000 + number, 0).unwrap());
+            let mut reply = Turn::default();
+            reply.time = time;
+            reply.input = 10;
+            let row = turns.rows.len();
+            turns.rows.push(reply);
+            turns.groups.push(PromptGroup {
+                title: Some(format!("Generated prompt {number}")),
+                replies: row..row + 1,
+                reply_count: 1,
+                started_at: time,
+            });
+        };
+        for number in 0..12 {
+            append(&mut turns, number);
+        }
+        let mut groups = PromptRows::default();
+        let frame = |turns: &Turns, groups: &mut PromptRows, seed: bool| {
+            let mut pitch = 0.0;
+            let mut id = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(340.0, 310.0))),
+                    events: vec![Event::PointerMoved(Pos2::new(310.0, 250.0))],
+                    ..Default::default()
+                },
+                |ui| {
+                    let salt = ("session-turns", session.tool.name(), &session.id);
+                    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+                    pitch = height + ui.spacing().item_spacing.y;
+                    id = Some(ui.make_persistent_id(IdSalt::new(salt)));
+                    if seed {
+                        egui::ScrollArea::vertical()
+                            .id_salt(salt)
+                            .auto_shrink([false, false])
+                            .vertical_scroll_offset(pitch * 3.0 + 8.0)
+                            .show_rows(ui, height, turns.groups.len(), |ui, rows| {
+                                for _ in rows {
+                                    ui.allocate_space(egui::vec2(ui.available_width(), height));
+                                }
+                            });
+                    } else {
+                        groups.prepare(turns, scope, false);
+                        show_turns(ui, turns, &session, &settings, currency, groups);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            let state = egui::scroll_area::State::load(&ctx, id.unwrap()).unwrap();
+            (state.clamped_offset().y, pitch)
+        };
+        frame(&turns, &mut groups, true);
+        let (before, pitch) = frame(&turns, &mut groups, false);
+        assert!((before - (pitch * 3.0 + 8.0)).abs() < 1.0);
+        append(&mut turns, 12);
+        groups.keep_expanded_after(Some(&turns));
+        let (after, _) = frame(&turns, &mut groups, false);
+        assert!((after - (before + pitch)).abs() < 1.0);
+        let (steady, _) = frame(&turns, &mut groups, false);
+        assert!((steady - after).abs() < 1.0);
     }
 
     #[test]

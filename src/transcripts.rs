@@ -768,7 +768,7 @@ pub struct PromptGroup {
     pub title: Option<String>,
     pub replies: std::ops::Range<usize>,
     pub reply_count: usize,
-    pub first_reply_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -1177,12 +1177,7 @@ fn finish_turns(
                 .filter(|title| !title.is_empty()),
             replies: start..end,
             reply_count: group.iter().filter(|row| row.operation.is_none()).count(),
-            first_reply_at: group
-                .iter()
-                .filter(|row| row.operation.is_none())
-                .filter_map(|row| row.time)
-                .min()
-                .or_else(|| group.iter().filter_map(|row| row.time).min()),
+            started_at: group.iter().filter_map(|row| row.time).min(),
         });
         start = end;
     }
@@ -1343,6 +1338,39 @@ mod tests {
                 .filter(|(key, _)| **key != retained_key)
                 .all(|(_, source)| source.title.is_none())
         );
+    }
+
+    #[test]
+    fn prompt_start_stays_on_the_first_operation_when_a_reply_arrives() {
+        let first = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let reply = DateTime::from_timestamp(1_700_000_010, 0).unwrap();
+        let operation = Turn {
+            time: Some(first),
+            prompt: 1,
+            operation: Some(Operation::CacheWarm),
+            ..Turn::default()
+        };
+        let response = Turn {
+            time: Some(reply),
+            prompt: 1,
+            input: 17,
+            ..Turn::default()
+        };
+        let before = finish_turns(
+            vec![operation.clone()],
+            vec!["Generated prompt".into()],
+            true,
+            true,
+        );
+        let after = finish_turns(
+            vec![operation, response],
+            vec!["Generated prompt".into()],
+            true,
+            true,
+        );
+        assert_eq!(before.groups[0].started_at, Some(first));
+        assert_eq!(after.groups[0].started_at, Some(first));
+        assert_eq!(after.groups[0].reply_count, 1);
     }
 
     #[test]
