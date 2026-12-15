@@ -810,8 +810,22 @@ fn show_turns(
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number } => {
                             let turn = &turns.rows[index];
-                            let price = reply_price(turn, models, fallback)
-                                .map(|usd| currency.cost(usd, turn.total(), 0));
+                            let usd = reply_price(turn, models, fallback);
+                            let unpriced = if usd.is_none() && !turn.unavailable {
+                                turn.total()
+                            } else {
+                                0
+                            };
+                            let price = detail_price_text(currency, usd, unpriced).map(|text| {
+                                let origin = if unpriced > 0 {
+                                    "A rate was unavailable for this reply."
+                                } else if turn.reported_cost.is_some() {
+                                    "Reported reply cost"
+                                } else {
+                                    "Estimated reply cost"
+                                };
+                                (text, origin)
+                            });
                             reply_ui(ui, turn, number, price, palette, &models.aliases);
                             return;
                         }
@@ -932,7 +946,7 @@ fn show_turns(
                             models,
                             fallback,
                         );
-                        let mut price = cost_text(currency, usd, group.tokens, unpriced);
+                        let mut price = detail_price_text(currency, usd, unpriced);
                         if (!turns.complete || group.unavailable || mismatch)
                             && unpriced == 0
                             && let Some(value) = &mut price
@@ -944,7 +958,7 @@ fn show_turns(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if let Some(price) = price {
-                                        ui.small(RichText::new(price).color(palette.secondary));
+                                        detail_price_label(ui, &price, palette);
                                     }
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
@@ -995,18 +1009,44 @@ fn group_price<'a>(
     turns: impl IntoIterator<Item = &'a crate::transcripts::Turn>,
     models: &ModelSettings,
     fallback: Option<f64>,
-) -> (f64, u128) {
-    turns.into_iter().fold((0.0, 0), |(sum, missing), turn| {
-        reply_price(turn, models, fallback)
-            .map_or((sum, missing + turn.total()), |usd| (sum + usd, missing))
+) -> (Option<f64>, u128) {
+    turns
+        .into_iter()
+        .filter(|turn| !turn.unavailable)
+        .fold((None, 0), |(sum, missing), turn| {
+            match reply_price(turn, models, fallback) {
+                Some(usd) => (Some(sum.unwrap_or(0.0) + usd), missing),
+                None => (sum, missing + turn.total()),
+            }
+        })
+}
+
+fn detail_price_text(
+    currency: currency::Display,
+    usd: Option<f64>,
+    unpriced: u128,
+) -> Option<String> {
+    let usd = usd.filter(|usd| usd.is_finite());
+    if unpriced == 0 {
+        return usd.map(|usd| currency.cost(usd, 0, 0));
+    }
+    let missing = format!("{} unpriced tokens", format_tokens(unpriced));
+    Some(match usd.filter(|usd| *usd > 0.0) {
+        Some(usd) => format!("{} + {missing}", currency.cost(usd, 0, 0)),
+        None => format!("— ({missing})"),
     })
+}
+
+fn detail_price_label(ui: &mut Ui, price: &str, palette: Palette) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(price).small().color(palette.secondary)).truncate())
+        .on_hover_text(price)
 }
 
 fn reply_ui(
     ui: &mut Ui,
     turn: &crate::transcripts::Turn,
     number: usize,
-    price: Option<String>,
+    price: Option<(String, &'static str)>,
     palette: Palette,
     aliases: &Aliases,
 ) {
@@ -1069,13 +1109,8 @@ fn reply_ui(
             .join(" · ");
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(price) = price {
-                    ui.small(RichText::new(price).color(palette.secondary))
-                        .on_hover_text(if turn.reported_cost.is_some() {
-                            "Reported reply cost"
-                        } else {
-                            "Estimated reply cost"
-                        });
+                if let Some((price, origin)) = price {
+                    detail_price_label(ui, &price, palette).on_hover_text(origin);
                 }
                 if !metadata.is_empty() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1226,14 +1261,74 @@ mod tests {
             (90, Some(0.25), false),
             (200, Some(90.0), true),
             (100, None, false),
+            (16, Some(0.0), false),
         ];
-        let mut turns = std::array::from_fn::<_, 3, _>(|_| Turn::default());
+        let mut turns = std::array::from_fn::<_, 4, _>(|_| Turn::default());
         for (turn, (input, usd, unavailable)) in turns.iter_mut().zip(samples) {
             turn.input = input;
             turn.reported_cost = usd;
             turn.unavailable = unavailable;
         }
-        assert_eq!(group_price(&turns, &models, None), (0.25, 300));
+        let currency = currency::Settings::open(fixture.path()).display();
+        for (rows, expected) in [
+            (&turns[..], Some("$0.25 USD + 100 unpriced tokens")),
+            (&turns[1..2], None),
+            (&turns[2..3], Some("— (100 unpriced tokens)")),
+            (&turns[3..], Some("$0.00 USD")),
+        ] {
+            let (usd, unpriced) = group_price(rows, &models, None);
+            assert_eq!(
+                detail_price_text(currency, usd, unpriced).as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unpriced_reply_label_fits_compact_and_wide_in_both_themes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(fixture.path()).display();
+        let mut turn = crate::transcripts::Turn::default();
+        turn.input = 100;
+        turn.model = Some("generated-unpriced-model".into());
+        let expected = "— (100 unpriced tokens)";
+        let label = detail_price_text(currency, None, turn.total()).unwrap();
+        for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            for width in [340.0, 900.0] {
+                let ctx = egui::Context::default();
+                ctx.set_theme(theme);
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let palette = Palette::workspace(ui);
+                        reply_ui(
+                            ui,
+                            &turn,
+                            1,
+                            Some((label.clone(), "A rate was unavailable for this reply.")),
+                            palette,
+                            &Aliases::default(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                assert!(
+                    output.shapes.iter().any(|draw| {
+                        matches!(&draw.shape, egui::epaint::Shape::Text(text)
+                        if text.galley.text() == expected
+                            && viewport.intersect(draw.clip_rect).contains_rect(
+                                text.galley.rect.translate(text.pos.to_vec2())
+                            ))
+                    }),
+                    "{theme:?} at {width} points"
+                );
+            }
+        }
     }
 
     #[test]
