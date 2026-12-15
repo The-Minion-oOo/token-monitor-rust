@@ -398,26 +398,42 @@ impl Settings {
         Ok(())
     }
 
-    pub(super) fn zoom_shortcuts(&mut self, ctx: &Context) {
-        if self.unreadable {
+    pub(super) fn zoom_shortcuts(&mut self, ctx: &Context, recording: bool) {
+        if self.unreadable || recording {
             return;
         }
         let current = self.saved.zoom;
         let pressed = ctx.input_mut(|input| {
-            use egui::{Key, Modifiers};
-            if input.consume_key(Modifiers::CTRL, Key::Plus)
-                || input.consume_key(Modifiers::CTRL, Key::Equals)
-            {
-                Some(Zoom::bounded(current.0 + 10))
-            } else if input.consume_key(Modifiers::CTRL, Key::Minus) {
-                Some(Zoom::bounded(current.0 - 10))
-            } else if input.consume_key(Modifiers::CTRL, Key::Num0) {
-                Some(Zoom::default())
-            } else {
-                None
-            }
+            use egui::{Event, Key};
+            let mut zoom = None;
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                    return true;
+                }
+                let next = match key {
+                    Key::Plus | Key::Equals => Zoom::bounded(current.0 + 10),
+                    Key::Minus if !modifiers.shift => Zoom::bounded(current.0 - 10),
+                    Key::Num0 if !modifiers.shift => Zoom::default(),
+                    _ => return true,
+                };
+                if next == current {
+                    return true;
+                }
+                zoom = Some(next);
+                false
+            });
+            zoom
         });
-        let Some(zoom) = pressed.filter(|&zoom| zoom != current) else {
+        let Some(zoom) = pressed else {
             return;
         };
         let profile = Profile { zoom, ..self.saved };
@@ -554,7 +570,7 @@ mod tests {
             }],
             ..egui::RawInput::default()
         };
-        let mut output = ctx.run_ui(input.clone(), |_| settings.zoom_shortcuts(&ctx));
+        let mut output = ctx.run_ui(input.clone(), |_| settings.zoom_shortcuts(&ctx, false));
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 135);
         assert_eq!(settings.saved.text_size, TextSize::Larger);
@@ -565,9 +581,61 @@ mod tests {
         let corrupt = b"{";
         fs::write(&settings.path, corrupt).unwrap();
         let mut unreadable = Settings::open(root.path(), &ctx);
-        let mut output = ctx.run_ui(input, |_| unreadable.zoom_shortcuts(&ctx));
+        let mut output = ctx.run_ui(input, |_| unreadable.zoom_shortcuts(&ctx, false));
         output.textures_delta.clear();
         assert_eq!(fs::read(settings.path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn zoom_leaves_shortcut_recording_and_extra_modifiers_available() {
+        use egui::{Event, Key, Modifiers};
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.draft.zoom = Zoom(125);
+        settings.save(&ctx).unwrap();
+
+        let mut check = |key, modifiers, recording, keep_event, expected_zoom| {
+            let event = Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let input = egui::RawInput {
+                events: vec![event.clone()],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |_| {
+                settings.zoom_shortcuts(&ctx, recording);
+                let delivered = ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(event, Event::Key { key: delivered, modifiers: chord, pressed: true, .. }
+                            if *delivered == key && *chord == modifiers)
+                    })
+                });
+                assert_eq!(delivered, keep_event, "{key:?} {modifiers:?} recording={recording}");
+            });
+            output.textures_delta.clear();
+            assert_eq!(settings.saved.zoom.0, expected_zoom);
+        };
+
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::CTRL
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::CTRL
+        };
+        check(Key::Num0, Modifiers::CTRL, true, true, 125);
+        check(Key::Num0, alt, false, true, 125);
+        check(Key::Num0, shift, false, true, 125);
+        check(Key::Equals, shift, false, false, 135);
+        check(Key::Num0, Modifiers::CTRL, false, false, 100);
+        check(Key::Num0, Modifiers::CTRL, false, true, 100);
     }
 
     #[test]

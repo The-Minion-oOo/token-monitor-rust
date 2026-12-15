@@ -3672,7 +3672,8 @@ impl eframe::App for TrayApp {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.plugins.begin_frame();
-        self.appearance.zoom_shortcuts(ui.ctx());
+        self.appearance
+            .zoom_shortcuts(ui.ctx(), self.shortcuts.is_recording());
         if std::mem::take(&mut self.tray_start) {
             // eframe shows the root after its first paint. Hide it on the next pass.
             self.hide_after_frame = true;

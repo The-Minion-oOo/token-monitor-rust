@@ -210,6 +210,10 @@ impl Settings {
         this
     }
 
+    pub(super) fn is_recording(&self) -> bool {
+        self.recording
+    }
+
     pub(super) fn stop_recording(&mut self) {
         self.recording = false;
     }
