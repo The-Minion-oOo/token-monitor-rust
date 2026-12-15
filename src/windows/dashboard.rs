@@ -228,7 +228,7 @@ fn token_parts<'a>(tokens: impl IntoIterator<Item = &'a Tokens>) -> [u128; 4] {
     })
 }
 
-fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
+pub(super) fn cache_share([input, read, write, _]: [u128; 4]) -> Option<u128> {
     let base = input + read + write;
     (base != 0).then(|| (read * 100 + base / 2) / base)
 }

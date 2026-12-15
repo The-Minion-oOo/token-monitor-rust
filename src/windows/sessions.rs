@@ -5,9 +5,10 @@ use super::{Period, SessionView, chrome, format_tokens, home, home_dates};
 use crate::desktop_ui::usage_row;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::Turns;
-use crate::usage::{Session, Tool};
+use crate::usage::{Session, Tokens, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
+use std::fmt::Write as _;
 
 mod prompt_rows;
 pub(super) use prompt_rows::PromptRows;
@@ -579,6 +580,19 @@ fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
     }
 }
 
+fn cache_hit_label(tokens: Tokens) -> Option<String> {
+    let input = u128::from(tokens.input);
+    let read = u128::from(tokens.cache_read);
+    let write = u128::from(tokens.cache_write);
+    if read == 0 && write == 0 {
+        return None;
+    }
+    if read > 0 && read * 100 < input + read + write {
+        return Some("<1%".into());
+    }
+    super::dashboard::cache_share([input, read, write, 0]).map(|share| format!("{share}%"))
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
@@ -610,7 +624,12 @@ fn session_row(
     } else {
         "Tokens unavailable".to_owned()
     };
-    let name = format!(
+    let cache = if !row.is_retained() && row.session.usage_available() {
+        cache_hit_label(row.session.tokens)
+    } else {
+        None
+    };
+    let mut name = format!(
         "{} · {} · {} · {}{}",
         row.title,
         row.session.provider_name(),
@@ -626,6 +645,9 @@ fn session_row(
             ""
         },
     );
+    if let Some(cache) = &cache {
+        let _ = write!(name, " · {cache} cache hit");
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let metrics = ui
         .painter()
@@ -687,6 +709,19 @@ fn session_row(
             palette.secondary,
         );
     }
+    let activity_top = top + body.size + 3.0 + small.size * 1.12;
+    let mut cache_width = 0.0;
+    if let Some(cache) = cache {
+        let label = ui
+            .painter()
+            .layout_no_wrap(cache, small.clone(), palette.secondary);
+        cache_width = label.size().x + 8.0;
+        ui.painter().galley(
+            egui::pos2(right - label.size().x, activity_top),
+            label,
+            palette.secondary,
+        );
+    }
     let provider = row.session.provider_name();
     let detail = if row.is_retained() {
         std::borrow::Cow::Borrowed("Retained usage")
@@ -695,7 +730,10 @@ fn session_row(
     } else {
         std::borrow::Cow::Owned(format!("{provider} · {model}"))
     };
-    for (offset, text) in [detail.as_ref(), activity.as_ref()].into_iter().enumerate() {
+    for (text, y, reserved) in [
+        (detail.as_ref(), top + body.size + 3.0, price_width),
+        (activity.as_ref(), activity_top, cache_width),
+    ] {
         let galley = egui::WidgetText::from(
             RichText::new(text)
                 .small()
@@ -705,17 +743,11 @@ fn session_row(
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
-            (right - left - 15.0 - price_width).max(1.0),
+            (right - left - 15.0 - reserved).max(1.0),
             egui::TextStyle::Small,
         );
-        ui.painter().galley(
-            egui::pos2(
-                left + 15.0,
-                top + body.size + 3.0 + small.size * 1.12 * offset as f32,
-            ),
-            galley,
-            palette.secondary,
-        );
+        ui.painter()
+            .galley(egui::pos2(left + 15.0, y), galley, palette.secondary);
     }
     let bar = egui::Rect::from_min_max(
         egui::pos2(left, area.bottom() - 7.0),
@@ -1064,6 +1096,26 @@ fn reply_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_cache_share_uses_input_reads_and_writes() {
+        for (input, cache_read, cache_write, label) in [
+            (130, 92, 8, Some("40%")),
+            (1_000, 1, 0, Some("<1%")),
+            (9, 0, 1, Some("0%")),
+            (200, 0, 0, None),
+            (0, 90, 0, Some("100%")),
+        ] {
+            let tokens = Tokens {
+                input,
+                cache_read,
+                cache_write,
+                output: 60,
+                reasoning: 10,
+            };
+            assert_eq!(cache_hit_label(tokens).as_deref(), label);
+        }
+    }
 
     #[test]
     fn prompt_price_uses_known_replies_and_counts_unknown_tokens_separately() {
