@@ -16,7 +16,20 @@ I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs
 
 Javis also offers a configurable rail, floating placement, and a fullscreen visibility mode. The Rust dock covers left and right docking, auto-hide or always visible, and three fixed cards.
 
-## Windows display results
+### Rail placement
+
+The Windows rail is 64 DIPs wide and sits 30% of the usable vertical travel down the selected display. Opening a card keeps the dock on the same edge. The shared hit-test and paint boundaries keep all three rows aligned at fractional scaling.
+
+```mermaid
+flowchart LR
+    Display["Selected display work area"] --> Position["30% of usable vertical travel"]
+    Position --> Rail["64 DIP rail at the chosen edge"]
+    Rail --> Card["Usage, Sessions, or Quota card"]
+```
+
+I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three fixed Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
+
+## Earlier Windows display results
 
 I tested one active display and two extended displays on the same Windows desktop. Each panel was 2560 × 1440 at 100% scaling. The dock stayed within the usable screen area and preserved focus in all seven scripted placement cases. With the main window hidden, every case picked up a new Claude Code turn and moved from 400 tokens and $0.003 USD to 660 tokens and $0.00476 USD. The cards also showed two recent sessions and both local Codex quota windows.
 

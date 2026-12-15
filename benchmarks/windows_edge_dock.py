@@ -47,8 +47,10 @@ def verify_placement(event, count, edge, primary, auto_hide):
     x, y, width, height = event['bounds']
     left, top, work_width, work_height = event['work_area']
     dpi = event['dpi']
-    assert dpi > 0 and width == ((6 if auto_hide else 74) * dpi + 48) // 96
-    assert top <= y and y + height <= top + work_height
+    assert dpi > 0 and width == min(work_width, ((6 if auto_hide else 64) * dpi + 48) // 96)
+    assert height == min(work_height, (174 * dpi + 48) // 96)
+    margin = min((8 * dpi + 48) // 96, (work_height - height) // 2)
+    assert y == top + margin + ((work_height - height - 2 * margin) * 3 + 5) // 10
     if edge == 'left':
         assert x == left, event
     else:
@@ -107,13 +109,23 @@ def check_javis(root, env, profile, command, url):
         socket = repeat_until(target, 'Javis Edge Dock rail', process)
         with closing(DevTools(socket)) as renderer:
             def sample():
-                return renderer.evaluate('''(() => {
-                  const root = document.querySelector('#edgeDockRoot');
-                  if (!root?.innerText.includes('400')) return null;
-                  return {railText:root.innerText.trim(), bounds:[screenX,screenY,outerWidth,outerHeight],
-                    display:[screen.availLeft,screen.availTop,screen.availWidth,screen.availHeight]};
-                })()''')
+                try:
+                    return renderer.evaluate('''(() => {
+                      const root = document.querySelector('#edgeDockRoot');
+                      if (!root?.innerText.includes('400')) return null;
+                      return {railText:root.innerText.trim(), bounds:[screenX,screenY,outerWidth,outerHeight],
+                        display:[screen.availLeft,screen.availTop,screen.availWidth,screen.availHeight]};
+                    })()''')
+                except RuntimeError as error:
+                    if 'Cannot find default execution context' in str(error):
+                        return None
+                    raise
             result = repeat_until(sample, 'Javis Edge Dock usage readout', process, timeout=45)
+        x, y, width, height = result['bounds']
+        left, top, work_width, work_height = result['display']
+        assert width == 64
+        assert x == (left if edge == 'left' else left + work_width - width)
+        assert y == top + 8 + ((work_height - height - 16) * 3 + 5) // 10
         with closing(DevTools(read_json(f'{url}/json/version')['webSocketDebuggerUrl'])) as browser:
             with suppress(OSError, websocket.WebSocketException):
                 browser.call('Browser.close')
@@ -124,7 +136,7 @@ def check_javis(root, env, profile, command, url):
     saved_settings = profile / 'settings.json'
     for edge in ('left', 'right'):
         saved = json.loads(saved_settings.read_text(encoding='utf-8'))
-        saved.update(edgeDockEnabled=True, edgeDockMode='always', edgeDockSide=edge,
+        saved.update(edgeDockEnabled=True, edgeDockMode='always', edgeDockSide=edge, edgeDockOffset=0.3,
                      edgeDockItems=[{'type': 'stat', 'metric': 'today'}])
         saved_settings.write_text(json.dumps(saved), encoding='utf-8')
         results.append(run_app(root, env, command, lambda process: collect(process, edge), False))
@@ -137,11 +149,14 @@ def main():
     parser.add_argument('--display-count', type=int, choices=(1, 2), default=2)
     parser.add_argument('--secondary-display', default=r'\\.\DISPLAY2')
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
-    if digest(scanner) != SCANNER_SHA:
+    scanner_sha = digest(scanner)
+    if scanner_sha != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     rust = args.engine == 'rust'
     with tempfile.TemporaryDirectory(prefix='token-monitor-edge-dock-') as folder:
@@ -159,7 +174,7 @@ def main():
             command = [str(install / 'Token Monitor.exe'), f'--user-data-dir={profile}', '--no-first-run',
                        f'--remote-debugging-port={port}', '--remote-debugging-address=127.0.0.1']
             result = check_javis(root, env, profile, command, f'http://127.0.0.1:{port}')
-    outcome = {'engine': args.engine, 'scannerSha256': SCANNER_SHA, 'appSha256': digest(artifact), **result}
+    outcome = {'engine': args.engine, 'scannerSha256': scanner_sha, 'appSha256': digest(artifact), **result}
     args.output.write_text(json.dumps(outcome, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(outcome), flush=True)
 
