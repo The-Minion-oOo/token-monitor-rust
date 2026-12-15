@@ -564,3 +564,18 @@ flowchart LR
 The Rust replay also checked expiry with Home hidden, quota collection when only Dashboard needed it, pausing collection when Dashboard changed tabs or was minimized, and recovery after restarting the collector.
 
 Provider ordering, other providers’ live readings, and native screenshot, pointer, and keyboard checks stay on the visual checklist.
+
+### Separate Windows Dashboard provider order
+
+The Dashboard can show five-hour and weekly windows from Claude Code’s configured local status line alongside Codex. The card sorts by the lowest remaining quota unless you save a provider order. **Use automatic order** restores automatic sorting.
+
+| Generated check | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Codex has less quota remaining | Codex first | Codex first |
+| Claude Code reading drops to 0% | Claude Code first | Claude Code first |
+| Save Codex first | Codex first | Codex first |
+| Restore automatic order | Claude Code first | Claude Code first |
+| New readings arrive with the panel closed | Latest readings when shown | Latest readings when shown |
+| Restart with a saved order | Saved order | Saved order |
+
+The Windows replay also checked malformed, deleted, empty, stale and future-dated snapshots, and recovery after the configured directory was recreated. Both builds used generated readings. Native layout and providers beyond Codex and Claude Code remain on the visual checklist.
