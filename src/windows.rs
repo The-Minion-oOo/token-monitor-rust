@@ -8,6 +8,7 @@ mod codex_limits;
 mod collection_settings;
 mod currency;
 mod dashboard;
+mod dashboard_ribbon;
 mod dashboard_trend_costs;
 mod dashboard_trends;
 mod dashboard_window;
@@ -120,6 +121,7 @@ enum Action {
     DashboardWindowRange(Period),
     DashboardWindowTab(dashboard_window::Pane),
     DashboardVelocity(bool),
+    DashboardRibbon(dashboard_ribbon::RibbonGrouping),
     DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
     DashboardWindowTrends(dashboard_trends::Query),
     ObserveDashboardWindow(dashboard_window::ViewportObservation),
@@ -467,8 +469,21 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-velocity-on" => Action::DashboardVelocity(true),
                 "dashboard-window-velocity-off" => Action::DashboardVelocity(false),
+                "dashboard-window-ribbon-tools" => {
+                    Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tools)
+                }
+                "dashboard-window-ribbon-tokens" => {
+                    Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tokens)
+                }
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
+                line if line.starts_with("dashboard-window-range ") => {
+                    let Ok(period) = serde_json::from_str(&line["dashboard-window-range ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardWindowRange(period)
+                }
                 "dashboard-window-subscriptions" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Subscriptions)
                 }
@@ -684,6 +699,11 @@ enum BenchmarkEvent {
         visible: bool,
         running_in_hero: usize,
         has_rate: bool,
+    },
+    DashboardRibbon {
+        period: Period,
+        grouping: dashboard_ribbon::RibbonGrouping,
+        slices: Vec<dashboard_ribbon::RibbonSlice>,
     },
     OverviewMetrics {
         period: Period,
@@ -2293,7 +2313,7 @@ impl TrayApp {
             } else {
                 self.dashboard_window.overview_details()
             };
-            let frame = self.prepare_dashboard_overview(period, details);
+            let frame = self.prepare_dashboard_overview(period, details, true);
             self.dashboard_window.publish_overview(ctx, frame);
         } else if let Some(query) = self.dashboard_window.trend_query() {
             let (activity, model, error) = if shares_detail {
@@ -3677,6 +3697,9 @@ impl eframe::App for TrayApp {
                 Action::DashboardVelocity(enabled) => {
                     self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardRibbon(grouping) => {
+                    self.dashboard_window.set_ribbon_grouping(ctx, grouping);
                 }
                 Action::DashboardWindowTrendControls(controls) => {
                     self.dashboard_window
@@ -5502,6 +5525,7 @@ mod tests {
                     (
                         day,
                         OverviewDay {
+                            parts: [0; 4],
                             tokens: core_counts(tokens, 0),
                             counts: Default::default(),
                         },

@@ -385,18 +385,36 @@ impl OverviewCounts {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn dashboard_token_parts(tokens: &Tokens) -> [u128; 4] {
+    [
+        u128::from(tokens.input),
+        u128::from(tokens.cache_read),
+        u128::from(tokens.cache_write),
+        u128::from(tokens.output) + u128::from(tokens.reasoning),
+    ]
+}
+
 pub(crate) struct OverviewDay {
     pub tokens: ByTool<u64>,
     pub counts: OverviewCounts,
+    #[cfg(windows)]
+    pub parts: [u128; 4],
 }
 
 impl OverviewDay {
     fn from_graph(row: &Contribution, omitted_active_ms: Option<u64>) -> Option<Self> {
         let mut tokens = empty_tool_counts::<u64>();
+        #[cfg(windows)]
+        let mut parts = [0; 4];
         for client in &row.clients {
             let tool = client.client.tool;
-            let total = client.tokens.counts(tool).ok()?.total();
-            tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
+            let counts = client.tokens.counts(tool).ok()?;
+            tokens[tool.index()] = tokens[tool.index()].checked_add(counts.total())?;
+            #[cfg(windows)]
+            for (sum, part) in parts.iter_mut().zip(dashboard_token_parts(&counts)) {
+                *sum += part;
+            }
         }
         let messages = row
             .clients
@@ -409,6 +427,8 @@ impl OverviewDay {
                 messages,
                 active_ms: row.active_ms(omitted_active_ms),
             },
+            #[cfg(windows)]
+            parts,
         })
     }
 }

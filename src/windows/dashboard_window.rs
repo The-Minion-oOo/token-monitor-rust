@@ -2,8 +2,8 @@ use super::activity::ActivityView;
 use super::appearance::Palette;
 use super::billing::{self, Billing};
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
-use super::dashboard_trends;
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
+use super::{dashboard_ribbon, dashboard_trends};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -135,14 +135,16 @@ enum Frame {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default)]
-struct Preferences {
-    show_velocity: bool,
+pub(super) struct Preferences {
+    pub(super) show_velocity: bool,
+    pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             show_velocity: true,
+            ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
         }
     }
 }
@@ -349,6 +351,28 @@ impl Window {
                             {
                                 send(Action::DashboardVelocity(content.preferences.show_velocity));
                             }
+                            let mut grouping = content.preferences.ribbon_grouping;
+                            egui::ComboBox::from_label(desktop_locale::text(
+                                ui,
+                                Text::RibbonGrouping,
+                            ))
+                            .selected_text(desktop_locale::text(ui, grouping.label()))
+                            .show_ui(ui, |ui| {
+                                for mode in [
+                                    dashboard_ribbon::RibbonGrouping::Tools,
+                                    dashboard_ribbon::RibbonGrouping::Tokens,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut grouping,
+                                        mode,
+                                        desktop_locale::text(ui, mode.label()),
+                                    );
+                                }
+                            });
+                            if grouping != content.preferences.ribbon_grouping {
+                                content.preferences.ribbon_grouping = grouping;
+                                send(Action::DashboardRibbon(grouping));
+                            }
                             if ui
                                 .button(desktop_locale::text(ui, Text::OpenAppSettings))
                                 .clicked()
@@ -362,7 +386,7 @@ impl Window {
                         ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
                     }
                     ui.add_space(8.0);
-                    let show_velocity = content.preferences.show_velocity;
+                    let preferences = content.preferences;
                     let WindowContent {
                         frame,
                         overview,
@@ -379,7 +403,7 @@ impl Window {
                             if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
-                                open = frame.draw(ui, overview, benchmark, Some(show_velocity));
+                                open = frame.draw(ui, overview, benchmark, Some(preferences));
                             } else {
                                 ui.small("Reading local usage…");
                             }
@@ -437,9 +461,30 @@ impl Window {
     }
 
     pub(super) fn set_show_velocity(&mut self, ctx: &Context, enabled: bool) {
-        let pending = Preferences {
-            show_velocity: enabled,
-        };
+        self.save_preferences(
+            ctx,
+            Preferences {
+                show_velocity: enabled,
+                ..self.preferences
+            },
+        );
+    }
+
+    pub(super) fn set_ribbon_grouping(
+        &mut self,
+        ctx: &Context,
+        grouping: dashboard_ribbon::RibbonGrouping,
+    ) {
+        self.save_preferences(
+            ctx,
+            Preferences {
+                ribbon_grouping: grouping,
+                ..self.preferences
+            },
+        );
+    }
+
+    fn save_preferences(&mut self, ctx: &Context, pending: Preferences) {
         let saved = profile_json::write(&self.preferences_file, &pending).is_ok();
         if saved {
             self.preferences = pending;
@@ -800,6 +845,36 @@ mod tests {
         reopened.set_show_velocity(&ctx, true);
         assert!(reopened.show_velocity());
         assert!(!reopened.content.lock().unwrap().settings_error);
+    }
+
+    #[test]
+    fn ribbon_preference_preserves_the_velocity_setting_and_rolls_back_on_failure() {
+        use dashboard_ribbon::RibbonGrouping::{Tokens, Tools};
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        let mut window = load();
+        assert_eq!(window.preferences.ribbon_grouping, Tools);
+        window.set_show_velocity(&ctx, false);
+        window.set_ribbon_grouping(&ctx, Tokens);
+
+        let mut reopened = load();
+        assert_eq!(reopened.preferences.ribbon_grouping, Tokens);
+        assert!(!reopened.preferences.show_velocity);
+        let occupied = directory.path().join("occupied");
+        std::fs::write(&occupied, []).unwrap();
+        reopened.preferences_file = occupied.join("dashboard-settings.json");
+        reopened.set_ribbon_grouping(&ctx, Tools);
+        let content = reopened.content.lock().unwrap();
+        assert!(content.settings_error);
+        assert_eq!(content.preferences.ribbon_grouping, Tokens);
+        assert!(!content.preferences.show_velocity);
     }
 
     #[test]
