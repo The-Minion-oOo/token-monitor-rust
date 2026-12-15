@@ -1,3 +1,4 @@
+use crate::history::RetainedSessions;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
@@ -30,27 +31,30 @@ impl SessionRange {
     }
 
     fn includes(self, today: NaiveDate, date: Option<NaiveDate>) -> bool {
-        let Some(date) = date else {
-            return self == Self::AllDates;
+        self.bounds(today)
+            .is_none_or(|(first, last)| date.is_some_and(|date| (first..=last).contains(&date)))
+    }
+
+    fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+        let ago = |days| {
+            today
+                .checked_sub_days(Days::new(days))
+                .unwrap_or(NaiveDate::MIN)
         };
-        match self {
-            Self::AllDates => true,
-            Self::Today => date == today,
-            Self::Yesterday => Some(date) == today.pred_opt(),
-            Self::ThisWeek => (today
-                .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_sunday())))
-                .unwrap_or(NaiveDate::MIN)..=today)
-                .contains(&date),
-            Self::Last7Days => (today
-                .checked_sub_days(Days::new(6))
-                .unwrap_or(NaiveDate::MIN)..=today)
-                .contains(&date),
-            Self::ThisMonth => (month_start(today)..=today).contains(&date),
-            Self::Last30Days => (today
-                .checked_sub_days(Days::new(29))
-                .unwrap_or(NaiveDate::MIN)..=today)
-                .contains(&date),
-        }
+        Some(match self {
+            Self::AllDates => return None,
+            Self::Today => (today, today),
+            Self::Yesterday => today
+                .pred_opt()
+                .map_or((NaiveDate::MAX, NaiveDate::MIN), |day| (day, day)),
+            Self::ThisWeek => (
+                ago(u64::from(today.weekday().num_days_from_sunday())),
+                today,
+            ),
+            Self::Last7Days => (ago(6), today),
+            Self::ThisMonth => (month_start(today), today),
+            Self::Last30Days => (ago(29), today),
+        })
     }
 }
 
@@ -61,6 +65,7 @@ pub struct IndexedSession {
     pub transcript: Option<Transcript>,
     day: Option<NaiveDate>,
     haystack: String,
+    retained: Vec<(NaiveDate, u64)>,
 }
 
 impl IndexedSession {
@@ -101,13 +106,47 @@ impl IndexedSession {
             transcript: source.transcript,
             day,
             haystack: metadata.to_lowercase(),
+            retained: Vec::new(),
         }
+    }
+
+    pub fn is_retained(&self) -> bool {
+        !self.retained.is_empty()
+    }
+
+    pub fn coverage(
+        &self,
+        range: SessionRange,
+        today: NaiveDate,
+    ) -> Option<(Option<NaiveDate>, u64)> {
+        if !self.is_retained() {
+            return range
+                .includes(today, self.day)
+                .then(|| (self.day, self.session.total()));
+        }
+        let (start, end) = range
+            .bounds(today)
+            .map_or((0, self.retained.len()), |(first, last)| {
+                (
+                    self.retained.partition_point(|(day, _)| *day < first),
+                    self.retained.partition_point(|(day, _)| *day <= last),
+                )
+            });
+        if start >= end {
+            return None;
+        }
+        let before = start
+            .checked_sub(1)
+            .map_or(0, |index| self.retained[index].1);
+        let (day, total) = self.retained[end - 1];
+        Some((Some(day), total - before))
     }
 }
 
 pub struct SessionIndex {
     pub rows: Vec<IndexedSession>,
     pub more_titles: bool,
+    pub retained_limited: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -120,15 +159,19 @@ pub struct SessionTotals {
 }
 
 impl SessionTotals {
-    fn add(&mut self, session: &Session) {
-        if !session.usage_available() {
+    fn add(&mut self, row: &IndexedSession, tokens: u64) {
+        if !row.session.usage_available() {
             self.has_missing_usage = true;
             return;
         }
         self.has_known_usage = true;
-        self.tokens += u128::from(session.total());
-        self.cost_usd += session.local_cost.usd;
-        self.unpriced += u128::from(session.local_cost.unpriced);
+        self.tokens += u128::from(tokens);
+        self.cost_usd += row.session.local_cost.usd;
+        self.unpriced += u128::from(if row.is_retained() {
+            tokens
+        } else {
+            row.session.local_cost.unpriced
+        });
     }
 }
 
@@ -141,6 +184,7 @@ impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
         Self {
             more_titles: false,
+            retained_limited: false,
             rows: sessions
                 .into_iter()
                 .map(|session| {
@@ -150,6 +194,49 @@ impl SessionIndex {
                     IndexedSession::new(session, source)
                 })
                 .collect(),
+        }
+    }
+
+    pub(crate) fn add_retained(&mut self, retained: RetainedSessions) {
+        self.retained_limited = retained.limited;
+        for record in retained.rows {
+            let mut samples = record.samples;
+            let mut total = 0_u64;
+            let complete = samples.iter_mut().all(|(_, tokens)| {
+                let Some(next) = total.checked_add(*tokens) else {
+                    return false;
+                };
+                total = next;
+                *tokens = total;
+                true
+            });
+            if !complete {
+                self.retained_limited = true;
+                continue;
+            }
+            let Some(&(day, _)) = samples.last() else {
+                continue;
+            };
+            let title = format!("Retained {} session", record.tool.name());
+            let haystack = format!("{title}\n{}", record.id).to_lowercase();
+            self.rows.push(IndexedSession {
+                session: Session {
+                    tool: record.tool,
+                    id: record.id,
+                    last_active_ms: None,
+                    tokens: Default::default(),
+                    models: BTreeMap::new(),
+                    projects: Default::default(),
+                    local_cost: Default::default(),
+                    native_total: Some(total),
+                },
+                title,
+                activity: day.to_string(),
+                transcript: None,
+                day: Some(day),
+                haystack,
+                retained: samples,
+            });
         }
     }
 
@@ -163,6 +250,10 @@ impl SessionIndex {
     ) -> Vec<usize> {
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
+        let may_match_date = terms.iter().any(|term| {
+            term.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        });
         let aliases: BTreeMap<_, _> = aliases
             .iter()
             .filter(|_| !terms.is_empty())
@@ -172,17 +263,27 @@ impl SessionIndex {
             .iter()
             .enumerate()
             .filter_map(|(position, row)| {
-                (tool.is_none_or(|tool| row.session.tool == tool)
-                    && range.includes(today, row.day)
-                    && terms.iter().all(|term| {
+                if tool.is_some_and(|tool| row.session.tool != tool) {
+                    return None;
+                }
+                let (date, _) = row.coverage(range, today)?;
+                let retained_date = date
+                    .filter(|_| row.is_retained() && may_match_date)
+                    .map(|date| date.to_string());
+                terms
+                    .iter()
+                    .all(|term| {
                         row.haystack.contains(term)
+                            || retained_date
+                                .as_ref()
+                                .is_some_and(|date| date.contains(term))
                             || row.session.models.keys().any(|model| {
                                 aliases
                                     .get(model.as_str())
                                     .is_some_and(|alias| alias.contains(term))
                             })
-                    }))
-                .then_some(position)
+                    })
+                    .then_some(position)
             })
             .collect()
     }
@@ -192,15 +293,15 @@ impl SessionIndex {
             total: SessionTotals::default(),
             tools: empty_tool_counts(),
         };
-        for row in self
+        for (row, tokens) in self
             .rows
             .iter()
-            .filter(|row| range.includes(today, row.day))
+            .filter_map(|row| row.coverage(range, today).map(|(_, tokens)| (row, tokens)))
         {
-            report.total.add(&row.session);
+            report.total.add(row, tokens);
             report.tools[row.session.tool.index()]
                 .get_or_insert_with(SessionTotals::default)
-                .add(&row.session);
+                .add(row, tokens);
         }
         report
     }

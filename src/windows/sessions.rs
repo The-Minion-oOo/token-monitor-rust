@@ -273,15 +273,22 @@ impl SessionView {
             self.search_controls(ui);
         }
         let index = self.index.as_ref()?;
+        if index.retained_limited {
+            ui.small("Only part of the retained session archive is shown.");
+        }
+        let scope = (self.range, today);
         let changed = self.filtered_day != Some(today);
         if changed {
             self.matches = index.search(&self.query, self.tool, self.range, today, &models.aliases);
             self.matches.sort_unstable_by(|&left, &right| {
                 let left = &index.rows[left];
                 let right = &index.rows[right];
-                let tokens = right.session.total().cmp(&left.session.total());
+                let (left_day, left_tokens) = left.coverage(scope.0, scope.1).unwrap_or_default();
+                let (right_day, right_tokens) =
+                    right.coverage(scope.0, scope.1).unwrap_or_default();
+                let tokens = right_tokens.cmp(&left_tokens);
                 let recent = |row: &IndexedSession| row.session.last_active_ms.filter(|ms| *ms > 0);
-                let time = recent(right).cmp(&recent(left));
+                let time = (right_day, recent(right)).cmp(&(left_day, recent(left)));
                 (if self.by_tokens {
                     tokens.then(time)
                 } else {
@@ -303,7 +310,11 @@ impl SessionView {
             self.max_tokens = self
                 .matches
                 .iter()
-                .map(|&i| index.rows[i].session.total())
+                .filter_map(|&i| {
+                    index.rows[i]
+                        .coverage(scope.0, scope.1)
+                        .map(|(_, tokens)| tokens)
+                })
                 .max()
                 .unwrap_or(0);
             if self.selected.is_some_and(|i| !self.matches.contains(&i)) {
@@ -320,14 +331,20 @@ impl SessionView {
             self.focus_details = true;
         }
         if let Some(position) = self.selected {
-            self.detail(ui, position, models, currency);
+            self.detail(ui, position, models, currency, scope);
         } else {
-            self.list(ui, &models.aliases, currency);
+            self.list(ui, &models.aliases, currency, scope);
         }
         changed.then_some(self.matches.len())
     }
 
-    fn list(&mut self, ui: &mut Ui, aliases: &Aliases, currency: currency::Display) {
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        aliases: &Aliases,
+        currency: currency::Display,
+        scope: (SessionRange, NaiveDate),
+    ) {
         let index = self.index.as_ref().expect("session list has an index");
         let palette = Palette::workspace(ui);
         if index.more_titles && !self.loading {
@@ -356,7 +373,8 @@ impl SessionView {
             for position in visible {
                 let i = self.matches[position];
                 let row = &index.rows[i];
-                let response = session_row(ui, row, height, self.max_tokens, aliases, currency);
+                let response =
+                    session_row(ui, row, height, self.max_tokens, aliases, currency, scope);
                 if focus_result
                     .as_ref()
                     .is_some_and(|(tool, id)| row.session.tool == *tool && row.session.id == *id)
@@ -384,6 +402,7 @@ impl SessionView {
         position: usize,
         models: &ModelSettings,
         currency: currency::Display,
+        scope: (SessionRange, NaiveDate),
     ) {
         let row = &self
             .index
@@ -396,20 +415,22 @@ impl SessionView {
                 let back = ui
                     .button(format!("‹ {}", row.title))
                     .on_hover_text("Back to Sessions");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if self.replies_oldest {
-                        "Oldest"
-                    } else {
-                        "Newest"
-                    };
-                    if ui
-                        .button(label)
-                        .on_hover_text("Change prompt order")
-                        .clicked()
-                    {
-                        self.replies_oldest = !self.replies_oldest;
-                    }
-                });
+                if !row.is_retained() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if self.replies_oldest {
+                            "Oldest"
+                        } else {
+                            "Newest"
+                        };
+                        if ui
+                            .button(label)
+                            .on_hover_text("Change prompt order")
+                            .clicked()
+                        {
+                            self.replies_oldest = !self.replies_oldest;
+                        }
+                    });
+                }
                 back
             })
             .inner;
@@ -430,6 +451,17 @@ impl SessionView {
                 .color(palette.secondary),
         );
         ui.small(RichText::new("This device").color(palette.secondary));
+        if row.is_retained() {
+            if let Some((Some(day), tokens)) = row.coverage(scope.0, scope.1) {
+                ui.small(day.to_string());
+                ui.label(format!(
+                    "{} retained tokens in this range",
+                    format_tokens(tokens)
+                ));
+            }
+            ui.small("Cost, token categories, and replies are unavailable for retained usage.");
+            return;
+        }
         let turns = self
             .turns
             .as_ref()
@@ -522,6 +554,7 @@ fn session_row(
     max: u64,
     aliases: &Aliases,
     currency: currency::Display,
+    scope: (SessionRange, NaiveDate),
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
     let color = palette.tool_color(row.session.tool);
@@ -534,8 +567,14 @@ fn session_row(
     let top = area.top() + 3.0;
     let body = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
+    let (day, tokens) = row.coverage(scope.0, scope.1).unwrap_or_default();
+    let activity = if row.is_retained() {
+        std::borrow::Cow::Owned(day.map_or_else(|| row.activity.clone(), |day| day.to_string()))
+    } else {
+        std::borrow::Cow::Borrowed(row.activity.as_str())
+    };
     let amount = if row.session.usage_available() {
-        format_tokens(row.session.total())
+        format_tokens(tokens)
     } else {
         "Tokens unavailable".to_owned()
     };
@@ -548,7 +587,7 @@ fn session_row(
         } else {
             amount.clone()
         },
-        row.activity,
+        activity,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let metrics = ui
@@ -612,15 +651,14 @@ fn session_row(
         );
     }
     let provider = row.session.provider_name();
-    let detail = if matches!(row.session.tool, Tool::Claude | Tool::Codex) || provider == model {
+    let detail = if row.is_retained() {
+        std::borrow::Cow::Borrowed("Retained usage")
+    } else if matches!(row.session.tool, Tool::Claude | Tool::Codex) || provider == model {
         std::borrow::Cow::Borrowed(model)
     } else {
         std::borrow::Cow::Owned(format!("{provider} · {model}"))
     };
-    for (offset, text) in [detail.as_ref(), row.activity.as_str()]
-        .into_iter()
-        .enumerate()
-    {
+    for (offset, text) in [detail.as_ref(), activity.as_ref()].into_iter().enumerate() {
         let galley = egui::WidgetText::from(
             RichText::new(text)
                 .small()
@@ -646,12 +684,7 @@ fn session_row(
         egui::pos2(left, area.bottom() - 7.0),
         egui::pos2(right, area.bottom()),
     );
-    paint_bar(
-        ui,
-        bar,
-        row.session.total() as f32 / max.max(1) as f32,
-        color,
-    );
+    paint_bar(ui, bar, tokens as f32 / max.max(1) as f32, color);
     response.on_hover_text(name)
 }
 

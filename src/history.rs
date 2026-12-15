@@ -1,10 +1,10 @@
 pub(crate) use crate::calendar::activity_start;
-use crate::usage::{ByTool, Snapshot, Tokens, Tool, empty_tool_counts};
+use crate::usage::{ByTool, Session, Snapshot, Tokens, Tool, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RETAIN_DAYS: u64 = 400;
+const RETAINED_SESSIONS_LIMIT: usize = 50_000;
+const RETAINED_SAMPLES_LIMIT: usize = 250_000;
+const RETAINED_READ_LIMIT: u64 = 256 * 1024 * 1024;
 pub fn window_start(through: NaiveDate) -> NaiveDate {
     let rolling = through
         .checked_sub_days(Days::new(29))
@@ -163,8 +166,10 @@ fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
 }
 
 impl Day {
-    fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
-        let mut tokens = empty_tool_counts();
+    fn matching_tools<'day>(
+        &'day self,
+        sources: &'day Sources,
+    ) -> impl Iterator<Item = (&'day Tool, &'day ToolDay)> {
         let scoped = [
             (&Tool::Cursor, &sources.cursor, &self.cursor),
             (&Tool::Antigravity, &sources.antigravity, &self.antigravity),
@@ -172,10 +177,15 @@ impl Day {
         ]
         .into_iter()
         .filter_map(|(tool, source, days)| Some((tool, days.get(source.as_ref()?)?)));
-        for (&tool, counts) in self.tools.iter().chain(scoped) {
-            if !sources.tracks(tool) {
-                continue;
-            }
+        self.tools
+            .iter()
+            .chain(scoped)
+            .filter(|(tool, _)| sources.tracks(**tool))
+    }
+
+    fn total(&self, sources: &Sources) -> io::Result<DailyTotal> {
+        let mut tokens = empty_tool_counts();
+        for (&tool, counts) in self.matching_tools(sources) {
             tokens[tool.index()] = counts
                 .sessions
                 .values()
@@ -256,6 +266,18 @@ impl Day {
         }
         Ok(changed)
     }
+}
+
+pub(crate) struct RetainedSession {
+    pub tool: Tool,
+    pub id: String,
+    pub samples: Vec<(NaiveDate, u64)>,
+}
+
+#[derive(Default)]
+pub(crate) struct RetainedSessions {
+    pub rows: Vec<RetainedSession>,
+    pub limited: bool,
 }
 
 pub struct Store {
@@ -492,6 +514,105 @@ impl Store {
         self.history_since(crate::calendar::activity_scan_start(through), through)
     }
 
+    pub(crate) fn retained_sessions(
+        &self,
+        through: NaiveDate,
+        available: &[Session],
+        cancelled: impl Fn() -> bool,
+    ) -> RetainedSessions {
+        if self.live.is_some() || cancelled() {
+            return RetainedSessions::default();
+        }
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                return RetainedSessions {
+                    limited: error.kind() != std::io::ErrorKind::NotFound,
+                    ..RetainedSessions::default()
+                };
+            }
+        };
+        let known: BTreeSet<_> = available
+            .iter()
+            .map(|row| (row.tool, row.id.as_str()))
+            .collect();
+        let keep_from = through
+            .checked_sub_days(Days::new(RETAIN_DAYS - 1))
+            .unwrap_or(NaiveDate::MIN);
+        let mut limited = false;
+        let mut days: Vec<_> = entries
+            .take_while(|_| !cancelled())
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(_) => {
+                    limited = true;
+                    None
+                }
+            })
+            .filter_map(|entry| {
+                let path = entry.path();
+                let day = path.file_stem()?.to_str()?.parse::<NaiveDate>().ok()?;
+                (keep_from <= day && day <= through && path == self.day_path(day)).then_some(day)
+            })
+            .collect();
+        days.sort_unstable_by(|left, right| right.cmp(left));
+        let mut samples = BTreeMap::<(Tool, String), Vec<(NaiveDate, u64)>>::new();
+        let mut remaining = RETAINED_READ_LIMIT;
+        let mut remaining_samples = RETAINED_SAMPLES_LIMIT;
+        'history: for day in days {
+            if cancelled() {
+                return RetainedSessions::default();
+            }
+            let Ok(metadata) = self.day_path(day).metadata() else {
+                limited = true;
+                continue;
+            };
+            let Some(room) = remaining.checked_sub(metadata.len()) else {
+                limited = true;
+                break;
+            };
+            remaining = room;
+            let Ok(data) = self.read_day(day) else {
+                limited = true;
+                continue;
+            };
+            for (&tool, counts) in data.matching_tools(&self.sources) {
+                for (id, &tokens) in &counts.sessions {
+                    if cancelled() {
+                        return RetainedSessions::default();
+                    }
+                    if tokens == 0 || known.contains(&(tool, id.as_str())) {
+                        continue;
+                    }
+                    let key = (tool, id.clone());
+                    if samples.len() < RETAINED_SESSIONS_LIMIT || samples.contains_key(&key) {
+                        if remaining_samples == 0 {
+                            limited = true;
+                            break 'history;
+                        }
+                        remaining_samples -= 1;
+                        samples.entry(key).or_default().push((day, tokens));
+                    } else {
+                        limited = true;
+                    }
+                }
+            }
+        }
+        if cancelled() {
+            return RetainedSessions::default();
+        }
+        RetainedSessions {
+            rows: samples
+                .into_iter()
+                .map(|((tool, id), mut samples)| {
+                    samples.reverse();
+                    RetainedSession { tool, id, samples }
+                })
+                .collect(),
+            limited,
+        }
+    }
+
     fn history_since(&mut self, start: NaiveDate, through: NaiveDate) -> History {
         if let Some(live) = &self.live {
             return History {
@@ -601,6 +722,96 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn retained_sessions_filter_by_tool_identity_and_sum_only_the_selected_dates() {
+        use crate::session_history::{SessionIndex, SessionRange};
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let yesterday = snapshot(
+            "2026-12-13",
+            &[
+                (Tool::Codex, Some("duplicate-id"), 140),
+                (Tool::Claude, Some("duplicate-id"), 210),
+            ],
+        );
+        let today = snapshot(
+            "2026-12-14",
+            &[
+                (Tool::Codex, Some("duplicate-id"), 200),
+                (Tool::Claude, Some("duplicate-id"), 300),
+            ],
+        );
+        store.record(&yesterday).unwrap();
+        store.record(&today).unwrap();
+        let available = snapshot("2026-12-14", &[(Tool::Codex, Some("duplicate-id"), 200)]);
+        let records = fixture
+            .store()
+            .retained_sessions(today.day, &available.sessions, || false);
+        assert_eq!(records.rows.len(), 1);
+        assert_eq!(records.rows[0].tool, Tool::Claude);
+        assert!(!records.limited);
+        let bad_day = yesterday.day.pred_opt().unwrap();
+        fs::write(store.day_path(bad_day), "invalid archive data").unwrap();
+        let incomplete = fixture
+            .store()
+            .retained_sessions(today.day, &available.sessions, || false);
+        assert!(incomplete.limited);
+        assert_eq!(incomplete.rows.len(), 1);
+        let cancelled = fixture
+            .store()
+            .retained_sessions(today.day, &available.sessions, || true);
+        assert!(cancelled.rows.is_empty());
+        assert!(!cancelled.limited);
+        let disabled = fixture.store().without_archive();
+        assert!(
+            disabled
+                .retained_sessions(today.day, &available.sessions, || false)
+                .rows
+                .is_empty()
+        );
+        let mut index = SessionIndex::new(available.sessions, Default::default());
+        index.add_retained(records);
+        let row = &index.rows[1];
+        assert!(row.is_retained());
+        assert!(row.transcript.is_none());
+        assert_eq!(
+            row.coverage(SessionRange::Today, today.day),
+            Some((Some(today.day), 300))
+        );
+        assert_eq!(
+            row.coverage(SessionRange::Yesterday, today.day),
+            Some((Some(yesterday.day), 210))
+        );
+        assert_eq!(
+            row.coverage(SessionRange::AllDates, today.day),
+            Some((Some(today.day), 510))
+        );
+        for (query_day, expected) in [(yesterday.day, vec![1]), (today.day, vec![])] {
+            assert_eq!(
+                index.search(
+                    &query_day.to_string(),
+                    Some(Tool::Claude),
+                    SessionRange::Yesterday,
+                    today.day,
+                    &BTreeMap::new(),
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            index.period(SessionRange::AllDates, today.day).total.tokens,
+            710
+        );
+        assert_eq!(
+            index
+                .period(SessionRange::AllDates, today.day)
+                .total
+                .unpriced,
+            510
+        );
     }
 
     fn snapshot(day: &str, rows: &[(Tool, Option<&str>, u64)]) -> Snapshot {

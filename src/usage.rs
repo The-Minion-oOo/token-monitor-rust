@@ -583,6 +583,7 @@ fn scan_today(
 fn scan_sessions(
     config: &Config,
     calendar: &Calendar,
+    store: &Store,
     titles: &mut TitleCache,
     agents: &agent_sources::AgentRoots,
     cancelled: impl Fn() -> bool,
@@ -632,7 +633,9 @@ fn scan_sessions(
             source.title.get_or_insert(title);
         }
     }
+    let retained = store.retained_sessions(calendar.day, &snapshot.sessions, &cancelled);
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
+    index.add_retained(retained);
     index.more_titles = catalog.more_titles;
     Ok(index)
 }
@@ -1674,10 +1677,15 @@ impl Collector {
                                 || (!explicit && interrupted())
                         };
                         let result = match view {
-                            DetailView::Sessions => {
-                                scan_sessions(&config, calendar, &mut titles, &agents, cancelled)
-                                    .map(DetailReport::Sessions)
-                            }
+                            DetailView::Sessions => scan_sessions(
+                                &config,
+                                calendar,
+                                store,
+                                &mut titles,
+                                &agents,
+                                cancelled,
+                            )
+                            .map(DetailReport::Sessions),
                             DetailView::Projects(range) => {
                                 scan_projects(&config, calendar, range, cancelled)
                                     .map(Box::new)
