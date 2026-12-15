@@ -256,3 +256,9 @@ I opened one generated Claude Code session in both apps at 900 × 700 in Dark mo
 Day kept the prompt from yesterday and showed only its 160-token Read reply. Yesterday showed its 60-token Edit reply. Rust kept the same session open while I changed dates. The Settings footer showed the selected date total and returned to the same session. After I appended a nine-token reply, Day rose to 299 and both Rust groups stayed expanded.
 
 The unit test covers missing and partial usage, numbering the visible replies, and keeping expanded groups after a transcript refresh. [Date and expansion regression](../src/windows/sessions/prompt_rows.rs)
+
+## Windows Tools view
+
+Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The 65% and 35% shares are calculated from the 400-token total. [Focused replay](../benchmarks/windows_tools_usage.py)
+
+The matched window capture and native keyboard checks remain open.
