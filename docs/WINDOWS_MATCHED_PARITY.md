@@ -165,7 +165,7 @@ I compared the local Sessions list in Javis v0.109.0 and Rust with the same two 
 
 When both tools were present, the footer listed All, Claude Code, and Codex. Selecting Codex narrowed the list to 340 tokens while the period total stayed at 630. I checked matching and unmatched titles, returned to the same search from Settings, and used Escape to clear the query and then close search. The second Escape returned focus to Search sessions.
 
-Both lists fit at 340 × 390. Javis displays call counts, cache share, and live activity in the row. Rust marks the period cost as partial when a session lacks a price. The row activity details and sessions retained after deleting source logs remain open.
+Both lists fit at 340 × 390. Javis displays call counts, cache share, and live activity in the row. Rust marks the period cost as partial when a session lacks a price. The row activity details remain open. [Retained sessions after source logs are removed](#retained-sessions-after-source-logs-are-removed)
 
 [Compact Javis window](assets/windows-sessions-list/javis-compact.jpg) · [Compact Rust window](assets/windows-sessions-list/rust-compact.jpg) · [Rust title search](assets/windows-sessions-list/rust-search.jpg) · [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237)
 
@@ -192,3 +192,20 @@ I deleted the same generated Codex transcript and reopened both apps at 900 × 7
 The Rust replay found the name in the native SQLite index, picked up a rename from the Codex session index, and displayed a generic retained title after both metadata sources were removed. The lookup runs within one local Codex source. Ambiguous IDs, extra Codex roots and WSL keep the generic label for retained rows.
 
 [Retained title search](assets/windows-retained-codex-titles/rust-search.jpg) · [Issue #241](https://github.com/The-Minion-oOo/token-monitor-rust/issues/241)
+
+## Session prompt groups
+
+I opened the same generated Claude Code session in both apps on Day, in Dark mode at 100% Windows scaling. Both showed 290 tokens across two prompts. The first prompt kept one 130-token reply and one Read action after I repeated the reply in the transcript. The second kept a 160-token reply. I checked both groups at 900 × 700 and 340 × 550. A pointer click on the Rust group switched the expanded reply while Windows accessibility was active.
+
+| Javis v0.109.0 at 900 × 700 | Rust at 900 × 700 |
+| --- | --- |
+| ![Javis with the first prompt expanded](assets/windows-session-prompt-groups/javis-wide.jpg) | ![Rust with the first prompt expanded](assets/windows-session-prompt-groups/rust-wide.jpg) |
+
+| Prompt | Input | Output | Cache read | Cache write | Tokens | Javis estimate | Rust estimate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Count the items on the first shelf | 75 | 35 | 12 | 8 | 130 | $0.000723 | $0.000912 |
+| Check the next shelf | 55 | 25 | 80 | 0 | 160 | $0.000889 | $0.000700 |
+
+The fixture uses USD per million tokens of $4 input, $16 output, $1 cache read, and $5 short cache write. Both session estimates total $0.001612. Javis splits that cost by each prompt’s share of the session’s tokens. Rust uses the recorded reply categories and rates. Chrome and row spacing still differ, and Rust keeps one prompt expanded at a time.
+
+[Compact Javis window](assets/windows-session-prompt-groups/javis-compact.jpg) · [Compact Rust window](assets/windows-session-prompt-groups/rust-compact.jpg)

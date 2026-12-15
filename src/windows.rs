@@ -1298,7 +1298,8 @@ struct SessionView {
     home_target: Option<(Tool, String)>,
     home_target_missing: bool,
     open_group: Option<usize>,
-    replies_oldest: bool,
+    prompts_by_tokens: bool,
+    prompt_order: Vec<usize>,
     turn_source: Option<Transcript>,
     turn_revision: u64,
     turns: Option<Result<Turns, &'static str>>,
@@ -1376,6 +1377,7 @@ impl SessionView {
             self.turn_revision = collector.watch_turns(source.clone());
             self.turn_source = source;
             self.turns = None;
+            self.prompt_order.clear();
         }
     }
 }
@@ -3164,6 +3166,7 @@ impl eframe::App for TrayApp {
                                 Err(_) => (),
                             }
                         }
+                        self.session_view.prompt_order.clear();
                         self.session_view.turns = Some(result);
                     }
                 }

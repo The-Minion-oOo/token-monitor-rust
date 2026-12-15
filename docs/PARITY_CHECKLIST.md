@@ -98,6 +98,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Show the saved title for retained Codex sessions when one local Codex source still has the name. [Issue #241](https://github.com/The-Minion-oOo/token-monitor-rust/issues/241) · [PR #242](https://github.com/The-Minion-oOo/token-monitor-rust/pull/242) · [Results](WINDOWS_MATCHED_PARITY.md#saved-codex-titles-in-retained-sessions)
   - [ ] Compare recorded call counts, cache share, and live activity in the session rows.
 - [ ] **V9 Session detail.** Match prompt groups, reply rows, token categories, and estimates. Trace any cost difference back to the recorded rates and token accounting.
+  - [x] Compare Claude Code prompt groups, duplicate replies, recorded token categories, and cost at compact and wide sizes. [Issue #243](https://github.com/The-Minion-oOo/token-monitor-rust/issues/243) · [PR #244](https://github.com/The-Minion-oOo/token-monitor-rust/pull/244) · [Results](WINDOWS_MATCHED_PARITY.md#session-prompt-groups)
+  - [ ] Match date-scoped reply filtering and check multiple expanded groups.
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
