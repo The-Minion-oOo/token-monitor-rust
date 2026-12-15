@@ -48,9 +48,11 @@ def verify_placement(event, count, edge, primary, auto_hide):
     left, top, work_width, work_height = event['work_area']
     dpi = event['dpi']
     assert dpi > 0 and width == min(work_width, ((6 if auto_hide else 64) * dpi + 48) // 96)
-    assert height == min(work_height, (174 * dpi + 48) // 96)
-    margin = min((8 * dpi + 48) // 96, (work_height - height) // 2)
-    assert y == top + margin + ((work_height - height - 2 * margin) * 3 + 5) // 10
+    rail_height = min(work_height, (174 * dpi + 48) // 96)
+    assert height == (min(rail_height, (72 * dpi + 48) // 96) if auto_hide else rail_height)
+    margin = min((8 * dpi + 48) // 96, (work_height - rail_height) // 2)
+    rail_top = top + margin + ((work_height - rail_height - 2 * margin) * 3 + 5) // 10
+    assert y == rail_top + (rail_height - height + 1) // 2
     if edge == 'left':
         assert x == left, event
     else:

@@ -25,12 +25,20 @@ pub(super) struct Geometry {
     pub window: Rect,
     pub rail: Rect,
     pub card: Option<Rect>,
+    pub edge_wake: Rect,
+    pub near_wake: Rect,
+    hit_margin: i32,
 }
 
 impl Geometry {
-    pub fn new(work: Rect, edge: Edge, dpi: u32, auto_hide: bool, opened: bool) -> Self {
-        let height = px(174, dpi).min(work.height);
-        let rail_width = px(if auto_hide && !opened { 6 } else { 64 }, dpi).min(work.width);
+    pub fn new(work: Rect, edge: Edge, dpi: u32, collapsed: bool, opened: bool) -> Self {
+        let rail_height = px(174, dpi).min(work.height);
+        let height = if collapsed {
+            px(72, dpi).min(rail_height)
+        } else {
+            rail_height
+        };
+        let rail_width = px(if collapsed { 6 } else { 64 }, dpi).min(work.width);
         let card_width = if opened {
             px(280, dpi).min(work.width - rail_width)
         } else {
@@ -41,12 +49,25 @@ impl Geometry {
             Edge::Left => (work.x, 0, rail_width),
             Edge::Right => (work.x + work.width - width, card_width, 0),
         };
-        let margin = px(8, dpi).min((work.height - height) / 2);
-        let travel = i64::from(work.height - height - 2 * margin);
+        let margin = px(8, dpi).min((work.height - rail_height) / 2);
+        let travel = i64::from(work.height - rail_height - 2 * margin);
+        let top = work.y + margin + ((travel * 3 + 5) / 10) as i32;
+        let wake = |width: i32, height: i32| {
+            let width = width.min(work.width);
+            Rect {
+                x: match edge {
+                    Edge::Left => work.x,
+                    Edge::Right => work.x + work.width - width,
+                },
+                y: top + (rail_height - height + 1) / 2,
+                width,
+                height,
+            }
+        };
         Self {
             window: Rect {
                 x,
-                y: work.y + margin + ((travel * 3 + 5) / 10) as i32,
+                y: top + (rail_height - height + 1) / 2,
                 width,
                 height,
             },
@@ -62,12 +83,18 @@ impl Geometry {
                 width: card_width,
                 height,
             }),
+            edge_wake: wake(px(2, dpi), rail_height),
+            near_wake: wake(px(24, dpi), px(88, dpi).min(rail_height)),
+            hit_margin: px(4, dpi).min(rail_width / 4),
         }
     }
 
     pub fn rail_item(self, screen_x: i32, screen_y: i32) -> Option<Card> {
         let (x, y) = (screen_x - self.window.x, screen_y - self.window.y);
-        if !self.rail.contains(x, y) {
+        if !self.rail.contains(x, y)
+            || x < self.rail.x + self.hit_margin
+            || x >= self.rail.x + self.rail.width - self.hit_margin
+        {
             return None;
         }
         Card::ALL
@@ -96,24 +123,27 @@ mod tests {
         };
         for edge in [Edge::Left, Edge::Right] {
             let small = Geometry::new(work, edge, 144, true, false);
-            let big = Geometry::new(work, edge, 144, true, true);
+            let big = Geometry::new(work, edge, 144, false, true);
             assert_eq!(small.window.width, 9);
             assert_eq!(big.rail.width, 96);
             assert_eq!(big.card.unwrap().width, 420);
-            assert_eq!(small.window.y, 39);
-            assert_eq!(small.window.y, big.window.y);
+            assert_eq!(small.window.height, 108);
+            assert_eq!(big.window.y, 39);
+            assert_eq!(small.window.y, 116);
             let x = if edge == Edge::Left {
                 work.x
             } else {
                 work.x + work.width - 1
             };
-            for geometry in [small, big] {
-                assert_eq!(geometry.rail_item(x, geometry.window.y), Some(Card::Usage));
-                assert_eq!(
-                    geometry.rail_item(x, geometry.window.y + geometry.window.height - 1),
-                    Some(Card::Limits)
-                );
-            }
+            assert!(small.window.contains(x, small.window.y));
+            assert!(big.edge_wake.contains(x, big.window.y));
+            assert!(big.rail_item(x, big.window.y).is_none());
+            let center = big.window.x + big.rail.x + big.rail.width / 2;
+            assert_eq!(big.rail_item(center, big.window.y), Some(Card::Usage));
+            assert_eq!(
+                big.rail_item(center, big.window.y + big.window.height - 1),
+                Some(Card::Limits)
+            );
             assert!(big.window.x >= work.x);
             assert!(big.window.x + big.window.width <= work.x + work.width);
         }
@@ -143,10 +173,11 @@ mod tests {
         let dock = Geometry::new(work, Edge::Left, 120, false, true);
         assert_eq!(dock.rail.height, 218);
         assert_eq!(dock.rail_row(1).start, 72);
+        let center = dock.window.x + dock.rail.width / 2;
         for (index, card) in Card::ALL.into_iter().enumerate() {
             let row = dock.rail_row(index);
             for y in [row.start, row.end - 1] {
-                assert_eq!(dock.rail_item(dock.window.x, dock.window.y + y), Some(card));
+                assert_eq!(dock.rail_item(center, dock.window.y + y), Some(card));
             }
         }
     }
