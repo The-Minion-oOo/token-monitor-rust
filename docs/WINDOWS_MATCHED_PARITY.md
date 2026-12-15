@@ -168,3 +168,15 @@ When both tools were present, the footer listed All, Claude Code, and Codex. Sel
 Both lists fit at 340 × 390. Javis displays call counts, cache share, and live activity in the row. Rust marks the period cost as partial when a session lacks a price. The row activity details and sessions retained after deleting source logs remain open.
 
 [Compact Javis window](assets/windows-sessions-list/javis-compact.jpg) · [Compact Rust window](assets/windows-sessions-list/rust-compact.jpg) · [Rust title search](assets/windows-sessions-list/rust-search.jpg) · [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237)
+
+## Retained Sessions after source logs are removed
+
+I removed the generated Codex transcript after both apps had read it, then restarted both apps with their existing profiles. At 900 × 700 in Light mode and 100% Windows scaling, the retained Codex row still showed 240 tokens. Day showed the current 290-token Claude Code session. Total showed both sessions and 530 tokens.
+
+| Javis v0.109.0 after restart | Rust after restart |
+| --- | --- |
+| ![Javis Sessions with the generated Codex row marked Archived](assets/windows-sessions-retained/javis-retained.jpg) | ![Rust Sessions with the same 240 tokens marked Retained usage](assets/windows-sessions-retained/rust-retained.jpg) |
+
+Javis kept the saved title **Warehouse count audit** and its model. Rust showed **Retained Codex session** with the recorded day and token count. Opening the row showed which details were unavailable after the transcript was removed. The Rust list showed one row after I restarted it with retention turned off.
+
+The archive test checks the same session ID in two tools, totals measured over different daily ranges, and matching the displayed date in a search. A corrupt archive day flags a partial result. [Retention tests](../src/history.rs) · [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239)
