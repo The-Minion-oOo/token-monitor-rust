@@ -19,6 +19,10 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history. The replay verified that both auth files stayed unchanged. System-wide switching is still a reference workflow gap. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)
 
+## WidgetKit package replay
+
+The Intel and Apple silicon package replays render the small, medium, and large SwiftUI previews from the same generated usage. They check image dimensions, content, retained usage, and clearing the shared snapshot when widgets are disabled. Intel uses Quartz offscreen rendering. The signed WidgetKit gallery and live refresh remain open. [Results](https://github.com/The-Minion-oOo/token-monitor-rust/pull/301) · [Layout fixture](../benchmarks/macos_widget_fixture.swift)
+
 ## Still open
 
 | Check | What still needs testing |
@@ -27,7 +31,7 @@ I replayed Javis’s system-wide switch with generated auth files. It changed th
 | 12.7 | Matching and ordering for the remaining shared quota cards. [Shared settings #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) |
 | 13.6 | Pair and reconnect on a physical Android phone over a private route. [Physical phone #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) |
 | 14.6 and 15.5 | Physical Mac VoiceOver, keyboard and pointer, sign-in, displays and fullscreen. Physical Linux FUSE launch and sign-in. [macOS #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176) · [Linux #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186) |
-| 16.1, 16.2 and 16.4 | Intel widget rendering and signed gallery refresh, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |
+| 16.1, 16.2 and 16.4 | WidgetKit gallery and live refresh on a signed install, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |
 | 18.3 | Verify publisher-signed packages and macOS notarization. [Package signing #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) |
 | V2–V17 | Compare the remaining Windows screens and overlays using matched inputs and window settings. [Windows visual checks](PARITY_CHECKLIST.md#windows-visual-parity-open) |
 
