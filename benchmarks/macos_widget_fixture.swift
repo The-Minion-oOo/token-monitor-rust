@@ -96,11 +96,12 @@ struct WidgetFixture {
         guard drewWidget,
               let pixels = context.data?.bindMemory(to: UInt32.self, capacity: pixelCount) else { return nil }
         let minimumVariedPixels = max(32, pixelCount / 200)
-        let variedPixels = (1..<pixelCount).lazy
-            .filter { pixels[$0] != pixels[0] }
-            .prefix(minimumVariedPixels)
-            .count
-        guard variedPixels == minimumVariedPixels else { return nil }
+        var colors: [UInt32: Int] = [:]
+        for index in 0..<pixelCount {
+            colors[pixels[index], default: 0] += 1
+        }
+        guard let peak = colors.values.max(),
+              pixelCount - peak >= minimumVariedPixels else { return nil }
         return context.makeImage()
     }
 }
