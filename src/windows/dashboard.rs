@@ -56,7 +56,6 @@ pub(super) fn tabs(ui: &mut Ui, tab: &mut DashboardTab) {
         for (value, label) in [
             (DashboardTab::Overview, Text::Overview),
             (DashboardTab::Trends, Text::Trends),
-            (DashboardTab::Projects, Text::Projects),
             (DashboardTab::Activity, Text::Activity),
         ] {
             ui.selectable_value(

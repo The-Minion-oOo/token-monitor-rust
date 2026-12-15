@@ -2,7 +2,7 @@
 
 I compared the Rust and Javis v0.108.0 windows at 900 × 700 and 100% scaling using the same generated Codex and Claude Code logs. I also checked Rust in Light at 430 × 580. The window uses the system backdrop where Windows supports it. The in-window controls pin, maximize, minimize, and close the widget. I verified a title-area drag, a corner resize, and closing to the tray and reopening.
 
-Home puts the quota meters below the usage summary and the activity calendar above the trend. The compact calendar opens Dashboard Activity. Dashboard opens on Overview with Today totals, token categories, and the local device, project, and session links. Trends, Projects, and Activity remain available there. Settings returns to the view that opened it.
+Home puts the quota meters below the usage summary and the activity calendar above the trend. The compact calendar opens Dashboard Activity. Dashboard opens on Overview with Today totals, token categories, and the local device, project, and session links. Trends and Activity are available there. Projects opens from the main view selector, and Settings returns to the view that opened it. [Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
 
 ![Rust Home with generated usage, Codex limits, and activity.](assets/windows-final-home.jpg)
 

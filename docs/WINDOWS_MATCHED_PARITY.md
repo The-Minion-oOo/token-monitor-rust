@@ -107,6 +107,18 @@ I used the same generated Codex and Claude Code logs and custom rates in both ap
 
 The Rust Codex model filter showed 140 tokens and $0.00124 for the current day. I removed the generated Claude Code log for the prior day and refreshed. The ledger kept its 260 tokens, and the cost disappeared from the chart and ledger. The current day's cost stayed at $0.00300. [Rust cost K-line](assets/windows-dashboard-trend-costs/rust-dashboard-cost-kline.jpg) · [Retained day with unavailable cost](assets/windows-dashboard-trend-costs/rust-dashboard-cost-retained.jpg) · [Issue #230](https://github.com/The-Minion-oOo/token-monitor-rust/issues/230)
 
+## Projects and Activity navigation
+
+I used the same generated workspaces in both apps at 900 × 700 and 340 × 550 in Light at 100% scaling. Both Day views showed 350 tokens across two projects, 210 in `demo-client` and 140 in `demo`. Both Month views showed 560 tokens with 420 in the Claude Code workspace.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Projects showing two generated workspaces](assets/windows-projects-activity/javis-projects-wide.jpg) | ![Rust Projects showing the same generated workspaces](assets/windows-projects-activity/rust-projects-wide.jpg) |
+
+The Rust search reduced two groups to one and kept the 350-token Day total. An unmatched search showed **No matching projects**. After I removed both generated Day logs, the empty range showed **No project usage in this date range**. Opening Settings from Projects and closing it preserved the search. The selection regression covers two workspaces with the same name and a Dashboard visit between project reports. [Compact Projects](assets/windows-projects-activity/rust-projects-compact.jpg) · [Filtered list](assets/windows-projects-activity/rust-projects-filtered.jpg) · [Empty Day](assets/windows-projects-activity/rust-projects-empty.jpg)
+
+I selected the previous day on Rust Home. The Activity calendar opened on December 13 with 210 Claude Code tokens. Javis also shows daily activity through its dashboard. Project cost and cross-device grouping remain open. [Selected Activity day](assets/windows-projects-activity/rust-activity-from-home.jpg) · [Issue #232](https://github.com/The-Minion-oOo/token-monitor-rust/issues/232)
+
 ## Large Windows replay
 
 I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fresh copies of the same 3,160-session workload and the Tokscale executable bundled with Javis v0.109.0. I passed that scanner to the Rust build so both runs used the same executable. The Rust executable matches the checksum of the updated Home captures.
