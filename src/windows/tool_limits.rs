@@ -498,21 +498,23 @@ impl Limits {
 
     pub(super) fn benchmark_accounts(&mut self, fixture: &str) {
         self.close();
-        let team = serde_json::from_str::<TeamAccountsFixture>(fixture).ok();
-        let source = if team.is_some() {
-            Source::ZaiTeam
-        } else {
-            Source::Ark
-        };
+        let (source, result) =
+            if let Ok(team) = serde_json::from_str::<TeamAccountsFixture>(fixture) {
+                (Source::ZaiTeam, team.read())
+            } else if let Ok(qoder) = serde_json::from_str::<QoderAccountsFixture>(fixture) {
+                (Source::Web(web::Provider::Qoder), qoder.read())
+            } else {
+                (
+                    Source::Ark,
+                    readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
+                )
+            };
         if let Some(index) = PROVIDERS
             .iter()
             .position(|provider| provider.source == source)
         {
             self.selected = index;
-            self.result = Some(match team {
-                Some(team) => team.read(),
-                None => readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
-            });
+            self.result = Some(result);
         }
     }
 
@@ -753,6 +755,35 @@ impl TeamAccountsFixture {
         };
         let mut snapshot = check(first)?;
         snapshot.rows.extend(check(second)?.rows);
+        Ok(snapshot)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct QoderAccountsFixture {
+    qoder: [QoderAccountFixture; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct QoderAccountFixture {
+    url: String,
+    quota: serde_json::Value,
+}
+
+impl QoderAccountsFixture {
+    fn read(self) -> Result<Snapshot, Error> {
+        let [global, cn] = self.qoder;
+        let check = |fixture: QoderAccountFixture| {
+            let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
+            web::Provider::Qoder.check_with(
+                "session=fixture",
+                &fixture.url,
+                &AtomicBool::new(false),
+                |_, _, _, _| Ok(payload),
+            )
+        };
+        let mut snapshot = check(global)?;
+        snapshot.rows.extend(check(cn)?.rows);
         Ok(snapshot)
     }
 }

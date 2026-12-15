@@ -1,4 +1,4 @@
-"""Replay shared labels and order for generated Ark plans or Z.ai Team projects."""
+"""Replay shared labels and order for generated Ark, Z.ai Team and Qoder accounts."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -41,6 +41,7 @@ def replay(args, root, mode, fixture, keys, private):
         if args.provider == 'volcengine'
         else ('East workspace', 'West workspace', 'West desktop', 1)
     )
+    clear_label = args.provider != 'volcengine'
     untouched = {'labels': {'fixture-other-account': 'Other workspace'}, 'order': []}
 
     def hub_value(order, label=second_label):
@@ -85,7 +86,7 @@ def replay(args, root, mode, fixture, keys, private):
         repeat_until(lambda: (hub.document()['value'] == hub_value(order, edited_label)) or None,
                      'the scoped offline label', client, timeout=30)
         load_cards(client, events, [first_label, edited_label])
-        if args.provider == 'zaiteam':
+        if clear_label:
             send_command(client, 'hub-tool-label ' + json.dumps([position, '']))
             repeat_until(lambda: (hub.document()['value'] == hub_value(order, '')) or None,
                          'the explicit label clear', client, timeout=30)
@@ -97,12 +98,25 @@ def replay(args, root, mode, fixture, keys, private):
     report = {'stock_keys_matched': True, 'live_plan_order_applied': True,
               'scoped_label_replayed_after_restart': True, 'other_provider_preserved': True,
               'shared_profile_has_one_writer': True}
-    if args.provider == 'zaiteam':
+    if clear_label:
         report['explicit_clear'] = True
     return report
 
 
 def provider_fixture(provider):
+    if provider == 'qoder':
+        source = Path(__file__).with_name('qoder_quota_fixtures.json')
+        quotas = json.loads(source.read_text(encoding='utf-8'))
+        user = 'user-1'
+        quotas['personal']['userId'] = user
+        quotas['team']['data']['user_id'] = user
+        accounts = [
+            {'url': 'https://qoder.com/api/v2/me/usages/big_model_credits',
+             'quota': quotas['personal']},
+            {'url': 'https://qoder.com.cn/api/v1/me/organization-shared-usages/big_model_credits',
+             'quota': quotas['team']},
+        ]
+        return {'qoder': accounts}, [(site, f'user:{user}') for site in ('global', 'cn')], (user,)
     if provider == 'zaiteam':
         source = Path(__file__).with_name('coding_plan_quota_fixtures.json')
         quota = json.loads(source.read_text(encoding='utf-8'))['glm_team']
@@ -126,7 +140,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam'), default='volcengine')
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder'), default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     args = parser.parse_args()

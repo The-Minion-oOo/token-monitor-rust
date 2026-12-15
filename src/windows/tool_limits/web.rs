@@ -127,7 +127,7 @@ impl Provider {
         )
     }
 
-    fn check_with(
+    pub(super) fn check_with(
         self,
         credential: &str,
         workspace: &str,
