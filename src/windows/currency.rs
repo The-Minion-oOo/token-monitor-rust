@@ -347,7 +347,7 @@ impl Settings {
             .name("exchange-rates".into())
             .spawn(move || {
                 let _ = sender.send(feed::fetch());
-                ctx.request_repaint();
+                ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
             })
             .is_ok()
         {

@@ -1,0 +1,552 @@
+use super::appearance::Palette;
+use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
+use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
+use crate::desktop_locale::{self, Text};
+use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
+use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc::Sender};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
+const MINIMUM_SIZE: [f32; 2] = [720.0, 520.0];
+const SAVE_DELAY: Duration = Duration::from_millis(350);
+
+pub(super) fn id() -> ViewportId {
+    ViewportId::from_hash_of("separate-windows-dashboard")
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+struct Placement {
+    position: [f32; 2],
+    content_size: [f32; 2],
+    outer_size: [f32; 2],
+}
+
+impl Placement {
+    fn current(viewport: &egui::ViewportInfo, zoom: f32) -> Option<Self> {
+        if viewport.minimized == Some(true)
+            || viewport.maximized == Some(true)
+            || viewport.fullscreen == Some(true)
+        {
+            return None;
+        }
+        let scale = viewport.native_pixels_per_point? * zoom;
+        let outer = viewport.outer_rect?;
+        let position = (outer.min.to_vec2() * scale).into();
+        let content_size = (viewport.inner_rect?.size() * zoom).into();
+        let outer_size = (outer.size() * scale).into();
+        Some(Self {
+            position,
+            content_size,
+            outer_size,
+        })
+        .filter(Self::valid)
+    }
+
+    fn valid(&self) -> bool {
+        self.position.into_iter().all(f32::is_finite)
+            && self
+                .content_size
+                .into_iter()
+                .chain(self.outer_size)
+                .all(|n| n.is_finite() && n > 0.0)
+    }
+
+    fn target_display(self) -> Option<surface::Display> {
+        surface::displays()
+            .into_iter()
+            .filter_map(|display| {
+                let work = display.bounds;
+                let right =
+                    (self.position[0] + self.outer_size[0]).min((work.x + work.width) as f32);
+                let bottom =
+                    (self.position[1] + self.outer_size[1]).min((work.y + work.height) as f32);
+                let width = right - self.position[0].max(work.x as f32);
+                let height = bottom - self.position[1].max(work.y as f32);
+                (width > 0.0 && height > 0.0).then_some((display, width * height))
+            })
+            .max_by(|left, right| left.1.total_cmp(&right.1))
+            .map(|(display, _)| display)
+    }
+
+    fn fit_position(self, work: surface::Rect, outer_size: egui::Vec2) -> egui::Pos2 {
+        let x = work.x as f32;
+        let y = work.y as f32;
+        let limit_x = x + (work.width as f32 - outer_size.x).max(0.0);
+        let limit_y = y + (work.height as f32 - outer_size.y).max(0.0);
+        egui::pos2(
+            self.position[0].clamp(x, limit_x),
+            self.position[1].clamp(y, limit_y),
+        )
+    }
+}
+
+fn display_scale(display: &surface::Display) -> Option<egui::Vec2> {
+    let (mut x, mut y) = (0, 0);
+    // The monitor handle remains valid during the synchronous DPI query.
+    let result = unsafe { GetDpiForMonitor(display.monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    (result >= 0 && x > 0 && y > 0).then(|| egui::vec2(x as f32, y as f32) / 96.0)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ViewportObservation {
+    closed: bool,
+    minimized: bool,
+    native: bool,
+    placement: Option<Placement>,
+    scale: Option<f32>,
+}
+
+impl ViewportObservation {
+    fn sample(ctx: &Context, class: egui::ViewportClass) -> Self {
+        let zoom = ctx.zoom_factor();
+        ctx.input(|input| {
+            let viewport = input.viewport();
+            Self {
+                closed: viewport.close_requested(),
+                minimized: viewport.minimized == Some(true),
+                native: class == egui::ViewportClass::Deferred,
+                placement: Placement::current(viewport, zoom),
+                scale: viewport.native_pixels_per_point,
+            }
+        })
+    }
+}
+
+struct WindowContent {
+    period: Period,
+    overview: Overview,
+    frame: Option<OverviewFrame>,
+    observation: Option<ViewportObservation>,
+}
+
+pub(super) struct Window {
+    file: PathBuf,
+    saved: Option<Placement>,
+    observed: Option<Placement>,
+    restore_position: bool,
+    save_after: Option<Instant>,
+    builder: Option<ViewportBuilder>,
+    minimized: bool,
+    pub(super) period: Period,
+    content: Arc<Mutex<WindowContent>>,
+    sender: Sender<Action>,
+    demand: Option<DetailView>,
+    revision: u64,
+    projects: Option<Arc<crate::projects::ProjectReport>>,
+    models: Option<Arc<crate::usage::ModelTrends>>,
+    fetch_error: Option<&'static str>,
+    benchmark_state: Option<(bool, bool)>,
+}
+
+impl Window {
+    pub(super) fn load(root: &Path, sender: Sender<Action>) -> Self {
+        let file = root.join("dashboard-window.json");
+        let saved = profile_json::read::<Placement>(&file)
+            .ok()
+            .filter(Placement::valid);
+        Self {
+            file,
+            saved,
+            observed: saved,
+            restore_position: false,
+            save_after: None,
+            builder: None,
+            minimized: false,
+            period: Period::Today,
+            content: Arc::new(Mutex::new(WindowContent {
+                period: Period::Today,
+                overview: Overview::default(),
+                frame: None,
+                observation: None,
+            })),
+            sender,
+            demand: None,
+            revision: 0,
+            projects: None,
+            models: None,
+            fetch_error: None,
+            benchmark_state: None,
+        }
+    }
+
+    pub(super) fn open(&mut self, ctx: &Context) {
+        if self.shown() {
+            ctx.send_viewport_cmd_to(id(), ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(id(), ViewportCommand::Focus);
+        } else {
+            self.builder = Some(self.initial_builder(ctx));
+            self.minimized = false;
+            self.restore_position = self.saved.is_some();
+            self.content.lock().expect("Dashboard content").observation = None;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    pub(super) fn close(&mut self, ctx: &Context, benchmark: bool) {
+        if self.shown() {
+            self.persist();
+            self.builder = None;
+            self.minimized = false;
+            ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+            if benchmark && self.benchmark_state.take().is_some() {
+                emit_benchmark(BenchmarkEvent::SeparateDashboard {
+                    open: false,
+                    minimized: false,
+                    native: false,
+                });
+            }
+        }
+    }
+
+    pub(super) fn shown(&self) -> bool {
+        self.builder.is_some()
+    }
+
+    pub(super) fn reading(&self) -> bool {
+        self.shown() && !self.minimized
+    }
+
+    pub(super) fn declare(&self, ctx: &Context, benchmark: bool) {
+        let Some(builder) = self.builder.clone() else {
+            return;
+        };
+        let content = Arc::clone(&self.content);
+        let sender = self.sender.clone();
+        ctx.show_viewport_deferred(id(), builder, move |ui, class| {
+            let mut content = content.lock().expect("Dashboard content");
+            let observation = ViewportObservation::sample(ui.ctx(), class);
+            let ctx = ui.ctx().clone();
+            let send = |action| {
+                if sender.send(action).is_ok() {
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                }
+            };
+            if content.observation != Some(observation) {
+                content.observation = Some(observation);
+                send(Action::ObserveDashboardWindow(observation));
+            }
+            if observation.closed || observation.minimized {
+                return;
+            }
+            let mut period = content.period;
+            let mut refresh = false;
+            let mut open = None;
+            let palette = Palette::workspace(ui);
+            egui::Frame::new()
+                .fill(palette.panel)
+                .inner_margin(egui::Margin::symmetric(15, 9))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    palette.workspace_style(ui);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading(desktop_locale::text(ui, Text::Overview));
+                        refresh = ui
+                            .button(desktop_locale::text(ui, Text::RefreshUsage))
+                            .clicked();
+                    });
+                    dashboard::ranges(ui, &mut period);
+                    ui.add_space(8.0);
+                    let current_period = content.period;
+                    let WindowContent {
+                        frame, overview, ..
+                    } = &mut *content;
+                    if period == current_period
+                        && let Some(frame) = frame
+                    {
+                        open = frame.draw(ui, overview, benchmark);
+                    } else {
+                        ui.small("Reading local usage…");
+                    }
+                });
+            if period != content.period {
+                content.period = period;
+                content.frame = None;
+                send(Action::DashboardWindowRange(period));
+            }
+            if refresh {
+                send(Action::Refresh);
+            }
+            if let Some(open) = open {
+                send(Action::NavigateFromDashboardWindow(open));
+            }
+        });
+    }
+
+    pub(super) fn set_period(&mut self, period: Period) {
+        self.period = period;
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.period != period {
+            content.period = period;
+            content.frame = None;
+        }
+    }
+
+    pub(super) fn publish(&self, ctx: &Context, frame: OverviewFrame) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.period == self.period {
+            content.frame = Some(frame);
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    fn initial_builder(&self, ctx: &Context) -> ViewportBuilder {
+        let zoom = ctx.zoom_factor();
+        let available = self
+            .saved
+            .and_then(Placement::target_display)
+            .and_then(|display| {
+                display_scale(&display).map(|scale| {
+                    let size = egui::vec2(display.work.width as f32, display.work.height as f32);
+                    egui::vec2(size.x / scale.x, size.y / scale.y) / zoom
+                })
+            })
+            .or_else(|| ctx.input(|input| input.viewport().monitor_size))
+            .map(|size| (size - egui::vec2(16.0, 42.0) / zoom).max(egui::vec2(1.0, 1.0)));
+        let mut size = egui::Vec2::from(self.saved.map_or(DEFAULT_SIZE, |p| p.content_size)) / zoom;
+        let mut minimum = egui::Vec2::from(MINIMUM_SIZE) / zoom;
+        if let Some(available) = available {
+            minimum = minimum.min(available);
+            size = size.min(available);
+        }
+        ViewportBuilder::default()
+            .with_title("Token Monitor Rust Dashboard")
+            .with_taskbar(true)
+            .with_min_inner_size(minimum)
+            .with_inner_size(size.max(minimum))
+    }
+
+    pub(super) fn sync_native_state(&mut self, ctx: &Context, benchmark: bool) {
+        if !self.shown() {
+            return;
+        }
+        let state = ctx.input(|input| {
+            input
+                .raw
+                .viewports
+                .get(&id())
+                .map(|viewport| (viewport.close_requested(), viewport.minimized))
+        });
+        match state {
+            Some((true, _)) => self.close(ctx, benchmark),
+            Some((false, Some(minimized))) => {
+                self.minimized = minimized;
+                if benchmark
+                    && let Some((previous, native)) = self.benchmark_state
+                    && previous != minimized
+                {
+                    self.report_state(minimized, native);
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn report_state(&mut self, minimized: bool, native: bool) {
+        self.benchmark_state = Some((minimized, native));
+        emit_benchmark(BenchmarkEvent::SeparateDashboard {
+            open: true,
+            minimized,
+            native,
+        });
+    }
+
+    pub(super) fn observe(&mut self, ctx: &Context, state: ViewportObservation, benchmark: bool) {
+        if !self.shown() {
+            return;
+        }
+        if state.closed {
+            self.close(ctx, benchmark);
+            return;
+        }
+        self.minimized = state.minimized;
+        if benchmark && self.benchmark_state != Some((state.minimized, state.native)) {
+            self.report_state(state.minimized, state.native);
+        }
+        if let Some(placement) = state.placement {
+            if std::mem::take(&mut self.restore_position)
+                && let (Some(saved), Some(scale)) = (self.saved, state.scale)
+                && let Some(display) = saved.target_display()
+            {
+                let dpi = display_scale(&display).unwrap_or(egui::Vec2::splat(scale));
+                let size = egui::Vec2::from(placement.outer_size);
+                let target_size = egui::vec2(size.x * dpi.x, size.y * dpi.y) / scale;
+                let pos = saved.fit_position(display.work, target_size);
+                ctx.send_viewport_cmd_to(
+                    id(),
+                    ViewportCommand::OuterPosition(pos / (ctx.zoom_factor() * scale)),
+                );
+                return;
+            }
+            if self.observed != Some(placement) {
+                self.observed = Some(placement);
+                self.save_after = Some(Instant::now() + SAVE_DELAY);
+            }
+        }
+    }
+
+    pub(super) fn save_if_due(&mut self, ctx: &Context) {
+        if let Some(due) = self.save_after {
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(wait);
+            } else {
+                self.persist();
+            }
+        }
+    }
+
+    fn persist(&mut self) {
+        self.save_after = None;
+        if let Some(placement) = self.observed
+            && Some(placement) != self.saved
+            && profile_json::write(&self.file, &placement).is_ok()
+        {
+            self.saved = Some(placement);
+        }
+    }
+
+    pub(super) fn clear_detail(&mut self) {
+        self.projects = None;
+        self.models = None;
+        self.fetch_error = None;
+    }
+
+    pub(super) fn restart_detail(&mut self, collector: &Collector, primary: Option<DetailView>) {
+        self.demand = None;
+        self.clear_detail();
+        self.watch(collector, primary);
+    }
+
+    pub(super) fn refresh_detail(&mut self, collector: &Collector) {
+        self.clear_detail();
+        if self.demand.is_some() {
+            self.revision = collector.watch_detail(DetailSurface::Dashboard, self.demand);
+        }
+    }
+
+    fn desired_detail(&self) -> Option<DetailView> {
+        self.reading().then(|| {
+            dashboard::project_range(self.period)
+                .map(DetailView::Projects)
+                .unwrap_or(DetailView::ModelTrends {
+                    pricing: false,
+                    extended: false,
+                })
+        })
+    }
+
+    pub(super) fn shares_detail(&self, primary: Option<DetailView>) -> bool {
+        primary.is_some() && primary == self.desired_detail()
+    }
+
+    pub(super) fn watch(&mut self, collector: &Collector, primary: Option<DetailView>) {
+        // A visible root view can already be watching the exact same report.
+        let demand = self.desired_detail().filter(|view| Some(*view) != primary);
+        if demand != self.demand {
+            self.demand = demand;
+            self.projects = None;
+            self.models = None;
+            self.fetch_error = None;
+            self.revision = collector.watch_detail(DetailSurface::Dashboard, demand);
+        }
+    }
+
+    pub(super) fn accept(&mut self, revision: u64, result: Result<DetailReport, &'static str>) {
+        if self.demand.is_some() && self.revision == revision {
+            self.clear_detail();
+            match result {
+                Ok(DetailReport::Projects(report)) => self.projects = Some(Arc::from(report)),
+                Ok(DetailReport::ModelTrends { report, .. }) => {
+                    self.models = Some(Arc::new(report))
+                }
+                Err(error) => self.fetch_error = Some(error),
+                Ok(_) => (),
+            }
+        }
+    }
+
+    pub(super) fn overview_details(&self) -> OverviewDetails<'_> {
+        let project_range = dashboard::project_range(self.period);
+        let projects = self.projects.as_ref();
+        let model = self.models.as_ref();
+        let error = self.fetch_error;
+        OverviewDetails {
+            model,
+            model_error: project_range.is_none().then_some(error).flatten(),
+            projects: projects.filter(|report| project_range == Some(report.range)),
+            projects_loading: project_range.is_some() && projects.is_none() && error.is_none(),
+            projects_error: project_range.is_some().then_some(error).flatten(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_normal_bounds_and_keeps_an_open_window_when_opened_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut window = Window::load(directory.path(), std::sync::mpsc::channel().0);
+        window.open(&ctx);
+        window.period = Period::Week;
+        window.open(&ctx);
+        assert!(window.shown());
+        assert_eq!(window.period, Period::Week);
+
+        let viewport = egui::ViewportInfo {
+            native_pixels_per_point: Some(1.5),
+            inner_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(-605.0, 50.0),
+                egui::vec2(950.0, 660.0),
+            )),
+            outer_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(-610.0, 20.0),
+                egui::vec2(960.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let bounds = Placement::current(&viewport, 1.0).unwrap();
+        assert_eq!(bounds.position, [-915.0, 30.0]);
+        assert_eq!(bounds.content_size, [950.0, 660.0]);
+        assert_eq!(
+            bounds.fit_position(
+                surface::Rect {
+                    x: -1600,
+                    y: 0,
+                    width: 1600,
+                    height: 1080
+                },
+                egui::Vec2::from(bounds.outer_size),
+            ),
+            egui::pos2(-1440.0, 30.0),
+        );
+        for viewport in [
+            egui::ViewportInfo {
+                minimized: Some(true),
+                ..viewport.clone()
+            },
+            egui::ViewportInfo {
+                maximized: Some(true),
+                ..viewport.clone()
+            },
+            egui::ViewportInfo {
+                fullscreen: Some(true),
+                ..viewport
+            },
+        ] {
+            assert!(Placement::current(&viewport, 1.0).is_none());
+        }
+        window.observed = Some(bounds);
+        window.close(&ctx, false);
+        assert!(!window.shown());
+        let reopened = Window::load(directory.path(), std::sync::mpsc::channel().0);
+        assert!(reopened.saved == Some(bounds));
+    }
+}

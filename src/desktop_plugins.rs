@@ -279,7 +279,7 @@ impl Plugins {
             .spawn(move || {
                 let result = picker::open_package(&path).and_then(plugin_package::inspect);
                 if send.send(result).is_ok() {
-                    wake.request_repaint();
+                    wake.request_repaint_of(eframe::egui::ViewportId::ROOT);
                 }
             });
         if started.is_ok() {

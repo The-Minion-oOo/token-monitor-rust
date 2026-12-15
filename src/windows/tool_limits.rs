@@ -468,7 +468,7 @@ impl Limits {
                 check(source, &key, &team, &cancelled)
             };
             let _ = sender.send(result);
-            ctx.request_repaint();
+            ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
         });
     }
 

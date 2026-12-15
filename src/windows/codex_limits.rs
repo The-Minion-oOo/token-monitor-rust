@@ -198,7 +198,7 @@ impl Limits {
                     }))
                 });
                 if send.send(reading).is_ok() {
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
                 }
             });
         self.workers.push(worker.map_err(|_| rpc::Error::Start)?);

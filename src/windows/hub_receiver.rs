@@ -810,7 +810,9 @@ impl Receiver {
         self.accounts
             .select(profile.and_then(|id| self.profiles.presentation_scope(id)));
         let ctx = ctx.clone();
-        match Connection::start(endpoint, move || ctx.request_repaint()) {
+        match Connection::start(endpoint, move || {
+            ctx.request_repaint_of(eframe::egui::ViewportId::ROOT)
+        }) {
             Ok(mut connection) => {
                 self.state = connection.state();
                 self.connection = Some(connection);
