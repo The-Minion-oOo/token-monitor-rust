@@ -85,11 +85,14 @@ impl Window {
     pub(super) fn update(&mut self, layout: &Layout, data: Readout) {
         let window = self.popup.window;
         let mut state = self.popup.state.borrow_mut();
-        let needs_placement = state.layout != *layout || state.data.is_none();
+        let needs_placement = state.layout.show_tokens != layout.show_tokens
+            || state.layout.position != layout.position
+            || state.data.is_none();
         if state.data.as_ref() != Some(&data) {
             if state.benchmark {
                 emit_benchmark(BenchmarkEvent::BubbleReadout {
                     show_tokens: layout.show_tokens,
+                    period: data.period,
                     tokens: data.tokens,
                 });
             }

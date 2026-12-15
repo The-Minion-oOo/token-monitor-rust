@@ -518,6 +518,11 @@ impl Surface {
         self.settings.saved.quota
     }
 
+    pub(super) fn shows_month(&self) -> bool {
+        let layout = self.settings.saved;
+        layout.period == Period::Month && layout.shows_usage()
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
     }
@@ -562,8 +567,8 @@ impl Surface {
         self.dirty = false;
         self.last_currency = Some(currency);
         let usage = usage();
-        let usage = if layout.period == Period::Month && layout.shows_usage() {
-            usage.selected_range(layout.period).1
+        let usage = if self.shows_month() {
+            usage.for_period(layout.period)
         } else {
             usage.range(layout.period, None)
         };

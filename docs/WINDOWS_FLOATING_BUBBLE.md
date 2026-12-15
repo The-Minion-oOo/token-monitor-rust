@@ -67,3 +67,11 @@ I repeated the 3,160-session replay on Windows build 26300 using the same pinned
 | Hidden CPU, both 20-second samples | 1.128 / 1.130 CPU-s/min | 4.472 / 5.833 CPU-s/min |
 
 Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. Rust used more CPU in both hidden-window samples. [Javis run data](../benchmarks/windows_floating_bubble_electron_results.json) · [Rust run data](../benchmarks/windows_floating_bubble_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+
+## Token periods
+
+The floating bubble can show Today, This Month, or Total. Older token-count layouts still open with Today and keep their saved position.
+
+With the same generated Codex and Claude Code logs, Javis v0.109.0 and Rust started at 400 tokens for Today, 660 for This Month, and 870 for Total. One new reply took those counts to 660, 920, and 1,130. Rust updated with Home hidden and restored each count on reopen. The replay used two extended displays at 100% scaling. [Focused replay](../benchmarks/windows_floating_bubble.py)
+
+The Month readout waits for verified history before showing the updated count. The matching window captures, native pointer checks, and other content modes remain open.
