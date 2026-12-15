@@ -4,11 +4,11 @@ Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open *
 
 Choose **Cost** to see verified daily estimates for Week, 7 days, or 30 days. If a retained day has no source pricing, its token count stays in the ledger and the cost chart leaves a gap. A priced subtotal appears in the ledger when part of the day's usage has prices. [Matched daily cost captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
 
-Choose **Projects** to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Today, Last 7 days, This month, Last 30 days, or All time. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
+Choose **Projects** in the view selector at the bottom of the window to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Day, 7D, Month, 30D, or Total. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
-Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Select a workspace, then a session to open its recorded replies. Choose **Trends**, **Projects**, or **Activity** to switch views.
+Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Select a workspace, then a session to open its recorded replies. Open **Trends** or **Activity** from Dashboard, or select a day in Home’s heatmap to open the calendar on that day.
 
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 
@@ -16,7 +16,7 @@ Overview shows total usage, the token breakdown, and live velocity. Select the v
 
 [Earlier window capture](assets/windows-projects.jpg)
 
-[Current Projects](assets/windows-final-projects.jpg) · [Current Trends and Activity](WINDOWS_FINAL_VISUAL.md) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
+[Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation) · [Matched Trends](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
 
 ## Compare with Javis
 

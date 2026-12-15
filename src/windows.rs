@@ -1021,6 +1021,7 @@ fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
 enum Page {
     Usage,
     Models,
+    Projects,
     Sessions,
     CodexLimits,
     ClaudeLimits,
@@ -1039,7 +1040,6 @@ enum DashboardTab {
     Overview,
     Trends,
     Activity,
-    Projects,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1055,7 +1055,7 @@ struct ProjectView {
     report: Option<Box<ProjectReport>>,
     search: String,
     matches: Vec<usize>,
-    selected: Option<usize>,
+    selected: Option<(ProjectRange, Option<String>)>,
     loading: bool,
     dirty: bool,
     error: Option<&'static str>,
@@ -1071,17 +1071,17 @@ impl ProjectView {
         self.loading = false;
         self.error = result
             .map(|report| {
-                self.selected = self
-                    .report
-                    .as_ref()
-                    .filter(|previous| previous.range == report.range)
-                    .zip(self.selected)
-                    .and_then(|(previous, index)| previous.rows.get(index))
-                    .and_then(|old| report.rows.iter().position(|row| row.key == old.key));
                 self.report = Some(report);
                 self.dirty = true;
             })
             .err();
+    }
+
+    fn selected_index(&self, report: &ProjectReport) -> Option<usize> {
+        self.selected
+            .as_ref()
+            .filter(|(range, _)| *range == report.range)
+            .and_then(|(_, key)| report.rows.iter().position(|project| project.key == *key))
     }
 
     fn results_ui(
@@ -1102,6 +1102,9 @@ impl ProjectView {
         if self.error.is_some() {
             ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
         }
+        let palette = Palette::workspace(ui);
+        let totals = report.totals;
+        token_total(ui, totals.iter().sum(), palette.text, palette.secondary);
         let search_label = ui.label("Search projects");
         let changed = ui
             .add(
@@ -1112,6 +1115,7 @@ impl ProjectView {
             )
             .labelled_by(search_label.id)
             .changed();
+        let selected_index = self.selected_index(report);
         if changed || self.dirty {
             let query = self.search.to_lowercase();
             self.matches = report
@@ -1122,36 +1126,37 @@ impl ProjectView {
                 .collect();
             if self
                 .selected
-                .is_some_and(|selected| !self.matches.contains(&selected))
+                .as_ref()
+                .is_some_and(|(range, _)| *range == self.range)
+                && selected_index.is_none_or(|index| !self.matches.contains(&index))
             {
                 self.selected = None;
             }
         }
-        let totals = report.totals;
-        ui.label(
-            RichText::new(format!(
-                "{} of {} project groups · {} tokens in available logs",
-                format_tokens(self.matches.len()),
-                format_tokens(report.rows.len()),
-                format_tokens(totals[0] + totals[1])
-            ))
-            .color(muted(ui)),
-        );
-        if self.matches.is_empty() {
+        if report.rows.is_empty() {
+            ui.label("No project usage in this date range.");
+        } else if self.matches.is_empty() {
             ui.label("No matching projects.");
+        } else if !self.search.trim().is_empty() {
+            ui.small(format!(
+                "{} of {} project groups",
+                format_tokens(self.matches.len()),
+                format_tokens(report.rows.len())
+            ));
         }
-        if let Some(project) = self.selected.and_then(|index| report.rows.get(index)) {
+        if let Some(project) = selected_index
+            .filter(|_| self.selected.is_some())
+            .and_then(|index| report.rows.get(index))
+        {
             egui::Frame::new()
                 .fill(Palette::workspace(ui).card)
                 .inner_margin(10)
                 .corner_radius(8)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Close details").clicked() {
-                            self.selected = None;
-                        }
-                        ui.label(RichText::new(&project.name).strong());
-                    });
+                    if ui.small_button("Close details").clicked() {
+                        self.selected = None;
+                    }
+                    ui.label(RichText::new(&project.name).strong());
                     egui::ScrollArea::vertical()
                         .id_salt("project-details")
                         .max_height(170.0)
@@ -1161,10 +1166,12 @@ impl ProjectView {
                             {
                                 ui.small(key);
                             }
+                            let sessions = project.session_count();
+                            let label = if sessions == 1 { "session" } else { "sessions" };
                             ui.label(format!(
-                                "{} tokens · {} sessions",
+                                "{} tokens · {} {label}",
                                 format_tokens(project.tokens.total()),
-                                format_tokens(project.session_count())
+                                format_tokens(sessions)
                             ));
                             for (tool, tokens) in &project.tools {
                                 ui.horizontal(|ui| {
@@ -1184,29 +1191,59 @@ impl ProjectView {
         if changed {
             list = list.vertical_scroll_offset(0.0);
         }
-        list.show_rows(ui, 31.0, self.matches.len(), |ui, visible| {
+        let height = (ui.text_style_height(&egui::TextStyle::Button) + 12.0).max(31.0);
+        let peak = report
+            .rows
+            .first()
+            .map_or(1, |project| project.tokens.total().max(1));
+        list.show_rows(ui, height + 10.0, self.matches.len(), |ui, visible| {
             for position in visible {
                 let index = self.matches[position];
                 let project = &report.rows[index];
-                ui.horizontal(|ui| {
-                    let selected = self.selected == Some(index);
-                    let width = (ui.available_width() - 118.0).max(100.0);
-                    let row = ui.add_sized(
-                        [width, 31.0],
-                        egui::Button::new(&project.name)
-                            .selected(selected)
-                            .truncate(),
+                let selected = self.selected.is_some() && Some(index) == selected_index;
+                let path = project.key.as_deref().filter(|key| *key != project.name);
+                let parent = path
+                    .map(std::path::Path::new)
+                    .and_then(std::path::Path::parent)
+                    .and_then(std::path::Path::file_name)
+                    .map(|name| name.to_string_lossy());
+                let title = parent.map_or_else(
+                    || std::borrow::Cow::Borrowed(project.name.as_str()),
+                    |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
+                );
+                let tokens = project.tokens.total();
+                let width = ui.available_width();
+                let row = ui.add_sized(
+                    [width, height],
+                    egui::Button::new(RichText::new(title.as_ref()).monospace())
+                        .right_text(RichText::new(format_tokens(tokens)).monospace())
+                        .frame_when_inactive(selected)
+                        .selected(selected)
+                        .truncate(),
+                );
+                if row.clicked() {
+                    self.selected = (!selected).then(|| (self.range, project.key.clone()));
+                }
+                row.on_hover_text(path.unwrap_or(&project.name));
+                let tint = project
+                    .tools
+                    .iter()
+                    .max_by_key(|(_, usage)| usage.total())
+                    .map_or(palette.accent, |(tool, _)| palette.tool_color(*tool));
+                let (track, _) =
+                    ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(track, 3.0, palette.secondary.gamma_multiply(0.22));
+                if tokens > 0 {
+                    let fill = egui::Rect::from_min_size(
+                        track.min,
+                        egui::vec2(
+                            track.width() * (tokens as f64 / peak as f64) as f32,
+                            track.height(),
+                        ),
                     );
-                    if row.clicked() {
-                        self.selected = (!selected).then_some(index);
-                    }
-                    if let Some(key) = &project.key
-                        && key != &project.name
-                    {
-                        row.on_hover_text(key);
-                    }
-                    ui.label(format!("{} tokens", format_tokens(project.tokens.total())));
-                });
+                    ui.painter().rect_filled(fill, 3.0, tint);
+                }
             }
         });
         std::mem::take(&mut self.dirty).then_some((report.rows.len(), totals))
@@ -1692,6 +1729,7 @@ impl TrayApp {
                 | Page::Plugins
                 | Page::Dashboard
                 | Page::Models
+                | Page::Projects
                 | Page::Sessions
                 | Page::Subscriptions
                 | Page::TopUps => self.page,
@@ -1746,9 +1784,7 @@ impl TrayApp {
                 (Page::Sessions, _) if !self.hub_receiver.remote_sessions() => {
                     Some(DetailView::Sessions)
                 }
-                (Page::Dashboard, DashboardTab::Projects) => {
-                    Some(DetailView::Projects(self.project_view.range))
-                }
+                (Page::Projects, _) => Some(DetailView::Projects(self.project_view.range)),
                 (Page::Dashboard, DashboardTab::Overview) => {
                     dashboard::project_range(self.dashboard_overview_period)
                         .map(DetailView::Projects)
@@ -1878,6 +1914,38 @@ impl TrayApp {
         );
     }
 
+    fn projects_ui(&mut self, ui: &mut Ui) {
+        self.workspace_navigation(ui, Page::Projects);
+        if self.page != Page::Projects {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (range, label) in ProjectRange::ALL
+                    .into_iter()
+                    .zip(["DAY", "7D", "MONTH", "30D", "TOTAL"])
+                    .rev()
+                {
+                    ui.selectable_value(&mut self.project_view.range, range, label)
+                        .on_hover_text(range.label());
+                }
+            });
+        });
+        self.sync_detail_visibility(ui.ctx());
+        if let Some((groups, [codex, claude, ..])) = self.project_view.results_ui(
+            ui,
+            Local::now().date_naive(),
+            &self.model_settings.aliases,
+        ) && self.benchmark
+        {
+            emit_benchmark(BenchmarkEvent::Projects {
+                groups,
+                codex,
+                claude,
+            });
+        }
+    }
+
     fn dashboard_ui(&mut self, ui: &mut Ui) {
         self.workspace_navigation(ui, Page::Dashboard);
         if self.page != Page::Dashboard {
@@ -1893,34 +1961,6 @@ impl TrayApp {
             return;
         }
         let today = Local::now().date_naive();
-        if self.dashboard_tab == DashboardTab::Projects {
-            ui.horizontal(|ui| {
-                let label = ui.label(RichText::new("Date range").color(muted(ui)));
-                egui::ComboBox::from_id_salt("project-range")
-                    .selected_text(self.project_view.range.label())
-                    .show_ui(ui, |ui| {
-                        for range in ProjectRange::ALL {
-                            ui.selectable_value(&mut self.project_view.range, range, range.label());
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
-            self.sync_detail_visibility(ui.ctx());
-            if let Some((groups, [codex, claude, ..])) =
-                self.project_view
-                    .results_ui(ui, today, &self.model_settings.aliases)
-                && self.benchmark
-            {
-                emit_benchmark(BenchmarkEvent::Projects {
-                    groups,
-                    codex,
-                    claude,
-                });
-            }
-            return;
-        }
-
         self.sync_detail_visibility(ui.ctx());
         let history = self
             .history
@@ -2589,6 +2629,7 @@ impl TrayApp {
                     let label = match current {
                         Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => Text::Limits,
                         Page::Dashboard => Text::Dashboard,
+                        Page::Projects => Text::Projects,
                         Page::Sessions => Text::Sessions,
                         Page::ProviderStatus => Text::Status,
                         Page::Plugins => Text::Plugins,
@@ -2612,6 +2653,7 @@ impl TrayApp {
                             for (label, page) in [
                                 (Text::Home, Page::Usage),
                                 (Text::Dashboard, Page::Dashboard),
+                                (Text::Projects, Page::Projects),
                                 (Text::Sessions, Page::Sessions),
                                 (Text::CodexLimits, Page::CodexLimits),
                                 (Text::ClaudeLimits, Page::ClaudeLimits),
@@ -2712,10 +2754,10 @@ impl TrayApp {
                                 } else {
                                     self.refresh_detail();
                                 }
+                            } else if current == Page::Projects {
+                                self.refresh_detail();
                             } else if current == Page::Dashboard {
-                                if self.dashboard_tab != DashboardTab::Projects {
-                                    self.refresh();
-                                }
+                                self.refresh();
                                 if self.detail_view
                                     != Some(DetailView::ModelTrends { pricing: true })
                                 {
@@ -3282,9 +3324,8 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Projects(range) => {
-                    self.dashboard_tab = DashboardTab::Projects;
                     self.project_view.range = range;
-                    self.set_page(Page::Dashboard, ctx);
+                    self.set_page(Page::Projects, ctx);
                     self.set_visible(ctx, true);
                 }
                 Action::Hide => self.set_visible(ctx, false),
@@ -3553,6 +3594,10 @@ impl eframe::App for TrayApp {
                     }
                     Page::Dashboard => {
                         self.dashboard_ui(ui);
+                        return;
+                    }
+                    Page::Projects => {
+                        self.projects_ui(ui);
                         return;
                     }
                     Page::Subscriptions => {
@@ -4067,6 +4112,45 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_selection_survives_another_dashboard_range_and_uses_the_exact_key() {
+        use crate::projects::Project;
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let range = ProjectRange::Month;
+        let report = |range, paths: [&str; 2]| {
+            Box::new(ProjectReport {
+                day,
+                range,
+                rows: paths
+                    .into_iter()
+                    .map(|path| Project::new(Some(path.into()), "demo".into()))
+                    .collect(),
+                totals: [0; Tool::ALL.len()],
+            })
+        };
+        let mut view = ProjectView {
+            range,
+            selected: Some((range, Some("fixture/west/demo".into()))),
+            ..Default::default()
+        };
+        view.update(Ok(report(
+            range,
+            ["fixture/east/demo", "fixture/west/demo"],
+        )));
+        assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(1));
+        view.update(Ok(report(
+            ProjectRange::Today,
+            ["fixture/east/demo", "fixture/west/demo"],
+        )));
+        assert_eq!(view.selected_index(view.report.as_ref().unwrap()), None);
+        view.update(Ok(report(
+            range,
+            ["fixture/west/demo", "fixture/east/demo"],
+        )));
+        assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(0));
+    }
     use crate::history::DailyTotal;
     use crate::usage::{Session, Tokens};
     use std::sync::Arc;
