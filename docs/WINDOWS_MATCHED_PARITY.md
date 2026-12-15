@@ -232,6 +232,12 @@ Javis kept the saved title **Warehouse count audit** and its model. Rust showed 
 
 The archive test checks the same session ID in two tools, totals measured over different daily ranges, and matching the displayed date in a search. A corrupt archive day flags a partial result. [Retention tests](../src/history.rs) · [Issue #239](https://github.com/The-Minion-oOo/token-monitor-rust/issues/239)
 
+## Session live activity
+
+Local session rows show Running or Waiting when the existing transcript reader has a recent signal for the same tool and session. The test checks that an expired timestamp or a timestamp in the future leaves the row idle. Retained history shows its recorded date.
+
+Javis v0.109.0 also uses process presence for its live session state. Verifying the same live lease, matching window captures, and native keyboard checks remain open.
+
 ## Saved Codex titles in retained Sessions
 
 I deleted the same generated Codex transcript and reopened both apps at 900 × 700 in Light mode and 100% Windows scaling. Both kept **Warehouse count audit** with 240 tokens alongside the 290-token Claude Code session. Rust also found the archived row when I searched **codex warehouse**.
