@@ -402,9 +402,15 @@ def minimax_replay(args, root, distro):
     def after_stop(process, _events, ready, _port, _secret):
         subprocess.run(['wsl.exe', '--terminate', distro], capture_output=True, check=True, timeout=15)
         require_stopped(observe_stopped(distro))
-        send_command(process, 'refresh')
-        refreshed = ready(350)
-        require_stopped(observe_stopped(distro, already_stopped=True))
+        def refresh():
+            send_command(process, 'refresh')
+            return ready(350)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            action = executor.submit(refresh)
+            observation = observe_stopped(distro, already_stopped=True, action=action)
+            require_stopped(observation)
+            refreshed = action.result()
         return {'after_stop': refreshed['totalTokens'], 'stayed_stopped': True}
 
     with start_fixture(distro):
