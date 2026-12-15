@@ -356,6 +356,7 @@ impl ModelReport {
 pub type DailyModels = BTreeMap<Tool, BTreeMap<String, u64>>;
 
 pub struct ModelTrends {
+    pub first: NaiveDate,
     pub through: NaiveDate,
     pub days: BTreeMap<NaiveDate, DailyModels>,
     pub pricing: Option<BTreeMap<NaiveDate, ModelReport>>,
@@ -804,10 +805,10 @@ fn scan_recent_models(
 fn scan_model_trends(
     config: &Config,
     calendar: &Calendar,
+    first: NaiveDate,
     include_pricing: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<ModelTrends, &'static str> {
-    let first = history::window_start(calendar.day);
     let mut graph = graph_command(config, calendar);
     graph.args([
         "--since",
@@ -844,6 +845,7 @@ fn scan_model_trends(
         }
     }
     Ok(ModelTrends {
+        first,
         through: calendar.day,
         days,
         pricing,
@@ -880,6 +882,10 @@ fn parse_daily_model_prices(
     if batch.schema_version != 1 || dates.len() != batch.windows.len() {
         return Err("The scanner did not return all daily cost totals.");
     }
+    let mut contributors = BTreeMap::<_, Vec<_>>::new();
+    for bucket in &graph.contributions {
+        contributors.entry(bucket.date).or_default().push(bucket);
+    }
     dates
         .iter()
         .enumerate()
@@ -891,11 +897,8 @@ fn parse_daily_model_prices(
                 .windows
                 .remove(&format!("d{i}"))
                 .ok_or("A daily cost date is missing from the scanner report.")?;
-            let contributors = graph
-                .contributions
-                .iter()
-                .filter(|bucket| bucket.date == day);
-            let priced = read_model_report(report, contributors, day)?;
+            let entries = contributors.get(&day).into_iter().flatten().copied();
+            let priced = read_model_report(report, entries, day)?;
             Ok((day, priced))
         })
         .collect()
@@ -1046,7 +1049,7 @@ pub enum DetailView {
     Sessions,
     Projects(ProjectRange),
     Activity,
-    ModelTrends { pricing: bool },
+    ModelTrends { pricing: bool, extended: bool },
 }
 
 pub enum DetailReport {
@@ -1056,7 +1059,10 @@ pub enum DetailReport {
         history: History,
         warning: Option<&'static str>,
     },
-    ModelTrends(ModelTrends),
+    ModelTrends {
+        report: ModelTrends,
+        activity: Option<(History, Option<&'static str>)>,
+    },
 }
 
 fn scan_activity(
@@ -1064,7 +1070,7 @@ fn scan_activity(
     calendar: &Calendar,
     store: &mut Store,
     cancelled: impl Fn() -> bool,
-) -> Result<DetailReport, &'static str> {
+) -> Result<(History, Option<&'static str>), &'static str> {
     let first = crate::calendar::activity_scan_start(calendar.day);
     let warning = scan_history(config, calendar, first, &cancelled)
         .and_then(|days| {
@@ -1087,10 +1093,7 @@ fn scan_activity(
     if cancelled() {
         return Err("Activity check stopped.");
     }
-    Ok(DetailReport::Activity {
-        history: store.activity(calendar.day),
-        warning,
-    })
+    Ok((store.activity(calendar.day), warning))
 }
 
 enum Request {
@@ -1671,12 +1674,27 @@ impl Collector {
                                     .map(Box::new)
                                     .map(DetailReport::Projects)
                             }
-                            DetailView::Activity => {
-                                scan_activity(&config, calendar, store, cancelled)
-                            }
-                            DetailView::ModelTrends { pricing } => {
-                                scan_model_trends(&config, calendar, pricing, cancelled)
-                                    .map(DetailReport::ModelTrends)
+                            DetailView::Activity => scan_activity(
+                                &config, calendar, store, cancelled,
+                            )
+                            .map(|(history, warning)| DetailReport::Activity { history, warning }),
+                            DetailView::ModelTrends { pricing, extended } => {
+                                let first = if extended {
+                                    crate::calendar::activity_start(calendar.day)
+                                } else {
+                                    history::window_start(calendar.day)
+                                };
+                                extended
+                                    .then(|| scan_activity(&config, calendar, store, cancelled))
+                                    .transpose()
+                                    .and_then(|activity| {
+                                        scan_model_trends(
+                                            &config, calendar, first, pricing, cancelled,
+                                        )
+                                        .map(|report| {
+                                            DetailReport::ModelTrends { report, activity }
+                                        })
+                                    })
                             }
                         };
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
@@ -1689,6 +1707,10 @@ impl Collector {
                                 Err(_)
                                 | Ok(DetailReport::Activity {
                                     warning: Some(_), ..
+                                })
+                                | Ok(DetailReport::ModelTrends {
+                                    activity: Some((_, Some(_))),
+                                    ..
                                 }) => Some(HISTORY_RETRY),
                                 Ok(DetailReport::Sessions(index)) if index.more_titles => {
                                     Some(HISTORY_QUIET)

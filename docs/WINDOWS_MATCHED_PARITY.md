@@ -95,7 +95,7 @@ I used the same generated Codex and Claude Code logs on Windows at 900 × 700, 1
 
 With GPT-5.4 selected, both K-line windows showed 280 tokens on December 14 and 0 for that model on December 13. In Rust I switched to the Codex tool filter, returned to the saved model selection, and cleared it. The tool selection stayed in place. [Javis K-line](assets/windows-dashboard-trends/javis-dashboard-trends-kline.jpg) · [Rust K-line](assets/windows-dashboard-trends/rust-dashboard-trends-kline.jpg)
 
-On a separate year-long fixture, both views had 43 recorded days in the 90-day range and 176 recorded days in the 365-day range. Rust flags calendar days whose totals are unavailable. Longer model ranges and the All Time chart are still open. [Rust 365-day window](assets/windows-dashboard-trends/rust-dashboard-trends-year.jpg) · [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227)
+On a separate year-long fixture, both views had 43 recorded days in the 90-day range and 176 recorded days in the 365-day range. Rust flags calendar days whose totals are unavailable. [Earlier Rust 365-day window by tool](assets/windows-dashboard-trends/rust-dashboard-trends-year.jpg) · [Extended history by model](#dashboard-trends-extended-history) · [Issue #227](https://github.com/The-Minion-oOo/token-monitor-rust/issues/227)
 
 ## Dashboard Trends daily cost
 
@@ -106,6 +106,24 @@ I used the same generated Codex and Claude Code logs and custom rates in both ap
 | ![Javis Trends daily cost by model](assets/windows-dashboard-trend-costs/javis-dashboard-cost-models.jpg) | ![Rust Trends daily cost by model](assets/windows-dashboard-trend-costs/rust-dashboard-cost-models.jpg) |
 
 The Rust Codex model filter showed 140 tokens and $0.00124 for the current day. I removed the generated Claude Code log for the prior day and refreshed. The ledger kept its 260 tokens, and the cost disappeared from the chart and ledger. The current day's cost stayed at $0.00300. [Rust cost K-line](assets/windows-dashboard-trend-costs/rust-dashboard-cost-kline.jpg) · [Retained day with unavailable cost](assets/windows-dashboard-trend-costs/rust-dashboard-cost-retained.jpg) · [Issue #230](https://github.com/The-Minion-oOo/token-monitor-rust/issues/230)
+
+## Dashboard Trends extended history
+
+I compared the same generated activity and model prices on both apps at 900 × 700 in Light at 100% scaling. Every recorded daily model count matched.
+
+| Range | Recorded days | Tokens in both apps |
+| --- | ---: | ---: |
+| 90 days | 43 | 94,150 |
+| 365 days | 176 | 383,460 |
+| All | 181 | 396,900 |
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis All daily model history](assets/windows-dashboard-trends-all/javis-trends-all-models.jpg) | ![Rust All daily model history](assets/windows-dashboard-trends-all/rust-trends-all-models.jpg) |
+
+All covered December 10, 2025 through December 14, 2026. The older generated day stayed outside the 370-day window. The Javis history reported $3.20124 in this window with the generated rates. Both cost charts show 62.8% Claude Code and 37.2% Codex. Rust rounds those visible model costs to $2.01 and $1.19. [Rust All cost](assets/windows-dashboard-trends-all/rust-trends-all-cost.jpg) · [Javis All cost](assets/windows-dashboard-trends-all/javis-trends-all-cost.jpg)
+
+I checked one selected model in the 365-day range and returned to both models. After removing the generated logs, Rust still showed 181 recorded days and 396.9K tokens. It marked the model names and costs as unavailable. [Selected model](assets/windows-dashboard-trends-all/rust-trends-365-model-filter.jpg) · [Retained token history](assets/windows-dashboard-trends-all/rust-trends-all-retained.jpg) · [Issue #234](https://github.com/The-Minion-oOo/token-monitor-rust/issues/234)
 
 ## Projects and Activity navigation
 

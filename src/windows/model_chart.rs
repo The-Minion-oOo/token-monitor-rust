@@ -202,6 +202,7 @@ mod tests {
     fn filtering_a_partially_unattributed_day_marks_a_gap() {
         let date = "2026-12-12".parse().unwrap();
         let report = ModelTrends {
+            first: date,
             through: date,
             pricing: None,
             days: [(date, [(Tool::Codex, [("gpt".into(), 30)].into())].into())].into(),
@@ -239,6 +240,7 @@ mod tests {
         .map(|(model, count)| (model.to_owned(), count))
         .collect();
         let report = ModelTrends {
+            first: date,
             through: date,
             pricing: None,
             days: [(date, [(Tool::Codex, rows)].into())].into(),

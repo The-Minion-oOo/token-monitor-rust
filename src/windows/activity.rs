@@ -1,5 +1,6 @@
 use super::activity_home::HomeActivity;
 use super::appearance::{Palette, TextSize, muted};
+use super::dashboard_trends::ExtendedRange;
 use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
 use crate::desktop_locale::{self, Language, Text};
 use crate::history::{self, DailyTotal, History};
@@ -86,14 +87,22 @@ impl ActivityView {
     pub(super) fn trend_days(
         &self,
         today: NaiveDate,
-        days: u64,
+        range: ExtendedRange,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
     ) -> Vec<ChartDay> {
         let first = today
-            .checked_sub_days(chrono::Days::new(days.saturating_sub(1)))
+            .checked_sub_days(chrono::Days::new(range.days() - 1))
             .unwrap_or(NaiveDate::MIN);
-        self.days(first, today, recent, snapshot).1
+        let (_, mut days) = self.days(first, today, recent, snapshot);
+        if range == ExtendedRange::All {
+            let first = days
+                .iter()
+                .position(|day| day.total().is_some_and(|tokens| tokens > 0))
+                .unwrap_or(days.len());
+            days.drain(..first);
+        }
+        days
     }
 
     pub(super) fn home(
@@ -337,6 +346,48 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_trend_history_starts_at_first_record_inside_the_370_day_window() {
+        let today = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+        let leap_day = today.pred_opt().unwrap();
+        let excluded = crate::calendar::activity_start(today).pred_opt().unwrap();
+        let mut view = ActivityView::default();
+        view.update(
+            History {
+                through: today,
+                days: vec![
+                    DailyTotal {
+                        day: excluded,
+                        tokens: crate::usage::core_counts(900, 0),
+                    },
+                    DailyTotal {
+                        day: leap_day,
+                        tokens: crate::usage::core_counts(140, 210),
+                    },
+                ]
+                .into(),
+            },
+            None,
+        );
+        let all = view.trend_days(today, ExtendedRange::All, None, None);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].date, leap_day);
+        assert_eq!(all[0].total(), Some(350));
+        assert_eq!(all[1].date, today);
+        assert_eq!(all[1].total(), None);
+        let year = view.trend_days(today, ExtendedRange::Last365, None, None);
+        assert_eq!(year.len(), 365);
+        assert_eq!(
+            year.into_iter().filter_map(|day| day.total()).sum::<u128>(),
+            350
+        );
+        assert!(
+            ActivityView::default()
+                .trend_days(today, ExtendedRange::All, None, None)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn calendar_opens_the_leading_home_day_outside_its_regular_range() {

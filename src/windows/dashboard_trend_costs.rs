@@ -39,6 +39,12 @@ struct Day<'a> {
     activity: bool,
 }
 
+impl Day<'_> {
+    fn complete_cost(&self) -> Option<f64> {
+        self.usage.as_ref().and_then(Usage::complete_cost)
+    }
+}
+
 fn group_overflow(series: &mut BTreeMap<&str, Usage>, named: &[(&str, Color32)]) {
     let mut other = series.remove(OTHER_MODELS).unwrap_or_default();
     series.retain(|name, row| {
@@ -100,7 +106,7 @@ pub(super) fn draw(
         let mut series = BTreeMap::<&str, (Color32, f64)>::new();
         if controls.graph == Graph::Bars {
             for day in &prices {
-                if day.usage.as_ref().and_then(Usage::complete_cost).is_some() {
+                if day.complete_cost().is_some() {
                     for (&name, row) in &day.by_series {
                         let (_, total) = series.entry(name).or_insert_with(|| {
                             (
@@ -138,7 +144,10 @@ pub(super) fn draw(
     });
     if prices
         .iter()
-        .any(|day| day.activity && day.usage.as_ref().and_then(Usage::complete_cost).is_none())
+        .any(|day| day.activity && day.complete_cost().is_some())
+        && prices
+            .iter()
+            .any(|day| day.activity && day.complete_cost().is_none())
     {
         ui.small("The chart leaves gaps for missing or partially priced days.");
     }
@@ -254,10 +263,16 @@ fn price_chart(
     currency: currency::Display,
     series: &BTreeMap<&str, (Color32, f64)>,
 ) {
-    let values: Vec<_> = days
-        .iter()
-        .map(|day| day.usage.as_ref().and_then(Usage::complete_cost))
-        .collect();
+    let values: Vec<_> = days.iter().map(Day::complete_cost).collect();
+    if days.iter().any(|day| day.activity)
+        && !days
+            .iter()
+            .zip(&values)
+            .any(|(day, value)| day.activity && value.is_some())
+    {
+        ui.small("Costs are unavailable for the recorded days in this range.");
+        return;
+    }
     let Some(peak) = values.iter().flatten().copied().reduce(f64::max) else {
         ui.small("No verified cost readings for this range.");
         return;
@@ -273,7 +288,8 @@ fn price_chart(
     let palette = Palette::workspace(ui);
     let axis_font = egui::FontId::proportional(9.0);
     let mut labels = Vec::new();
-    for level in 0..=4_u8 {
+    let levels = if peak > 0.0 { 4 } else { 0 };
+    for level in 0..=levels {
         let usd = peak * f64::from(level) / 4.0;
         let text = currency.localized_cost(language, usd, 1, 0);
         labels.push((
