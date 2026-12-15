@@ -134,6 +134,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [x] Add the Models destination and compare token and cost ranking, shares, and alias search in a generated fixture. [Issue #268](https://github.com/The-Minion-oOo/token-monitor-rust/issues/268) · [PR #269](https://github.com/The-Minion-oOo/token-monitor-rust/pull/269) · [Results](WINDOWS_MATCHED_PARITY.md#windows-models-view)
   - [ ] Verify native date controls and keyboard navigation, then compare the same views in both themes and sizes.
 - [ ] **V17 Windows visual acceptance.** Repeat the shared view captures in Light and Dark at compact and wide sizes, check keyboard navigation, and record any remaining differences.
+  - [x] Keep Home and Dashboard header labels inside the compact and wide layouts in both themes. [Issue #284](https://github.com/The-Minion-oOo/token-monitor-rust/issues/284) · [PR #285](https://github.com/The-Minion-oOo/token-monitor-rust/pull/285) · [Results](WINDOWS_MATCHED_PARITY.md#compact-and-wide-header-checks)
 
 The Devices and Subscriptions views and plugin panels are tracked under [multi-device sync](#12-multi-device-desktop-sync), [limits and subscriptions](#10-limits-and-subscriptions-for-the-first-two-tools), and [plugins](#17-existing-plugins).
 
