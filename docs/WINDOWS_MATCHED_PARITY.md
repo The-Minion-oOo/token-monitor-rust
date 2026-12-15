@@ -89,7 +89,7 @@ Rust Overview measures the live rate while it is open, including when the Home l
 
 At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
 
-The earlier Rust capture shows unavailable values for Messages and Active time. The separate Dashboard window, extra summary panels, and alternate topology layouts remain open. [Current Day and Month activity](#day-and-month-activity) [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+The earlier Rust capture shows unavailable values for Messages and Active time. The separate Dashboard window, extra summary panels, and alternate topology layouts remain open. [Current activity by date range](#dashboard-activity-by-date-range) [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
 
 ### Day and Month activity
 
@@ -377,3 +377,20 @@ The Rust layout test reopens the profile after saving and checks token order, co
 The Rust layout test checks Home date controls and Dashboard tabs and date controls in Light and Dark at 340 × 390 and 900 × 700 logical points. Each English label must fit inside the rendered area, and rendering must preserve the selected Month and Overview. [Rust layout test](../src/windows.rs)
 
 The paired Javis window captures, native keyboard navigation, and mixed-DPI checks remain open.
+
+## Dashboard activity by date range
+
+I replayed the same generated Codex and Claude Code logs on Javis v0.109.0 and Rust. The fixture included three messages today and one Claude Code message on each of five earlier dates. Two of those dates were in the previous month. Both apps displayed the same counts and rounded active time.
+
+| Range | Tokens | Messages | Active time |
+| --- | ---: | ---: | ---: |
+| Today | 490 | 3 | 8m |
+| Yesterday | 210 | 1 | 0m |
+| Week | 700 | 4 | 8m |
+| Last 7 days | 910 | 5 | 8m |
+| Last 30 days | 1330 | 7 | 8m |
+| Month | 1120 | 6 | 8m |
+
+I opened Overview after Home had collected the initial totals. A new reply in Last 30 days brought the Rust view to 1,470 tokens, 8 messages, and 9m. I removed one prior-month log and refreshed. Rust kept the 1,470 retained tokens and left Messages and Active time blank because the logs no longer accounted for all retained tokens. The calendar test also checks a Sunday at the start of a month and the 30-day cutoff.
+
+The separate Dashboard window and matched native captures remain open.
