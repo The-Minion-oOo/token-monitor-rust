@@ -111,6 +111,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare account controls and finish the remaining reset and credit presentation differences.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
   - [x] Compare generated readouts and verify the seven native Open View commands. [Issue #251](https://github.com/The-Minion-oOo/token-monitor-rust/issues/251) · [PR #252](https://github.com/The-Minion-oOo/token-monitor-rust/pull/252) · [Results](WINDOWS_TRAY_READOUTS.md#open-view-and-readout-rows)
+  - [x] Compare the Tray Display presets, native selection state, saved layouts, and the Custom route. [Issue #253](https://github.com/The-Minion-oOo/token-monitor-rust/issues/253) · [PR #254](https://github.com/The-Minion-oOo/token-monitor-rust/pull/254) · [Results](WINDOWS_TRAY_READOUTS.md#tray-display-presets)
   - [ ] Compare the remaining display and window controls, then verify native taskbar placement, hover, and keyboard delivery.
 - [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.
 - [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.
