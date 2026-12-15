@@ -16,12 +16,12 @@ import websocket
 from windows_activity import run_app
 from windows_baseline import (APP_PAGE, DevTools, RenderEvents, port_for_run, read_json,
                               repeat_until, roots_and_settings, send_command)
-from windows_model_pricing import CLAUDE, CODEX, fixture, settings
+from windows_model_pricing import CLAUDE, CODEX, NAMES, fixture, settings
 from windows_session_search import SCANNER_SHA, digest
 
 
 def compare(rows):
-    expected = [('claude', 260, 0.00176, CLAUDE), ('codex', 140, 0.00124, CODEX)]
+    expected = [('claude', 260, 0.00176, NAMES[CLAUDE]), ('codex', 140, 0.00124, NAMES[CODEX])]
     if len(rows) != len(expected):
         raise ValueError(f'Expected two Tools rows: {rows}')
     total_tokens = sum(row['tokens'] for row in rows)
@@ -69,6 +69,7 @@ def javis_rows(process, url):
         def rows():
             result = renderer.evaluate('''(() => {
                 if (typeof toolRowsForPeriod !== 'function' || state.breakdown !== 'tool') return null;
+                if (state.settings?.deviceId !== 'benchmark-windows') return null;
                 const today = state.stats?.periods?.today;
                 if (today?.totalTokens !== 400) return null;
                 return toolRowsForPeriod(today).map(row => ({

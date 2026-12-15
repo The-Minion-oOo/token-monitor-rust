@@ -17,7 +17,13 @@ pub(super) struct BenchmarkRow {
     models: Vec<(String, u64)>,
 }
 
-fn report_tools(ui: &Ui, period: Period, usage: &RangeUsage<'_>, tools: &[Tool]) {
+fn report_tools(
+    ui: &Ui,
+    period: Period,
+    usage: &RangeUsage<'_>,
+    tools: &[Tool],
+    aliases: &model_settings::Aliases,
+) {
     let Some(totals) = usage.totals else { return };
     let rows: Vec<_> = tools
         .iter()
@@ -32,7 +38,12 @@ fn report_tools(ui: &Ui, period: Period, usage: &RangeUsage<'_>, tools: &[Tool])
                 models: models
                     .into_iter()
                     .flatten()
-                    .map(|(name, usage)| (name.clone(), usage.tokens.total()))
+                    .map(|(name, usage)| {
+                        (
+                            model_settings::label(aliases, name).to_owned(),
+                            usage.tokens.total(),
+                        )
+                    })
                     .collect(),
             }
         })
@@ -91,7 +102,7 @@ impl TrayApp {
             .collect();
         tools.sort_by_key(|tool| Reverse(totals[tool.index()]));
         if self.benchmark {
-            report_tools(ui, period, &usage, &tools);
+            report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
         }
         let Some(peak) = tools.first().map(|tool| totals[tool.index()]) else {
             ui.small("No tool usage in this date range.");
