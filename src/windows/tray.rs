@@ -1,6 +1,6 @@
 use super::{
-    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView, appearance::muted, currency,
-    dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
+    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView, appearance::muted,
+    chrome::WindowMode, currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
 };
 use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
@@ -281,6 +281,8 @@ struct MenuCommands {
     views: Submenu,
     display: Submenu,
     displays: Vec<CheckMenuItem>,
+    window: Submenu,
+    window_checks: Vec<(CheckMenuItem, WindowMode)>,
     dock: Submenu,
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     settings: MenuItem,
@@ -291,6 +293,7 @@ enum MenuAction {
     Route(fn() -> Action),
     Display(Layout),
     Dock(edge_dock::Shortcut),
+    Window(WindowMode),
 }
 
 impl MenuAction {
@@ -299,6 +302,7 @@ impl MenuAction {
             Self::Route(route) => route(),
             Self::Display(layout) => Action::TrayDisplay(*layout),
             Self::Dock(shortcut) => Action::TrayDock(*shortcut),
+            Self::Window(mode) => Action::TrayWindow(*mode),
         }
     }
 }
@@ -325,6 +329,8 @@ impl MenuCommands {
             views,
             display,
             displays: Vec::new(),
+            window: Submenu::new("Window Presentation", true),
+            window_checks: Vec::new(),
             dock: Submenu::new("Edge Dock", true),
             dock_checks: Vec::new(),
             settings: item("Settings…", || Action::Settings),
@@ -343,6 +349,15 @@ impl MenuCommands {
             MenuAction::Route(|| Action::SettingsTray),
         ));
         commands.displays.push(custom);
+        for (mode, label) in [
+            (WindowMode::Floating, "Floating Above Apps"),
+            (WindowMode::Normal, "Normal Window"),
+        ] {
+            let check = CheckMenuItem::new(label, true, false, None);
+            commands.window.append(&check)?;
+            callbacks.push((check.id().clone(), MenuAction::Window(mode)));
+            commands.window_checks.push((check, mode));
+        }
         use edge_dock::Shortcut;
         for (separator, label, shortcut) in [
             (false, "Show Edge Dock", Shortcut::Toggle),
@@ -369,6 +384,14 @@ impl MenuCommands {
         }
     }
 
+    fn sync_window_mode(&self, mode: WindowMode) {
+        for (item, choice) in &self.window_checks {
+            if item.is_checked() != (*choice == mode) {
+                item.set_checked(*choice == mode);
+            }
+        }
+    }
+
     fn sync_dock(&self, dock: &edge_dock::Dock) {
         for (item, shortcut) in &self.dock_checks {
             let checked = dock.checked(*shortcut);
@@ -383,6 +406,7 @@ impl MenuCommands {
         menu.append(&self.refresh)?;
         menu.append(&self.views)?;
         menu.append(&self.display)?;
+        menu.append(&self.window)?;
         menu.append(&self.dock)?;
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
@@ -480,6 +504,10 @@ impl Surface {
 
     pub(super) fn restore_display_check(&self) {
         self.commands.sync_display(self.settings.saved);
+    }
+
+    pub(super) fn sync_window_mode(&self, mode: WindowMode) {
+        self.commands.sync_window_mode(mode);
     }
 
     pub(super) fn sync_dock(&self, dock: &edge_dock::Dock) {
@@ -620,7 +648,7 @@ mod tests {
         };
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 7);
+        let original_ids = view_ids(&initial, 8);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
@@ -634,10 +662,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 13), original_ids);
+        assert_eq!(view_ids(&expanded, 14), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 7), original_ids);
+        assert_eq!(view_ids(&collapsed, 8), original_ids);
 
         let mut names = Vec::new();
         for item in commands.views.items() {
@@ -745,6 +773,53 @@ mod tests {
     }
 
     #[test]
+    fn window_presentation_menu_keeps_native_ids_and_follows_the_saved_mode() {
+        use super::super::chrome::Chrome;
+        use tray_icon::menu::ContextMenu;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_CHECKED,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut chrome = Chrome::open(temp.path(), &ctx);
+        let (commands, callbacks) = MenuCommands::new().unwrap();
+        for (item, mode) in &commands.window_checks {
+            let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
+            assert!(matches!(action.action(), Action::TrayWindow(value) if value == *mode));
+        }
+        let state = |menu: &Menu| {
+            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 3) };
+            assert!(!submenu.is_null());
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 2);
+            [0, 1].map(|index| {
+                let id = unsafe { GetMenuItemID(submenu, index) };
+                let checked = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
+                assert_ne!(id, u32::MAX);
+                assert_ne!(checked, u32::MAX);
+                (id, checked & MF_CHECKED != 0)
+            })
+        };
+
+        commands.sync_window_mode(chrome.window_mode());
+        let original = commands.menu(&[]).unwrap();
+        let before = state(&original);
+        assert_eq!(before.map(|(_, checked)| checked), [false, true]);
+        assert!(chrome.set_window_mode(&ctx, WindowMode::Floating));
+        assert!(chrome.set_window_mode(&ctx, WindowMode::Floating));
+
+        let reopened = Chrome::open(temp.path(), &Context::default());
+        commands.sync_window_mode(reopened.window_mode());
+        let rebuilt = commands
+            .menu(&[MenuItem::new("Today", false, None)])
+            .unwrap();
+        drop(original);
+        let after = state(&rebuilt);
+        assert_eq!(before.map(|(id, _)| id), after.map(|(id, _)| id));
+        assert_eq!(after.map(|(_, checked)| checked), [true, false]);
+    }
+
+    #[test]
     fn dock_menu_commands_keep_native_ids_and_follow_the_saved_layout() {
         use edge_dock::Shortcut;
         use tray_icon::menu::ContextMenu;
@@ -757,7 +832,7 @@ mod tests {
         let mut dock = edge_dock::Dock::open(root.path(), sender.clone(), true);
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let state = |menu: &Menu| {
-            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 3) };
+            let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 4) };
             assert!(!submenu.is_null());
             assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
             [0, 2, 3, 5, 6].map(|index| {
