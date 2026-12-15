@@ -9,13 +9,20 @@ pub(crate) fn activity_start(through: NaiveDate) -> NaiveDate {
 }
 
 #[cfg(windows)]
-pub(crate) fn home_activity_start(today: NaiveDate) -> NaiveDate {
+pub(crate) fn home_activity_month(today: NaiveDate) -> NaiveDate {
     use chrono::{Datelike, Months};
 
-    let first = today
+    today
         .with_day(1)
         .and_then(|day| day.checked_sub_months(Months::new(11)))
-        .unwrap_or(NaiveDate::MIN);
+        .unwrap_or(NaiveDate::MIN)
+}
+
+#[cfg(windows)]
+pub(crate) fn home_activity_start(today: NaiveDate) -> NaiveDate {
+    use chrono::Datelike;
+
+    let first = home_activity_month(today);
     first
         .checked_sub_days(Days::new(first.weekday().num_days_from_sunday().into()))
         .unwrap_or(first)

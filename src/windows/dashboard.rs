@@ -1,3 +1,4 @@
+use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
@@ -30,6 +31,53 @@ pub(super) struct Overview {
     reported_velocity: Option<(bool, usize, bool)>,
     reported_limits: Option<dashboard_limits::Presentation>,
     reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
+    activity: activity_stage::View,
+    requested_stage: Option<Stage>,
+    requested_metric: Option<Metric>,
+}
+
+impl Overview {
+    pub(super) fn activity_request(&mut self) -> (Option<Stage>, Option<Metric>) {
+        (self.requested_stage.take(), self.requested_metric.take())
+    }
+
+    pub(super) fn pick_activity(&mut self, day: Option<chrono::NaiveDate>) {
+        self.activity.benchmark_pick(day);
+    }
+
+    pub(super) fn close_activity(&mut self) {
+        self.activity.close();
+    }
+
+    fn stage_controls(&mut self, ui: &mut Ui, stage: Stage, metric: Metric) {
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [
+                (Stage::Flow, Text::DashboardActivityFlow),
+                (Stage::Activity2d, Text::DashboardActivity2d),
+            ] {
+                if ui
+                    .selectable_label(value == stage, desktop_locale::text(ui, label))
+                    .clicked()
+                {
+                    self.requested_stage = Some(value);
+                }
+            }
+            if stage == Stage::Activity2d {
+                ui.separator();
+                for (value, label) in [
+                    (Metric::Tokens, Text::DashboardActivityTokens),
+                    (Metric::Cost, Text::DashboardActivityCost),
+                ] {
+                    if ui
+                        .selectable_label(value == metric, desktop_locale::text(ui, label))
+                        .clicked()
+                    {
+                        self.requested_metric = Some(value);
+                    }
+                }
+            }
+        });
+    }
 }
 
 pub(super) fn project_range(period: Period) -> Option<ProjectRange> {
@@ -249,6 +297,7 @@ impl TrayApp {
             sampled: self.live_rate.sampled(),
             home_sessions: Arc::clone(&self.home_sessions),
             quota: self.quota,
+            activity: None,
         }
     }
 }
@@ -270,6 +319,7 @@ pub(super) struct OverviewFrame {
     sampled: bool,
     home_sessions: Arc<[HomeSession]>,
     quota: Option<crate::tray_quota::Observation>,
+    pub(super) activity: Option<Arc<activity_stage::Frame>>,
 }
 
 impl OverviewFrame {
@@ -397,6 +447,26 @@ impl OverviewFrame {
                 let mut topology = |ui: &mut Ui| {
                     data_card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        if let Some(preferences) = preferences {
+                            let stage = preferences.activity_stage;
+                            let metric = preferences.activity_metric;
+                            overview.stage_controls(ui, stage, metric);
+                            if stage == Stage::Activity2d {
+                                ui.strong(desktop_locale::text(ui, Text::DashboardActivityTitle));
+                                if let Some(activity) = &self.activity {
+                                    overview.activity.draw(
+                                        ui,
+                                        activity,
+                                        metric,
+                                        self.currency,
+                                        benchmark,
+                                    );
+                                } else {
+                                    ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                                }
+                                return;
+                            }
+                        }
                         if project_range(period).is_none() {
                             overview.tool_topology(
                                 ui,

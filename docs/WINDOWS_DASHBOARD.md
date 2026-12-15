@@ -10,6 +10,8 @@ Trends can include totals retained after a source log disappears. Project attrib
 
 Overview shows total usage, the token breakdown, and live velocity. Select the velocity reading to switch between output tokens per second and total tokens per minute. Select a workspace, then a session to open its recorded replies. Open **Trends** or **Activity** from Dashboard, or select a day in Home’s heatmap to open the calendar on that day.
 
+In the separate Dashboard, switch from **Live Flow** to **2D** for a rolling year of activity. Choose **Tokens** or **Cost**, then open a recorded day to see its totals and tool breakdown. The stage and metric are saved independently of the Overview date range.
+
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 
 [Matched Dashboard Overview captures](WINDOWS_MATCHED_PARITY.md#dashboard-overview) · [Previous Overview capture](assets/windows-final-dashboard.jpg)

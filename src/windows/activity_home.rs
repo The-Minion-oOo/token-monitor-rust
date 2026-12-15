@@ -5,7 +5,7 @@ use crate::desktop_ui::compact_tokens;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
 
-const TILE: f32 = 9.0;
+pub(super) const TILE: f32 = 9.0;
 const PITCH: f32 = 12.0;
 const GRID_HEIGHT: f32 = 7.0 * PITCH - (PITCH - TILE);
 const TREND_DAYS: usize = 45;
@@ -114,7 +114,7 @@ fn section_label(ui: &mut Ui, text: &str, color: Color32) {
     ui.label(RichText::new(text).size(11.0).color(color));
 }
 
-fn tile_level(total: u128, peak: u128) -> usize {
+pub(super) fn tile_level(total: u128, peak: u128) -> usize {
     if total == 0 {
         0
     } else if total * 4 >= peak * 3 {
@@ -128,7 +128,7 @@ fn tile_level(total: u128, peak: u128) -> usize {
     }
 }
 
-fn tile_color(level: usize, palette: Palette) -> Color32 {
+pub(super) fn tile_color(level: usize, palette: Palette) -> Color32 {
     const COLORS: [(u8, u8, u8, u8); 4] = [
         (90, 170, 255, 46),
         (120, 190, 255, 115),

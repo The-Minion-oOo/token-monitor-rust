@@ -1,5 +1,6 @@
 mod activity;
 mod activity_home;
+mod activity_stage;
 mod appearance;
 mod billing;
 mod billing_calendar;
@@ -127,6 +128,9 @@ enum Action {
     DashboardToggleRange(Period),
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
+    DashboardActivityStage(activity_stage::Stage),
+    DashboardActivityMetric(activity_stage::Metric),
+    DashboardActivityDay(Option<NaiveDate>),
     DashboardCalendar(billing_calendar::Control),
     DashboardBillingChart(billing_history::Control),
     DashboardVelocity(bool),
@@ -535,6 +539,27 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-overview" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Overview)
                 }
+                "dashboard-stage-flow" => {
+                    Action::DashboardActivityStage(activity_stage::Stage::Flow)
+                }
+                "dashboard-stage-2d" => {
+                    Action::DashboardActivityStage(activity_stage::Stage::Activity2d)
+                }
+                "dashboard-activity-tokens" => {
+                    Action::DashboardActivityMetric(activity_stage::Metric::Tokens)
+                }
+                "dashboard-activity-cost" => {
+                    Action::DashboardActivityMetric(activity_stage::Metric::Cost)
+                }
+                "dashboard-activity-close-day" => Action::DashboardActivityDay(None),
+                command if command.starts_with("dashboard-activity-day ") => {
+                    let Some(day) =
+                        subscriptions::date(&command["dashboard-activity-day ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardActivityDay(Some(day))
+                }
                 "dashboard-window-trends" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Trends)
                 }
@@ -785,6 +810,13 @@ enum BenchmarkEvent {
         order: Vec<Period>,
         active: Period,
         follow_main: bool,
+    },
+    DashboardStageSelection {
+        stage: activity_stage::Stage,
+        metric: activity_stage::Metric,
+    },
+    DashboardActivityGrid {
+        presentation: activity_stage::Presentation,
     },
     DashboardRibbon {
         period: Period,
@@ -2426,15 +2458,44 @@ impl TrayApp {
         }
     }
 
-    fn publish_dashboard_window(&self, ctx: &Context) {
+    fn publish_dashboard_window(&mut self, ctx: &Context) {
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
+            let today = Local::now().date_naive();
+            if self.dashboard_window.activity_frame_needed(today) {
+                let (activity, report) = if shares_detail {
+                    (&self.activity_view, self.model_trends.as_deref())
+                } else {
+                    let (report, _) = self.dashboard_window.trend_details();
+                    (&self.dashboard_window.activity, report.map(Arc::as_ref))
+                };
+                let days =
+                    activity.dashboard_days(today, self.history.as_ref(), self.snapshot.as_ref());
+                let status = activity.trend_status(today);
+                let peak = self
+                    .lifetime_overview
+                    .as_deref()
+                    .filter(|overview| {
+                        let fresh = self.usage_freshness();
+                        fresh.snapshot
+                            && fresh.lifetime
+                            && self.snapshot.as_ref().is_some_and(|snapshot| {
+                                snapshot.day == today && overview.today == snapshot_totals(snapshot)
+                            })
+                    })
+                    .map(|overview| overview.peak_tokens);
+                self.dashboard_window
+                    .set_activity_frame(activity_stage::Frame::new(
+                        today, days, report, peak, status,
+                    ));
+            }
             let details = if shares_detail {
                 self.primary_overview_details()
             } else {
                 self.dashboard_window.overview_details()
             };
-            let frame = self.prepare_dashboard_overview(period, details, true);
+            let mut frame = self.prepare_dashboard_overview(period, details, true);
+            frame.activity = self.dashboard_window.activity_frame();
             self.dashboard_window.publish_overview(ctx, frame);
         } else if let Some(query) = self.dashboard_window.trend_query() {
             let (activity, model, error) = if shares_detail {
@@ -3838,6 +3899,14 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_pane(ctx, pane);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardActivityStage(stage) => {
+                    self.dashboard_window.set_activity_stage(ctx, stage);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardActivityMetric(metric) => {
+                    self.dashboard_window.set_activity_metric(ctx, metric)
+                }
+                Action::DashboardActivityDay(day) => self.dashboard_window.activity_pick(ctx, day),
                 Action::DashboardCalendar(control) => {
                     let today = self.billing.lock().expect("Billing").top_ups.today();
                     self.dashboard_window.calendar_control(ctx, today, control);
@@ -4013,6 +4082,7 @@ impl eframe::App for TrayApp {
             self.report_history(Local::now().date_naive());
         }
         if updated {
+            self.dashboard_window.invalidate_activity_frame();
             self.tray.invalidate();
             self.edge_dock.invalidate();
         }
@@ -4060,9 +4130,10 @@ impl eframe::App for TrayApp {
                         .any(|period| period != Period::AllTime),
             )
             .with_lifetime(
-                overview_ranges
-                    .into_iter()
-                    .any(|period| period == Period::AllTime),
+                self.dashboard_window.shows_activity()
+                    || overview_ranges
+                        .into_iter()
+                        .any(|period| period == Period::AllTime),
             );
         let models_missing = (model_watch.includes(crate::usage::ModelWatch::Recent)
             && !self.recent_reconciled)
