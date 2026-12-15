@@ -139,11 +139,14 @@ def main():
     parser.add_argument('--display-count', type=int, choices=(1, 2), default=2)
     parser.add_argument('--secondary-display', default=r'\\.\DISPLAY2')
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
-    if digest(scanner) != SCANNER_SHA:
+    scanner_sha = digest(scanner)
+    if scanner_sha != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     rust = args.engine == 'rust'
     with tempfile.TemporaryDirectory(prefix='token-monitor-edge-dock-') as folder:
@@ -161,7 +164,7 @@ def main():
             command = [str(install / 'Token Monitor.exe'), f'--user-data-dir={profile}', '--no-first-run',
                        f'--remote-debugging-port={port}', '--remote-debugging-address=127.0.0.1']
             result = check_javis(root, env, profile, command, f'http://127.0.0.1:{port}')
-    outcome = {'engine': args.engine, 'scannerSha256': SCANNER_SHA, 'appSha256': digest(artifact), **result}
+    outcome = {'engine': args.engine, 'scannerSha256': scanner_sha, 'appSha256': digest(artifact), **result}
     args.output.write_text(json.dumps(outcome, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(outcome), flush=True)
 
