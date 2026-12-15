@@ -2,7 +2,7 @@ use super::appearance::muted;
 use super::profile_json::{read, write};
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
 use crate::transcripts::Turn;
-use crate::usage::{ModelReport, shared_model_label};
+use crate::usage::{ModelReport, OTHER_MODELS, shared_model_label};
 use eframe::egui::{self, RichText, Ui};
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -213,7 +213,7 @@ impl Settings {
                     let alias = alias.as_str().expect("validated alias text");
                     if !valid_alias(alias)
                         || shared_model_label(model) != *model
-                        || model == super::OTHER_MODELS
+                        || model == OTHER_MODELS
                     {
                         return Err("A shared alias does not fit Windows model settings.");
                     }
@@ -231,7 +231,7 @@ impl Settings {
                 for item in normalized.as_array().expect("validated pricing") {
                     let model = item["modelId"].as_str().expect("validated model ID");
                     if shared_model_label(model) != model
-                        || model == super::OTHER_MODELS
+                        || model == OTHER_MODELS
                         || !models.insert(model.to_lowercase())
                     {
                         return Err(
@@ -336,7 +336,7 @@ impl Settings {
     fn load_model(&mut self) -> Result<(), &'static str> {
         self.editor = None;
         let model = self.model.trim();
-        if shared_model_label(model) != model || model.is_empty() || model == super::OTHER_MODELS {
+        if shared_model_label(model) != model || model.is_empty() || model == OTHER_MODELS {
             return Err("Enter a model ID from the usage report.");
         }
         let pricing: Pricing =
@@ -432,7 +432,7 @@ impl Settings {
             .map(String::as_str)
             .chain(saved.iter().map(String::as_str))
             .chain(self.aliases.keys().map(String::as_str))
-            .filter(|model| *model != super::OTHER_MODELS && shared_model_label(model) == *model)
+            .filter(|model| *model != OTHER_MODELS && shared_model_label(model) == *model)
             .collect();
         let mut select = None;
         ui.horizontal(|ui| {
