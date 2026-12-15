@@ -881,6 +881,77 @@ fn workbuddy_personal_queries_only_the_selected_host() {
 }
 
 #[test]
+fn workbuddy_labels_follow_confirmed_personal_accounts() {
+    let body = workbuddy_fixture();
+    let check = |provider: Provider, token: &str, body: &Value| {
+        provider
+            .check_with(token, "", &AtomicBool::new(false), |_, _, _, _| {
+                Ok(serde_json::to_vec(body).unwrap())
+            })
+            .unwrap()
+            .rows
+            .remove(0)
+    };
+
+    let cn = check(Provider::WorkBuddyCn, "fixture-token", &body).account;
+    let ai = check(Provider::WorkBuddyInternational, "fixture-token", &body).account;
+    assert_eq!(
+        cn,
+        Some(AccountIdentity::from_verified_parts(
+            AccountProvider::WorkBuddy,
+            &["account:fixture-user"]
+        ))
+    );
+    assert_eq!(
+        ai,
+        Some(AccountIdentity::from_verified_parts(
+            AccountProvider::WorkBuddy,
+            &["ai:account:fixture-user"]
+        ))
+    );
+    assert_ne!(cn, ai);
+    assert_eq!(
+        cn,
+        check(Provider::WorkBuddyCn, "rotated-token", &body).account
+    );
+
+    let mut expired_first = body.clone();
+    let packages = expired_first["data"]["Accounts"].as_array_mut().unwrap();
+    packages.rotate_right(1);
+    assert_eq!(
+        cn,
+        check(Provider::WorkBuddyCn, "fixture-token", &expired_first).account
+    );
+    expired_first["data"]["Accounts"][0]["UserId"] = json!("former-account");
+    let ambiguous = check(Provider::WorkBuddyCn, "fixture-token", &expired_first);
+    assert!(ambiguous.account.is_none());
+    expected_meters(&[ambiguous], &[40.0]);
+
+    let mut conflicting_alias = body.clone();
+    conflicting_alias["data"]["Accounts"][0]["userId"] = json!("different-from-UserId");
+    assert!(
+        check(Provider::WorkBuddyCn, "fixture-token", &conflicting_alias)
+            .account
+            .is_none()
+    );
+
+    let mut unverified = body;
+    for package in unverified["data"]["Accounts"].as_array_mut().unwrap() {
+        package.as_object_mut().unwrap().remove("UserId");
+        package.as_object_mut().unwrap().remove("userId");
+    }
+    let reading = check(Provider::WorkBuddyCn, "fixture-token", &unverified);
+    assert!(reading.account.is_none());
+    expected_meters(&[reading], &[40.0]);
+    unverified["data"]["Accounts"][0]["UserId"] = json!(9007199254740992_u64);
+    assert!(
+        check(Provider::WorkBuddyCn, "fixture-token", &unverified)
+            .account
+            .is_none()
+    );
+}
+
+#[test]
 fn workbuddy_rejects_incomplete_or_unreliable_totals() {
     for credential in ["zed.session=fixture", "==="] {
         let result = Provider::WorkBuddyCn.check_with(
@@ -894,30 +965,31 @@ fn workbuddy_rejects_incomplete_or_unreliable_totals() {
     let mut mixed = workbuddy_fixture();
     mixed["data"]["Accounts"][1]["userId"] = json!("fixture-other-user");
     assert_eq!(
-        parsers::workbuddy(&mixed, WORKBUDDY_PAGE_SIZE),
+        parsers::workbuddy(&mixed, WORKBUDDY_PAGE_SIZE, false),
         Err(Error::Forbidden)
     );
     let mut incomplete = workbuddy_fixture();
     incomplete["data"]["TotalCount"] = json!(4);
     assert_eq!(
-        parsers::workbuddy(&incomplete, WORKBUDDY_PAGE_SIZE),
+        parsers::workbuddy(&incomplete, WORKBUDDY_PAGE_SIZE, false),
         Err(Error::Unavailable)
     );
     let nested = json!({"data":{"TotalCount":4,"HasMore":true,"Response":{"Data":workbuddy_fixture()["data"].clone()}}});
     assert_eq!(
-        parsers::workbuddy(&nested, WORKBUDDY_PAGE_SIZE),
+        parsers::workbuddy(&nested, WORKBUDDY_PAGE_SIZE, false),
         Err(Error::Unavailable)
     );
     let huge = json!({"Status":0,"CycleCapacitySizePrecise":1e308,"CycleCapacityUsedPrecise":1e308,"CycleCapacityRemainPrecise":0});
     assert_eq!(
         parsers::workbuddy(
             &json!({"Accounts":[huge.clone(),huge]}),
-            WORKBUDDY_PAGE_SIZE
+            WORKBUDDY_PAGE_SIZE,
+            false,
         ),
         Err(Error::Invalid)
     );
     assert_eq!(
-        parsers::workbuddy(&json!({"code":429}), WORKBUDDY_PAGE_SIZE),
+        parsers::workbuddy(&json!({"code":429}), WORKBUDDY_PAGE_SIZE, false),
         Err(Error::Throttled)
     );
 }

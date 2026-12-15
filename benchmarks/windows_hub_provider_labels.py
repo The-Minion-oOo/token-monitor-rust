@@ -1,4 +1,4 @@
-"""Replay shared labels and order for generated Ark, Z.ai Team, Qoder and Sub2API accounts."""
+"""Replay shared labels and order for generated Ark, Z.ai Team, Qoder, Sub2API and WorkBuddy accounts."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -110,6 +110,43 @@ Promise.all(accounts.map((account) => key(account, 'fixture-token')))
     ))
 
 
+def workbuddy_fixture_keys(reference, fixture):
+    program = """
+const assert = require('node:assert/strict');
+const { fetchWorkbuddyLimits } = require(process.argv[1]);
+const bodies = JSON.parse(process.argv[2]);
+async function check(realm, quota, token) {
+    const expected = realm === 'cn'
+        ? 'https://copilot.tencent.com/v2/billing/meter/get-user-resource'
+        : 'https://www.workbuddy.ai/billing/meter/get-user-resource';
+    const result = await fetchWorkbuddyLimits({ workbuddyRealm: realm, workbuddyAccessToken: token }, {
+        env: {},
+        fetch: async (url, request) => {
+            assert.equal(url, expected);
+            assert.equal(request.method, 'POST');
+            assert.equal(request.headers.Authorization, 'Bearer ' + token);
+            return { ok: true, status: 200, json: async () => quota };
+        }
+    });
+    assert.equal(result.status, 'ok');
+    assert.equal(result.windows[0].usedPercent, 40);
+    return result.accountKey;
+}
+Promise.all(['cn', 'ai'].map((realm, index) => check(realm, bodies[index], 'fixture-token')))
+    .then(async (keys) => {
+        assert.equal(await check('cn', bodies[0], 'rotated-token'), keys[0]);
+        assert.equal(await check('ai', bodies[1], 'rotated-token'), keys[1]);
+        console.log(JSON.stringify(keys));
+    })
+    .catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    source = reference / 'src/shared/providers/workbuddy/limits.js'
+    return json.loads(subprocess.check_output(
+        ['node', '-e', program, str(source), json.dumps(fixture['workbuddy'])],
+        encoding='utf-8', timeout=10,
+    ))
+
+
 def replay(args, root, mode, fixture, keys, private):
     hub = HubFixture(args, root / 'hub', mode)
     client_root = root / 'client'
@@ -185,6 +222,12 @@ def replay(args, root, mode, fixture, keys, private):
 
 
 def provider_fixture(provider):
+    if provider == 'workbuddy':
+        source = Path(__file__).with_name('workbuddy_quota_fixture.json')
+        quota = json.loads(source.read_text(encoding='utf-8'))
+        return {'workbuddy': [quota, quota]}, None, (
+            'fixture-user', 'fixture-token', 'rotated-token', 'workbuddy-fixture-token',
+        )
     if provider == 'thirdparty':
         source = Path(__file__).with_name('third_party_quota_fixtures.json')
         quota = json.loads(source.read_text(encoding='utf-8'))['sub2api']
@@ -234,7 +277,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty'),
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty', 'workbuddy'),
                         default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
@@ -247,6 +290,8 @@ def main():
         keys = qoder_fixture_keys(args.reference, fixture)
     elif args.provider == 'thirdparty':
         keys = sub2api_fixture_keys(args.reference, fixture)
+    elif args.provider == 'workbuddy':
+        keys = workbuddy_fixture_keys(args.reference, fixture)
     else:
         keys = fixture_keys(args.reference, args.provider, inputs)
     assert len(set(keys)) == 2
@@ -264,6 +309,8 @@ def main():
         proof['reference_qoder_sha256'] = sha(args.reference / 'src/shared/providers/qoder/limits.js')
     if args.provider == 'thirdparty':
         proof['reference_thirdparty_sha256'] = sha(args.reference / 'src/shared/providers/thirdparty/limits.js')
+    if args.provider == 'workbuddy':
+        proof['reference_workbuddy_sha256'] = sha(args.reference / 'src/shared/providers/workbuddy/limits.js')
     args.output.write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(results))
 

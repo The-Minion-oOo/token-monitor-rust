@@ -24,6 +24,7 @@ pub(in crate::windows) enum Provider {
     Qoder,
     ThirdParty,
     Volcengine,
+    WorkBuddy,
     ZaiTeam,
 }
 
@@ -36,6 +37,7 @@ impl Provider {
             Self::Qoder => "qoder",
             Self::ThirdParty => "thirdparty",
             Self::Volcengine => "volcengine",
+            Self::WorkBuddy => "workbuddy",
             Self::ZaiTeam => "zaiteam",
         }
     }
@@ -75,6 +77,7 @@ impl Edit {
             Some(("qoder", key)) => (Provider::Qoder, key),
             Some(("thirdparty", key)) => (Provider::ThirdParty, key),
             Some(("volcengine", key)) => (Provider::Volcengine, key),
+            Some(("workbuddy", key)) => (Provider::WorkBuddy, key),
             Some(("zaiteam", key)) => (Provider::ZaiTeam, key),
             Some(_) => return None,
             None => (Provider::Codex, self.key.as_str()),

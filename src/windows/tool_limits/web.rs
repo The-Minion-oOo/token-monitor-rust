@@ -409,7 +409,11 @@ impl Provider {
                         ("Accept", "application/json"),
                     ],
                 )?;
-                parsers::workbuddy(&json(&body)?, WORKBUDDY_PAGE_SIZE)?
+                parsers::workbuddy(
+                    &json(&body)?,
+                    WORKBUDDY_PAGE_SIZE,
+                    self == Self::WorkBuddyInternational,
+                )?
             }
             Self::Zed => {
                 let body = get("/frontend/billing/usage", http::Method::Get, &cookie)?;
@@ -467,20 +471,9 @@ fn qoder_identity(body: &Value, host: &str) -> Option<AccountIdentity> {
         .unwrap_or(body);
     let camel = payload.get("userId").filter(|value| !value.is_null());
     let snake = payload.get("user_id").filter(|value| !value.is_null());
-    let user_id = |value: &Value| {
-        if let Some(id) = value.as_str() {
-            let id = id.trim();
-            (valid_id(id) && !id.eq_ignore_ascii_case("unknown")).then(|| id.to_owned())
-        } else {
-            value
-                .as_u64()
-                .filter(|&id| (1..=9_007_199_254_740_991).contains(&id))
-                .map(|id| id.to_string())
-        }
-    };
-    let id = user_id(camel.or(snake)?)?;
+    let id = verified_provider_id(camel.or(snake)?)?;
     if let Some(other) = snake.filter(|_| camel.is_some())
-        && user_id(other).as_deref() != Some(id.as_str())
+        && verified_provider_id(other).as_deref() != Some(id.as_str())
     {
         return None;
     }
@@ -505,6 +498,18 @@ fn qoder_target(input: &str) -> Option<(&'static str, &'static str)> {
         return None;
     };
     Some((host, route))
+}
+
+fn verified_provider_id(value: &Value) -> Option<String> {
+    if let Some(id) = value.as_str() {
+        let id = id.trim();
+        (valid_id(id) && !id.eq_ignore_ascii_case("unknown")).then(|| id.to_owned())
+    } else {
+        value
+            .as_u64()
+            .filter(|&id| (1..=9_007_199_254_740_991).contains(&id))
+            .map(|id| id.to_string())
+    }
 }
 
 fn valid_id(id: &str) -> bool {
