@@ -52,7 +52,10 @@ function run({ clients, flags }) {
         console.log(JSON.stringify({ windows: native.totalTokens, clients: native.clients }));
         return;
     }
-    const { bundle } = await collectWslUsage({ clients, allTimeSince: '2020-01-01', runTokscale: run }, {
+    let scanFailures = 0;
+    const { bundle, detected } = await collectWslUsage({
+        clients, allTimeSince: '2020-01-01', runTokscale: run, logger() { scanFailures += 1; }
+    }, {
         platform: 'win32',
         exec(cmd, args) {
             if (cmd === 'reg') return Buffer.from('test fixture');
@@ -62,7 +65,8 @@ function run({ clients, flags }) {
     });
     console.log(JSON.stringify({
         windows: native.totalTokens, wsl: bundle.today.totalTokens,
-        merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients
+        merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients,
+        ...(clients === 'hermes' ? { detected, scanFailures } : {})
     }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -468,7 +472,8 @@ def hermes_database_replay(args, root, distro):
         assert direct == {'windows': 1650, 'clients': {'hermes': 1650}}, direct
         reference = reference_report(args, env, distro, 'hermes')
         assert reference['windows'] == 0 and reference['merged'] == reference['wsl'], reference
-        assert reference['wsl'] in (0, 1650), reference
+        assert 'hermes' in reference['detected'] and reference['scanFailures'] == 0, reference
+        assert reference['clients'].get('hermes', 0) == reference['wsl'] in (0, 1650), reference
         return {'reference': reference, 'local_control': direct, 'database_sha256': scanner_hash(database)}
 
     return restart_replay(args, root, distro, 'hermes', 1650, prepare)
