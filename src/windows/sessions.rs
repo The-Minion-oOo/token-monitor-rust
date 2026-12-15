@@ -593,6 +593,13 @@ fn cache_hit_label(tokens: Tokens) -> Option<String> {
     super::dashboard::cache_share([input, read, write, 0]).map(|share| format!("{share}%"))
 }
 
+fn session_cache_label(session: &Session) -> Option<String> {
+    if !session.usage_available() || session.native_total.is_some() {
+        return None;
+    }
+    cache_hit_label(session.tokens)
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
@@ -624,8 +631,8 @@ fn session_row(
     } else {
         "Tokens unavailable".to_owned()
     };
-    let cache = if !row.is_retained() && row.session.usage_available() {
-        cache_hit_label(row.session.tokens)
+    let cache = if !row.is_retained() {
+        session_cache_label(&row.session)
     } else {
         None
     };
@@ -1115,6 +1122,27 @@ mod tests {
             };
             assert_eq!(cache_hit_label(tokens).as_deref(), label);
         }
+    }
+
+    #[test]
+    fn native_session_totals_can_lack_the_input_denominator() {
+        let mut session = Session {
+            tool: Tool::Reasonix,
+            id: "fixture".into(),
+            last_active_ms: None,
+            tokens: Tokens {
+                cache_read: 92,
+                ..Tokens::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: Some(290),
+        };
+        assert_eq!(session_cache_label(&session), None);
+        session.tool = Tool::Codex;
+        session.native_total = None;
+        assert_eq!(session_cache_label(&session).as_deref(), Some("100%"));
     }
 
     #[test]
