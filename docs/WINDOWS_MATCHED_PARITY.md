@@ -526,3 +526,15 @@ Dashboard Settings can group the usage bar by AI tools or Token types. AI tools 
 With the same generated Codex and Claude Code logs, both apps showed 260 tokens for Today, 140 for Yesterday, and 400 for Week, 7D, 30D, Month, and All Time. Today’s tool slices were 140 Codex and 120 Claude Code. The token slices were 110 input, 80 cache read, 10 cache write, and 60 output.
 
 Both apps kept Yesterday at 140 after the source log was removed. Javis retained the token categories for that day. Rust’s archive kept the amount and showed it as Unclassified. Rust groups the available All Time usage by token type. Retained All Time coverage and matched native window captures remain open.
+
+## Separate Windows Dashboard date buttons
+
+The Dashboard can keep its own date buttons or follow the buttons saved in Home. Switching back restores the previous Dashboard set. When the selected range disappears, the Dashboard tries Home’s saved default, then uses the first available date. Trends keeps its chart range separate, and Subscriptions hides the date buttons.
+
+| Matched generated usage | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Today | 260 | 260 |
+| Yesterday | 140 | 140 |
+| 30 days | 400 | 400 |
+
+Both builds carried a selected date through a reorder, used the saved default when available, fell back to the first remaining button, kept the last independent button enabled, and restored the saved set after restart. The fixture also checked date buttons on Overview, Trends, and Subscriptions. Native matched screenshots remain on the visual checklist.
