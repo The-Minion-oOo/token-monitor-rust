@@ -336,6 +336,60 @@ fn project_label(label: &str) -> Option<&str> {
 pub struct RecentModelReports {
     pub today: ModelReport,
     pub month: ModelReport,
+    pub(crate) overview: BTreeMap<NaiveDate, OverviewDay>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct OverviewCounts {
+    pub messages: Option<u64>,
+    pub active_ms: Option<u64>,
+}
+
+pub(crate) struct OverviewDay {
+    pub tokens: ByTool<u64>,
+    pub counts: OverviewCounts,
+}
+
+fn overview_days(
+    graph: Option<&Graph>,
+    first: NaiveDate,
+    through: NaiveDate,
+) -> BTreeMap<NaiveDate, OverviewDay> {
+    let Some(graph) = graph else {
+        return BTreeMap::new();
+    };
+    let omitted_active_ms = graph.omitted_daily_active_ms();
+    let mut days = BTreeMap::new();
+    for row in &graph.contributions {
+        if !(first..=through).contains(&row.date) {
+            continue;
+        }
+        days.entry(row.date)
+            .and_modify(|day| *day = None)
+            .or_insert_with(|| {
+                let mut tokens = empty_tool_counts::<u64>();
+                for client in &row.clients {
+                    let tool = client.client.tool;
+                    let total = client.tokens.counts(tool).ok()?.total();
+                    tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
+                }
+                let messages = row
+                    .clients
+                    .iter()
+                    .filter(|client| client.client.tool != Tool::Reasonix)
+                    .try_fold(0_u64, |sum, client| sum.checked_add(client.messages?));
+                Some(OverviewDay {
+                    tokens,
+                    counts: OverviewCounts {
+                        messages,
+                        active_ms: row.active_ms(omitted_active_ms),
+                    },
+                })
+            });
+    }
+    days.into_iter()
+        .filter_map(|(date, day)| day.map(|day| (date, day)))
+        .collect()
 }
 
 impl ModelReport {
@@ -414,6 +468,7 @@ fn parse_recent_models(
     let dates = graph.iter().flat_map(|graph| &graph.contributions);
     let first = month_start(day);
     Ok(RecentModelReports {
+        overview: overview_days(graph.as_ref(), first, day),
         today: read_model_report(today, dates.clone().filter(|d| d.date == day), day)?,
         month: read_model_report(
             month,
@@ -2236,6 +2291,73 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_counts_ignore_reasonix_requests_and_tolerate_missing_fields() {
+        let tokens = |input| {
+            serde_json::json!({
+                "input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0
+            })
+        };
+        let fixture = serde_json::json!({"contributions": [
+            {"date": "2027-01-02", "activeTimeMs": 480_004, "clients": [
+                {"client": "codex", "modelId": "gpt-5.4", "messages": 2, "cost": 0, "tokens": tokens(140)},
+                {"client": "claude", "modelId": "claude-sonnet-4-6", "messages": 1, "cost": 0, "tokens": tokens(210)},
+                {"client": "reasonix", "modelId": "fixture", "messages": 90, "cost": 0, "tokens": tokens(1)}
+            ]},
+            {"date": "2027-01-03", "clients": [
+                {"client": "codex", "modelId": "gpt-5.4", "messages": "unknown", "cost": 0, "tokens": tokens(60)}
+            ]}
+        ]});
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let next = day.succ_opt().unwrap();
+        let graph = serde_json::from_value(fixture.clone()).unwrap();
+        let days = overview_days(Some(&graph), day, next);
+        assert_eq!(
+            days[&day].counts,
+            OverviewCounts {
+                messages: Some(3),
+                active_ms: Some(480_004)
+            }
+        );
+        assert_eq!(days[&day].tokens[Tool::Reasonix.index()], 1);
+        assert_eq!(days[&next].counts, OverviewCounts::default());
+
+        let mut verified = fixture.clone();
+        verified["timeMetrics"] = serde_json::json!({"totalActiveTimeMs": 480_004});
+        let graph = serde_json::from_value(verified.clone()).unwrap();
+        let days = overview_days(Some(&graph), day, next);
+        assert_eq!(
+            days[&next].counts,
+            OverviewCounts {
+                messages: None,
+                active_ms: Some(0)
+            }
+        );
+
+        let mut mismatched = verified.clone();
+        mismatched["timeMetrics"]["totalActiveTimeMs"] = serde_json::json!(480_005);
+        let graph = serde_json::from_value(mismatched).unwrap();
+        assert_eq!(
+            overview_days(Some(&graph), day, next)[&next].counts,
+            OverviewCounts::default()
+        );
+        verified["contributions"][1]["activeTimeMs"] = serde_json::Value::Null;
+        let graph = serde_json::from_value(verified).unwrap();
+        assert_eq!(
+            overview_days(Some(&graph), day, next)[&next].counts,
+            OverviewCounts::default()
+        );
+
+        let mut duplicate = fixture;
+        let rows = duplicate["contributions"].as_array_mut().unwrap();
+        rows.push(rows[0].clone());
+        let graph = serde_json::from_value(duplicate).unwrap();
+        let days = overview_days(Some(&graph), day, next);
+        assert!(!days.contains_key(&day));
+        assert!(days.contains_key(&next));
+        assert!(overview_days(None, day, next).is_empty());
+    }
 
     use serde_json::{Value, json};
 

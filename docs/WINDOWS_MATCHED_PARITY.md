@@ -83,7 +83,13 @@ Rust Overview measures the live rate while it is open, including when the Home l
 
 At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
 
-Rust shows unavailable values for Messages and Active time. The separate Dashboard window, those totals, the extra summary panels, and alternate topology views are still open. [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+The earlier Rust capture shows unavailable values for Messages and Active time. The separate Dashboard window, extra summary panels, and alternate topology layouts remain open. [Current Day and Month activity](#day-and-month-activity) [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+
+### Day and Month activity
+
+The isolated Javis v0.109.0 Dashboard showed 490 tokens, 3 messages, and 8 minutes for Day. Month added an earlier 210-token reply and showed 700 tokens, 4 messages, and 8 minutes. The Rust tests use the same daily totals and check the rendered values in Light and Dark at 340 and 900 logical points.
+
+Rust uses the local scanner counters when each day matches the selected usage. Both pinned scanners omitted the earlier day’s duration. Rust counts that omission as zero reported time when the daily durations add up to the graph total. Missing message counters and positive days that only exist in retained totals show a dash. Shared-device totals, other date ranges, and matched window captures remain open. [Activity counter tests](../src/windows/dashboard.rs)
 
 ### Tool and model flow
 
