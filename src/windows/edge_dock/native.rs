@@ -1,3 +1,4 @@
+use super::hover::{Change, Hover, Pointer, View};
 use super::{Card, Layout, Readouts, geometry::Geometry};
 use crate::windows::{
     BenchmarkEvent,
@@ -16,17 +17,16 @@ use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 const CLASS: windows_sys::core::PCWSTR = w!("TokenMonitorRustEdgeDock");
 const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
-const REVEAL: usize = 1;
-const HIDE: usize = 2;
-const REVEAL_MS: u32 = 140;
-const HIDE_MS: u32 = 320;
+const HOVER_TIMER: usize = 1;
+const PEEK_POLL_MS: u32 = 90;
+const OPEN_POLL_MS: u32 = 40;
 
 pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
@@ -38,9 +38,8 @@ struct State {
     data: Option<Readouts>,
     geometry: Option<Geometry>,
     displays: Vec<Display>,
-    active: Option<Card>,
-    pending: Option<(Card, Instant)>,
-    hide_at: Option<Instant>,
+    hover: Hover,
+    pressed: Option<(View, Pointer)>,
     tracking: bool,
     dpi: u32,
     fullscreen: HWND,
@@ -58,9 +57,8 @@ impl Window {
             data: None,
             geometry: None,
             displays: Vec::new(),
-            active: None,
-            pending: None,
-            hide_at: None,
+            hover: Hover::new(true),
+            pressed: None,
             tracking: false,
             dpi: 96,
             fullscreen: null_mut(),
@@ -81,7 +79,8 @@ impl Window {
         let mut state = self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
         if changed {
-            state.cancel_hover(window);
+            state.hover = Hover::new(layout.auto_hide);
+            state.pressed = None;
             state.layout = layout.clone();
         }
         if state.data.as_ref() != Some(&data) {
@@ -114,8 +113,8 @@ impl State {
             display.work,
             self.layout.edge,
             self.dpi,
-            self.layout.auto_hide,
-            self.active.is_some(),
+            self.hover.view == View::Peek,
+            self.hover.view.card().is_some(),
         );
         if Some(geometry) == self.geometry {
             invalidate(window);
@@ -152,22 +151,12 @@ impl State {
                 dpi: self.dpi,
                 primary: display.primary,
                 edge: self.layout.edge.label(),
-                card: self.active.map(Card::label),
+                card: self.hover.view.card().map(Card::label),
                 focus_preserved: before == unsafe { GetForegroundWindow() },
             });
         }
         invalidate(window);
         self.sync_visibility(window, recheck_display);
-    }
-
-    fn cancel_hover(&mut self, window: HWND) {
-        self.active = None;
-        self.pending = None;
-        self.hide_at = None;
-        unsafe {
-            KillTimer(window, REVEAL);
-            KillTimer(window, HIDE);
-        }
     }
 
     fn sync_visibility(&mut self, window: HWND, recheck_display: bool) {
@@ -191,12 +180,99 @@ impl State {
             });
         }
         if suppressed && previous.is_null() {
-            let was_open = self.active.is_some();
-            self.cancel_hover(window);
-            if was_open {
+            let previous_view = self.hover.view;
+            self.hover.reset();
+            self.pressed = None;
+            if self.hover.view != previous_view {
                 self.reflow(window, false);
             }
         }
+        self.schedule_hover(window, Instant::now());
+    }
+
+    fn schedule_hover(&self, window: HWND, now: Instant) {
+        unsafe {
+            KillTimer(window, HOVER_TIMER);
+            if self.geometry.is_none() || !self.fullscreen.is_null() {
+                return;
+            }
+            let wait = self
+                .hover
+                .wait(now)
+                .map(|wait| (wait.as_millis().max(1) as u32).min(OPEN_POLL_MS))
+                .or(match self.hover.view {
+                    View::Peek => Some(PEEK_POLL_MS),
+                    View::Card(_) => Some(OPEN_POLL_MS),
+                    View::Rail if self.layout.auto_hide => Some(OPEN_POLL_MS),
+                    View::Rail => None,
+                });
+            if let Some(wait) = wait {
+                SetTimer(window, HOVER_TIMER, wait, None);
+            }
+        }
+    }
+
+    fn pointer(&self) -> Pointer {
+        let Some(geometry) = self.geometry.filter(|_| self.fullscreen.is_null()) else {
+            return Pointer::Away;
+        };
+        let Some(at) = cursor() else {
+            return Pointer::Away;
+        };
+        if self.hover.view == View::Peek {
+            if geometry.window.contains(at.x, at.y) {
+                return Pointer::Handle;
+            }
+            let left_held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+            if geometry.edge_wake.contains(at.x, at.y)
+                || (!left_held && geometry.near_wake.contains(at.x, at.y))
+            {
+                return Pointer::WakeZone;
+            }
+            return Pointer::Away;
+        }
+        if let Some(card) = geometry.rail_item(at.x, at.y) {
+            return Pointer::Cell(card);
+        }
+        if !geometry.window.contains(at.x, at.y) {
+            return Pointer::Away;
+        }
+        let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
+        if geometry.card.is_some_and(|card| card.contains(x, y)) {
+            Pointer::Card
+        } else {
+            Pointer::Rail
+        }
+    }
+
+    fn update_hover(&mut self, window: HWND) {
+        let now = Instant::now();
+        if let Some(change) = self.hover.update(self.pointer(), now) {
+            match change {
+                Change::Reveal(start) => {
+                    self.reflow(window, false);
+                    self.record_transition("reveal", start);
+                    self.hover.update(self.pointer(), now);
+                }
+                Change::FirstCard(start) => {
+                    self.reflow(window, false);
+                    self.record_transition("card", start);
+                }
+                Change::SwitchCard => {
+                    if self.benchmark
+                        && let Some(card) = self.hover.view.card()
+                    {
+                        emit_benchmark(BenchmarkEvent::DockCard { card: card.label() });
+                    }
+                    invalidate(window);
+                }
+                Change::Hide(start) => {
+                    self.reflow(window, false);
+                    self.record_transition("hide", start);
+                }
+            }
+        }
+        self.schedule_hover(window, now);
     }
 
     fn motion(&mut self, window: HWND) {
@@ -209,71 +285,19 @@ impl State {
             };
             self.tracking = unsafe { TrackMouseEvent(&mut track) } != 0;
         }
-        unsafe {
-            KillTimer(window, HIDE);
-        }
-        self.hide_at = None;
-        let item = cursor().and_then(|at| self.geometry?.rail_item(at.x, at.y));
-        if let Some(item) = item {
-            if self.active.is_some() && self.active != Some(item) {
-                self.active = Some(item);
-                if self.benchmark {
-                    emit_benchmark(BenchmarkEvent::DockCard { card: item.label() });
-                }
-                invalidate(window);
-            } else if self.active.is_none()
-                && self.pending.is_none_or(|(pending, _)| pending != item)
-            {
-                self.pending = Some((item, Instant::now()));
-                unsafe {
-                    SetTimer(window, REVEAL, REVEAL_MS, None);
-                }
-            }
-        }
+        self.update_hover(window);
     }
 
-    fn leave(&mut self, window: HWND) {
-        self.tracking = false;
-        self.pending = None;
-        unsafe {
-            KillTimer(window, REVEAL);
-        }
-        if self.active.is_some() {
-            self.hide_at = Some(Instant::now());
-            unsafe {
-                SetTimer(window, HIDE, HIDE_MS, None);
-            }
-        }
-    }
-
-    fn timer(&mut self, window: HWND, timer: WPARAM) {
-        unsafe {
-            KillTimer(window, timer);
-        }
-        let Some(geometry) = self.geometry else {
+    fn click(&mut self, window: HWND) {
+        let before = self.hover.view;
+        let pointer = self.pointer();
+        if self.pressed.take() != Some((before, pointer)) {
             return;
-        };
-        match timer {
-            REVEAL => {
-                let Some((pending, start)) = self.pending.take() else {
-                    return;
-                };
-                self.active = cursor()
-                    .and_then(|at| geometry.rail_item(at.x, at.y))
-                    .filter(|&item| item == pending);
-                if self.active.is_some() {
-                    self.reflow(window, false);
-                    self.record_transition("reveal", start);
-                }
-            }
-            HIDE if cursor().is_none_or(|at| !geometry.window.contains(at.x, at.y)) => {
-                self.active = None;
-                self.reflow(window, false);
-                if let Some(start) = self.hide_at.take() {
-                    self.record_transition("hide", start);
-                }
-            }
-            _ => (),
+        }
+        if let Some(card) = self.hover.click(pointer) {
+            (self.on_open)(card);
+        } else if self.hover.view != before {
+            self.reflow(window, false);
         }
     }
 
@@ -297,6 +321,8 @@ unsafe extern "system" fn window_proc(
         popup_message::<State>(window, message, wparam, lparam, |state| {
             match message {
                 LAYOUT_CHANGED => {
+                    state.hover.reset();
+                    state.pressed = None;
                     state.displays = displays();
                     state.reflow(window, true);
                 }
@@ -305,17 +331,15 @@ unsafe extern "system" fn window_proc(
                     state.sync_visibility(window, false)
                 }
                 WM_MOUSEMOVE => state.motion(window),
-                WM_MOUSELEAVE => state.leave(window),
-                WM_TIMER if matches!(wparam, REVEAL | HIDE) => state.timer(window, wparam),
-                WM_LBUTTONUP => {
-                    let item = state.active.or_else(|| {
-                        let at = cursor()?;
-                        state.geometry?.rail_item(at.x, at.y)
-                    });
-                    if let Some(item) = item {
-                        (state.on_open)(item);
-                    }
+                WM_MOUSELEAVE => {
+                    state.tracking = false;
+                    state.pressed = None;
+                    state.update_hover(window);
                 }
+                WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
+                WM_LBUTTONDOWN => state.pressed = Some((state.hover.view, state.pointer())),
+                WM_LBUTTONUP => state.click(window),
+                WM_CANCELMODE | WM_CAPTURECHANGED => state.pressed = None,
                 WM_PAINT => paint(window, |dc| {
                     if let (Some(geometry), Some(data)) = (state.geometry, &state.data) {
                         paint_content(dc, geometry, state, data);
@@ -331,7 +355,7 @@ unsafe extern "system" fn window_proc(
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let palette = Palette::for_dark(data.dark);
     let scale = |points| px(points, state.dpi);
-    if state.layout.auto_hide && state.active.is_none() {
+    if state.hover.view == View::Peek {
         fill(dc, rect(geometry.rail), palette.accent);
         return;
     }
@@ -355,7 +379,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             right: rail.x + rail.width - scale(3),
             bottom,
         };
-        if state.active == Some(card) {
+        if state.hover.view.card() == Some(card) {
             let marker_x = if state.layout.edge == super::Edge::Left {
                 rail.x
             } else {
@@ -377,7 +401,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         row.bottom = bottom - scale(5);
         text(dc, &value, row, &data.rail[index], palette.accent, true);
     }
-    if let (Some(card), Some(active)) = (geometry.card, state.active) {
+    if let (Some(card), Some(active)) = (geometry.card, state.hover.view.card()) {
         let bounds = rect(card);
         fill(dc, bounds, palette.card);
         let join = if state.layout.edge == super::Edge::Left {

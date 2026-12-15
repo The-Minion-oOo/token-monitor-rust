@@ -1,4 +1,5 @@
 mod geometry;
+mod hover;
 mod native;
 
 use super::{
