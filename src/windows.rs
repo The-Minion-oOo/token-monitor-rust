@@ -1946,6 +1946,9 @@ impl TrayApp {
             Some(DetailView::ModelTrends { pricing, extended }) => {
                 self.model_trends_error = None;
                 self.reported_models = None;
+                if self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview {
+                    self.model_trends = None;
+                }
                 if extended {
                     self.activity_view.load();
                 }
@@ -3251,6 +3254,11 @@ impl eframe::App for TrayApp {
                                 }
                                 Some(DetailView::ModelTrends { extended, .. }) => {
                                     self.model_trends_error = Some(error);
+                                    if self.page == Page::Dashboard
+                                        && self.dashboard_tab == DashboardTab::Overview
+                                    {
+                                        self.model_trends = None;
+                                    }
                                     if extended {
                                         self.activity_view.fail(error);
                                     }

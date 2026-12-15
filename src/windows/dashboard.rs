@@ -94,14 +94,9 @@ impl TrayApp {
             period => usage.selected_range(period),
         };
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
-        let model_flow = if range.is_none() && totals.is_some() {
-            let report = self.model_trends.as_ref().filter(|report| {
-                report.through == today && days.first().is_none_or(|day| report.first <= day.date)
-            });
-            Some(ToolFlow::new(&days, report))
-        } else {
-            None
-        };
+        let model_report = self.model_trends.as_ref().filter(|report| {
+            report.through == today && days.first().is_none_or(|day| report.first <= day.date)
+        });
         let snapshot = usage.snapshot.filter(|_| period == Period::Today);
         let report = self
             .project_view
@@ -179,6 +174,7 @@ impl TrayApp {
                 let status = if range.is_none() {
                     self.model_trends_error
                         .or(totals.is_none().then_some("Daily usage is unavailable."))
+                        .or(model_report.is_none().then_some("Reading model usage…"))
                 } else if self.project_view.loading && !report_matches {
                     Some("Reading workspace usage…")
                 } else if let Some(error) = self.project_view.error {
@@ -193,7 +189,7 @@ impl TrayApp {
                         ui.set_min_width(ui.available_width());
                         if range.is_none() {
                             self.overview
-                                .tool_topology(ui, model_flow.as_ref(), totals, status);
+                                .tool_topology(ui, &days, model_report, totals, status);
                         } else {
                             open = self.overview.topology(
                                 ui,
@@ -506,35 +502,45 @@ impl Overview {
     fn tool_topology(
         &mut self,
         ui: &mut Ui,
-        flow: Option<&ToolFlow<'_>>,
+        days: &[ChartDay],
+        report: Option<&ModelTrends>,
         total: Option<u128>,
         status: Option<&str>,
     ) {
         if let Some(status) = status {
             ui.small(RichText::new(status).color(Palette::workspace(ui).secondary));
         }
-        let empty = ToolFlow::default();
-        let flow = flow.unwrap_or(&empty);
-        if self
-            .flow_tool
-            .is_some_and(|tool| !flow.tools.contains_key(&tool))
-        {
-            self.flow_tool = None;
-        }
+        let show_flow = |overview: &mut Self, tools: &mut Ui, models: Option<&mut Ui>| {
+            let flow = if total.is_some() {
+                ToolFlow::new(days, report)
+            } else {
+                ToolFlow::default()
+            };
+            if overview
+                .flow_tool
+                .is_some_and(|tool| !flow.tools.contains_key(&tool))
+                && total.is_some()
+            {
+                overview.flow_tool = None;
+            }
+            overview.tools(tools, &flow);
+            overview.models(models.unwrap_or(tools), &flow);
+        };
         if ui.available_width() >= 620.0 {
             ui.add_space(116.0);
             ui.columns(3, |columns| {
                 self.device(&mut columns[0], total);
                 if !self.device_collapsed {
-                    self.tools(&mut columns[1], flow);
-                    self.models(&mut columns[2], flow);
+                    let [_, tools, models] = columns else {
+                        unreachable!("three columns")
+                    };
+                    show_flow(self, tools, Some(models));
                 }
             });
         } else {
             self.device(ui, total);
             if !self.device_collapsed {
-                self.tools(ui, flow);
-                self.models(ui, flow);
+                show_flow(self, ui, None);
             }
         }
         ui.add_space(6.0);
