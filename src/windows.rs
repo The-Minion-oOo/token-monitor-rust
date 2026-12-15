@@ -15,6 +15,7 @@ mod dashboard_attribution;
 mod dashboard_backdrop;
 mod dashboard_dates;
 mod dashboard_display_mode;
+mod dashboard_flow;
 mod dashboard_history_summary;
 mod dashboard_limits;
 mod dashboard_ribbon;
@@ -142,6 +143,8 @@ enum Action {
     DashboardVelocity(bool),
     DashboardDisplayMode(dashboard_display_mode::Mode),
     DashboardBackground(dashboard_backdrop::Background),
+    DashboardFlowAnimation(dashboard_flow::Animation),
+    DashboardFlowHover(bool),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
     DashboardLimitsOrder(Option<dashboard_limits::Provider>),
@@ -509,6 +512,14 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::DashboardBackground(background)
                 }
+                "dashboard-flow-synchronized" => {
+                    Action::DashboardFlowAnimation(dashboard_flow::Animation::Sync)
+                }
+                "dashboard-flow-staggered" => {
+                    Action::DashboardFlowAnimation(dashboard_flow::Animation::Stagger)
+                }
+                "dashboard-flow-details-on" => Action::DashboardFlowHover(true),
+                "dashboard-flow-details-off" => Action::DashboardFlowHover(false),
                 "dashboard-window-ribbon-tools" => {
                     Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tools)
                 }
@@ -843,6 +854,10 @@ enum BenchmarkEvent {
     DashboardBackground {
         presentation: dashboard_backdrop::Presentation,
         alpha: u8,
+    },
+    DashboardFlow {
+        period: Period,
+        evidence: dashboard_flow::Evidence,
     },
     DashboardLimits {
         presentation: dashboard_limits::Presentation,
@@ -2304,6 +2319,7 @@ impl TrayApp {
         );
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
+            || self.dashboard_window.needs_flow_rate()
             || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
@@ -4004,6 +4020,12 @@ impl eframe::App for TrayApp {
                 }
                 Action::DashboardBackground(background) => {
                     self.dashboard_window.set_background(ctx, background);
+                }
+                Action::DashboardFlowAnimation(animation) => {
+                    self.dashboard_window.set_flow_animation(ctx, animation);
+                }
+                Action::DashboardFlowHover(enabled) => {
+                    self.dashboard_window.set_flow_hover(ctx, enabled);
                 }
                 Action::DashboardLimitsVisible(enabled) => {
                     self.dashboard_window.set_show_limits(ctx, enabled);

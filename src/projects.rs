@@ -1,7 +1,7 @@
 use crate::session_history::SessionRange;
 use crate::usage::{ByTool, SessionCost, Tokens, Tool};
 use chrono::NaiveDate;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProjectRange {
@@ -57,7 +57,7 @@ pub struct Project {
     pub tools: BTreeMap<Tool, Tokens>,
     pub models: BTreeMap<Tool, BTreeMap<String, Tokens>>,
     pub cost: SessionCost,
-    sessions: BTreeSet<(Tool, String)>,
+    sessions: BTreeMap<(Tool, String), u64>,
 }
 
 impl Project {
@@ -69,7 +69,7 @@ impl Project {
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
             cost: SessionCost::default(),
-            sessions: BTreeSet::new(),
+            sessions: BTreeMap::new(),
         }
     }
 
@@ -89,13 +89,19 @@ impl Project {
             .or_default()
             .add(tokens)?;
         if let Some(session) = session.filter(|id| !id.is_empty()) {
-            self.sessions.insert((tool, session));
+            *self.sessions.entry((tool, session)).or_default() += tokens.total();
         }
         Ok(())
     }
 
     pub fn session_keys(&self) -> impl Iterator<Item = (Tool, &str)> {
-        self.sessions.iter().map(|(tool, id)| (*tool, id.as_str()))
+        self.sessions.keys().map(|(tool, id)| (*tool, id.as_str()))
+    }
+
+    pub(crate) fn session_amounts(&self) -> impl Iterator<Item = (Tool, &str, u64)> {
+        self.sessions
+            .iter()
+            .map(|((tool, id), &tokens)| (*tool, id.as_str(), tokens))
     }
 
     pub fn session_count(&self) -> usize {

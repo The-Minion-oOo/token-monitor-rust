@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Key {
+pub(super) enum Key {
     Tool(Tool),
     Model(String),
 }
@@ -25,10 +25,10 @@ impl Key {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
-struct Usage {
-    tokens: u128,
-    cost: Option<f64>,
-    unpriced: u128,
+pub(super) struct Usage {
+    pub(super) tokens: u128,
+    pub(super) cost: Option<f64>,
+    pub(super) unpriced: u128,
     parts: [u128; 4],
 }
 
@@ -57,11 +57,11 @@ impl Usage {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-struct Row {
-    key: Key,
-    label: String,
-    tool: Tool,
-    usage: Usage,
+pub(super) struct Row {
+    pub(super) key: Key,
+    pub(super) label: String,
+    pub(super) tool: Tool,
+    pub(super) usage: Usage,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -69,10 +69,10 @@ pub(super) struct Frame {
     total: Option<u128>,
     cost: Option<f64>,
     cost_shares: bool,
-    tools: Vec<Row>,
-    models: Vec<Row>,
+    pub(super) tools: Vec<Row>,
+    pub(super) models: Vec<Row>,
     #[serde(skip)]
-    links: BTreeMap<Tool, Vec<Row>>,
+    pub(super) links: BTreeMap<Tool, Vec<Row>>,
 }
 
 impl Frame {
@@ -218,6 +218,12 @@ impl Default for View {
 }
 
 impl View {
+    pub(super) fn open_flow_detail(&mut self, key: Key, opener: egui::Id) {
+        self.selected = Some(key);
+        self.opener = Some(opener);
+        self.focus_close = true;
+    }
+
     pub(super) fn close_detail(&mut self) {
         self.selected = None;
         self.opener = None;
