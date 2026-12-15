@@ -142,10 +142,7 @@ impl Chrome {
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), 28.0),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add_space((ui.available_width() - HOME_DATES_WIDTH).max(0.0) / 2.0);
-                    dates(ui);
-                },
+                dates,
             );
             return;
         }
