@@ -335,12 +335,18 @@ struct Layout {
     order: [Section; 4],
     hidden: [bool; 4],
     default_range: Period,
+    #[serde(default = "default_middle_range")]
+    middle_range: Period,
     #[serde(default)]
     show_live_rate: bool,
     #[serde(default = "limits_default")]
     show_limits: bool,
     #[serde(default)]
     show_exact_trend_tokens: bool,
+}
+
+fn default_middle_range() -> Period {
+    Period::Month
 }
 
 fn limits_default() -> bool {
@@ -358,6 +364,7 @@ impl Default for Layout {
             ],
             hidden: [false; 4],
             default_range: Period::Today,
+            middle_range: default_middle_range(),
             show_live_rate: false,
             show_limits: true,
             show_exact_trend_tokens: false,
@@ -367,7 +374,7 @@ impl Default for Layout {
 
 impl Layout {
     fn read(path: &Path) -> io::Result<Self> {
-        let layout: Self = profile_json::read_limited(path, FILE_LIMIT)?;
+        let mut layout: Self = profile_json::read_limited(path, FILE_LIMIT)?;
         if !Self::default()
             .order
             .iter()
@@ -375,6 +382,9 @@ impl Layout {
             || !Period::HOME.contains(&layout.default_range)
         {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        if !Period::MIDDLE.contains(&layout.middle_range) {
+            layout.middle_range = default_middle_range();
         }
         Ok(layout)
     }
@@ -422,6 +432,30 @@ impl Settings {
 
     pub(super) fn default_range(&self) -> Period {
         self.saved.default_range
+    }
+
+    pub(super) fn middle_range(&self) -> Period {
+        self.saved.middle_range
+    }
+
+    pub(super) fn remember_middle_range(&mut self, period: Period) -> io::Result<()> {
+        if !Period::MIDDLE.contains(&period) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.saved.middle_range == period {
+            return Ok(());
+        }
+        if self.unreadable {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let saved = Layout {
+            middle_range: period,
+            ..self.saved
+        };
+        saved.save(&self.path)?;
+        self.saved = saved;
+        self.draft.middle_range = period;
+        Ok(())
     }
 
     pub(super) fn sections(&self) -> impl Iterator<Item = Section> + use<> {
@@ -501,7 +535,10 @@ impl Settings {
                 }
             }
             if ui.button("Reset defaults").clicked() {
-                self.draft = Layout::default();
+                self.draft = Layout {
+                    middle_range: self.saved.middle_range,
+                    ..Layout::default()
+                };
                 self.message = None;
             }
         });
@@ -565,11 +602,31 @@ mod tests {
             r#"{"order":["summary","models","trends","activity"],"hidden":[false,false,false,true],"defaultRange":"today"}"#,
         )
         .unwrap();
-        let previous_layout = Settings::open(&root);
+        let mut previous_layout = Settings::open(&root);
         assert!(!previous_layout.unreadable);
         assert!(!previous_layout.show_live_rate());
         assert!(previous_layout.show_limits());
         assert!(!previous_layout.show_exact_trend_tokens());
+        assert_eq!(previous_layout.middle_range(), Period::Month);
+        previous_layout.draft.show_live_rate = true;
+        previous_layout
+            .remember_middle_range(Period::Last30)
+            .unwrap();
+        assert!(!Settings::open(&root).show_live_rate());
+        assert!(previous_layout.draft.show_live_rate);
+        assert_eq!(Settings::open(&root).default_range(), Period::Today);
+        assert_eq!(Settings::open(&root).middle_range(), Period::Last30);
+        let backup = root.join("home-backup.json");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(previous_layout.remember_middle_range(Period::Week).is_err());
+        assert_eq!(previous_layout.middle_range(), Period::Last30);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&backup, &path).unwrap();
+        previous_layout
+            .remember_middle_range(Period::Last7)
+            .unwrap();
+        assert_eq!(Settings::open(&root).middle_range(), Period::Last7);
         let mut draft = previous_layout.saved;
         draft.move_row(3, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
@@ -581,6 +638,7 @@ mod tests {
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
+        assert_eq!(reopened.middle_range(), Period::Last7);
         assert!(reopened.show_live_rate());
         assert!(reopened.show_exact_trend_tokens());
         assert_eq!(
@@ -590,7 +648,10 @@ mod tests {
         Layout::default().save(&path).unwrap();
         assert_eq!(Settings::open(&root).saved, Layout::default());
         fs::write(&path, b"{} malformed").unwrap();
-        assert!(Settings::open(&root).unreadable);
+        let mut malformed = Settings::open(&root);
+        assert!(malformed.unreadable);
+        assert!(malformed.remember_middle_range(Period::Last30).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{} malformed");
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
     }
