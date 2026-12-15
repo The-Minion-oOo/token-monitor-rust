@@ -95,7 +95,9 @@ impl TrayApp {
         };
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
         let model_report = self.model_trends.as_ref().filter(|report| {
-            report.through == today && days.first().is_none_or(|day| report.first <= day.date)
+            self.model_trends_error.is_none()
+                && report.through == today
+                && days.first().is_none_or(|day| report.first <= day.date)
         });
         let snapshot = usage.snapshot.filter(|_| period == Period::Today);
         let report = self
