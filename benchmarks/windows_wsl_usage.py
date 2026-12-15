@@ -41,11 +41,12 @@ const { collectWslUsage } = require(path.join(ref, 'src/shared/wslUsage.js'));
 const { extractUsageFromTokscale, mergePeriods } = require(path.join(ref, 'src/shared/usage.js'));
 const scannerEnv = JSON.parse(fs.readFileSync(0, 'utf8'));
 const scannerFailures = [];
+const timeout = clients === 'hermes' && distribution ? 45000 : 15000;
 function run({ clients, flags }) {
     try {
         return JSON.parse(cp.execFileSync(scanner,
             ['--offline', '--json', '--no-spinner', '--group-by', 'client,model', '--client', clients, ...flags],
-            { env: scannerEnv, windowsHide: true, timeout: 15000 }
+            { env: scannerEnv, windowsHide: true, timeout }
         ));
     } catch (error) {
         scannerFailures.push({
@@ -75,7 +76,7 @@ function run({ clients, flags }) {
     console.log(JSON.stringify({
         windows: native.totalTokens, wsl: bundle.today.totalTokens,
         merged: mergePeriods(native, bundle.today).totalTokens, clients: bundle.today.clients,
-        ...(clients === 'hermes' ? { detected, scanFailures, scannerFailures } : {})
+        ...(clients === 'hermes' ? { detected, scanFailures, scannerFailures, timeoutSeconds: timeout / 1000 } : {})
     }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -196,8 +197,9 @@ def fixture_name(receipt):
 
 def reference_report(args, env, distro, clients):
     command = ['node', '-e', REFERENCE, str(args.reference), str(args.scanner), distro, clients]
+    timeout = 165 if clients == 'hermes' and distro else 65
     return json.loads(subprocess.run(command, input=json.dumps(env), text=True,
-                                     capture_output=True, check=True, timeout=65).stdout)
+                                     capture_output=True, check=True, timeout=timeout).stdout)
 
 
 @contextmanager
