@@ -4408,7 +4408,7 @@ mod tests {
             let ctx = Context::default();
             let mut query = query.to_owned();
             let mut rank_cost = rank_cost;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -4418,6 +4418,7 @@ mod tests {
                 },
                 |ui| show_models(ui, &report, &aliases, display, &mut query, &mut rank_cost),
             );
+            output.textures_delta.clear();
             let painted: Vec<_> = output
                 .shapes
                 .iter()
@@ -4433,6 +4434,12 @@ mod tests {
                 .collect();
             assert_eq!(models, order, "{painted:?}");
             assert!(painted.contains(&"140 · 35.0%"));
+            assert!(painted.contains(&"35 unpriced tokens"));
+            assert!(painted.iter().any(|line| line.contains("0.42")));
+            assert_eq!(
+                painted.iter().any(|line| line.contains("0.17")),
+                order.len() == 2
+            );
             assert_eq!(painted.contains(&"260 · 65.0%"), order.len() == 2);
         }
     }
@@ -4555,7 +4562,7 @@ mod tests {
         let mut heights = Vec::new();
         let mut chrome = chrome::Chrome::default();
         for width in [296.0, 430.0] {
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -4572,6 +4579,7 @@ mod tests {
                     heights.push(ui.next_widget_position().y - start);
                 },
             );
+            output.textures_delta.clear();
         }
         assert!((heights[0] - heights[1]).abs() < 1.0);
         assert!(heights[0] < 70.0);
