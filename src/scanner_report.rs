@@ -562,14 +562,63 @@ impl ScannerTokens {
 #[derive(Deserialize)]
 pub(crate) struct Graph {
     pub(crate) contributions: Vec<Contribution>,
+    #[serde(
+        default,
+        rename = "timeMetrics",
+        deserialize_with = "graph_active_total"
+    )]
+    total_active_ms: Option<u64>,
+}
+
+impl Graph {
+    pub(crate) fn omitted_daily_active_ms(&self) -> Option<u64> {
+        let total = self.total_active_ms?;
+        let daily = self
+            .contributions
+            .iter()
+            .try_fold(0_u64, |sum, row| match row.active_ms {
+                Some(Some(duration)) => sum.checked_add(duration),
+                Some(None) => None,
+                None => Some(sum),
+            });
+        (daily == Some(total)).then_some(0)
+    }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Contribution {
     pub(crate) date: NaiveDate,
     pub(crate) clients: Vec<GraphRow>,
-    #[serde(default, rename = "activeTimeMs", deserialize_with = "graph_counter")]
-    pub(crate) active_ms: Option<u64>,
+    // Tokscale omits dates with no measured interval. Explicit invalid values
+    // cannot be treated like omissions, even if the whole-graph total is present.
+    #[serde(
+        default,
+        rename = "activeTimeMs",
+        deserialize_with = "present_graph_counter"
+    )]
+    active_ms: Option<Option<u64>>,
+}
+
+impl Contribution {
+    pub(crate) fn active_ms(&self, omitted: Option<u64>) -> Option<u64> {
+        self.active_ms.unwrap_or(omitted)
+    }
+}
+
+fn graph_active_total<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .get("totalActiveTimeMs")
+        .and_then(serde_json::Value::as_u64))
+}
+
+fn present_graph_counter<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    graph_counter(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]

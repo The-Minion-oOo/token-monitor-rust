@@ -89,7 +89,7 @@ The earlier Rust capture shows unavailable values for Messages and Active time. 
 
 The isolated Javis v0.109.0 Dashboard showed 490 tokens, 3 messages, and 8 minutes for Day. Month added an earlier 210-token reply and showed 700 tokens, 4 messages, and 8 minutes. The Rust tests use the same daily totals and check the rendered values in Light and Dark at 340 and 900 logical points.
 
-Rust uses the local scanner counters when each day matches the selected usage. Missing counters and positive days that only exist in retained totals show a dash. Shared-device totals, other date ranges, and matched window captures remain open. [Activity counter tests](../src/windows/dashboard.rs)
+Rust uses the local scanner counters when each day matches the selected usage. Both pinned scanners omitted the earlier day’s duration. Rust counts that omission as zero reported time when the daily durations add up to the graph total. Missing message counters and positive days that only exist in retained totals show a dash. Shared-device totals, other date ranges, and matched window captures remain open. [Activity counter tests](../src/windows/dashboard.rs)
 
 ### Tool and model flow
 

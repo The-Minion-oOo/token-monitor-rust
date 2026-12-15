@@ -355,8 +355,12 @@ fn overview_days(
     first: NaiveDate,
     through: NaiveDate,
 ) -> BTreeMap<NaiveDate, OverviewDay> {
+    let Some(graph) = graph else {
+        return BTreeMap::new();
+    };
+    let omitted_active_ms = graph.omitted_daily_active_ms();
     let mut days = BTreeMap::new();
-    for row in graph.into_iter().flat_map(|graph| &graph.contributions) {
+    for row in &graph.contributions {
         if !(first..=through).contains(&row.date) {
             continue;
         }
@@ -378,7 +382,7 @@ fn overview_days(
                     tokens,
                     counts: OverviewCounts {
                         messages,
-                        active_ms: row.active_ms,
+                        active_ms: row.active_ms(omitted_active_ms),
                     },
                 })
             });
@@ -2318,6 +2322,33 @@ mod tests {
         );
         assert_eq!(days[&day].tokens[Tool::Reasonix.index()], 1);
         assert_eq!(days[&next].counts, OverviewCounts::default());
+
+        let mut verified = fixture.clone();
+        verified["timeMetrics"] = serde_json::json!({"totalActiveTimeMs": 480_004});
+        let graph = serde_json::from_value(verified.clone()).unwrap();
+        let days = overview_days(Some(&graph), day, next);
+        assert_eq!(
+            days[&next].counts,
+            OverviewCounts {
+                messages: None,
+                active_ms: Some(0)
+            }
+        );
+
+        let mut mismatched = verified.clone();
+        mismatched["timeMetrics"]["totalActiveTimeMs"] = serde_json::json!(480_005);
+        let graph = serde_json::from_value(mismatched).unwrap();
+        assert_eq!(
+            overview_days(Some(&graph), day, next)[&next].counts,
+            OverviewCounts::default()
+        );
+        verified["contributions"][1]["activeTimeMs"] = serde_json::Value::Null;
+        let graph = serde_json::from_value(verified).unwrap();
+        assert_eq!(
+            overview_days(Some(&graph), day, next)[&next].counts,
+            OverviewCounts::default()
+        );
+
         let mut duplicate = fixture;
         let rows = duplicate["contributions"].as_array_mut().unwrap();
         rows.push(rows[0].clone());
