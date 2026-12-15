@@ -74,6 +74,8 @@ enum Action {
     MoveBubble(bubble::Position),
     Settings,
     SettingsGeneral,
+    SettingsTray,
+    TrayDisplay(tray::Layout),
     Sessions,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
@@ -3255,12 +3257,21 @@ impl eframe::App for TrayApp {
                 }
                 Action::Show => self.open_home(ctx),
                 Action::MoveBubble(position) => self.bubble.move_to(position),
-                Action::Settings | Action::SettingsGeneral => {
+                Action::Settings | Action::SettingsGeneral | Action::SettingsTray => {
                     if matches!(action, Action::SettingsGeneral) {
                         self.settings.open_general();
                     }
+                    if matches!(action, Action::SettingsTray) {
+                        self.settings.open_tray();
+                        self.tray.restore_display_check();
+                    }
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
+                }
+                Action::TrayDisplay(layout) => {
+                    if self.tray.apply_display(layout) {
+                        self.sync_quota_sources();
+                    }
                 }
                 Action::Sessions => {
                     self.hub_receiver.local_sessions();
