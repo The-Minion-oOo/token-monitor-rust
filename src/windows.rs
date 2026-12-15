@@ -1877,8 +1877,13 @@ impl TrayApp {
             && !self.hide_after_frame
             && ctx.input(|input| input.viewport().minimized != Some(true));
         let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
-        self.collector
-            .watch_home_sessions(visible && (self.page == Page::Usage || overview));
+        let local_session_list = self.page == Page::Sessions
+            && self.session_view.selected.is_none()
+            && self.session_view.range != SessionRange::Yesterday
+            && !self.hub_receiver.remote_sessions();
+        self.collector.watch_home_sessions(
+            visible && (self.page == Page::Usage || overview || local_session_list),
+        );
         let live_rate = self.home_settings.show_live_rate() || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
@@ -2034,6 +2039,7 @@ impl TrayApp {
             Local::now().date_naive(),
             &self.model_settings,
             self.currency.display(),
+            &self.home_sessions,
         ) && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::Sessions { matches });
