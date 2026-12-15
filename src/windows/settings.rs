@@ -242,6 +242,8 @@ impl TrayApp {
                 self.sync_detail_visibility(ui.ctx());
             }
             Section::Window => {
+                self.chrome.window_settings(ui);
+                ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     for (section, label) in [
                         (WindowSection::Tray, "Tray"),

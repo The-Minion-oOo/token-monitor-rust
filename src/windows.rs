@@ -1618,7 +1618,7 @@ impl TrayApp {
             dashboard_tab: DashboardTab::Overview,
             dashboard_overview_period: Period::Today,
             overview: dashboard::Overview::default(),
-            chrome: chrome::Chrome::default(),
+            chrome: chrome::Chrome::open(&state_root, &ctx),
             dashboard_period: Period::Last30,
             trend_breakdown: TrendBreakdown::Tool,
             trends: dashboard_trends::Controls::default(),
