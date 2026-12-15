@@ -769,6 +769,8 @@ pub struct PromptGroup {
     pub reply_count: usize,
     pub unavailable: bool,
     pub tokens: u128,
+    pub first_reply_at: Option<DateTime<Utc>>,
+    pub tool_count: usize,
 }
 
 #[derive(Default)]
@@ -989,6 +991,12 @@ impl TurnParser {
                 .and_then(|short| short.checked_add(long))
                 == Some(cache_write)
         });
+        let mut tools = Vec::new();
+        for part in message["content"].as_array().into_iter().flatten() {
+            if part["type"] == "tool_use" {
+                add_tool(&mut tools, part["name"].as_str().and_then(clean_title));
+            }
+        }
         Some(Turn {
             input: count("input_tokens"),
             output: count("output_tokens"),
@@ -996,6 +1004,7 @@ impl TurnParser {
             cache_write,
             long_cache_write,
             model: model_name(&message["model"]),
+            tools,
             ..Turn::default()
         })
     }
@@ -1047,6 +1056,9 @@ impl TurnParser {
                         }
                         if row.model.is_none() {
                             row.model = turn.model;
+                        }
+                        for tool in turn.tools {
+                            add_tool(&mut row.tools, Some(tool));
                         }
                         return;
                     }
@@ -1154,6 +1166,17 @@ fn finish_turns(
             reply_count: group.iter().filter(|row| row.operation.is_none()).count(),
             unavailable: group.iter().any(|row| row.unavailable),
             tokens,
+            first_reply_at: group
+                .iter()
+                .filter(|row| row.operation.is_none())
+                .filter_map(|row| row.time)
+                .min()
+                .or_else(|| group.iter().filter_map(|row| row.time).min()),
+            tool_count: group
+                .iter()
+                .flat_map(|row| row.tools.iter())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
         });
         start = end;
         total += tokens;
@@ -1267,9 +1290,12 @@ mod tests {
         parser.push(Tool::Claude, &record, &mut rows);
         record["uuid"] = json!("second block");
         record["message"]["usage"]["output_tokens"] = json!(300);
+        record["message"]["content"] = json!([{"type":"tool_use","name":"Read"}]);
+        parser.push(Tool::Claude, &record, &mut rows);
         parser.push(Tool::Claude, &record, &mut rows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].output, 300);
+        assert_eq!(rows[0].tools, ["Read"]);
     }
 
     #[test]

@@ -417,8 +417,8 @@ impl SessionView {
                     .on_hover_text("Back to Sessions");
                 if !row.is_retained() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.replies_oldest {
-                            "Oldest"
+                        let label = if self.prompts_by_tokens {
+                            "Most tokens"
                         } else {
                             "Newest"
                         };
@@ -427,7 +427,8 @@ impl SessionView {
                             .on_hover_text("Change prompt order")
                             .clicked()
                         {
-                            self.replies_oldest = !self.replies_oldest;
+                            self.prompts_by_tokens = !self.prompts_by_tokens;
+                            self.prompt_order.clear();
                         }
                     });
                 }
@@ -471,15 +472,32 @@ impl SessionView {
             .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
             .show(ui, |ui| session_usage(ui, &row.session, &models.aliases));
         match turns {
-            Some(Ok(turns)) => show_turns(
-                ui,
-                turns,
-                &row.session,
-                models,
-                currency,
-                &mut self.open_group,
-                self.replies_oldest,
-            ),
+            Some(Ok(turns)) => {
+                if self.prompt_order.is_empty() {
+                    self.prompt_order.extend(0..turns.groups.len());
+                    self.prompt_order.sort_unstable_by(|&left, &right| {
+                        let left_group = &turns.groups[left];
+                        let right_group = &turns.groups[right];
+                        let time = right_group.first_reply_at.cmp(&left_group.first_reply_at);
+                        let tokens = right_group.tokens.cmp(&left_group.tokens);
+                        (if self.prompts_by_tokens {
+                            tokens.then(time)
+                        } else {
+                            time.then(tokens)
+                        })
+                        .then_with(|| right.cmp(&left))
+                    });
+                }
+                show_turns(
+                    ui,
+                    turns,
+                    &row.session,
+                    models,
+                    currency,
+                    &mut self.open_group,
+                    &self.prompt_order,
+                );
+            }
             Some(Err(error)) => {
                 ui.label(*error);
             }
@@ -700,35 +718,37 @@ fn show_turns(
     models: &ModelSettings,
     currency: currency::Display,
     open_group: &mut Option<usize>,
-    oldest: bool,
+    order: &[usize],
 ) {
     let palette = Palette::workspace(ui);
     if turns.rows.is_empty() {
         ui.label("No turn usage recorded.");
     }
+    let mismatch = session.usage_available()
+        && !turns.rows.iter().any(|turn| turn.unavailable)
+        && turns.total != u128::from(session.total());
     if !turns.complete {
         ui.label("Some turn records could not be read.");
-    } else if session.usage_available()
-        && !turns.rows.iter().any(|turn| turn.unavailable)
-        && turns.total != u128::from(session.total())
-    {
+    } else if mismatch {
         ui.label("Recorded turns do not add up to the session total.");
     }
     let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
-    let group_at = |position| {
-        if oldest {
-            position
-        } else {
-            turns.groups.len() - position - 1
-        }
-    };
     let expanded = open_group.and_then(|index| {
-        turns
-            .groups
-            .get(index)
-            .map(|group| (group_at(index), &group.replies))
+        let position = order.iter().position(|group| *group == index)?;
+        let range = &turns.groups[index].replies;
+        let first = turns.rows[range.clone()]
+            .iter()
+            .find(|row| row.operation.is_none())
+            .map_or(1, |row| row.reply_number);
+        Some((position, range, first))
     });
-    let extra = expanded.map_or(0, |(_, replies)| replies.len());
+    let extra = expanded.map_or(0, |(_, replies, _)| replies.len());
+    let fallback = (turns.complete
+        && turns.rows.len() == 1
+        && turns.total == u128::from(session.total())
+        && session.local_cost.unpriced == 0
+        && session.local_cost.usd > 0.0)
+        .then_some(session.local_cost.usd);
     let peak = turns
         .groups
         .iter()
@@ -745,46 +765,61 @@ fn show_turns(
                 ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
                     let mut group_index = position;
-                    if let Some((opened, range)) = expanded
+                    if let Some((opened, range, first)) = expanded
                         && position > opened
                     {
                         if position <= opened + range.len() {
                             let index = range.start + position - opened - 1;
                             let turn = &turns.rows[index];
-                            let price = turn
-                                .reported_cost
-                                .or_else(|| models.reply_cost(turn))
-                                .or_else(|| {
-                                    (turns.complete
-                                        && turns.rows.len() == 1
-                                        && turns.total == u128::from(session.total())
-                                        && session.local_cost.unpriced == 0
-                                        && session.local_cost.usd > 0.0)
-                                        .then_some(session.local_cost.usd)
-                                })
+                            let price = reply_price(turn, models, fallback)
                                 .map(|usd| currency.cost(usd, turn.total(), 0));
-                            reply_ui(ui, turn, price, palette, &models.aliases);
+                            let number = turn.reply_number.saturating_sub(first) + 1;
+                            reply_ui(ui, turn, number, price, palette, &models.aliases);
                             return;
                         }
                         group_index -= range.len();
                     }
-                    let group_index = group_at(group_index);
+                    let group_index = order[group_index];
                     let group = &turns.groups[group_index];
                     let expanded = *open_group == Some(group_index);
                     ui.horizontal(|ui| {
                         let icon = if expanded { "⌄" } else { "›" };
                         let title = group.title.as_deref().unwrap_or("(session start)");
-                        let label = format!("{icon}  {title}");
-                        let width = (ui.available_width() - 132.0).max(100.0);
-                        let (rect, button) =
-                            ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::click());
+                        let author = if group.title.is_some() {
+                            "You › "
+                        } else {
+                            ""
+                        };
+                        let label = format!("{icon}  {author}{title}");
+                        let amount = if group.unavailable {
+                            "Tokens unavailable".to_owned()
+                        } else {
+                            format_tokens(group.tokens)
+                        };
+                        let amount_width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                amount.clone(),
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                palette.text,
+                            )
+                            .size()
+                            .x;
+                        let width = (ui.available_width() - amount_width - 16.0).max(36.0);
+                        let (rect, button) = ui.allocate_exact_size(
+                            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 4.0),
+                            egui::Sense::click(),
+                        );
                         button.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
+                            egui::WidgetInfo::labeled(
+                                egui::Role::DisclosureTriangle,
                                 ui.is_enabled(),
-                                expanded,
                                 title,
                             )
+                        });
+                        let clicked = button.clicked();
+                        ui.ctx().accesskit_node_builder(button.id, |node| {
+                            node.set_expanded(expanded ^ clicked);
                         });
                         if button.hovered() || button.has_focus() {
                             ui.painter().rect_filled(rect, 4, palette.card);
@@ -813,59 +848,113 @@ fn show_turns(
                             title_text,
                             palette.text,
                         );
-                        if button.on_hover_text(title).clicked() {
+                        button.on_hover_text(title);
+                        if clicked {
                             *open_group = (!expanded).then_some(group_index);
                             ui.ctx().request_repaint();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if group.unavailable {
-                                ui.label("Tokens unavailable");
+                                ui.label(amount);
                             } else {
-                                ui.strong(format_tokens(group.tokens));
+                                ui.strong(amount);
                             }
                         });
                     });
                     ui.horizontal(|ui| {
                         let count = if group.reply_count == 1 {
-                            "1 reply".into()
+                            "1 turn".into()
                         } else {
-                            format!("{} replies", group.reply_count)
+                            format!("{} turns", group.reply_count)
                         };
                         let count = match group.replies.len() - group.reply_count {
                             0 => count,
                             1 => format!("{count} · 1 usage entry"),
                             other => format!("{count} · {other} usage entries"),
                         };
-                        ui.small(RichText::new(count).color(palette.secondary));
-                        if turns.groups.len() == 1
-                            && let Some(price) = session_cost(currency, session)
+                        let count = match group.tool_count {
+                            0 => count,
+                            1 => format!("{count} · 1 tool"),
+                            n => format!("{count} · {n} tools"),
+                        };
+                        let count = if let Some(time) = group.first_reply_at {
+                            format!("{} · {count}", time.with_timezone(&Local).format("%H:%M"))
+                        } else {
+                            count
+                        };
+                        let (usd, unpriced) =
+                            group_price(&turns.rows[group.replies.clone()], models, fallback);
+                        let mut price = cost_text(currency, usd, group.tokens, unpriced);
+                        if (!turns.complete || group.unavailable || mismatch)
+                            && unpriced == 0
+                            && let Some(value) = &mut price
                         {
+                            value.push_str(" from recorded rows");
+                        }
+                        ui.horizontal(|ui| {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.small(RichText::new(price).color(palette.secondary));
+                                    if let Some(price) = price {
+                                        ui.small(RichText::new(price).color(palette.secondary));
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&count)
+                                                        .small()
+                                                        .color(palette.secondary),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&count);
+                                        },
+                                    );
                                 },
                             );
-                        }
+                        });
                     });
                     let (area, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 6.0),
                         egui::Sense::hover(),
                     );
-                    paint_bar(
-                        ui,
-                        area,
-                        group.tokens as f32 / peak as f32,
-                        palette.tool_color(session.tool),
-                    );
+                    paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.accent);
                 });
             }
         });
 }
 
+fn reply_price(
+    turn: &crate::transcripts::Turn,
+    models: &ModelSettings,
+    fallback: Option<f64>,
+) -> Option<f64> {
+    if turn.unavailable {
+        return None;
+    }
+    turn.reported_cost
+        .or_else(|| models.reply_cost(turn))
+        .or(fallback)
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+}
+
+fn group_price(
+    turns: &[crate::transcripts::Turn],
+    models: &ModelSettings,
+    fallback: Option<f64>,
+) -> (f64, u128) {
+    turns.iter().fold((0.0, 0), |(sum, missing), turn| {
+        reply_price(turn, models, fallback)
+            .map_or((sum, missing + turn.total()), |usd| (sum + usd, missing))
+    })
+}
+
 fn reply_ui(
     ui: &mut Ui,
     turn: &crate::transcripts::Turn,
+    number: usize,
     price: Option<String>,
     palette: Palette,
     aliases: &Aliases,
@@ -875,7 +964,7 @@ fn reply_ui(
             let label = turn
                 .operation
                 .map(|operation| operation.label().to_owned())
-                .unwrap_or_else(|| format!("AI Reply #{}", turn.reply_number));
+                .unwrap_or_else(|| format!("AI Reply #{number}"));
             ui.label(RichText::new(label).monospace());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if turn.unavailable {
@@ -885,62 +974,77 @@ fn reply_ui(
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
+        if !turn.unavailable {
+            let mut counts = format!(
+                "in {} · out {} · cache {}",
+                format_tokens(turn.input),
+                format_tokens(turn.output),
+                format_tokens(u128::from(turn.cache_read) + u128::from(turn.cache_write)),
+            );
             if turn.input_debit > 0 {
-                ui.small(
-                    RichText::new(format!("in −{}", format_tokens(turn.input_debit)))
-                        .color(palette.secondary),
-                );
+                counts.push_str(&format!(" · debit −{}", format_tokens(turn.input_debit)));
             }
-            for (label, count) in [
-                ("in", turn.input),
-                ("out", turn.output),
-                ("cache", turn.cache_read),
-                ("write", turn.cache_write),
-                ("reason", turn.reasoning),
-            ] {
-                if count != 0 {
-                    let detail = ui.small(
-                        RichText::new(format!("{label} {}", format_tokens(count)))
-                            .color(palette.secondary),
-                    );
-                    if label == "reason" {
-                        detail.on_hover_text(if turn.reasoning_separate {
-                            "Reasoning tokens are counted separately from output."
-                        } else {
-                            "Reasoning tokens are included in output."
-                        });
-                    }
-                }
+            if turn.reasoning > 0 {
+                counts.push_str(&format!(" · reason {}", format_tokens(turn.reasoning)));
             }
+            let note = format!(
+                "{counts}\nCache read {} · cache write {}\n{}",
+                format_tokens(turn.cache_read),
+                format_tokens(turn.cache_write),
+                if turn.reasoning_separate {
+                    "Reasoning is counted separately from output."
+                } else {
+                    "Reasoning is included in output when recorded."
+                },
+            );
+            ui.add(
+                egui::Label::new(RichText::new(counts).small().color(palette.secondary)).truncate(),
+            )
+            .on_hover_text(note);
+        }
+        let metadata = turn
+            .model
+            .as_deref()
+            .map(|model| model_label(aliases, model).to_owned());
+        let time = turn.time.map(|time| {
+            time.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
         });
-        ui.horizontal_wrapped(|ui| {
-            if let Some(model) = &turn.model {
-                ui.small(RichText::new(model_label(aliases, model)).color(palette.secondary));
-            }
-            if let Some(time) = turn.time {
-                ui.small(
-                    RichText::new(
-                        time.with_timezone(&Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string(),
-                    )
-                    .color(palette.secondary),
-                );
-            }
-            if let Some(price) = price {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let metadata = metadata
+            .into_iter()
+            .chain(time)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(price) = price {
                     ui.small(RichText::new(price).color(palette.secondary))
                         .on_hover_text(if turn.reported_cost.is_some() {
                             "Reported reply cost"
                         } else {
                             "Estimated reply cost"
                         });
-                });
-            }
+                }
+                if !metadata.is_empty() {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&metadata).small().color(palette.secondary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&metadata);
+                    });
+                }
+            });
         });
         if !turn.tools.is_empty() {
-            ui.small(RichText::new(turn.tools.join(", ")).color(palette.secondary));
+            let tools = turn.tools.join(", ");
+            ui.add(
+                egui::Label::new(RichText::new(&tools).small().color(palette.secondary)).truncate(),
+            )
+            .on_hover_text(&tools);
         }
     });
 }
@@ -948,6 +1052,26 @@ fn reply_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_price_uses_known_replies_and_counts_unknown_tokens_separately() {
+        use crate::transcripts::Turn;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let models = ModelSettings::open(fixture.path(), fixture.path());
+        let samples = [
+            (90, Some(0.25), false),
+            (200, Some(90.0), true),
+            (100, None, false),
+        ];
+        let mut turns = std::array::from_fn::<_, 3, _>(|_| Turn::default());
+        for (turn, (input, usd, unavailable)) in turns.iter_mut().zip(samples) {
+            turn.input = input;
+            turn.reported_cost = usd;
+            turn.unavailable = unavailable;
+        }
+        assert_eq!(group_price(&turns, &models, None), (0.25, 300));
+    }
 
     #[test]
     fn escape_clears_search_then_returns_focus_to_the_toggle() {
