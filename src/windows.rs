@@ -766,8 +766,10 @@ enum BenchmarkEvent {
     },
     BubbleReadout {
         show_tokens: bool,
+        show_cost: bool,
         period: Option<Period>,
         tokens: Option<u128>,
+        cost: Option<String>,
     },
     BubblePlacement {
         bounds: [i32; 4],
@@ -3705,6 +3707,14 @@ impl eframe::App for TrayApp {
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
         self.collector
             .watch_month_readout(self.bubble.shows_month() || self.tray.shows_month());
+        let cost_watch = self.bubble.cost_watch();
+        let cost_missing = match cost_watch {
+            crate::usage::CostWatch::Off => false,
+            crate::usage::CostWatch::Recent => !self.recent_reconciled,
+            crate::usage::CostWatch::Lifetime => !self.lifetime_reconciled,
+        };
+        self.collector
+            .watch_cost_readout(cost_watch, snapshot.is_some() && cost_missing);
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -3716,7 +3726,13 @@ impl eframe::App for TrayApp {
                 self.lifetime.as_ref().filter(|_| self.lifetime_reconciled),
             )
         };
-        self.bubble.update(ctx, usage);
+        self.bubble.update(ctx, currency, || {
+            let mut readout = usage();
+            if !self.recent_reconciled {
+                readout.recent = None;
+            }
+            readout
+        });
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), || {
                 (

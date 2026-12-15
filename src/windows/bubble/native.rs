@@ -1,8 +1,8 @@
-use super::{ICON_SIZE, Layout, Position, Readout, dimensions, placement};
+use super::{Content, ICON_SIZE, Layout, Position, Readout, dimensions, placement};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
-    compact_tokens, emit_benchmark,
+    emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
         paint, popup_message, px, rect, select_display, text,
@@ -38,6 +38,9 @@ struct Press {
 struct State {
     layout: Layout,
     data: Option<Readout>,
+    label: String,
+    cost_width: Option<(u32, i32)>,
+    price_size_pending: bool,
     displays: Vec<Display>,
     target: Option<usize>,
     bounds: Option<Rect>,
@@ -65,6 +68,9 @@ impl Window {
             State {
                 layout: Layout::default(),
                 data: None,
+                label: String::new(),
+                cost_width: None,
+                price_size_pending: false,
                 displays: displays(),
                 target: None,
                 bounds: None,
@@ -85,22 +91,34 @@ impl Window {
     pub(super) fn update(&mut self, layout: &Layout, data: Readout) {
         let window = self.popup.window;
         let mut state = self.popup.state.borrow_mut();
-        let needs_placement = state.layout.show_tokens != layout.show_tokens
-            || state.layout.position != layout.position
-            || state.data.is_none();
-        if state.data.as_ref() != Some(&data) {
-            if state.benchmark {
-                emit_benchmark(BenchmarkEvent::BubbleReadout {
-                    show_tokens: layout.show_tokens,
-                    period: data.period,
-                    tokens: data.tokens,
-                });
-            }
+        let content = layout.content();
+        let content_changed = state.layout.content() != content;
+        let needs_placement =
+            content_changed || state.layout.position != layout.position || state.data.is_none();
+        let changed = content_changed || state.data.as_ref() != Some(&data);
+        if changed {
+            let label = data.text();
+            state.price_size_pending |= content == Content::Cost && state.label != label;
             state.data = Some(data);
+            state.label = label;
             invalidate(window);
         }
         if needs_placement {
             state.restore(window, layout);
+        } else if state.needs_price_resize() && state.press.is_none() {
+            state.reflow(window);
+        }
+        if changed
+            && state.benchmark
+            && let Some(data) = &state.data
+        {
+            emit_benchmark(BenchmarkEvent::BubbleReadout {
+                show_tokens: content == Content::Tokens,
+                show_cost: content == Content::Cost,
+                period: data.period,
+                tokens: data.tokens,
+                cost: data.cost.as_ref().map(|_| state.label.clone()),
+            });
         }
     }
 
@@ -129,8 +147,21 @@ impl State {
             return;
         };
         self.dpi = dpi(window);
+        let content = self.layout.content();
+        self.cost_width = if content == Content::Cost {
+            measured_cost_width(&self.label, self.dpi).map(|width| (self.dpi, width))
+        } else {
+            None
+        };
+        self.price_size_pending = false;
         let position = saved.filter(|position| display.matches(&position.display));
-        let bounds = placement(display.work, self.dpi, self.layout.show_tokens, position);
+        let bounds = placement(
+            display.work,
+            self.dpi,
+            content,
+            self.cost_width_at_dpi(),
+            position,
+        );
         let target = self
             .displays
             .iter()
@@ -138,6 +169,18 @@ impl State {
             .unwrap();
         self.place(window, target, bounds);
         self.record_placement();
+    }
+
+    fn cost_width_at_dpi(&self) -> Option<i32> {
+        self.cost_width.map(|(dpi, width)| {
+            let dpi = u64::from(dpi);
+            (width as u64 * u64::from(self.dpi)).div_ceil(dpi) as i32
+        })
+    }
+
+    fn needs_price_resize(&self) -> bool {
+        self.layout.content() == Content::Cost
+            && (self.price_size_pending || self.cost_width.is_some_and(|(dpi, _)| dpi != self.dpi))
     }
 
     fn place(&mut self, window: HWND, target: usize, bounds: Rect) {
@@ -167,7 +210,7 @@ impl State {
             self.bounds = Some(bounds);
             if resized {
                 let diameter = px(
-                    if self.layout.show_tokens {
+                    if self.layout.content() != Content::Icon {
                         13
                     } else {
                         ICON_SIZE
@@ -259,7 +302,12 @@ impl State {
         if let Some(target) = target {
             let work = self.displays[target].work;
             self.dpi = dpi(window);
-            let (width, height) = dimensions(work, self.dpi, self.layout.show_tokens);
+            let (width, height) = dimensions(
+                work,
+                self.dpi,
+                self.layout.content(),
+                self.cost_width_at_dpi(),
+            );
             let bounds = Rect {
                 x: (at.x - press.offset.x.min(width - 1))
                     .clamp(work.x, work.x + work.width - width),
@@ -302,6 +350,9 @@ impl State {
             }
             (self.action)(None);
         }
+        if self.needs_price_resize() {
+            self.reflow(window);
+        }
     }
 
     fn record_placement(&self) {
@@ -325,6 +376,12 @@ fn dpi(window: HWND) -> u32 {
         0 => 96,
         value => value,
     }
+}
+
+fn measured_cost_width(label: &str, dpi: u32) -> Option<i32> {
+    Font::new(px(13, dpi), 600)
+        .measure_width(label)
+        .map(|width| width + px(20, dpi) + px(6, dpi) + px(2, dpi))
 }
 
 unsafe extern "system" fn window_proc(
@@ -380,7 +437,8 @@ unsafe extern "system" fn window_proc(
                             bounds.width,
                             bounds.height,
                             state.dpi,
-                            state.layout.show_tokens,
+                            state.layout.content(),
+                            &state.label,
                             data,
                         );
                     }
@@ -392,7 +450,7 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Readout) {
+fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &str, data: &Readout) {
     let palette = Palette::for_dark(data.dark);
     let scale = |size| px(size, dpi);
     let bounds = Rect {
@@ -402,7 +460,7 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
         height,
     };
     fill(dc, rect(bounds), palette.card);
-    if !show_tokens {
+    if content == Content::Icon {
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(
             dc,
@@ -430,7 +488,6 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
         );
     }
     if width > scale(28) {
-        let label = data.tokens.map_or_else(|| "—".into(), compact_tokens);
         unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(
             dc,
@@ -441,9 +498,33 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, show_tokens: bool, data: &Re
                 top: 0,
                 bottom: height,
             },
-            &label,
+            label,
             palette.accent,
             true,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cost_capsule_leaves_room_for_the_measured_label_at_each_scale() {
+        let label = "$1234567.89 USD (partial)";
+        let work = Rect {
+            x: -900,
+            y: 0,
+            width: 900,
+            height: 600,
+        };
+        for dpi in [96, 120, 144] {
+            let text_width = Font::new(px(13, dpi), 600).measure_width(label).unwrap();
+            let measured = measured_cost_width(label, dpi);
+            let bounds = placement(work, dpi, Content::Cost, measured, None);
+            assert!(bounds.width > px(78, dpi));
+            assert!(bounds.width - px(20, dpi) - px(6, dpi) >= text_width);
+            assert_eq!(bounds.x + bounds.width, work.x + work.width);
+        }
     }
 }

@@ -161,11 +161,8 @@ impl Layout {
         }
         if self.cost {
             if let (Some(tokens), Some((usd, unpriced))) = (tokens, price) {
-                let formatted = currency.cost(usd, tokens, unpriced);
+                let formatted = currency.reported_cost(usd, tokens, unpriced);
                 let _ = write!(label, " · {formatted}");
-                if unpriced != 0 && unpriced < tokens {
-                    label.push_str(" (partial)");
-                }
             } else {
                 label.push_str(" · Cost unavailable");
             }

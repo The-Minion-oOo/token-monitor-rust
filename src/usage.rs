@@ -33,7 +33,7 @@ use std::io::Read;
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -1199,6 +1199,7 @@ enum Request {
     TrayQuota(bool),
     HomeSessions,
     MonthReadout,
+    CostReadout,
     HubSessionDays,
     HubTitles,
     Refresh {
@@ -1215,6 +1216,28 @@ enum Request {
     Titles,
     Changed,
     Stop,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum CostWatch {
+    Off,
+    Recent,
+    Lifetime,
+}
+
+fn schedule_cost_readout(
+    watch: u8,
+    soon: Instant,
+    recent: &mut Option<Instant>,
+    lifetime: &mut Option<Instant>,
+) {
+    let deadline = match watch {
+        watch if watch == CostWatch::Recent as u8 => recent,
+        watch if watch == CostWatch::Lifetime as u8 => lifetime,
+        _ => return,
+    };
+    *deadline = Some(deadline.map_or(soon, |due| due.min(soon)));
 }
 
 pub struct RateReport {
@@ -1264,6 +1287,7 @@ pub struct Collector {
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicBool>,
     watching_month: Arc<AtomicBool>,
+    watching_cost: Arc<AtomicU8>,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -1304,6 +1328,8 @@ impl Collector {
         let show_home = Arc::clone(&watching_home);
         let watching_month = Arc::new(AtomicBool::new(false));
         let show_month = Arc::clone(&watching_month);
+        let watching_cost = Arc::new(AtomicU8::new(CostWatch::Off as u8));
+        let show_cost = Arc::clone(&watching_cost);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
@@ -1670,6 +1696,12 @@ impl Collector {
                                 next_today = finished + interval;
                                 let source_changed = std::mem::take(&mut smart_dirty);
                                 let after_today = finished + HISTORY_QUIET;
+                                schedule_cost_readout(
+                                    show_cost.load(Ordering::Relaxed),
+                                    after_today,
+                                    &mut next_recent,
+                                    &mut next_lifetime,
+                                );
                                 if show_month.load(Ordering::Relaxed) {
                                     next_history = Some(
                                         next_history
@@ -2034,6 +2066,12 @@ impl Collector {
                                 next_history = Some(next_history.map_or(soon, |due| due.min(soon)));
                             }
                         }
+                        Ok(Request::CostReadout) => schedule_cost_readout(
+                            show_cost.load(Ordering::Relaxed),
+                            Instant::now() + HISTORY_QUIET,
+                            &mut next_recent,
+                            &mut next_lifetime,
+                        ),
                         Ok(Request::HubSessionDays) => next_history = Some(Instant::now()),
                         Ok(Request::HubTitles) => next_shared_titles = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
@@ -2112,6 +2150,7 @@ impl Collector {
             watching_sessions,
             watching_home,
             watching_month,
+            watching_cost,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -2153,6 +2192,16 @@ impl Collector {
             self.watching_month.store(enabled, Ordering::Relaxed);
             if enabled {
                 let _ = self.requests.send(Request::MonthReadout);
+            }
+        }
+    }
+
+    pub(crate) fn watch_cost_readout(&self, watch: CostWatch, needs_refresh: bool) {
+        let current = self.watching_cost.load(Ordering::Relaxed);
+        if current != watch as u8 {
+            self.watching_cost.store(watch as u8, Ordering::Relaxed);
+            if needs_refresh {
+                let _ = self.requests.send(Request::CostReadout);
             }
         }
     }

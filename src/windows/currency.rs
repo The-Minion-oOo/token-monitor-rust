@@ -147,6 +147,14 @@ impl Display {
         self.localized_cost(Language::English, usd, tokens, unpriced)
     }
 
+    pub(super) fn reported_cost(self, usd: f64, tokens: u128, unpriced: u128) -> String {
+        let mut result = self.cost(usd, tokens, unpriced);
+        if unpriced != 0 && unpriced < tokens {
+            result.push_str(" (partial)");
+        }
+        result
+    }
+
     pub(super) fn localized_cost(
         self,
         language: Language,

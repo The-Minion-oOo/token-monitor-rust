@@ -1,9 +1,11 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, Period, UsageView, dispatch, emit_benchmark, profile_json,
+    Action, BenchmarkEvent, Period, UsageView, compact_tokens, currency, dispatch, emit_benchmark,
+    profile_json,
     surface::{Rect, px},
 };
+use crate::usage::CostWatch;
 use eframe::egui::{ComboBox, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,8 +16,40 @@ use std::sync::mpsc::Sender;
 struct Layout {
     enabled: bool,
     show_tokens: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<Content>,
     period: TokenPeriod,
     position: Option<Position>,
+}
+
+impl Layout {
+    fn content(&self) -> Content {
+        self.content.unwrap_or(if self.show_tokens {
+            Content::Tokens
+        } else {
+            Content::Icon
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Content {
+    Icon,
+    Tokens,
+    Cost,
+}
+
+impl Content {
+    const CHOICES: [Self; 3] = [Self::Icon, Self::Tokens, Self::Cost];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Icon => "Icon only",
+            Self::Tokens => "Tokens",
+            Self::Cost => "Estimated cost",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -74,15 +108,32 @@ impl Position {
 
 const ICON_SIZE: i32 = 34;
 
-fn dimensions(work: Rect, dpi: u32, show_tokens: bool) -> (i32, i32) {
+fn dimensions(work: Rect, dpi: u32, content: Content, cost_width: Option<i32>) -> (i32, i32) {
+    let default_width = px(
+        if content == Content::Icon {
+            ICON_SIZE
+        } else {
+            78
+        },
+        dpi,
+    );
     (
-        px(if show_tokens { 78 } else { ICON_SIZE }, dpi).min(work.width),
+        cost_width
+            .unwrap_or(default_width)
+            .max(default_width)
+            .min(work.width),
         px(ICON_SIZE, dpi).min(work.height),
     )
 }
 
-fn placement(work: Rect, dpi: u32, show_tokens: bool, position: Option<&Position>) -> Rect {
-    let (width, height) = dimensions(work, dpi, show_tokens);
+fn placement(
+    work: Rect,
+    dpi: u32,
+    content: Content,
+    cost_width: Option<i32>,
+    position: Option<&Position>,
+) -> Rect {
+    let (width, height) = dimensions(work, dpi, content, cost_width);
     let (x, y) = position.map_or((1000, 500), |saved| (saved.x.min(1000), saved.y.min(1000)));
     let offset = |span, fraction| ((i64::from(span) * i64::from(fraction) + 500) / 1000) as i32;
     Rect {
@@ -93,11 +144,31 @@ fn placement(work: Rect, dpi: u32, show_tokens: bool, position: Option<&Position
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(PartialEq)]
 struct Readout {
     dark: bool,
     period: Option<Period>,
     tokens: Option<u128>,
+    cost: Option<CostReadout>,
+}
+
+#[derive(PartialEq)]
+struct CostReadout {
+    currency: currency::Display,
+    usd: f64,
+    tokens: u128,
+    unpriced: u128,
+}
+
+impl Readout {
+    fn text(&self) -> String {
+        if let Some(cost) = &self.cost {
+            cost.currency
+                .reported_cost(cost.usd, cost.tokens, cost.unpriced)
+        } else {
+            self.tokens.map_or_else(|| "—".into(), compact_tokens)
+        }
+    }
 }
 
 pub(super) struct Bubble {
@@ -168,9 +239,20 @@ impl Bubble {
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         ui.heading("Floating bubble");
         ui.checkbox(&mut self.draft.enabled, "Enable floating bubble");
-        ui.checkbox(&mut self.draft.show_tokens, "Show token count");
-        if self.draft.show_tokens {
-            ComboBox::from_label("Token period")
+        let mut content = self.draft.content();
+        ComboBox::from_label("Bubble display")
+            .selected_text(content.label())
+            .show_ui(ui, |ui| {
+                for choice in Content::CHOICES {
+                    ui.selectable_value(&mut content, choice, choice.label());
+                }
+            });
+        if content != self.draft.content() {
+            self.draft.content = Some(content);
+            self.draft.show_tokens = content == Content::Tokens;
+        }
+        if content != Content::Icon {
+            ComboBox::from_label("Usage period")
                 .selected_text(self.draft.period.label())
                 .show_ui(ui, |ui| {
                     for period in TokenPeriod::CHOICES {
@@ -210,10 +292,27 @@ impl Bubble {
     }
 
     pub(super) fn shows_month(&self) -> bool {
-        self.saved.enabled && self.saved.show_tokens && self.saved.period == TokenPeriod::Month
+        self.saved.enabled
+            && self.saved.content() != Content::Icon
+            && self.saved.period == TokenPeriod::Month
     }
 
-    pub(super) fn update<'a>(&mut self, ctx: &Context, usage: impl FnOnce() -> UsageView<'a>) {
+    pub(super) fn cost_watch(&self) -> CostWatch {
+        if !self.saved.enabled || self.saved.content() != Content::Cost {
+            return CostWatch::Off;
+        }
+        match self.saved.period {
+            TokenPeriod::Today | TokenPeriod::Month => CostWatch::Recent,
+            TokenPeriod::AllTime => CostWatch::Lifetime,
+        }
+    }
+
+    pub(super) fn update<'a>(
+        &mut self,
+        ctx: &Context,
+        currency: currency::Display,
+        usage: impl FnOnce() -> UsageView<'a>,
+    ) {
         if !self.saved.enabled {
             self.window = None;
             return;
@@ -231,19 +330,31 @@ impl Bubble {
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
-            let period = self
-                .saved
-                .show_tokens
-                .then_some(self.saved.period.usage_period());
-            let tokens = period
-                .and_then(|period| usage().for_period(period).totals)
+            let content = self.saved.content();
+            let period = (content != Content::Icon).then_some(self.saved.period.usage_period());
+            let usage = period.map(|period| usage().for_period(period));
+            let tokens = usage
+                .as_ref()
+                .and_then(|usage| usage.totals)
                 .map(|counts| counts.into_iter().sum());
+            let cost = usage
+                .filter(|_| content == Content::Cost)
+                .and_then(|usage| {
+                    let (usd, unpriced) = usage.pricing?.pricing_totals();
+                    (usd.is_finite() && usd >= 0.0).then_some(CostReadout {
+                        currency,
+                        usd,
+                        tokens: tokens?,
+                        unpriced,
+                    })
+                });
             window.update(
                 &self.saved,
                 Readout {
                     dark: ctx.theme() == Theme::Dark,
                     period,
-                    tokens,
+                    tokens: tokens.filter(|_| content == Content::Tokens),
+                    cost,
                 },
             );
         }
@@ -260,6 +371,7 @@ mod tests {
             r#"{"enabled":true,"showTokens":true,"position":{"display":"test","x":500,"y":250}}"#;
         let mut layout: Layout = serde_json::from_str(old).unwrap();
         assert!(layout.enabled && layout.show_tokens);
+        assert_eq!(layout.content(), Content::Tokens);
         let position = layout.position.clone().unwrap();
         assert_eq!(layout.period, TokenPeriod::Today);
         for period in TokenPeriod::CHOICES {
@@ -269,6 +381,12 @@ mod tests {
             assert_eq!(restored.period, period);
             assert_eq!(restored.position, Some(position.clone()));
         }
+        layout.content = Some(Content::Cost);
+        layout.show_tokens = false;
+        let restored: Layout =
+            serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(restored.content(), Content::Cost);
+        assert_eq!(restored.position, Some(position));
     }
 
     #[test]
@@ -286,7 +404,7 @@ mod tests {
             height: 34,
         };
         let saved = Position::from_bounds("display".into(), work, moved);
-        let restored = placement(work, 96, false, Some(&saved));
+        let restored = placement(work, 96, Content::Icon, None, Some(&saved));
         assert!((restored.x - moved.x).abs() <= 1 && (restored.y - moved.y).abs() <= 1);
         let enlarged = Rect {
             x: 0,
@@ -294,7 +412,7 @@ mod tests {
             width: 2560,
             height: 1440,
         };
-        let dpi_placement = placement(enlarged, 144, true, Some(&saved));
+        let dpi_placement = placement(enlarged, 144, Content::Tokens, None, Some(&saved));
         assert_eq!((dpi_placement.width, dpi_placement.height), (117, 51));
         assert!(enlarged.contains(dpi_placement.x, dpi_placement.y));
         assert!(enlarged.contains(
@@ -311,14 +429,17 @@ mod tests {
             width: 100,
             height: 40,
         };
-        let start = placement(work, 96, false, None);
+        let start = placement(work, 96, Content::Icon, None, None);
         assert_eq!(start.values(), [1986, -197, 34, 34]);
         let saved = Position {
             display: "display".into(),
             x: 65535,
             y: 65535,
         };
-        assert_eq!(placement(work, 192, true, Some(&saved)), work);
+        assert_eq!(
+            placement(work, 192, Content::Tokens, None, Some(&saved)),
+            work
+        );
     }
 
     #[test]
@@ -330,13 +451,13 @@ mod tests {
             height: 1040,
         };
         for (dpi, size) in [(96, 34), (120, 43), (144, 51)] {
-            assert_eq!(dimensions(work, dpi, false), (size, size));
+            assert_eq!(dimensions(work, dpi, Content::Icon, None), (size, size));
         }
         let small = Rect {
             width: 30,
             height: 20,
             ..work
         };
-        assert_eq!(placement(small, 144, false, None), small);
+        assert_eq!(placement(small, 144, Content::Icon, None, None), small);
     }
 }
