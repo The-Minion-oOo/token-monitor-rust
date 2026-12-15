@@ -109,12 +109,17 @@ def check_javis(root, env, profile, command, url):
         socket = repeat_until(target, 'Javis Edge Dock rail', process)
         with closing(DevTools(socket)) as renderer:
             def sample():
-                return renderer.evaluate('''(() => {
-                  const root = document.querySelector('#edgeDockRoot');
-                  if (!root?.innerText.includes('400')) return null;
-                  return {railText:root.innerText.trim(), bounds:[screenX,screenY,outerWidth,outerHeight],
-                    display:[screen.availLeft,screen.availTop,screen.availWidth,screen.availHeight]};
-                })()''')
+                try:
+                    return renderer.evaluate('''(() => {
+                      const root = document.querySelector('#edgeDockRoot');
+                      if (!root?.innerText.includes('400')) return null;
+                      return {railText:root.innerText.trim(), bounds:[screenX,screenY,outerWidth,outerHeight],
+                        display:[screen.availLeft,screen.availTop,screen.availWidth,screen.availHeight]};
+                    })()''')
+                except RuntimeError as error:
+                    if 'Cannot find default execution context' in str(error):
+                        return None
+                    raise
             result = repeat_until(sample, 'Javis Edge Dock usage readout', process, timeout=45)
         with closing(DevTools(read_json(f'{url}/json/version')['webSocketDebuggerUrl'])) as browser:
             with suppress(OSError, websocket.WebSocketException):
