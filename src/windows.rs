@@ -44,7 +44,7 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, Collector, Config, DetailReport, DetailView, HomeSession, ModelReport, ModelTrends,
-    OTHER_MODELS, RecentModelReports, Snapshot, Tool, Update, month_start,
+    RecentModelReports, Snapshot, Tool, Update, month_start,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
@@ -1470,6 +1470,8 @@ struct TrayApp {
     message: Option<&'static str>,
     home_sessions: Vec<HomeSession>,
     model_period: Period,
+    model_query: String,
+    model_by_cost: bool,
     visible: bool,
     quitting: bool,
     benchmark: bool,
@@ -1609,6 +1611,8 @@ impl TrayApp {
             message: None,
             home_sessions: Vec::new(),
             model_period: Period::Today,
+            model_query: String::new(),
+            model_by_cost: false,
             visible: !options.tray_start,
             quitting: false,
             benchmark: options.benchmark,
@@ -1752,6 +1756,12 @@ impl TrayApp {
     fn set_page(&mut self, page: Page, ctx: &Context) {
         if self.page == page && page != Page::Settings {
             return;
+        }
+        if page == Page::Models && matches!(self.page, Page::Usage | Page::Tools) {
+            self.model_period = match self.period {
+                Period::Today | Period::Month | Period::AllTime => self.period,
+                _ => Period::Today,
+            };
         }
         if let Some(limits) = self.limits(self.page) {
             limits.close();
@@ -1905,11 +1915,6 @@ impl TrayApp {
         if self.page != Page::Models {
             return;
         }
-        period_controls(
-            ui,
-            &mut self.model_period,
-            &[Period::Today, Period::Month, Period::AllTime],
-        );
         let today = Local::now().date_naive();
         let data = UsageView::current(
             today,
@@ -1923,23 +1928,37 @@ impl TrayApp {
         } else {
             data.range(self.model_period, None)
         };
-        egui::ScrollArea::vertical()
-            .id_salt("model-usage")
-            .show(ui, |ui| {
-                if let Some(report) = usage.pricing {
-                    show_models(
-                        ui,
-                        report,
-                        &self.model_settings.aliases,
-                        self.currency.display(),
-                    );
-                } else {
-                    ui.label(recent_model_status(
-                        self.recent_models.as_ref(),
-                        self.recent_models_error,
-                    ));
-                }
-            });
+        self.show_period_total(ui, &usage, true);
+        if self.model_period != Period::AllTime && self.snapshot_saved && self.snapshot.is_some() {
+            ui.small("Showing saved usage for today.");
+        }
+        let range_error = match self.model_period {
+            Period::Today => None,
+            Period::AllTime => self.lifetime_error,
+            _ => self.history_error,
+        };
+        for message in [self.message, self.price_message, range_error]
+            .into_iter()
+            .flatten()
+        {
+            ui.small(message);
+        }
+        if let Some(report) = usage.pricing {
+            show_models(
+                ui,
+                report,
+                &self.model_settings.aliases,
+                self.currency.display(),
+                &mut self.model_query,
+                &mut self.model_by_cost,
+            );
+        } else if range_error.is_none() {
+            let message = match self.model_period {
+                Period::AllTime => "Reading all-time model usage…",
+                _ => recent_model_status(self.recent_models.as_ref(), self.recent_models_error),
+            };
+            ui.small(message);
+        }
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
@@ -2677,11 +2696,6 @@ impl TrayApp {
         } else if let Some(page) = destination {
             if page == Page::Dashboard {
                 self.dashboard_tab = DashboardTab::Activity;
-            } else if page == Page::Models {
-                self.model_period = match self.period {
-                    Period::Today | Period::Month | Period::AllTime => self.period,
-                    _ => Period::Today,
-                };
             }
             self.set_page(page, ui.ctx());
         }
@@ -2691,7 +2705,12 @@ impl TrayApp {
         let palette = Palette::workspace(ui);
         let is_settings = self.page == Page::Settings;
         let is_home = self.page == Page::Usage;
-        let show_usage_actions = is_home || self.page == Page::Tools;
+        let show_usage_actions = is_home || matches!(self.page, Page::Tools | Page::Models);
+        let usage_period = if self.page == Page::Models {
+            self.model_period
+        } else {
+            self.period
+        };
         let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
         let codex_limits = current == Page::CodexLimits;
         let compact = !is_settings && (show_usage_actions || local_sessions || codex_limits);
@@ -2716,17 +2735,14 @@ impl TrayApp {
                         Page::Projects => Text::Projects,
                         Page::Sessions => Text::Sessions,
                         Page::Tools => Text::Tools,
+                        Page::Models => Text::Models,
                         Page::ProviderStatus => Text::Status,
                         Page::Plugins => Text::Plugins,
                         Page::Subscriptions => Text::Subscriptions,
                         Page::TopUps => Text::TopUps,
                         _ => Text::Home,
                     };
-                    let name = if current == Page::Models {
-                        "Models"
-                    } else {
-                        desktop_locale::text(ui, label)
-                    };
+                    let name = desktop_locale::text(ui, label);
                     let button = egui::Button::new(name);
                     let button = if compact || is_settings {
                         button.right_text("    ").min_size(egui::vec2(72.0, 26.0))
@@ -2738,6 +2754,7 @@ impl TrayApp {
                             for (label, page) in [
                                 (Text::Home, Page::Usage),
                                 (Text::Tools, Page::Tools),
+                                (Text::Models, Page::Models),
                                 (Text::Dashboard, Page::Dashboard),
                                 (Text::Projects, Page::Projects),
                                 (Text::Sessions, Page::Sessions),
@@ -2772,7 +2789,7 @@ impl TrayApp {
                                     ui.close();
                                 }
                                 if matches!(
-                                self.period,
+                                usage_period,
                                 Period::Today | Period::Month | Period::AllTime
                             ) && ui
                                 .add_enabled(
@@ -3619,6 +3636,10 @@ impl eframe::App for TrayApp {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
                     ui.add_space(16.0);
+                } else if self.page == Page::Models {
+                    self.chrome
+                        .home_header(ui, |ui| date_buttons(ui, &mut self.model_period, false));
+                    ui.add_space(16.0);
                 } else if self.page == Page::Sessions && !self.hub_receiver.remote_sessions() {
                     self.session_view.date_header(ui, &mut self.chrome);
                     ui.add_space(16.0);
@@ -3808,17 +3829,11 @@ fn format_rate(value: f64) -> String {
     }
 }
 
-fn period_controls(ui: &mut Ui, selected: &mut Period, periods: &[Period]) {
-    let language = desktop_locale::language(ui);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(language.text(Text::DateRange)).color(muted(ui)));
-        for &period in periods {
-            ui.selectable_value(selected, period, language.text(period.title()));
-        }
-    });
+fn home_dates(ui: &mut Ui, selected: &mut Period) {
+    date_buttons(ui, selected, true);
 }
 
-fn home_dates(ui: &mut Ui, selected: &mut Period) {
+fn date_buttons(ui: &mut Ui, selected: &mut Period, extended: bool) {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
     egui::Frame::new()
@@ -3850,6 +3865,9 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
                 {
                     *selected = period;
                 }
+            }
+            if !extended {
+                return;
             }
             let (more, _) = egui::containers::menu::MenuButton::from_button(
                 egui::Button::new("").min_size(egui::vec2(20.0, 22.0)),
@@ -3989,59 +4007,128 @@ fn recent_model_status(
 
 fn show_models(
     ui: &mut Ui,
-    lifetime: &ModelReport,
+    report: &ModelReport,
     aliases: &Aliases,
     currency: currency::Display,
+    query: &mut String,
+    by_cost: &mut bool,
 ) {
     let language = desktop_locale::language(ui);
-    ui.heading("Usage by model");
-    if lifetime.models.values().all(|models| models.is_empty()) {
-        ui.label("No model usage recorded.");
+    let palette = Palette::workspace(ui);
+    ui.horizontal_wrapped(|ui| {
+        let width = (ui.available_width() - 120.0).max(80.0);
+        ui.add(
+            egui::TextEdit::singleline(query)
+                .hint_text(language.text(Text::SearchModels))
+                .char_limit(256)
+                .desired_width(width),
+        );
+        let order = if *by_cost {
+            Text::HighestModelCost
+        } else {
+            Text::MostModelTokens
+        };
+        if ui
+            .button(language.text(order))
+            .on_hover_text(language.text(Text::ChangeModelRanking))
+            .clicked()
+        {
+            *by_cost = !*by_cost;
+        }
+    });
+    let models = home::model_rows::combine_models(report);
+    if models.is_empty() {
+        ui.small(language.text(Text::NoModelsInRange));
         return;
     }
-    for (tool, models) in &lifetime.models {
-        if models.is_empty() {
-            continue;
+    let price_ranking = *by_cost && models.values().any(|usage| usage.cost_usd > 0.0);
+    let rank_value = |usage: &home::model_rows::ModelTotals| {
+        if price_ranking {
+            usage.cost_usd
+        } else {
+            usage.tokens as f64
         }
-        ui.add_space(5.0);
-        ui.label(RichText::new(tool.name()).color(muted(ui)));
-        let mut rows: Vec<_> = models.iter().collect();
-        rows.sort_by(|(name_a, a), (name_b, b)| {
-            (name_a.as_str() == OTHER_MODELS)
-                .cmp(&(name_b.as_str() == OTHER_MODELS))
-                .then_with(|| b.tokens.total().cmp(&a.tokens.total()))
-                .then_with(|| name_a.cmp(name_b))
-        });
-        for (model, usage) in rows {
-            let tokens = usage.tokens.total();
-            let missing = usage.unpriced_tokens;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(model_label(aliases, model)).strong())
-                    .on_hover_text(model);
-                let cost = currency.localized_cost(
-                    language,
-                    usage.cost_usd,
-                    tokens.into(),
-                    missing.into(),
-                );
-                ui.label(format!(
-                    "{} {} · {cost}",
-                    language.count(tokens),
-                    language.text(Text::Tokens)
-                ));
-                if missing > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            language.count(missing),
-                            language.text(Text::UnpricedTokens)
-                        ))
-                        .color(muted(ui)),
+    };
+    let needle = query.trim().to_lowercase();
+    let mut rows: Vec<_> = models
+        .into_iter()
+        .filter_map(|(id, usage)| {
+            let label = model_label(aliases, id);
+            (needle.is_empty() || label.to_lowercase().contains(&needle))
+                .then_some((id, label, usage))
+        })
+        .collect();
+    let Some(peak) = rows
+        .iter()
+        .map(|(_, _, usage)| rank_value(usage))
+        .reduce(f64::max)
+    else {
+        ui.small(language.text(Text::NoMatchingModels));
+        return;
+    };
+    rows.sort_unstable_by(|(id_a, _, a), (id_b, _, b)| {
+        let tokens = b.tokens.cmp(&a.tokens);
+        let order = if price_ranking {
+            b.cost_usd.total_cmp(&a.cost_usd).then(tokens)
+        } else {
+            tokens
+        };
+        order.then_with(|| id_a.cmp(id_b))
+    });
+    let total = report.tool_totals().into_iter().sum::<u128>();
+    let row_height = 2.0 * ui.text_style_height(&egui::TextStyle::Body)
+        + ui.text_style_height(&egui::TextStyle::Small)
+        + 22.0;
+    egui::ScrollArea::vertical()
+        .id_salt("model-usage")
+        .show_rows(ui, row_height, rows.len(), |ui, visible| {
+            for row in visible {
+                let (id, label, usage) = &rows[row];
+                ui.allocate_ui(egui::vec2(ui.available_width(), row_height), |ui| {
+                    ui.set_min_height(row_height);
+                    ui.horizontal(|ui| {
+                        let share = (100.0 * usage.tokens as f64 / total.max(1) as f64).min(100.0);
+                        let summary = format!("{} · {share:.1}%", language.count(usage.tokens));
+                        let summary = ui.painter().layout_no_wrap(
+                            summary,
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            palette.text,
+                        );
+                        let title_width =
+                            (ui.available_width() - summary.size().x - 14.0).max(40.0);
+                        ui.add_sized(
+                            [title_width, summary.size().y],
+                            egui::Label::new(RichText::new(*label).strong()).truncate(),
+                        )
+                        .on_hover_text(*id);
+                        ui.label(summary);
+                    });
+                    let cost = currency.localized_cost(
+                        language,
+                        usage.cost_usd,
+                        usage.tokens,
+                        usage.unpriced,
                     );
-                }
-            });
-        }
-    }
+                    show_cost_metric(ui, (&cost, usage.unpriced, currency));
+                    usage_bar(ui, rank_value(usage), peak, palette.tool_color(usage.tool));
+                });
+            }
+        });
+}
+
+fn usage_bar(ui: &mut Ui, value: f64, peak: f64, color: egui::Color32) {
+    let (bar, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    let fraction = if value > 0.0 && peak > 0.0 {
+        (value / peak).clamp(0.02, 1.0) as f32
+    } else {
+        0.0
+    };
+    let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
+    let muted = Palette::workspace(ui).secondary.gamma_multiply(0.20);
+    ui.painter().rect_filled(bar, 2.0, muted);
+    ui.painter().rect_filled(fill, 2.0, color);
+    ui.add_space(6.0);
 }
 
 fn show_range_summary(

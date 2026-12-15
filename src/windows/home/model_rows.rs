@@ -18,37 +18,60 @@ struct ModelRow<'a> {
     tool: Tool,
 }
 
+pub(in crate::windows) struct ModelTotals {
+    pub(in crate::windows) tokens: u128,
+    pub(in crate::windows) tool: Tool,
+    pub(in crate::windows) cost_usd: f64,
+    pub(in crate::windows) unpriced: u128,
+    largest: u64,
+}
+
+pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str, ModelTotals> {
+    let mut models = BTreeMap::new();
+    for (tool, rows) in &report.models {
+        for (model, usage) in rows {
+            let tokens = usage.tokens.total();
+            if tokens == 0 && usage.cost_usd == 0.0 {
+                continue;
+            }
+            let combined = models.entry(model.as_str()).or_insert(ModelTotals {
+                tokens: 0,
+                tool: *tool,
+                cost_usd: 0.0,
+                unpriced: 0,
+                largest: 0,
+            });
+            combined.tokens += u128::from(tokens);
+            combined.cost_usd += usage.cost_usd;
+            combined.unpriced += u128::from(usage.unpriced_tokens);
+            if tokens > combined.largest {
+                combined.tool = *tool;
+                combined.largest = tokens;
+            }
+        }
+    }
+    models
+}
+
 fn ranked(report: &ModelReport) -> Vec<ModelRow<'_>> {
     let total: u128 = report.tool_totals().into_iter().sum();
     if total == 0 {
         return Vec::new();
     }
-    let mut models = BTreeMap::new();
-    for (tool, rows) in &report.models {
-        for (model, usage) in rows {
-            let tokens = usage.tokens.total();
-            if tokens == 0 {
-                continue;
-            }
-            let (count, source, largest) = models
-                .entry(model.as_str())
-                .or_insert((0_u128, *tool, 0_u64));
-            *count += u128::from(tokens);
-            if tokens > *largest {
-                *source = *tool;
-                *largest = tokens;
-            }
-        }
-    }
-    let mut rows: Vec<_> = models.into_iter().collect();
-    rows.sort_unstable_by(|(a, left), (b, right)| right.0.cmp(&left.0).then_with(|| a.cmp(b)));
+    let mut rows: Vec<_> = combine_models(report)
+        .into_iter()
+        .filter(|(_, row)| row.tokens > 0)
+        .collect();
+    rows.sort_unstable_by(|(a, left), (b, right)| {
+        right.tokens.cmp(&left.tokens).then_with(|| a.cmp(b))
+    });
     rows.into_iter()
         .take(ROWS)
-        .map(|(model, (tokens, tool, _))| ModelRow {
+        .map(|(model, row)| ModelRow {
             model,
-            tokens,
-            share: ((tokens * 100 + total / 2) / total).min(100) as u8,
-            tool,
+            tokens: row.tokens,
+            share: ((row.tokens * 100 + total / 2) / total).min(100) as u8,
+            tool: row.tool,
         })
         .collect()
 }

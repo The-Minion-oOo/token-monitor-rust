@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::{
     BenchmarkEvent, Page, Period, RangeUsage, TrayApp, emit_benchmark, model_settings, muted,
-    show_cost_metric,
+    show_cost_metric, usage_bar,
 };
 use crate::desktop_locale;
 use crate::usage::Tool;
@@ -157,22 +157,7 @@ impl TrayApp {
                                 ui.small("No model breakdown is available for this range.");
                             }
                         });
-                    let (bar, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 4.0),
-                        egui::Sense::hover(),
-                    );
-                    let fill = egui::Rect::from_min_size(
-                        bar.min,
-                        egui::vec2(
-                            bar.width() * (tokens as f64 / peak as f64).max(0.02) as f32,
-                            bar.height(),
-                        ),
-                    );
-                    ui.painter()
-                        .rect_filled(bar, 2.0, palette.secondary.gamma_multiply(0.20));
-                    ui.painter()
-                        .rect_filled(fill, 2.0, palette.tool_color(tool));
-                    ui.add_space(6.0);
+                    usage_bar(ui, tokens as f64, peak as f64, palette.tool_color(tool));
                 }
             });
     }
