@@ -109,14 +109,24 @@ impl TrayApp {
             .filter(|r| r.day == today && Some(r.range) == range);
         let report_matches =
             report.is_some_and(|report| Some(&report.totals) == range_usage.totals.as_ref());
+        let fresh_history = self.history_reconciled && self.history_error.is_none();
         let metrics = usage
             .recent
-            .filter(|_| self.recent_models_error.is_none())
+            .filter(|_| {
+                self.recent_reconciled
+                    && self.recent_models_error.is_none()
+                    && !self.snapshot_saved
+                    && !self.hub_stale
+            })
             .map(|recent| match period {
                 Period::Today => {
                     overview_counts(recent, [(today, snapshot.map(super::snapshot_totals))])
                 }
-                Period::Month if range_usage.pricing.is_some() => {
+                Period::AllTime => OverviewCounts::default(),
+                period
+                    if fresh_history
+                        && (period != Period::Month || range_usage.pricing.is_some()) =>
+                {
                     overview_counts(recent, days.iter().map(|day| (day.date, day.tokens)))
                 }
                 _ => OverviewCounts::default(),
@@ -900,6 +910,111 @@ mod tests {
         assert_eq!(duration_label(480_004), "8m");
         assert_eq!(duration_label(3_570_000), "1h 0m");
         assert_eq!(duration_label(0), "0m");
+    }
+
+    #[test]
+    fn overview_activity_follows_the_displayed_dates_across_months() {
+        use crate::history::{DailyTotal, History, window_start};
+        use crate::usage::{ModelReport, OverviewDay, Snapshot, core_counts};
+        use chrono::{Days, NaiveDate};
+
+        let today = NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(); // Sunday
+        let offsets = [1, 4, 12, 24, 29, 30];
+        let previous = |offset| today - Days::new(offset);
+        let history = History {
+            through: today,
+            days: window_start(today)
+                .iter_days()
+                .take_while(|&date| date < today)
+                .map(|day| DailyTotal {
+                    day,
+                    tokens: core_counts(
+                        0,
+                        if offsets.iter().any(|&offset| day == previous(offset)) {
+                            210
+                        } else {
+                            0
+                        },
+                    ),
+                })
+                .collect(),
+        };
+        let today_tokens = BTreeMap::from([
+            (
+                Tool::Codex,
+                Tokens {
+                    input: 280,
+                    ..Default::default()
+                },
+            ),
+            (
+                Tool::Claude,
+                Tokens {
+                    input: 210,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let snapshot = Snapshot {
+            day: today,
+            total: 490,
+            tools: today_tokens,
+            sessions: Vec::new(),
+        };
+        let model_report = || ModelReport {
+            day: today,
+            tools: BTreeMap::new(),
+            models: BTreeMap::new(),
+        };
+        let mut overview = BTreeMap::from([(
+            today,
+            OverviewDay {
+                tokens: core_counts(280, 210),
+                counts: OverviewCounts {
+                    messages: Some(3),
+                    active_ms: Some(480_004),
+                },
+            },
+        )]);
+        for date in offsets
+            .into_iter()
+            .map(previous)
+            .filter(|&date| date >= window_start(today))
+        {
+            overview.insert(
+                date,
+                OverviewDay {
+                    tokens: core_counts(0, 210),
+                    counts: OverviewCounts {
+                        messages: Some(1),
+                        active_ms: Some(0),
+                    },
+                },
+            );
+        }
+        let recent = RecentModelReports {
+            today: model_report(),
+            month: model_report(),
+            overview,
+        };
+        let usage = UsageView::current(today, Some(&snapshot), Some(&history), None, None);
+        for (period, tokens, messages, active_ms) in [
+            (Period::Yesterday, 210, 1, 0),
+            (Period::Week, 490, 3, 480_004),
+            (Period::Last7, 910, 5, 480_004),
+            (Period::Last30, 1540, 8, 480_004),
+            (Period::Month, 700, 4, 480_004),
+        ] {
+            let (days, range) = usage.selected_range(period);
+            assert_eq!(range.totals.unwrap().iter().sum::<u128>(), tokens);
+            assert_eq!(
+                overview_counts(&recent, days.iter().map(|day| (day.date, day.tokens))),
+                OverviewCounts {
+                    messages: Some(messages),
+                    active_ms: Some(active_ms)
+                }
+            );
+        }
     }
 
     #[test]

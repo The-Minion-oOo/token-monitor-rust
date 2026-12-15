@@ -3705,16 +3705,25 @@ impl eframe::App for TrayApp {
             .snapshot
             .as_ref()
             .filter(|_| !self.snapshot_saved && !self.hub_stale);
+        let overview_period = (self.page == Page::Dashboard
+            && self.dashboard_tab == DashboardTab::Overview
+            && self.detail_view.is_some())
+        .then_some(self.dashboard_overview_period);
+        let overview_history = overview_period
+            .is_some_and(|period| !matches!(period, Period::Today | Period::AllTime));
+        self.collector.watch_history_readout(
+            self.bubble.shows_month() || self.tray.shows_month() || overview_history,
+        );
+        let model_watch = self
+            .bubble
+            .cost_watch()
+            .with_recent(overview_period.is_some_and(|period| period != Period::AllTime));
+        let models_missing = (model_watch.includes(crate::usage::ModelWatch::Recent)
+            && !self.recent_reconciled)
+            || (model_watch.includes(crate::usage::ModelWatch::Lifetime)
+                && !self.lifetime_reconciled);
         self.collector
-            .watch_month_readout(self.bubble.shows_month() || self.tray.shows_month());
-        let cost_watch = self.bubble.cost_watch();
-        let cost_missing = match cost_watch {
-            crate::usage::CostWatch::Off => false,
-            crate::usage::CostWatch::Recent => !self.recent_reconciled,
-            crate::usage::CostWatch::Lifetime => !self.lifetime_reconciled,
-        };
-        self.collector
-            .watch_cost_readout(cost_watch, snapshot.is_some() && cost_missing);
+            .watch_model_readouts(model_watch, snapshot.is_some() && models_missing);
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
