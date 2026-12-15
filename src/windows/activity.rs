@@ -84,6 +84,21 @@ impl ActivityView {
         }
     }
 
+    pub(super) fn dashboard_days(
+        &self,
+        today: NaiveDate,
+        recent: Option<&History>,
+        snapshot: Option<&Snapshot>,
+    ) -> Vec<ChartDay> {
+        self.days(
+            crate::calendar::activity_scan_start(today),
+            today,
+            recent,
+            snapshot,
+        )
+        .1
+    }
+
     pub(super) fn trend_days(
         &self,
         today: NaiveDate,

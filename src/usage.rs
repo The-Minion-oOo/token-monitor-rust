@@ -441,6 +441,7 @@ pub struct LifetimeReport {
 pub(crate) struct LifetimeOverview {
     pub today: ByTool<u64>,
     pub counts: OverviewCounts,
+    pub peak_tokens: u128,
 }
 
 fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOverview> {
@@ -449,11 +450,13 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
     let mut totals = empty_tool_counts::<u128>();
     let mut today = empty_tool_counts::<u64>();
     let mut counts = OverviewCounts::ZERO;
+    let mut peak_tokens = 0;
     for row in &graph.contributions {
         if row.date > models.day || !dates.insert(row.date) {
             return None;
         }
         let day = OverviewDay::from_graph(row, omitted)?;
+        peak_tokens = peak_tokens.max(day.tokens.into_iter().map(u128::from).sum());
         for (total, tokens) in totals.iter_mut().zip(day.tokens) {
             *total = total.checked_add(u128::from(tokens))?;
         }
@@ -466,7 +469,11 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
         return None;
     }
     counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
-    Some(LifetimeOverview { today, counts })
+    Some(LifetimeOverview {
+        today,
+        counts,
+        peak_tokens,
+    })
 }
 
 fn overview_days(

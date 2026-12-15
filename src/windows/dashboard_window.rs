@@ -1,4 +1,5 @@
 use super::activity::ActivityView;
+use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::billing::{self, Billing};
 use super::codex_limits::claude::DashboardQuota;
@@ -145,6 +146,8 @@ pub(super) struct Preferences {
     pub(super) highlight_low_limits: bool,
     pub(super) preferred_limit_provider: Option<Provider>,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
+    pub(super) activity_stage: Stage,
+    pub(super) activity_metric: Metric,
     date_buttons: dashboard_dates::Choices,
 }
 
@@ -156,6 +159,8 @@ impl Default for Preferences {
             highlight_low_limits: true,
             preferred_limit_provider: None,
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
+            activity_stage: Stage::default(),
+            activity_metric: Metric::default(),
             date_buttons: dashboard_dates::Choices::default(),
         }
     }
@@ -169,6 +174,7 @@ struct WindowContent {
     period: Period,
     range_buttons: Vec<Period>,
     reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
+    reported_stage: Option<(Stage, Metric)>,
     trends: dashboard_trends::View,
     overview: Overview,
     billing_view: billing::DashboardView,
@@ -186,6 +192,7 @@ impl WindowContent {
             period,
             range_buttons,
             reported_ranges: None,
+            reported_stage: None,
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
             billing_view: billing::DashboardView::default(),
@@ -220,6 +227,7 @@ pub(super) struct Window {
     pane: Pane,
     trend_query: dashboard_trends::Query,
     pub(super) activity: ActivityView,
+    activity_frame: Option<Arc<activity_stage::Frame>>,
     content: Arc<Mutex<WindowContent>>,
     sender: Sender<Action>,
     billing: Arc<Mutex<Billing>>,
@@ -265,6 +273,7 @@ impl Window {
             pane: Pane::Overview,
             trend_query: dashboard_trends::Query::default(),
             activity: ActivityView::default(),
+            activity_frame: None,
             content: Arc::new(Mutex::new(WindowContent::new(
                 preferences,
                 period,
@@ -512,6 +521,18 @@ impl Window {
                     }
                     ui.add_space(8.0);
                     if benchmark {
+                        let selected_stage = (
+                            content.preferences.activity_stage,
+                            content.preferences.activity_metric,
+                        );
+                        if pane == Pane::Overview && content.reported_stage != Some(selected_stage)
+                        {
+                            emit_benchmark(BenchmarkEvent::DashboardStageSelection {
+                                stage: selected_stage.0,
+                                metric: selected_stage.1,
+                            });
+                            content.reported_stage = Some(selected_stage);
+                        }
                         let order = if pane == Pane::Subscriptions {
                             Vec::new()
                         } else {
@@ -588,6 +609,7 @@ impl Window {
                 if content.pane == Pane::Subscriptions {
                     billing.lock().expect("Billing").close_dialogs(&ctx, id());
                 }
+                content.overview.close_activity();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
@@ -609,7 +631,79 @@ impl Window {
             if let Some(open) = open {
                 send(Action::NavigateFromDashboardWindow(open));
             }
+            let (stage, metric) = content.overview.activity_request();
+            if let Some(stage) = stage {
+                send(Action::DashboardActivityStage(stage));
+            }
+            if let Some(metric) = metric {
+                send(Action::DashboardActivityMetric(metric));
+            }
         });
+    }
+
+    pub(super) fn shows_activity(&self) -> bool {
+        self.overview_period().is_some() && self.preferences.activity_stage == Stage::Activity2d
+    }
+
+    pub(super) fn activity_frame_needed(&self, today: chrono::NaiveDate) -> bool {
+        self.shows_activity()
+            && self
+                .activity_frame
+                .as_ref()
+                .is_none_or(|frame| frame.date() != today)
+    }
+
+    pub(super) fn activity_frame(&self) -> Option<Arc<activity_stage::Frame>> {
+        self.activity_frame
+            .clone()
+            .filter(|_| self.shows_activity())
+    }
+
+    pub(super) fn set_activity_frame(&mut self, frame: activity_stage::Frame) {
+        self.activity_frame = Some(Arc::new(frame));
+    }
+
+    pub(super) fn invalidate_activity_frame(&mut self) {
+        self.activity_frame = None;
+    }
+
+    pub(super) fn set_activity_stage(&mut self, ctx: &Context, stage: Stage) {
+        if self.preferences.activity_stage != stage {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    activity_stage: stage,
+                    ..self.preferences
+                },
+            );
+            self.invalidate_activity_frame();
+            self.content
+                .lock()
+                .expect("Dashboard content")
+                .overview
+                .close_activity();
+        }
+    }
+
+    pub(super) fn set_activity_metric(&mut self, ctx: &Context, metric: Metric) {
+        if self.preferences.activity_metric != metric {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    activity_metric: metric,
+                    ..self.preferences
+                },
+            );
+        }
+    }
+
+    pub(super) fn activity_pick(&mut self, ctx: &Context, day: Option<chrono::NaiveDate>) {
+        self.content
+            .lock()
+            .expect("Dashboard content")
+            .overview
+            .pick_activity(day);
+        ctx.request_repaint_of(id());
     }
 
     pub(super) fn show_velocity(&self) -> bool {
@@ -980,6 +1074,7 @@ impl Window {
         self.models = None;
         self.fetch_error = None;
         self.activity = ActivityView::default();
+        self.invalidate_activity_frame();
     }
 
     pub(super) fn restart_detail(&mut self, collector: &Collector, primary: Option<DetailView>) {
@@ -998,6 +1093,11 @@ impl Window {
     fn desired_detail(&self) -> Option<DetailView> {
         if let Some(query) = self.trend_query() {
             query.detail(true)
+        } else if self.shows_activity() {
+            Some(DetailView::ModelTrends {
+                pricing: true,
+                extended: true,
+            })
         } else {
             self.overview_period().map(|period| {
                 dashboard::project_range(period)
@@ -1019,6 +1119,7 @@ impl Window {
         let demand = self.desired_detail().filter(|view| Some(*view) != primary);
         if demand != self.demand {
             self.demand = demand;
+            self.invalidate_activity_frame();
             self.projects = None;
             self.models = None;
             self.fetch_error = None;

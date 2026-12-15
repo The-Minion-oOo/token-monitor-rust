@@ -155,6 +155,25 @@ impl Display {
         result
     }
 
+    pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
+        let amount = usd * self.rate;
+        let minimum = if self.currency.code == "USD" {
+            10.0
+        } else {
+            1.0
+        };
+        let digits = if self.currency.digits > 0 && amount.abs() < minimum {
+            4
+        } else {
+            self.currency.digits
+        };
+        format!(
+            "{}{}",
+            self.currency.symbol,
+            language.decimal(fixed(amount, digits)),
+        )
+    }
+
     pub(super) fn localized_cost(
         self,
         language: Language,
