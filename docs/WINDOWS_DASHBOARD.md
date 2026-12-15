@@ -4,6 +4,8 @@ Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open *
 
 In the separate Dashboard’s **Settings**, use **Display mode** to choose Normal window, Floating above apps, or Desktop pinned. Desktop pinned keeps the Dashboard at its current position and size. The Dashboard saves this setting separately from the main window.
 
+**Background** follows the main app by default. You can choose Solid, Acrylic, Mica, Mica Alt, or Accent Blur for the Dashboard. Available materials depend on Windows and its transparency settings.
+
 Choose **Cost** to see verified daily estimates for the selected range. If a retained day has no source pricing, its token count stays in the ledger and the cost chart leaves a gap. A priced subtotal appears in the ledger when part of the day's usage has prices. [Matched daily cost captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
 
 Choose **Projects** in the view selector at the bottom of the window to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Day, 7D, Month, 30D, or Total. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.

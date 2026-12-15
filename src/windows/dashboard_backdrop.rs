@@ -1,0 +1,436 @@
+use super::dashboard_display_mode;
+use crate::desktop_locale::Text;
+use serde::{Deserialize, Serialize};
+use std::{
+    ffi::c_void,
+    mem::size_of,
+    ptr,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BB_TRANSITIONONMAXIMIZED, DWM_BLURBEHIND,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmEnableBlurBehindWindow,
+    DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
+use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Background {
+    Solid,
+    Acrylic,
+    Mica,
+    MicaAlt,
+    Accent,
+    #[default]
+    #[serde(other)]
+    Inherit,
+}
+
+impl Background {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Inherit,
+        Self::Solid,
+        Self::Acrylic,
+        Self::Mica,
+        Self::MicaAlt,
+        Self::Accent,
+    ];
+
+    pub(super) fn label(self) -> Text {
+        match self {
+            Self::Inherit => Text::DashboardBackgroundInherit,
+            Self::Solid => Text::DashboardBackgroundSolid,
+            Self::Acrylic => Text::DashboardBackgroundAcrylic,
+            Self::Mica => Text::DashboardBackgroundMica,
+            Self::MicaAlt => Text::DashboardBackgroundMicaAlt,
+            Self::Accent => Text::DashboardBackgroundAccent,
+        }
+    }
+
+    pub(super) fn needs_system_backdrop(self) -> bool {
+        matches!(self, Self::Mica | Self::MicaAlt)
+    }
+
+    fn effective(
+        self,
+        inherited_glass: bool,
+        system_backdrop_available: bool,
+        allowed: bool,
+    ) -> Surface {
+        if !allowed {
+            return Surface::Solid;
+        }
+        match self {
+            Self::Inherit if inherited_glass => Surface::Acrylic,
+            Self::Inherit | Self::Solid => Surface::Solid,
+            Self::Mica if system_backdrop_available => Surface::Mica,
+            Self::MicaAlt if system_backdrop_available => Surface::MicaAlt,
+            Self::Acrylic | Self::Mica | Self::MicaAlt => Surface::Acrylic,
+            Self::Accent => Surface::Accent,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Surface {
+    Solid,
+    Acrylic,
+    Mica,
+    MicaAlt,
+    Accent,
+}
+
+impl Surface {
+    fn dwm_type(self) -> i32 {
+        match self {
+            Self::Solid | Self::Accent => DWMSBT_NONE,
+            Self::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            Self::Mica => DWMSBT_MAINWINDOW,
+            Self::MicaAlt => DWMSBT_TABBEDWINDOW,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct Presentation {
+    requested: Background,
+    effective: Surface,
+    dwm_type: Option<i32>,
+    pub(super) system_backdrop_available: bool,
+    pub(super) translucent: bool,
+}
+
+impl Presentation {
+    pub(super) fn alpha(self) -> u8 {
+        if self.translucent { 89 } else { 255 }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Native {
+    window: Option<HWND>,
+    system_backdrop_available: bool,
+    current: Option<(Surface, bool, Presentation)>,
+    accent_needs_cleanup: bool,
+    retry_after: Option<Instant>,
+    next_policy_read: Option<Instant>,
+    transparency_allowed: bool,
+}
+
+impl Native {
+    pub(super) fn policy_wait(&self) -> Option<Duration> {
+        self.next_policy_read
+            .map(|next| next.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        root: HWND,
+        requested: Background,
+        inherited_glass: bool,
+        dark: bool,
+    ) -> Option<Presentation> {
+        let window = self
+            .window
+            .filter(|&window| dashboard_display_mode::is_dashboard(window))
+            .or_else(|| dashboard_display_mode::find(root))?;
+        if self.window != Some(window) {
+            *self = Self {
+                window: Some(window),
+                system_backdrop_available: dwm_type(window).is_some(),
+                ..Self::default()
+            };
+        }
+        let now = Instant::now();
+        if self.next_policy_read.is_none_or(|due| now >= due) {
+            self.transparency_allowed = system_transparency();
+            self.next_policy_read = Some(now + Duration::from_secs(2));
+        }
+        let target = requested.effective(
+            inherited_glass,
+            self.system_backdrop_available,
+            self.transparency_allowed,
+        );
+        if let Some((old_target, old_dark, mut presentation)) = self.current
+            && old_target == target
+            && old_dark == dark
+            && self.retry_after.is_none()
+        {
+            presentation.requested = requested;
+            self.current = Some((target, dark, presentation));
+            return Some(presentation);
+        }
+        if self.retry_after.is_some_and(|due| now < due) {
+            return self.current.map(|(_, _, presentation)| presentation);
+        }
+        self.retry_after = None;
+        let effective = self.apply(window, target, dark);
+        if let Some(effective) = effective {
+            let presentation = Presentation {
+                requested,
+                effective,
+                dwm_type: dwm_type(window),
+                system_backdrop_available: self.system_backdrop_available,
+                translucent: effective != Surface::Solid,
+            };
+            self.current = Some((target, dark, presentation));
+            Some(presentation)
+        } else {
+            // A partial Accent transition may have changed native state. Paint
+            // opaque until cleanup can complete and the requested mode is applied.
+            self.current = None;
+            self.retry_after = Some(now + Duration::from_millis(350));
+            None
+        }
+    }
+
+    fn apply(&mut self, window: HWND, target: Surface, dark: bool) -> Option<Surface> {
+        if self.accent_needs_cleanup && !clear_accent(window) {
+            return None;
+        }
+        self.accent_needs_cleanup = false;
+        set_attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
+        if target == Surface::Accent
+            && let Some(policy) = accent_api()
+        {
+            if !self.clear_system_backdrop(window) {
+                return None;
+            }
+            self.accent_needs_cleanup = true;
+            if set_accent(window, policy) {
+                return Some(Surface::Accent);
+            }
+            if !clear_accent(window) {
+                return None;
+            }
+            self.accent_needs_cleanup = false;
+        }
+        let target = if target == Surface::Accent {
+            Surface::Acrylic
+        } else {
+            target
+        };
+        if target != Surface::Solid {
+            if show_system_backdrop(window, target) {
+                return Some(target);
+            }
+            if matches!(target, Surface::Mica | Surface::MicaAlt)
+                && show_system_backdrop(window, Surface::Acrylic)
+            {
+                return Some(Surface::Acrylic);
+            }
+        }
+        (self.clear_system_backdrop(window) && extend_frame(window, 0)).then_some(Surface::Solid)
+    }
+
+    fn clear_system_backdrop(&self, window: HWND) -> bool {
+        !self.system_backdrop_available
+            || (set_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE)
+                && dwm_type(window) == Some(DWMSBT_NONE))
+    }
+}
+
+fn dwm_type(window: HWND) -> Option<i32> {
+    let mut value = 0_i32;
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            ptr::from_mut(&mut value).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    (result >= 0).then_some(value)
+}
+
+fn set_attribute(window: HWND, name: i32, value: i32) -> bool {
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            name as u32,
+            ptr::from_ref(&value).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
+    }
+}
+
+fn extend_frame(window: HWND, size: i32) -> bool {
+    let margins = MARGINS {
+        cxLeftWidth: size,
+        cxRightWidth: size,
+        cyTopHeight: size,
+        cyBottomHeight: size,
+    };
+    unsafe { DwmExtendFrameIntoClientArea(window, &margins) >= 0 }
+}
+
+fn show_system_backdrop(window: HWND, kind: Surface) -> bool {
+    let value = kind.dwm_type();
+    set_attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, value)
+        && extend_frame(window, -1)
+        && dwm_type(window) == Some(value)
+}
+
+// Accent is optional on Windows. Resolve the function from the already loaded
+// User32 instead of adding a required import to the desktop executable.
+#[repr(C)]
+struct AccentPolicy {
+    state: i32,
+    flags: i32,
+    color: u32,
+    animation: i32,
+}
+
+#[repr(C)]
+struct CompositionData {
+    attribute: u32,
+    value: *const c_void,
+    size: usize,
+}
+
+type CompositionApi = unsafe extern "system" fn(HWND, *const CompositionData) -> i32;
+
+fn accent_api() -> Option<CompositionApi> {
+    static API: OnceLock<Option<CompositionApi>> = OnceLock::new();
+    *API.get_or_init(|| unsafe {
+        let user32 = GetModuleHandleW(windows_sys::w!("user32.dll"));
+        if user32.is_null() {
+            return None;
+        }
+        GetProcAddress(user32, windows_sys::s!("SetWindowCompositionAttribute")).map(|entry| {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CompositionApi>(entry)
+        })
+    })
+}
+
+fn accent_policy(window: HWND, call: CompositionApi, enabled: bool) -> bool {
+    let policy = AccentPolicy {
+        state: if enabled { 4 } else { 0 },
+        flags: 0,
+        color: if enabled { 0x3a232323 } else { 0 },
+        animation: 0,
+    };
+    let data = CompositionData {
+        attribute: 19,
+        value: ptr::from_ref(&policy).cast(),
+        size: size_of::<AccentPolicy>(),
+    };
+    unsafe { call(window, &data) != 0 }
+}
+
+fn set_accent(window: HWND, call: CompositionApi) -> bool {
+    let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+    if region.is_null() {
+        return false;
+    }
+    let blur = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION | DWM_BB_TRANSITIONONMAXIMIZED,
+        fEnable: 1,
+        hRgnBlur: region,
+        fTransitionOnMaximized: 1,
+    };
+    let enabled = unsafe {
+        let result = DwmEnableBlurBehindWindow(window, &blur);
+        DeleteObject(region);
+        result >= 0
+    };
+    enabled && extend_frame(window, -1) && accent_policy(window, call, true)
+}
+
+fn clear_accent(window: HWND) -> bool {
+    let cleared = accent_api().is_some_and(|call| accent_policy(window, call, false));
+    // Restore the empty blur region that Winit installs for a transparent host.
+    // Turning off blur here can also remove the system material on the next mode.
+    let region = unsafe { CreateRectRgn(0, 0, -1, -1) };
+    if region.is_null() {
+        return false;
+    }
+    let blur = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+        fEnable: 1,
+        hRgnBlur: region,
+        fTransitionOnMaximized: 0,
+    };
+    let restored = unsafe {
+        let result = DwmEnableBlurBehindWindow(window, &blur);
+        DeleteObject(region);
+        result >= 0
+    };
+    cleared & restored & extend_frame(window, 0)
+}
+
+fn system_transparency() -> bool {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    if unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            ptr::from_mut(&mut contrast).cast(),
+            0,
+        )
+    } != 0
+        && contrast.dwFlags & HCF_HIGHCONTRASTON != 0
+    {
+        return false;
+    }
+    let mut enabled = 1_u32;
+    let mut bytes = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows_sys::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            windows_sys::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            ptr::from_mut(&mut enabled).cast(),
+            &mut bytes,
+        )
+    };
+    result != 0 || enabled != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_background_respects_the_main_window_and_windows_preferences() {
+        assert_eq!(
+            Background::Inherit.effective(false, true, true),
+            Surface::Solid
+        );
+        assert_eq!(
+            Background::Inherit.effective(true, true, true),
+            Surface::Acrylic
+        );
+        assert_eq!(
+            Background::MicaAlt.effective(false, true, true),
+            Surface::MicaAlt
+        );
+        assert_eq!(
+            Background::Mica.effective(false, false, true),
+            Surface::Acrylic
+        );
+        assert_eq!(
+            Background::Accent.effective(true, true, false),
+            Surface::Solid
+        );
+        assert_eq!(
+            serde_json::from_str::<Background>(r#""unsupported""#).unwrap(),
+            Background::Inherit
+        );
+    }
+}

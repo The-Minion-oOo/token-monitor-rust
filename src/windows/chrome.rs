@@ -174,8 +174,11 @@ impl Chrome {
     }
 
     pub(super) fn background(&self, palette: Palette) -> Color32 {
-        let [r, g, b, _] = palette.panel.to_array();
-        Color32::from_rgba_unmultiplied(r, g, b, if self.glass { 221 } else { 255 })
+        palette.panel_fill(if self.glass { 221 } else { 255 })
+    }
+
+    pub(super) fn has_glass(&self) -> bool {
+        self.glass
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui) {

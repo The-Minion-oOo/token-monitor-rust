@@ -125,7 +125,7 @@ impl Drop for Native {
     }
 }
 
-fn is_dashboard(window: HWND) -> bool {
+pub(super) fn is_dashboard(window: HWND) -> bool {
     let on_this_thread =
         unsafe { GetWindowThreadProcessId(window, ptr::null_mut()) == GetCurrentThreadId() };
     if !on_this_thread {
@@ -140,7 +140,7 @@ fn is_dashboard(window: HWND) -> bool {
             .eq(TITLE.encode_utf16())
 }
 
-fn find(root: HWND) -> Option<HWND> {
+pub(super) fn find(root: HWND) -> Option<HWND> {
     struct Search {
         root: HWND,
         matched: HWND,
