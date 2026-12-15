@@ -16,6 +16,7 @@ use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
 use snapshots::Snapshots;
+mod minimax;
 mod snapshots;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
@@ -81,8 +82,6 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Proma, ".proma-dev/sdk-config/projects"),
     (Tool::LmStudio, ".lmstudio/server-logs"),
     (Tool::Fx, ".fx/sessions"),
-    (Tool::Mcode, ".minimax/v2/sessions"),
-    (Tool::Mcode, ".mavis/v2/sessions"),
     (Tool::Mistral, ".vibe/logs/session"),
     (Tool::PrimeAgent, ".prime/agent/sessions"),
     (Tool::PrimeAgent, ".prime/agent/session-artifacts"),
@@ -108,6 +107,7 @@ struct Discovery {
 pub(super) struct Roots {
     pub roots: Vec<(Tool, PathBuf)>,
     pub snapshots: Arc<Snapshots>,
+    pub minimax: Option<Arc<tempfile::TempDir>>,
 }
 
 impl Sources {
@@ -131,6 +131,7 @@ impl Sources {
         }
         let mut roots = Roots::default();
         let mut published = Vec::new();
+        let mut profiles = Vec::new();
         for distribution in &distributions {
             if cancelled() {
                 return Roots::default();
@@ -141,12 +142,14 @@ impl Sources {
                     return Roots::default();
                 }
                 roots.roots.extend(file_roots(&home));
+                profiles.extend(minimax::profiles(&home, cancelled));
                 if let Some(path) = snapshots::published(&home) {
                     published.push(path);
                 }
             }
         }
         roots.snapshots = Arc::new(Snapshots::stage(cache_path, &published, cancelled));
+        roots.minimax = minimax::stage(cache_path, &profiles, cancelled).map(Arc::new);
         if cancelled() {
             return Roots::default();
         }

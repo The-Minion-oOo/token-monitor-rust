@@ -47,6 +47,23 @@ I ran six more generated sources under a regular WSL home. Rust and Javis v0.108
 
 I also checked Amp thread files, Copilot CLI telemetry, Kilo extension tasks from both VS Code locations, and Senpi child sessions at the home and project level. The Senpi test included an unrelated file beside the project’s task directory and kept it out of the totals. Live databases, Amp’s sync cache and VS Code Copilot chats need separate collection checks. [Fixture runner](../benchmarks/windows_wsl_usage.py)
 
+### MiniMax Code stores
+
+I ran a named Mavis profile in a disposable Alpine 3.22.8 WSL2 distribution on Windows build 26300. The snapshot and active log contain the same generated assistant reply. Rust staged the usage fields and counted that reply once. The source contains 40 input, 12 output, 6 cache read, 2 cache write, and 3 reasoning tokens. Transcript text, titles, workspace paths, and the runtime database stayed in the source profile.
+
+| Check | Result |
+| --- | ---: |
+| Rust with WSL collection off | 350 Today tokens from Windows |
+| Rust with WSL collection on | 413 Today tokens, including 63 from MiniMax Code |
+| Rust after stopping WSL and refreshing | 350 Today tokens, WSL stayed stopped |
+| Rust after starting WSL and reopening the app | 413 Today tokens |
+| Javis v0.109.0 WSL adapter with the same scanner | 60 MiniMax Code tokens |
+
+The Javis adapter gave the same 60-token result with its bundled scanner. Both scanners expose the three reasoning tokens separately. Rust includes them in the total. I also checked the scanner directly. It found the generated reply with the profile root and returned zero rows when passed the nested sessions directory.
+
+Run the WSL fixture with `--minimax`, a fresh disposable WSL2 distribution receipt, the Preview 5 scanner, and the Javis v0.109.0 source. Database-backed attribution and other file layouts remain open. [Fixture runner](../benchmarks/windows_wsl_usage.py) · [Pinned Tokscale MiniMax reader](https://github.com/Javis603/tokscale/blob/f939029b4bc8f48412127890c1b9297b83024a26/crates/tokscale-core/src/token_monitor/mcode.rs) · [Issue #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110)
+
+
 ## Windows usage regression
 
 I reran the 3,160-log Codex and Claude Code workload with WSL collection off on release build `047d9d062b98068a1e3180653885208c6d6a9c1a`. Both sets of raw results record the same Rust executable and Tokscale hashes.

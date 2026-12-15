@@ -385,6 +385,51 @@ def workspace_replay(args, root, distro):
     return {'reference': reference, 'rust': rust}
 
 
+def minimax_replay(args, root, distro):
+    now = datetime.now().astimezone()
+    home = Path(rf'\\wsl$\{distro}\home\fixture')
+    store = home / '.mavis-fixture/v2/sessions' / f'{now:%Y/%m/%d}' / 'fixture'
+
+    def collect(name, enabled, total, check=lambda *_: {}):
+        folder = root / name
+        _, env = roots_and_settings(folder)
+        write_fixture(folder, 'small')
+        config = folder / 'usage/collection.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps({'scan_wsl': enabled}), encoding='utf-8')
+        return host_compare(args.exe, args.scanner, env, folder, total, check)
+
+    def after_stop(process, _events, ready, _port, _secret):
+        subprocess.run(['wsl.exe', '--terminate', distro], capture_output=True, check=True, timeout=15)
+        require_stopped(observe_stopped(distro))
+        send_command(process, 'refresh')
+        refreshed = ready(350)
+        require_stopped(observe_stopped(distro, already_stopped=True))
+        return {'after_stop': refreshed['totalTokens'], 'stayed_stopped': True}
+
+    with start_fixture(distro):
+        store.mkdir(parents=True)
+        (store / 'manifest.json').write_text('{"sessionId":"mvs_fixture"}', encoding='utf-8')
+        row = {'message_id': 'first', 'turn_id': 'fixture:turn', 'message': {
+            'role': 'assistant', 'model': 'MiniMax-M2.5', 'provider': 'minimax',
+            'timestamp': str(int(now.timestamp() * 1000)),
+            'usage': {'input': 40, 'output': 12, 'reasoning': 3, 'cache': {'read': '6', 'write': 2},
+                      'totalTokens': 63},
+        }}
+        json_lines(store / 'snapshots/001.jsonl', [row])
+        json_lines(store / 'messages.jsonl', [row])
+        _, env = roots_and_settings(root / 'reference')
+        reference = reference_report(args, env, distro, 'mcode')
+        assert reference['clients'] == {'mcode': 60}, reference
+        disabled = collect('disabled', False, 350)
+        enabled = collect('enabled', True, 413, after_stop)
+    with start_fixture(distro):
+        restarted = collect('restarted', True, 413)
+    assert enabled['clients']['mcode'] == restarted['clients']['mcode'] == 63
+    return {'reference': reference, 'disabled': disabled, 'enabled': enabled, 'restarted': restarted}
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     if not __debug__:
@@ -397,6 +442,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--extended', action='store_true', help='Replay six sources in a non-root home')
     modes.add_argument('--workspace-tools', action='store_true', help='Replay WSL workspace and CLI files')
+    modes.add_argument('--minimax', action='store_true', help='Replay a MiniMax Code store with the v0.109.0 adapter')
     args = parser.parse_args()
     args.exe = args.exe.resolve()
     args.scanner = args.scanner.resolve()
@@ -413,6 +459,8 @@ def main():
         elif args.workspace_tools:
             with start_fixture(distro):
                 data = {'workspace': workspace_replay(args, root, distro)}
+        elif args.minimax:
+            data = {'minimax': minimax_replay(args, root, distro)}
         else:
             stopped = stopped_profile(args, root / 'stopped-before-live')
             assert not stopped['any_running_after_first_report'] and not stopped['any_running_after_exit']
