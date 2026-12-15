@@ -360,6 +360,12 @@ The Javis v0.109.0 renderer and the Rust compact layout test placed Daily Claude
 
 The paired window captures, date-control comparison, and native keyboard checks remain open.
 
+## Saved Models ranking
+
+Windows Models keeps its token or estimated-cost ranking after reopening. With the generated 140-token Codex row at $0.42 and 260-token Claude Code row at $0.17, both Javis v0.109.0 and Rust put Codex first when ranked by cost. A range without prices uses token order and keeps the saved choice for priced ranges. Home keeps token order.
+
+The Rust layout test reopens the profile after saving and checks token order, cost order, and alias search. A separate test checks failure and retry when the ranking preference cannot be written. Matched window captures and native keyboard checks remain open.
+
 ## Compact and wide header checks
 
 The Rust layout test checks Home date controls and Dashboard tabs and date controls in Light and Dark at 340 × 390 and 900 × 700 logical points. Each English label must fit inside the rendered area, and rendering must preserve the selected Month and Overview. [Rust layout test](../src/windows.rs)
