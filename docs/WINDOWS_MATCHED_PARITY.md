@@ -206,7 +206,7 @@ I opened the same generated Claude Code session in both apps on Day, in Dark mod
 | Count the items on the first shelf | 75 | 35 | 12 | 8 | 130 | $0.000723 | $0.000912 |
 | Check the next shelf | 55 | 25 | 80 | 0 | 160 | $0.000889 | $0.000700 |
 
-The fixture uses USD per million tokens of $4 input, $16 output, $1 cache read, and $5 short cache write. Both session estimates total $0.001612. Javis splits that cost by each prompt’s share of the session’s tokens. Rust uses the recorded reply categories and rates. Chrome and row spacing still differ, and Rust keeps one prompt expanded at a time.
+The fixture uses USD per million tokens of $4 input, $16 output, $1 cache read, and $5 short cache write. Both session estimates total $0.001612. Javis splits that cost by each prompt’s share of the session’s tokens. Rust uses the recorded reply categories and rates. Chrome and row spacing differ in this comparison. [Current date ranges and expanded prompts](#session-detail-date-ranges)
 
 [Compact Javis window](assets/windows-session-prompt-groups/javis-compact.jpg) · [Compact Rust window](assets/windows-session-prompt-groups/rust-compact.jpg)
 
@@ -237,3 +237,22 @@ The Rust reading expired after five minutes, showed the exact check time, and hi
 At 340 × 390, both apps showed a signed-out state with no quota meters when the generated account response had no account and required sign-in. Rust kept generic read failures separate from a confirmed sign-out. Closing Settings returned to Limits with the same Day total. [Codex App Server account response](https://learn.chatgpt.com/docs/app-server#1-check-auth-state)
 
 [Javis stale reading](assets/windows-codex-limits-states/javis-stale-wide.jpg) · [Rust expired reading](assets/windows-codex-limits-states/rust-stale-wide.jpg) · [Javis signed out](assets/windows-codex-limits-states/javis-signed-out-compact.jpg) · [Rust signed out](assets/windows-codex-limits-states/rust-signed-out-compact.jpg)
+
+## Session detail date ranges
+
+I opened one generated Claude Code session in both apps at 900 × 700 in Dark mode and 100% Windows scaling. One reply was from the previous month. A second prompt started yesterday and had replies on both sides of midnight. The last prompt and reply were from today.
+
+| Range | Javis v0.109.0 replies | Rust replies |
+| --- | ---: | ---: |
+| Day | 290 tokens | 290 tokens |
+| Yesterday | 60 tokens | 60 tokens |
+| Month | 350 tokens | 350 tokens |
+| Total | 390 tokens | 390 tokens |
+
+| Javis v0.109.0 on Day | Rust on Day |
+| --- | --- |
+| ![Javis with the two Day prompts expanded](assets/windows-session-date-detail/javis-wide.jpg) | ![Rust with the same two Day prompts expanded](assets/windows-session-date-detail/rust-wide.jpg) |
+
+Day kept the prompt from yesterday and showed only its 160-token Read reply. Yesterday showed its 60-token Edit reply. Rust kept the same session open while I changed dates. The Settings footer showed the selected date total and returned to the same session. After I appended a nine-token reply, Day rose to 299 and both Rust groups stayed expanded.
+
+The unit test covers missing and partial usage, numbering the visible replies, and keeping expanded groups after a transcript refresh. [Date and expansion regression](../src/windows/sessions/prompt_rows.rs)
