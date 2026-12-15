@@ -8,6 +8,7 @@ mod codex_limits;
 mod collection_settings;
 mod currency;
 mod dashboard;
+mod dashboard_dates;
 mod dashboard_ribbon;
 mod dashboard_trend_costs;
 mod dashboard_trends;
@@ -119,6 +120,9 @@ enum Action {
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
+    DashboardFollowMain(bool),
+    DashboardToggleRange(Period),
+    DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
     DashboardVelocity(bool),
     DashboardRibbon(dashboard_ribbon::RibbonGrouping),
@@ -476,6 +480,24 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tokens)
                 }
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
+                "dashboard-window-follow-main" => Action::DashboardFollowMain(true),
+                "dashboard-window-independent-ranges" => Action::DashboardFollowMain(false),
+                line if line.starts_with("dashboard-window-toggle-range ") => {
+                    let Ok(period) =
+                        serde_json::from_str(&line["dashboard-window-toggle-range ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardToggleRange(period)
+                }
+                line if line.starts_with("dashboard-main-ranges-fixture ") => {
+                    let Ok(fixture) =
+                        serde_json::from_str(&line["dashboard-main-ranges-fixture ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardMainRangesFixture(fixture)
+                }
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
                 line if line.starts_with("dashboard-window-range ") => {
                     let Ok(period) = serde_json::from_str(&line["dashboard-window-range ".len()..])
@@ -699,6 +721,12 @@ enum BenchmarkEvent {
         visible: bool,
         running_in_hero: usize,
         has_rate: bool,
+    },
+    DashboardPeriodButtons {
+        pane: dashboard_window::Pane,
+        order: Vec<Period>,
+        active: Period,
+        follow_main: bool,
     },
     DashboardRibbon {
         period: Period,
@@ -2080,7 +2108,23 @@ impl TrayApp {
             && ctx.input(|input| input.viewport().minimized != Some(true))
     }
 
+    fn sync_dashboard_date_buttons(&mut self, ctx: &Context) {
+        self.dashboard_window.sync_main_ranges(
+            ctx,
+            self.home_settings.date_tabs(),
+            self.home_settings.middle_range(),
+            self.home_settings.saved_default_range(),
+        );
+    }
+
+    fn open_dashboard_window(&mut self, ctx: &Context) {
+        self.sync_dashboard_date_buttons(ctx);
+        self.dashboard_window.open(ctx);
+        self.sync_detail_visibility(ctx);
+    }
+
     fn sync_detail_visibility(&mut self, ctx: &Context) {
+        self.sync_dashboard_date_buttons(ctx);
         let visible = self.view_visible(ctx);
         let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
         let local_session_list = self.page == Page::Sessions
@@ -2379,8 +2423,7 @@ impl TrayApp {
             .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
             .clicked()
         {
-            self.dashboard_window.open(ui.ctx());
-            self.sync_detail_visibility(ui.ctx());
+            self.open_dashboard_window(ui.ctx());
         }
         let query = self.trends.query();
         let frame = self.prepare_trends(
@@ -2929,8 +2972,7 @@ impl TrayApp {
                                 .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
                                 .clicked()
                             {
-                                self.dashboard_window.open(ui.ctx());
-                                self.sync_detail_visibility(ui.ctx());
+                                self.open_dashboard_window(ui.ctx());
                                 ui.close();
                             }
                             if show_usage_actions {
@@ -3669,8 +3711,7 @@ impl eframe::App for TrayApp {
                 }
                 Action::ToolAccounts(_) | Action::HubToolLabel(_, _) => {}
                 Action::OpenDashboardWindow => {
-                    self.dashboard_window.open(ctx);
-                    self.sync_detail_visibility(ctx);
+                    self.open_dashboard_window(ctx);
                 }
                 Action::CloseDashboardWindow => {
                     self.dashboard_window.close(ctx, self.benchmark);
@@ -3686,9 +3727,22 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Action::DashboardWindowRange(period) => {
-                    self.dashboard_window.set_period(period);
-                    self.dashboard_window
-                        .watch(&self.collector, self.detail_view);
+                    self.dashboard_window.set_period(ctx, period);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardFollowMain(follow) => {
+                    self.dashboard_window.set_follow_main(ctx, follow);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardToggleRange(period) => {
+                    self.dashboard_window.toggle_range(ctx, period);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardMainRangesFixture(fixture) => {
+                    if self.home_settings.apply_date_fixture(fixture).is_ok() {
+                        self.period = self.home_settings.visible_range(self.period);
+                        self.sync_detail_visibility(ctx);
+                    }
                 }
                 Action::DashboardWindowTab(pane) => {
                     self.dashboard_window.set_pane(ctx, pane);

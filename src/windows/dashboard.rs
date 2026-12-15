@@ -4,7 +4,7 @@ use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency, data_card,
     format_rate, home, model_chart,
 };
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::compact_tokens;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
@@ -18,16 +18,6 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
-
-const RANGES: [(Period, &str); 7] = [
-    (Period::Today, "DAY"),
-    (Period::Yesterday, "YDAY"),
-    (Period::Week, "WEEK"),
-    (Period::Last7, "7D"),
-    (Period::Last30, "30D"),
-    (Period::Month, "MONTH"),
-    (Period::AllTime, "TOTAL"),
-];
 
 #[derive(Default)]
 pub(super) struct Overview {
@@ -56,9 +46,24 @@ pub(super) fn inline_header(ui: &Ui) -> bool {
 }
 
 pub(super) fn ranges(ui: &mut Ui, period: &mut Period) {
+    draw_range_buttons(
+        ui,
+        period,
+        &super::dashboard_dates::ORDER,
+        Language::English,
+    );
+}
+
+pub(super) fn draw_range_buttons(
+    ui: &mut Ui,
+    period: &mut Period,
+    order: &[Period],
+    language: Language,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        for (value, label) in RANGES {
+        for &value in order {
+            let label = super::dashboard_dates::label(value, language);
             ui.selectable_value(period, value, RichText::new(label).size(11.0));
         }
     });

@@ -440,6 +440,35 @@ impl Settings {
         self.visible_range(self.saved.default_range)
     }
 
+    pub(super) fn saved_default_range(&self) -> Period {
+        self.saved.default_range
+    }
+
+    pub(super) fn apply_date_fixture(
+        &mut self,
+        fixture: super::dashboard_dates::MainFixture,
+    ) -> io::Result<()> {
+        if (!fixture.order.is_empty() && !(3..=6).contains(&fixture.order.len()))
+            || !Period::MIDDLE.contains(&fixture.middle)
+            || fixture
+                .order
+                .iter()
+                .enumerate()
+                .any(|(index, period)| fixture.order[..index].contains(period))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let saved = Layout {
+            date_tabs: fixture.order,
+            default_range: fixture.default,
+            middle_range: fixture.middle,
+            ..self.saved.clone()
+        };
+        self.save_date_preference(saved)?;
+        self.draft.default_range = fixture.default;
+        Ok(())
+    }
+
     pub(super) fn visible_range(&self, selected: Period) -> Period {
         date_tabs::visible_range(self.date_tabs(), selected)
     }
