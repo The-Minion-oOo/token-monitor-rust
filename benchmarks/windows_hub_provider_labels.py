@@ -1,4 +1,4 @@
-"""Replay shared labels and order for generated Ark plans or Z.ai Team projects."""
+"""Replay shared labels and order for generated Ark, Z.ai Team and Qoder accounts."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -29,6 +29,46 @@ console.log(JSON.stringify(inputs.map((args) => hashKey(process.argv[2], ...args
     ))
 
 
+def qoder_fixture_keys(reference, fixture):
+    program = """
+const assert = require('node:assert/strict');
+const { fetchQoderLimits } = require(process.argv[1]);
+const [personal, team] = JSON.parse(process.argv[2]).map((account) => account.quota);
+const withoutId = { ...personal };
+delete withoutId.userId;
+async function key(site, own, label, usedPercent) {
+    const result = await fetchQoderLimits({ qoderSite: site, qoderCookie: 'session=fixture' }, {
+        env: {},
+        fetch: async (url) => {
+            switch (new URL(url).pathname) {
+            case '/api/v2/me/usages/big_model_credits':
+                return { ok: true, status: 200, json: async () => own };
+            case '/api/v1/me/organization-shared-usages/big_model_credits':
+                return { ok: true, status: 200, json: async () => team };
+            case '/api/v1/me/userplan':
+                return { ok: false, status: 404 };
+            default:
+                throw new Error('Unexpected fixture route');
+            }
+        }
+    });
+    assert.equal(result.status, 'ok');
+    assert.equal(result.region, site);
+    assert.equal(result.accountKeyPortable, true);
+    assert.equal(result.windows.find((window) => window.label === label).usedPercent, usedPercent);
+    return result.accountKey;
+}
+Promise.all([key('global', personal, 'Credits', 25), key('cn', withoutId, 'Team credits', 20)])
+    .then((keys) => console.log(JSON.stringify(keys)))
+    .catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    source = reference / 'src/shared/providers/qoder/limits.js'
+    return json.loads(subprocess.check_output(
+        ['node', '-e', program, str(source), json.dumps(fixture['qoder'])],
+        encoding='utf-8', timeout=10,
+    ))
+
+
 def replay(args, root, mode, fixture, keys, private):
     hub = HubFixture(args, root / 'hub', mode)
     client_root = root / 'client'
@@ -41,6 +81,7 @@ def replay(args, root, mode, fixture, keys, private):
         if args.provider == 'volcengine'
         else ('East workspace', 'West workspace', 'West desktop', 1)
     )
+    clear_label = args.provider != 'volcengine'
     untouched = {'labels': {'fixture-other-account': 'Other workspace'}, 'order': []}
 
     def hub_value(order, label=second_label):
@@ -85,7 +126,7 @@ def replay(args, root, mode, fixture, keys, private):
         repeat_until(lambda: (hub.document()['value'] == hub_value(order, edited_label)) or None,
                      'the scoped offline label', client, timeout=30)
         load_cards(client, events, [first_label, edited_label])
-        if args.provider == 'zaiteam':
+        if clear_label:
             send_command(client, 'hub-tool-label ' + json.dumps([position, '']))
             repeat_until(lambda: (hub.document()['value'] == hub_value(order, '')) or None,
                          'the explicit label clear', client, timeout=30)
@@ -97,12 +138,25 @@ def replay(args, root, mode, fixture, keys, private):
     report = {'stock_keys_matched': True, 'live_plan_order_applied': True,
               'scoped_label_replayed_after_restart': True, 'other_provider_preserved': True,
               'shared_profile_has_one_writer': True}
-    if args.provider == 'zaiteam':
+    if clear_label:
         report['explicit_clear'] = True
     return report
 
 
 def provider_fixture(provider):
+    if provider == 'qoder':
+        source = Path(__file__).with_name('qoder_quota_fixtures.json')
+        quotas = json.loads(source.read_text(encoding='utf-8'))
+        user = 'user-1'
+        quotas['personal']['userId'] = user
+        quotas['team']['data']['user_id'] = user
+        accounts = [
+            {'url': 'https://qoder.com/api/v2/me/usages/big_model_credits',
+             'quota': quotas['personal']},
+            {'url': 'https://qoder.com.cn/api/v1/me/organization-shared-usages/big_model_credits',
+             'quota': quotas['team']},
+        ]
+        return {'qoder': accounts}, None, (user, 'session=fixture')
     if provider == 'zaiteam':
         source = Path(__file__).with_name('coding_plan_quota_fixtures.json')
         quota = json.loads(source.read_text(encoding='utf-8'))['glm_team']
@@ -126,7 +180,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam'), default='volcengine')
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder'), default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
     args = parser.parse_args()
@@ -134,7 +188,8 @@ def main():
         setattr(args, option, getattr(args, option).resolve(strict=True))
     assert sha(args.scanner) == SCANNER_SHA256
     fixture, inputs, private = provider_fixture(args.provider)
-    keys = fixture_keys(args.reference, args.provider, inputs)
+    keys = (qoder_fixture_keys(args.reference, fixture) if args.provider == 'qoder'
+            else fixture_keys(args.reference, args.provider, inputs))
     assert len(set(keys)) == 2
     with tempfile.TemporaryDirectory(prefix='token-monitor-provider-labels-') as temp:
         root = Path(temp)
@@ -146,6 +201,8 @@ def main():
     proof = {**results, 'app_exe_sha256': sha(args.exe), 'scanner_sha256': sha(args.scanner),
              'reference_hub_sha256': sha(args.reference / 'src/hub/server.js'),
              'windows_build': platform.version()}
+    if args.provider == 'qoder':
+        proof['reference_qoder_sha256'] = sha(args.reference / 'src/shared/providers/qoder/limits.js')
     args.output.write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(results))
 

@@ -16,11 +16,25 @@ You can save an edit while that Hub reconnects. The app keeps the edit across a 
 
 ## Shared labels in Tool quotas
 
-Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, or Z.ai Team. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
+Connect to a saved Hub, open **Tool quotas**, and check Notion, OpenDesign, Volcengine Ark, Z.ai Team, or Qoder. A verified result offers **Shared account label**. Notion labels follow the signed-in user and workspace. OpenDesign labels follow the workspace. Ark labels follow each verified plan. A Z.ai Team label follows the selected organization and project across API key rotation.
 
 Use **Shared settings → Account labels** to order the two Ark plans. An order saved from another desktop applies to the current result without checking the provider again. Pending edits for these providers carry over across restarts and need a build that supports provider labels. [Provider label and order replay](../benchmarks/windows_hub_provider_labels.py)
 
 I used two generated Z.ai Team projects against the Rust and Javis v0.108.0 Hubs. Both tests matched the reference project keys, applied a changed order, replayed a desktop label edit after restart, and saved an explicit clear. The other provider's labels and the saved order were preserved. The fixture uses generated quota replies. The app checks one selected Team project at a time. [Replay with `--provider zaiteam`](../benchmarks/windows_hub_provider_labels.py) · [Javis project identity](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/zaiteam/limits.js)
+
+### Qoder account labels
+
+Qoder labels follow the user ID returned by the selected quota request. The global and China sites keep separate labels, and a rotated session cookie keeps the same label when the response returns the same ID. A response with no usable ID still shows its quota.
+
+```mermaid
+flowchart LR
+    Global["Global personal quota"] --> GlobalLabel["Global shared label"]
+    China["China team quota"] --> ChinaLabel["China shared label"]
+    GlobalLabel --> Hub["Saved Hub"]
+    ChinaLabel --> Hub
+```
+
+I used generated personal and team replies with 25% and 20% used. Javis v0.109.0's Qoder adapter produced the two keys from those replies. The Rust desktop applied the saved ordering, replayed a queued edit after restart, and cleared a label against both the Rust and Javis Hubs. The unrelated provider kept its original entry. The replay supplies two cards together. A regular quota check uses the selected URL. [Replay with `--provider qoder`](../benchmarks/windows_hub_provider_labels.py) · [Javis Qoder adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/qoder/limits.js)
 
 ## Windows replay
 

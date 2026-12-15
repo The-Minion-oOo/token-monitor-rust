@@ -127,7 +127,7 @@ impl Provider {
         )
     }
 
-    fn check_with(
+    pub(super) fn check_with(
         self,
         credential: &str,
         workspace: &str,
@@ -222,7 +222,9 @@ impl Provider {
                     ("X-Requested-With", "XMLHttpRequest"),
                 ];
                 let body = get(route, http::Method::Get, &headers)?;
-                parsers::qoder_credits(&json(&body)?, route == QODER_TEAM_ROUTE)?
+                let body = json(&body)?;
+                let rows = parsers::qoder_credits(&body, route == QODER_TEAM_ROUTE)?;
+                identify(rows, qoder_identity(&body, host))
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
@@ -451,6 +453,41 @@ fn grok_user_id(input: &str) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:|".contains(&byte)))
     .then_some(input)
+}
+
+fn qoder_identity(body: &Value, host: &str) -> Option<AccountIdentity> {
+    let site = match host {
+        "qoder.com" => "global",
+        "qoder.com.cn" => "cn",
+        _ => return None,
+    };
+    let payload = body
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(body);
+    let camel = payload.get("userId").filter(|value| !value.is_null());
+    let snake = payload.get("user_id").filter(|value| !value.is_null());
+    let user_id = |value: &Value| {
+        if let Some(id) = value.as_str() {
+            let id = id.trim();
+            (valid_id(id) && !id.eq_ignore_ascii_case("unknown")).then(|| id.to_owned())
+        } else {
+            value
+                .as_u64()
+                .filter(|&id| (1..=9_007_199_254_740_991).contains(&id))
+                .map(|id| id.to_string())
+        }
+    };
+    let id = user_id(camel.or(snake)?)?;
+    if let Some(other) = snake.filter(|_| camel.is_some())
+        && user_id(other).as_deref() != Some(id.as_str())
+    {
+        return None;
+    }
+    Some(AccountIdentity::from_verified_parts(
+        AccountProvider::Qoder,
+        &[site, &format!("user:{id}")],
+    ))
 }
 
 fn qoder_target(input: &str) -> Option<(&'static str, &'static str)> {
