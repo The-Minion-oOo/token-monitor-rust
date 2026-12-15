@@ -1,6 +1,6 @@
 # Windows Sessions visual pass
 
-[Latest screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+[Latest matched Sessions list](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search) · [Earlier Windows screenshots and replay](WINDOWS_FINAL_VISUAL.md)
 
 I opened Javis v0.108.0 and Rust with the same Codex archive and live Claude Code fixture. I compared both Windows views at 900 × 700 content size and 100% scaling. I also checked compact Rust at 430 × 580 in light mode with the largest text setting.
 
@@ -8,7 +8,7 @@ The Sessions list follows the reference layout. Date choices and the period tota
 
 Opening a row shows a single-session view with a back breadcrumb and expandable replies. I typed **wa**, opened **Warehouse count audit** with Enter, expanded the replies, and went back. Focus returned to the same filtered result. Windows exposed the title, tool, token count, and date in the accessible name for that row. The archived session showed **240 tokens** over two replies. In compact light mode, **Day** showed only the **290-token** Claude Code session.
 
-![Current Windows Sessions with the shared Codex and Claude Code fixture.](assets/windows-sessions.jpg)
+![Earlier Windows Sessions with the shared Codex and Claude Code fixture.](assets/windows-sessions.jpg)
 
 [Expanded replies](assets/windows-session-details.jpg) · [Compact light mode](assets/windows-sessions-light.jpg) · [Keyboard focus](assets/windows-sessions-keyboard.jpg)
 

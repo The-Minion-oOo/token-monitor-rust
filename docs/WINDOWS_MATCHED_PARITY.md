@@ -154,3 +154,17 @@ I ran both builds on Windows 11 build 26300 on a Ryzen 7 9800X3D. Both used fres
 | Hidden CPU, both 20-second samples | 1.363 / 1.130 CPU-s/min | 4.993 / 6.476 CPU-s/min |
 
 Each app showed the expected totals on all 16 live updates. Javis readiness uses visible Today text. Rust readiness uses the matching render event. History readiness covers Yesterday, This Month, and Last 30 Days in Rust. The open resource samples compare Javis Dashboard and Rust Home and include child processes. Rust used more CPU in both hidden-window samples. [Javis raw data](../benchmarks/windows_matched_home_electron_results.json) · [Rust raw data](../benchmarks/windows_matched_home_rust_results.json) · [Replay commands](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+
+## Sessions list and search
+
+I compared the local Sessions list in Javis v0.109.0 and Rust with the same two generated sessions, 100% Windows scaling, and Light mode. Both Day views showed one 290-token Claude Code session. Month and Total showed 630 tokens. Most tokens put the older 340-token Codex session first. Newest put the Claude Code session first.
+
+| Javis v0.109.0 at 900 × 700 | Rust at 900 × 700 |
+| --- | --- |
+| ![Javis Sessions sorted by token count](assets/windows-sessions-list/javis-wide.jpg) | ![Rust Sessions sorted by token count](assets/windows-sessions-list/rust-wide.jpg) |
+
+When both tools were present, the footer listed All, Claude Code, and Codex. Selecting Codex narrowed the list to 340 tokens while the period total stayed at 630. I checked matching and unmatched titles, returned to the same search from Settings, and used Escape to clear the query and then close search. The second Escape returned focus to Search sessions.
+
+Both lists fit at 340 × 390. Javis displays call counts, cache share, and live activity in the row. Rust marks the period cost as partial when a session lacks a price. The row activity details and sessions retained after deleting source logs remain open.
+
+[Compact Javis window](assets/windows-sessions-list/javis-compact.jpg) · [Compact Rust window](assets/windows-sessions-list/rust-compact.jpg) · [Rust title search](assets/windows-sessions-list/rust-search.jpg) · [Issue #237](https://github.com/The-Minion-oOo/token-monitor-rust/issues/237)
