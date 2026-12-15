@@ -42,6 +42,7 @@ catalog! {
     Limits => ["Limits", "用量上限", "用量上限", "한도", "利用上限", "Limites", "Límites"],
     CodexLimits => ["Codex limits", "Codex 用量上限", "Codex 用量上限", "Codex 한도", "Codex の利用上限", "Limites do Codex", "Límites de Codex"],
     ClaudeLimits => ["Claude Code limits", "Claude Code 用量上限", "Claude Code 用量上限", "Claude Code 한도", "Claude Code の利用上限", "Limites do Claude Code", "Límites de Claude Code"],
+    Tools => ["Tools", "工具", "工具", "도구", "ツール", "Ferramentas", "Herramientas"],
     ToolQuotas => ["Tool quotas", "工具配額", "工具配额", "도구 할당량", "ツールの割り当て", "Cotas das ferramentas", "Cuotas de las herramientas"],
     Status => ["Status", "狀態", "状态", "상태", "ステータス", "Status", "Estado"],
     Plugins => ["Plugins", "外掛", "插件", "플러그인", "プラグイン", "Plugins", "Complementos"],

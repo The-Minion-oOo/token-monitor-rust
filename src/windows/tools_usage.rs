@@ -1,0 +1,117 @@
+use super::appearance::Palette;
+use super::{Page, Period, TrayApp, model_settings, muted, show_cost_metric};
+use crate::desktop_locale;
+use crate::usage::Tool;
+use eframe::egui::{self, RichText, Ui};
+use std::cmp::Reverse;
+
+impl TrayApp {
+    pub(super) fn tools_usage_ui(&mut self, ui: &mut Ui) {
+        self.workspace_navigation(ui, Page::Tools);
+        if self.page != Page::Tools {
+            return;
+        }
+        let period = self.period;
+        let usage = self.usage_for_period(period);
+        self.show_period_total(ui, &usage, true);
+        if !matches!(period, Period::Today | Period::Month | Period::AllTime) {
+            ui.small(desktop_locale::text(ui, period.title()));
+        }
+        if period != Period::Yesterday && self.snapshot_saved && self.snapshot.is_some() {
+            ui.small("Showing saved usage for today.");
+        }
+        let range_error = match period {
+            Period::Today => None,
+            Period::AllTime => self.lifetime_error,
+            _ => self.history_error,
+        };
+        for message in [self.message, range_error, self.price_message]
+            .into_iter()
+            .flatten()
+        {
+            ui.small(message);
+        }
+        let Some(totals) = usage.totals else {
+            if range_error.is_none() && self.message.is_none() {
+                ui.small("Reading tool usage…");
+            }
+            return;
+        };
+        let mut tools: Vec<_> = Tool::ALL
+            .into_iter()
+            .filter(|tool| totals[tool.index()] != 0)
+            .collect();
+        tools.sort_by_key(|tool| Reverse(totals[tool.index()]));
+        let Some(peak) = tools.first().map(|tool| totals[tool.index()]) else {
+            ui.small("No tool usage in this date range.");
+            return;
+        };
+        let total = totals.into_iter().sum::<u128>();
+        let palette = Palette::workspace(ui);
+        let language = desktop_locale::language(ui);
+        let currency = self.currency.display();
+        let aliases = &self.model_settings.aliases;
+        egui::ScrollArea::vertical()
+            .id_salt("tools-usage")
+            .show(ui, |ui| {
+                for tool in tools {
+                    let tokens = totals[tool.index()];
+                    let share = 100.0 * tokens as f64 / total as f64;
+                    let heading =
+                        format!("{} · {} · {share:.1}%", tool.name(), language.count(tokens));
+                    let report = usage.pricing;
+                    egui::CollapsingHeader::new(RichText::new(heading).monospace())
+                        .id_salt(tool.name())
+                        .show(ui, |ui| {
+                            if let Some(tool_price) =
+                                report.and_then(|report| report.tools.get(&tool))
+                            {
+                                let unpriced = u128::from(tool_price.unpriced_tokens);
+                                let price = currency.localized_cost(
+                                    language,
+                                    tool_price.cost_usd,
+                                    tokens,
+                                    unpriced,
+                                );
+                                show_cost_metric(ui, (&price, unpriced, currency));
+                            }
+                            if let Some(models) = report.and_then(|report| report.models.get(&tool))
+                            {
+                                let mut rows: Vec<_> = models.iter().collect();
+                                rows.sort_by_key(|(model, value)| {
+                                    (Reverse(value.tokens.total()), *model)
+                                });
+                                for (model, value) in rows {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(model_settings::label(aliases, model))
+                                            .on_hover_text(model);
+                                        ui.label(
+                                            RichText::new(language.count(value.tokens.total()))
+                                                .color(muted(ui)),
+                                        );
+                                    });
+                                }
+                            } else {
+                                ui.small("No model breakdown is available for this range.");
+                            }
+                        });
+                    let (bar, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 4.0),
+                        egui::Sense::hover(),
+                    );
+                    let fill = egui::Rect::from_min_size(
+                        bar.min,
+                        egui::vec2(
+                            bar.width() * (tokens as f64 / peak as f64).max(0.02) as f32,
+                            bar.height(),
+                        ),
+                    );
+                    ui.painter()
+                        .rect_filled(bar, 2.0, palette.secondary.gamma_multiply(0.20));
+                    ui.painter()
+                        .rect_filled(fill, 2.0, palette.tool_color(tool));
+                    ui.add_space(6.0);
+                }
+            });
+    }
+}

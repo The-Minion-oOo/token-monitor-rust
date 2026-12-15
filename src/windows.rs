@@ -26,6 +26,7 @@ mod startup;
 mod subscriptions;
 mod surface;
 mod tool_limits;
+mod tools_usage;
 mod top_ups;
 mod tray;
 
@@ -77,6 +78,7 @@ enum Action {
     SettingsTray,
     TrayDisplay(tray::Layout),
     Sessions,
+    Tools,
     CodexLimits,
     CodexAccount(codex_limits::accounts::BenchmarkCommand),
     CodexProxy(proxy::Saved),
@@ -405,6 +407,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
                 "sessions" => Action::Sessions,
+                "tools" => Action::Tools,
                 "codex-limits" => Action::CodexLimits,
                 "confirm-codex-profile" => {
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Confirm)
@@ -1049,6 +1052,7 @@ fn range_totals(days: &[ChartDay]) -> Option<ByTool<u128>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Usage,
+    Tools,
     Models,
     Projects,
     Sessions,
@@ -1766,6 +1770,7 @@ impl TrayApp {
                 | Page::Plugins
                 | Page::Dashboard
                 | Page::Models
+                | Page::Tools
                 | Page::Projects
                 | Page::Sessions
                 | Page::Subscriptions
@@ -2682,9 +2687,10 @@ impl TrayApp {
         let palette = Palette::workspace(ui);
         let is_settings = self.page == Page::Settings;
         let is_home = self.page == Page::Usage;
+        let show_usage_actions = is_home || self.page == Page::Tools;
         let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
         let codex_limits = current == Page::CodexLimits;
-        let compact = !is_settings && (is_home || local_sessions || codex_limits);
+        let compact = !is_settings && (show_usage_actions || local_sessions || codex_limits);
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
             .show_separator_line(!(local_sessions || codex_limits) || is_settings)
@@ -2705,6 +2711,7 @@ impl TrayApp {
                         Page::Dashboard => Text::Dashboard,
                         Page::Projects => Text::Projects,
                         Page::Sessions => Text::Sessions,
+                        Page::Tools => Text::Tools,
                         Page::ProviderStatus => Text::Status,
                         Page::Plugins => Text::Plugins,
                         Page::Subscriptions => Text::Subscriptions,
@@ -2726,6 +2733,7 @@ impl TrayApp {
                         egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
                             for (label, page) in [
                                 (Text::Home, Page::Usage),
+                                (Text::Tools, Page::Tools),
                                 (Text::Dashboard, Page::Dashboard),
                                 (Text::Projects, Page::Projects),
                                 (Text::Sessions, Page::Sessions),
@@ -2747,7 +2755,7 @@ impl TrayApp {
                                     ui.close();
                                 }
                             }
-                            if is_home {
+                            if show_usage_actions {
                                 ui.separator();
                                 if ui
                                     .button(desktop_locale::text(ui, Text::RefreshUsage))
@@ -2866,6 +2874,10 @@ impl TrayApp {
     }
 
     fn period_total(&self, ui: &mut Ui, period: Period) {
+        self.show_period_total(ui, &self.usage_for_period(period), false);
+    }
+
+    fn usage_for_period(&self, period: Period) -> RangeUsage<'_> {
         let current = UsageView::current(
             Local::now().date_naive(),
             self.snapshot.as_ref(),
@@ -2873,10 +2885,13 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let usage = match period {
+        match period {
             Period::Today | Period::AllTime => current.range(period, None),
             period => current.selected_range(period).1,
-        };
+        }
+    }
+
+    fn show_period_total(&self, ui: &mut Ui, usage: &RangeUsage<'_>, include_cost_breakdown: bool) {
         let palette = Palette::workspace(ui);
         let language = desktop_locale::language(ui);
         ui.label(
@@ -2895,11 +2910,13 @@ impl TrayApp {
                 .strong(),
         );
         if let Some(report) = usage.pricing {
-            ui.small(
-                RichText::new(estimated_cost(report, self.currency.display(), language).0)
-                    .monospace()
-                    .color(palette.secondary),
-            );
+            let currency = self.currency.display();
+            let (price, unpriced) = estimated_cost(report, currency, language);
+            if include_cost_breakdown {
+                show_cost_metric(ui, (&price, unpriced, currency));
+            } else {
+                ui.small(RichText::new(price).monospace().color(palette.secondary));
+            }
         }
     }
 
@@ -3273,6 +3290,10 @@ impl eframe::App for TrayApp {
                         self.sync_quota_sources();
                     }
                 }
+                Action::Tools => {
+                    self.set_page(Page::Tools, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::Sessions => {
                     self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
@@ -3590,7 +3611,7 @@ impl eframe::App for TrayApp {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
-                if matches!(self.page, Page::Usage | Page::CodexLimits) {
+                if matches!(self.page, Page::Usage | Page::Tools | Page::CodexLimits) {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
                     ui.add_space(16.0);
@@ -3616,6 +3637,10 @@ impl eframe::App for TrayApp {
                     }
                     Page::Sessions => {
                         self.session_history_ui(ui);
+                        return;
+                    }
+                    Page::Tools => {
+                        self.tools_usage_ui(ui);
                         return;
                     }
                     Page::Models => {
