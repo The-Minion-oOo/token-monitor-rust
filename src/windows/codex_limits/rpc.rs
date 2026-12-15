@@ -107,7 +107,18 @@ fn reset_credits(value: &Value) -> Option<NonZeroU64> {
             .filter(|value| !value.is_null())
             .or_else(|| value.get("rate_limits"))
     };
-    let reading = reading(value).or_else(|| codex.or_else(direct).and_then(reading))?;
+    let reading = reading(value).or_else(|| {
+        codex
+            .or_else(direct)
+            .filter(|bucket| {
+                ["limitId", "limit_id"]
+                    .into_iter()
+                    .filter_map(|key| bucket.get(key))
+                    .filter(|id| !id.is_null())
+                    .all(|id| id.as_str() == Some("codex"))
+            })
+            .and_then(reading)
+    })?;
     let count = [
         "availableCount",
         "available_count",
@@ -705,6 +716,24 @@ mod tests {
                 Some(2)
             );
         }
+        for other in [json!({"limitId": "other"}), json!({"limit_id": "other"})] {
+            let mut bucket = payload["rateLimits"].clone();
+            bucket
+                .as_object_mut()
+                .unwrap()
+                .extend(other.as_object().unwrap().clone());
+            bucket["rateLimitResetCredits"] = json!({"availableCount": 99});
+            let reading = replay(json!({"rateLimits": bucket})).unwrap();
+            assert!(!reading.windows.is_empty());
+            assert_eq!(reading.reset_credits, None);
+        }
+        assert_eq!(
+            reset_credits(&json!({"rateLimits": {
+                "limitId": "codex", "limit_id": "other",
+                "rateLimitResetCredits": {"availableCount": 99}
+            }})),
+            None
+        );
         assert!(replay(json!({"rateLimitResetCredits": {"availableCount": 2}})).is_err());
         assert!(
             replay(json!({
