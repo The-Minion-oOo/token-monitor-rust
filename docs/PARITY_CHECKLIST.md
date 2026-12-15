@@ -107,7 +107,8 @@ I reopened visual parity after comparing the two builds with the same generated 
 - [ ] **V10 Settings and Appearance.** Compare each shared section and verify theme, text size, layout changes, and return navigation.
   - [x] Compare section order, the compact usage footer, accordion navigation, keyboard focus, and return to Home. [Issue #245](https://github.com/The-Minion-oOo/token-monitor-rust/issues/245) · [PR #246](https://github.com/The-Minion-oOo/token-monitor-rust/pull/246) · [Results](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
   - [ ] Compare expanded General, Main, and Window controls.
-  - [ ] Compare Appearance themes, text sizes, and window scaling.
+  - [x] Compare saved zoom with independent text size, profile import, and the shortcut recorder. [Issue #276](https://github.com/The-Minion-oOo/token-monitor-rust/issues/276) · [PR #277](https://github.com/The-Minion-oOo/token-monitor-rust/pull/277) · [Results](WINDOWS_MATCHED_PARITY.md#saved-windows-zoom)
+  - [ ] Compare remaining Appearance controls and window scaling with native input.
   - [ ] Compare expanded Collection, AI Tool Limits, Subscriptions, Multi-device Sync, and Plugins controls.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
   - [x] Compare current, expired, and signed-out readings, generated credits and quotas, and Settings return. [Issue #247](https://github.com/The-Minion-oOo/token-monitor-rust/issues/247) · [PR #248](https://github.com/The-Minion-oOo/token-monitor-rust/pull/248) · [Results](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states)
