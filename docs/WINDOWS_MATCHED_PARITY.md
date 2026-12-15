@@ -223,3 +223,17 @@ I opened Collection, scrolled to Sync, and opened it directly. Collection closed
 Language is under General on Windows. The compact replay checks the same seven choices and date formats, a saved language after restart, and switching back to English. Section icons, summaries, and expanded control layouts still differ.
 
 [Compact Javis window](assets/windows-settings-sections/javis-compact.jpg) · [Compact Rust window](assets/windows-settings-sections/rust-compact.jpg) · [Language replay](../benchmarks/desktop_locale_replay.py)
+
+## Windows Codex Limits states
+
+I opened Limits on the same generated 290-token Day in Javis v0.109.0 and Rust. Both windows were in Dark mode at 100% Windows scaling. At 900 × 700, both showed 65% remaining for Session, 80% for Weekly, and 84 credits from the same generated App Server reading. Both used the same reset timestamps. The countdowns round at different precisions.
+
+| Javis v0.109.0 with a current reading | Rust with a current reading |
+| --- | --- |
+| ![Javis with the generated session and weekly quota meters](assets/windows-codex-limits-states/javis-current-wide.jpg) | ![Rust with the matching meters and credit balance](assets/windows-codex-limits-states/rust-current-wide.jpg) |
+
+The Rust reading expired after five minutes, showed the exact check time, and hid the percentages and credit balance. I marked the same generated values stale in the isolated Javis run. Javis kept the values visible with a stale label. I then made the Rust refresh fail and checked that the old values stayed hidden.
+
+At 340 × 390, both apps showed a signed-out state with no quota meters when the generated account response had no account and required sign-in. Rust kept generic read failures separate from a confirmed sign-out. Closing Settings returned to Limits with the same Day total. [Codex App Server account response](https://learn.chatgpt.com/docs/app-server#1-check-auth-state)
+
+[Javis stale reading](assets/windows-codex-limits-states/javis-stale-wide.jpg) · [Rust expired reading](assets/windows-codex-limits-states/rust-stale-wide.jpg) · [Javis signed out](assets/windows-codex-limits-states/javis-signed-out-compact.jpg) · [Rust signed out](assets/windows-codex-limits-states/rust-signed-out-compact.jpg)

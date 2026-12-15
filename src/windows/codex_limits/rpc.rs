@@ -91,6 +91,7 @@ fn credits(value: &Value) -> Option<Credits> {
 pub(super) enum Error {
     Missing,
     Start,
+    SignedOut,
     Unavailable,
     TimedOut,
     DifferentAccount,
@@ -339,9 +340,10 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     };
     let checked = Utc::now();
     let account = if before.is_some() && !account_changed {
-        let after = read_account(&mut input, &mut output, 4, &mut account_changed)
-            .ok()
-            .flatten();
+        let after = match read_account(&mut input, &mut output, 4, &mut account_changed) {
+            Err(Error::SignedOut) => return Err(Error::SignedOut),
+            other => other.ok().flatten(),
+        };
         before.filter(|before| !account_changed && Some(before) == after.as_ref())
     } else {
         None
@@ -368,6 +370,11 @@ fn read_account(
     let Some(value) = response(output, id, account_changed).ok() else {
         return Ok(None);
     };
+    if value.get("account").is_some_and(Value::is_null)
+        && value.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
+    {
+        return Err(Error::SignedOut);
+    }
     Ok(account(&value))
 }
 
@@ -528,6 +535,56 @@ mod tests {
         let error = b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{\"account\":null}}\n{\"id\":2,\"error\":{}}\n";
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
         assert!(parse(&json!({"unrelated": true})).is_err());
+    }
+
+    #[test]
+    fn signed_out_requires_an_explicit_missing_account_and_required_auth() {
+        let replay = |account_read| {
+            let mut replies = Vec::new();
+            for message in [
+                json!({"id": 1, "result": {}}),
+                json!({"id": 3, "result": account_read}),
+                json!({"id": 2, "error": {}}),
+            ] {
+                send(&mut replies, message).unwrap();
+            }
+            exchange(Vec::new(), replies.as_slice())
+        };
+        assert!(matches!(
+            replay(json!({"account": null, "requiresOpenaiAuth": true})),
+            Err(Error::SignedOut)
+        ));
+        for other in [
+            json!({"account": null, "requiresOpenaiAuth": false}),
+            json!({"account": null}),
+            json!({"requiresOpenaiAuth": true}),
+            json!({"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}),
+        ] {
+            assert!(matches!(replay(other), Err(Error::Unavailable)));
+        }
+    }
+
+    #[test]
+    fn sign_out_during_a_quota_read_discards_the_returned_quota() {
+        let mut replies = Vec::new();
+        for message in [
+            json!({"id": 1, "result": {}}),
+            json!({"id": 3, "result": {
+                "userId": "fixture-user",
+                "account": {"type": "chatgpt"},
+                "workspaceRouting": {"chatgptAccountId": "fixture-workspace"}
+            }}),
+            json!({"id": 2, "result": {"rateLimits": {
+                "primary": {"usedPercent": 35, "windowDurationMins": 300}
+            }}}),
+            json!({"id": 4, "result": {"account": null, "requiresOpenaiAuth": true}}),
+        ] {
+            send(&mut replies, message).unwrap();
+        }
+        assert!(matches!(
+            exchange(Vec::new(), replies.as_slice()),
+            Err(Error::SignedOut)
+        ));
     }
 
     #[test]

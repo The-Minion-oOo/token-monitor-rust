@@ -106,6 +106,8 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] Compare Appearance themes, text sizes, and window scaling.
   - [ ] Compare expanded Collection, AI Tool Limits, Subscriptions, Multi-device Sync, and Plugins controls.
 - [ ] **V11 Codex Limits view.** Compare available, signed-out, and stale states at the same range and window size.
+  - [x] Compare current, expired, and signed-out readings, generated credits and quotas, and Settings return. [Issue #247](https://github.com/The-Minion-oOo/token-monitor-rust/issues/247) · [PR #248](https://github.com/The-Minion-oOo/token-monitor-rust/pull/248) · [Results](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states)
+  - [ ] Compare account controls and finish the remaining reset and credit presentation differences.
 - [ ] **V12 Windows tray.** Compare the tray icon, tooltip, and menu using the same usage, preferences, and Windows taskbar placement.
 - [ ] **V13 Edge Dock.** Compare layout and reveal behavior at the same display edges, then check two monitors with mixed DPI.
 - [ ] **V14 Floating bubble.** Compare size, indicators, shortcuts, and fullscreen behavior at matching display bounds.

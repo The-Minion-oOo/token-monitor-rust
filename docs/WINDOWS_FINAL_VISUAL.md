@@ -8,7 +8,7 @@ Home puts the quota meters below the usage summary and the activity calendar abo
 
 [Same fixture in Javis](assets/windows-final-reference-home.jpg) · [Compact Light Home](assets/windows-final-compact.jpg) · [Dashboard Overview](assets/windows-final-dashboard.jpg) · [Trends](assets/windows-final-trends.jpg) · [Projects](assets/windows-final-projects.jpg) · [Activity](assets/windows-final-activity.jpg) · [Earlier Settings](assets/windows-final-settings.jpg) · [Codex Limits](assets/windows-final-limits.jpg)
 
-[Current matched Settings captures](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
+[Current matched Settings captures](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Current Codex Limits states](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states)
 
 ## Session replies
 

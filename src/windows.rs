@@ -2677,10 +2677,11 @@ impl TrayApp {
         let is_settings = self.page == Page::Settings;
         let is_home = self.page == Page::Usage;
         let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
-        let compact = !is_settings && (is_home || local_sessions);
+        let codex_limits = current == Page::CodexLimits;
+        let compact = !is_settings && (is_home || local_sessions || codex_limits);
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
-            .show_separator_line(!local_sessions || is_settings)
+            .show_separator_line(!(local_sessions || codex_limits) || is_settings)
             .frame(
                 egui::Frame::new()
                     .fill(palette.panel)
@@ -2689,7 +2690,7 @@ impl TrayApp {
             .show(ui, |ui| {
                 if local_sessions && !is_settings {
                     self.session_view.tool_filters(ui, palette);
-                } else {
+                } else if !codex_limits || is_settings {
                     ui.separator();
                 }
                 ui.horizontal(|ui| {
@@ -2770,10 +2771,14 @@ impl TrayApp {
                                 self.collector.refresh_prices();
                                 ui.close();
                             }
-                            } else if compact && local_sessions {
+                            } else if compact {
                                 ui.separator();
                                 if ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
-                                    self.refresh_detail();
+                                    if codex_limits {
+                                        self.codex_limits.refresh(ui.ctx());
+                                    } else {
+                                        self.refresh_detail();
+                                    }
                                     ui.close();
                                 }
                             }
@@ -3560,7 +3565,7 @@ impl eframe::App for TrayApp {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui);
-                if self.page == Page::Usage {
+                if matches!(self.page, Page::Usage | Page::CodexLimits) {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
                     ui.add_space(16.0);
@@ -3595,25 +3600,35 @@ impl eframe::App for TrayApp {
                     page @ (Page::CodexLimits | Page::ClaudeLimits) => {
                         self.workspace_navigation(ui, page);
                         if self.page == page {
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        for (period, label) in [
-                                            (Period::AllTime, Text::Total),
-                                            (Period::Month, Text::Month),
-                                            (Period::Today, Text::Day),
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.period,
-                                                period,
-                                                desktop_locale::text(ui, label),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(12.0);
+                            if page == Page::ClaudeLimits {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            for (period, label) in [
+                                                (Period::AllTime, Text::Total),
+                                                (Period::Month, Text::Month),
+                                                (Period::Today, Text::Day),
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut self.period,
+                                                    period,
+                                                    desktop_locale::text(ui, label),
+                                                );
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(12.0);
+                            }
+                            if page == Page::CodexLimits
+                                && !matches!(
+                                    self.period,
+                                    Period::Today | Period::Month | Period::AllTime
+                                )
+                            {
+                                ui.small(desktop_locale::text(ui, self.period.title()));
+                            }
                             self.workspace_total(ui);
                             ui.add_space(10.0);
                             let limits = if page == Page::CodexLimits {
