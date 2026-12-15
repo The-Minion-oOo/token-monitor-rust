@@ -404,3 +404,20 @@ I used the small replay fixture, added a second Codex reply two minutes before t
 Rust reused the lifetime scanner graph. A new reply brought the counters to 1,890 tokens, 10 messages, and 9m. After I removed an older log, All Time covered the available logs and showed 1,680 tokens, 9 messages, and 9m. Last 30 days kept 1,470 retained tokens and left the activity counters blank. [Existing All Time coverage](WINDOWS_MODEL_PRICING.md#compare-with-javis)
 
 The separate Dashboard window, extra summary panels, alternate topology views, and matched native captures remain open.
+
+## Recent Tools costs and model rows
+
+I replayed the same generated Codex and Claude Code logs in Javis v0.109.0 and Rust. Both apps showed the same per-tool token counts, estimates, and expanded model rows across the four ranges. The table shows the totals across tools.
+
+| Range | Tokens | Estimated USD |
+| --- | ---: | ---: |
+| Yesterday | 260 | $0.00176 |
+| Week | 660 | $0.00476 |
+| Last 7 Days | 660 | $0.00476 |
+| Last 30 Days | 920 | $0.00652 |
+
+The fixture uses the existing Windows Tools pricing example plus one further Claude Code reply 12 days earlier with the same token usage as yesterday's reply. The Week result uses the Sunday boundary. [Fixture and pricing setup](../benchmarks/windows_tools_usage.py)
+
+After I removed yesterday's Claude Code log, Rust kept the 920 archived tokens in Last 30 Days and left costs and model rows unavailable. Restoring the file and refreshing brought the same rows and prices back. The scanner's existing recent model scan reads the four additional windows in the same batch. A range needs matching dated source data before Tools shows its details.
+
+The remembered middle date tab, native layout, and keyboard checks still need work.
