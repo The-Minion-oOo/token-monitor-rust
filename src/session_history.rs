@@ -35,7 +35,7 @@ impl SessionRange {
             .is_none_or(|(first, last)| date.is_some_and(|date| (first..=last).contains(&date)))
     }
 
-    fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         let ago = |days| {
             today
                 .checked_sub_days(Days::new(days))

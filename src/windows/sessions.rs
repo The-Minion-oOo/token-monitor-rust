@@ -9,6 +9,10 @@ use crate::usage::{Session, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 
+mod prompt_rows;
+pub(super) use prompt_rows::PromptRows;
+use prompt_rows::Row as DetailRow;
+
 impl SessionView {
     pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
         self.sync_period(Local::now().date_naive());
@@ -74,8 +78,8 @@ impl SessionView {
         self.reset_scroll = true;
     }
 
-    pub(super) fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
-        let mut period = match self.range {
+    pub(super) fn selected_period(&self) -> Period {
+        match self.range {
             SessionRange::Today => Period::Today,
             SessionRange::Yesterday => Period::Yesterday,
             SessionRange::ThisWeek => Period::Week,
@@ -83,7 +87,11 @@ impl SessionView {
             SessionRange::ThisMonth => Period::Month,
             SessionRange::Last30Days => Period::Last30,
             SessionRange::AllDates => Period::AllTime,
-        };
+        }
+    }
+
+    pub(super) fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
+        let mut period = self.selected_period();
         chrome.home_header(ui, |ui| home_dates(ui, &mut period));
         let range = period.session_range();
         if self.range != range {
@@ -236,14 +244,17 @@ impl SessionView {
         currency: currency::Display,
     ) -> Option<usize> {
         self.sync_period(today);
-        self.heading(ui, currency);
+        if self.selected.is_none() {
+            self.heading(ui, currency);
+        }
         if !matches!(
             self.range,
             SessionRange::Today | SessionRange::ThisMonth | SessionRange::AllDates
         ) {
             ui.small(self.range.label());
         }
-        if let Some((_, _, report)) = &self.period
+        if self.selected.is_none()
+            && let Some((_, _, report)) = &self.period
             && let Some(tool) = self.tool
             && let Some(selected) = report.tools[tool.index()]
         {
@@ -317,17 +328,14 @@ impl SessionView {
                 })
                 .max()
                 .unwrap_or(0);
-            if self.selected.is_some_and(|i| !self.matches.contains(&i)) {
-                self.selected = None;
-                self.focus_details = false;
-            }
             self.filtered_day = Some(today);
         }
         if std::mem::take(&mut self.select_first)
             && let Some(&position) = self.matches.first()
         {
             self.selected = Some(position);
-            self.open_group = Some(0);
+            self.prompts = PromptRows::default();
+            self.prompts.open_on_load = true;
             self.focus_details = true;
         }
         if let Some(position) = self.selected {
@@ -384,7 +392,7 @@ impl SessionView {
                 }
                 if response.clicked() {
                     self.selected = Some(i);
-                    self.open_group = None;
+                    self.prompts = PromptRows::default();
                     self.focus_details = !response.clicked_by(egui::PointerButton::Primary);
                     ui.ctx().request_repaint();
                 }
@@ -428,7 +436,7 @@ impl SessionView {
                             .clicked()
                         {
                             self.prompts_by_tokens = !self.prompts_by_tokens;
-                            self.prompt_order.clear();
+                            self.prompts.invalidate();
                         }
                     });
                 }
@@ -443,6 +451,7 @@ impl SessionView {
                 self.focus_result = Some((row.session.tool, row.session.id.clone()));
             }
             self.selected = None;
+            self.prompts = PromptRows::default();
             ui.ctx().request_repaint();
             return;
         }
@@ -453,12 +462,16 @@ impl SessionView {
         );
         ui.small(RichText::new("This device").color(palette.secondary));
         if row.is_retained() {
-            if let Some((Some(day), tokens)) = row.coverage(scope.0, scope.1) {
-                ui.small(day.to_string());
+            if let Some((day, tokens)) = row.coverage(scope.0, scope.1) {
+                if let Some(day) = day {
+                    ui.small(day.to_string());
+                }
                 ui.label(format!(
                     "{} retained tokens in this range",
                     format_tokens(tokens)
                 ));
+            } else {
+                ui.small("No retained usage in this date range.");
             }
             ui.small("Cost, token categories, and replies are unavailable for retained usage.");
             return;
@@ -468,35 +481,36 @@ impl SessionView {
             .as_ref()
             .filter(|_| self.turn_source.as_ref() == row.transcript.as_ref());
         ui.separator();
-        egui::CollapsingHeader::new("Session totals")
+        egui::CollapsingHeader::new("Session totals across all dates")
             .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
             .show(ui, |ui| session_usage(ui, &row.session, &models.aliases));
         match turns {
             Some(Ok(turns)) => {
-                if self.prompt_order.is_empty() {
-                    self.prompt_order.extend(0..turns.groups.len());
-                    self.prompt_order.sort_unstable_by(|&left, &right| {
-                        let left_group = &turns.groups[left];
-                        let right_group = &turns.groups[right];
-                        let time = right_group.first_reply_at.cmp(&left_group.first_reply_at);
-                        let tokens = right_group.tokens.cmp(&left_group.tokens);
-                        (if self.prompts_by_tokens {
-                            tokens.then(time)
-                        } else {
-                            time.then(tokens)
-                        })
-                        .then_with(|| right.cmp(&left))
-                    });
+                self.prompts.prepare(turns, scope, self.prompts_by_tokens);
+                if self.prompts.groups.is_empty() && !turns.rows.is_empty() {
+                    ui.small("No recorded replies in this date range.");
+                } else if !self.prompts.groups.is_empty() {
+                    let (tokens, measured, unavailable) = self.prompts.groups.iter().fold(
+                        (0, false, false),
+                        |(total, measured, unavailable), group| {
+                            (
+                                total + group.tokens,
+                                measured || group.measured,
+                                unavailable || group.unavailable,
+                            )
+                        },
+                    );
+                    if measured {
+                        let partial = if unavailable { " · Partial usage" } else { "" };
+                        ui.small(format!(
+                            "{} recorded tokens in this range{partial}",
+                            format_tokens(tokens)
+                        ));
+                    } else {
+                        ui.small("Tokens unavailable in this date range.");
+                    }
                 }
-                show_turns(
-                    ui,
-                    turns,
-                    &row.session,
-                    models,
-                    currency,
-                    &mut self.open_group,
-                    &self.prompt_order,
-                );
+                show_turns(ui, turns, &row.session, models, currency, &mut self.prompts);
             }
             Some(Err(error)) => {
                 ui.label(*error);
@@ -717,8 +731,7 @@ fn show_turns(
     session: &Session,
     models: &ModelSettings,
     currency: currency::Display,
-    open_group: &mut Option<usize>,
-    order: &[usize],
+    groups: &mut PromptRows,
 ) {
     let palette = Palette::workspace(ui);
     if turns.rows.is_empty() {
@@ -733,68 +746,54 @@ fn show_turns(
         ui.label("Recorded turns do not add up to the session total.");
     }
     let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
-    let expanded = open_group.and_then(|index| {
-        let position = order.iter().position(|group| *group == index)?;
-        let range = &turns.groups[index].replies;
-        let first = turns.rows[range.clone()]
-            .iter()
-            .find(|row| row.operation.is_none())
-            .map_or(1, |row| row.reply_number);
-        Some((position, range, first))
-    });
-    let extra = expanded.map_or(0, |(_, replies, _)| replies.len());
     let fallback = (turns.complete
         && turns.rows.len() == 1
         && turns.total == u128::from(session.total())
         && session.local_cost.unpriced == 0
         && session.local_cost.usd > 0.0)
         .then_some(session.local_cost.usd);
-    let peak = turns
+    let peak = groups
         .groups
         .iter()
         .map(|group| group.tokens)
         .max()
         .unwrap_or(1)
         .max(1);
+    let mut toggle = None;
     egui::ScrollArea::vertical()
         .id_salt(("session-turns", session.tool.name(), &session.id))
         .auto_shrink([false, false])
-        .show_rows(ui, height, turns.groups.len() + extra, |ui, visible| {
+        .show_rows(ui, height, groups.rows.len(), |ui, visible| {
             for position in visible {
                 let width = ui.available_width();
                 ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
-                    let mut group_index = position;
-                    if let Some((opened, range, first)) = expanded
-                        && position > opened
-                    {
-                        if position <= opened + range.len() {
-                            let index = range.start + position - opened - 1;
+                    let group_index = match groups.rows[position] {
+                        DetailRow::Reply { index, number } => {
                             let turn = &turns.rows[index];
                             let price = reply_price(turn, models, fallback)
                                 .map(|usd| currency.cost(usd, turn.total(), 0));
-                            let number = turn.reply_number.saturating_sub(first) + 1;
                             reply_ui(ui, turn, number, price, palette, &models.aliases);
                             return;
                         }
-                        group_index -= range.len();
-                    }
-                    let group_index = order[group_index];
-                    let group = &turns.groups[group_index];
-                    let expanded = *open_group == Some(group_index);
+                        DetailRow::Prompt(index) => index,
+                    };
+                    let group = &groups.groups[group_index];
+                    let expanded = groups.is_expanded(group.source);
+                    let prompt = &turns.groups[group.source];
                     ui.horizontal(|ui| {
                         let icon = if expanded { "⌄" } else { "›" };
-                        let title = group.title.as_deref().unwrap_or("(session start)");
-                        let author = if group.title.is_some() {
+                        let title = prompt.title.as_deref().unwrap_or("(session start)");
+                        let author = if prompt.title.is_some() {
                             "You › "
                         } else {
                             ""
                         };
                         let label = format!("{icon}  {author}{title}");
-                        let amount = if group.unavailable {
-                            "Tokens unavailable".to_owned()
-                        } else {
-                            format_tokens(group.tokens)
+                        let amount = match (group.measured, group.unavailable) {
+                            (false, _) => "Tokens unavailable".to_owned(),
+                            (true, true) => format!("{} partial", format_tokens(group.tokens)),
+                            (true, false) => format_tokens(group.tokens),
                         };
                         let amount_width = ui
                             .painter()
@@ -806,10 +805,17 @@ fn show_turns(
                             .size()
                             .x;
                         let width = (ui.available_width() - amount_width - 16.0).max(36.0);
-                        let (rect, button) = ui.allocate_exact_size(
-                            egui::vec2(width, ui.text_style_height(&egui::TextStyle::Body) + 4.0),
-                            egui::Sense::click(),
-                        );
+                        let (_, rect) = ui.allocate_space(egui::vec2(
+                            width,
+                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
+                        ));
+                        let id = egui::Id::unique((
+                            "session-prompt",
+                            session.tool.name(),
+                            &session.id,
+                            group.source,
+                        ));
+                        let button = ui.interact(rect, id, egui::Sense::click());
                         button.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::DisclosureTriangle,
@@ -850,7 +856,7 @@ fn show_turns(
                         );
                         button.on_hover_text(title);
                         if clicked {
-                            *open_group = (!expanded).then_some(group_index);
+                            toggle = Some(group.source);
                             ui.ctx().request_repaint();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -882,8 +888,11 @@ fn show_turns(
                         } else {
                             count
                         };
-                        let (usd, unpriced) =
-                            group_price(&turns.rows[group.replies.clone()], models, fallback);
+                        let (usd, unpriced) = group_price(
+                            group.replies.iter().map(|&index| &turns.rows[index]),
+                            models,
+                            fallback,
+                        );
                         let mut price = cost_text(currency, usd, group.tokens, unpriced);
                         if (!turns.complete || group.unavailable || mismatch)
                             && unpriced == 0
@@ -924,6 +933,9 @@ fn show_turns(
                 });
             }
         });
+    if let Some(source) = toggle {
+        groups.toggle(source, turns);
+    }
 }
 
 fn reply_price(
@@ -940,12 +952,12 @@ fn reply_price(
         .filter(|usd| usd.is_finite() && *usd >= 0.0)
 }
 
-fn group_price(
-    turns: &[crate::transcripts::Turn],
+fn group_price<'a>(
+    turns: impl IntoIterator<Item = &'a crate::transcripts::Turn>,
     models: &ModelSettings,
     fallback: Option<f64>,
 ) -> (f64, u128) {
-    turns.iter().fold((0.0, 0), |(sum, missing), turn| {
+    turns.into_iter().fold((0.0, 0), |(sum, missing), turn| {
         reply_price(turn, models, fallback)
             .map_or((sum, missing + turn.total()), |usd| (sum + usd, missing))
     })
