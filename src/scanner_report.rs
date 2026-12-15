@@ -726,7 +726,7 @@ fn read_model_report_inner<'a>(
                 && (m.reported_cost - row.cost).abs()
                     <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
         });
-        if require_match && covered.is_none() && tokens.total() != 0 {
+        if require_match && covered.is_none() && (tokens.total() != 0 || row.cost != 0.0) {
             return Err("Model details do not match the dated usage graph.");
         }
         let (cost_usd, unpriced_tokens) = match covered {
@@ -747,7 +747,11 @@ fn read_model_report_inner<'a>(
             .or_default()
             .add(usage)?;
     }
-    if require_match && prices.values().any(|cost| cost.tokens.total() != 0) {
+    if require_match
+        && prices
+            .values()
+            .any(|cost| cost.tokens.total() != 0 || cost.reported_cost != 0.0)
+    {
         return Err("The dated usage graph has extra model rows.");
     }
     for rows in models.values_mut() {

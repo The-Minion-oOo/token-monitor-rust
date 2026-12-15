@@ -2821,7 +2821,7 @@ mod tests {
         }
         assert!(reports.range(SessionRange::Last30Days).is_none());
 
-        let mut mismatched = batch;
+        let mut mismatched = batch.clone();
         mismatched["windows"]["yesterday"]["entries"][0]["model"] = json!("other-model");
         let windows =
             decode_recent_model_windows(&serde_json::to_vec(&mismatched).unwrap()).unwrap();
@@ -2829,6 +2829,21 @@ mod tests {
         assert!(reports.range(SessionRange::Yesterday).is_none());
         assert!(reports.range(SessionRange::ThisWeek).is_some());
         assert_eq!(reports.today.pricing_totals(), (0.25, 0));
+
+        let mut unpaired_charge = batch;
+        let mut row = unpaired_charge["windows"]["yesterday"]["entries"][0].clone();
+        row["model"] = json!("charge-only");
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            row[field] = json!(0);
+        }
+        unpaired_charge["windows"]["yesterday"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(row);
+        let windows =
+            decode_recent_model_windows(&serde_json::to_vec(&unpaired_charge).unwrap()).unwrap();
+        let reports = parse_recent_models(windows, Some(&graph), day).unwrap();
+        assert!(reports.range(SessionRange::Yesterday).is_none());
     }
 
     #[test]
