@@ -62,6 +62,12 @@ impl Navigation {
         self.scroll_to = self.section;
     }
 
+    pub(super) fn open_tray(&mut self) {
+        self.window = WindowSection::Tray;
+        self.section = Some(Section::Window);
+        self.scroll_to = self.section;
+    }
+
     pub(super) fn open_plugins(&mut self) {
         self.section = Some(Section::Plugins);
         self.scroll_to = self.section;

@@ -11,11 +11,46 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const TOOLTIP_LENGTH: usize = 127;
 const PERIODS: [Period; 3] = [Period::Today, Period::Month, Period::AllTime];
+const DISPLAY_PRESETS: [(&str, Layout); 10] = [
+    ("Today Tokens", Layout::combined(Period::Today, true, false)),
+    ("Today Cost", Layout::combined(Period::Today, false, true)),
+    (
+        "Today Tokens + Cost",
+        Layout::combined(Period::Today, true, true),
+    ),
+    (
+        "Tokens This Month",
+        Layout::combined(Period::Month, true, false),
+    ),
+    (
+        "Cost This Month",
+        Layout::combined(Period::Month, false, true),
+    ),
+    (
+        "Tokens + Cost This Month",
+        Layout::combined(Period::Month, true, true),
+    ),
+    (
+        "Total Tokens",
+        Layout::combined(Period::AllTime, true, false),
+    ),
+    ("Total Cost", Layout::combined(Period::AllTime, false, true)),
+    (
+        "Total Tokens + Cost",
+        Layout::combined(Period::AllTime, true, true),
+    ),
+    (
+        "App Icon Only",
+        Layout::combined(Period::Today, false, false),
+    ),
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -29,17 +64,33 @@ pub(super) struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self {
-            period: Period::Today,
-            tokens: true,
-            cost: true,
-            by_tool: false,
-            quota: false,
-        }
+        Self::combined(Period::Today, true, true)
     }
 }
 
 impl Layout {
+    const fn combined(period: Period, tokens: bool, cost: bool) -> Self {
+        Self {
+            period,
+            tokens,
+            cost,
+            by_tool: false,
+            quota: false,
+        }
+    }
+
+    fn display_preset(self) -> Option<usize> {
+        if self.quota || (self.by_tool && self.shows_usage()) {
+            return None;
+        }
+        if !self.shows_usage() {
+            return Some(DISPLAY_PRESETS.len() - 1);
+        }
+        DISPLAY_PRESETS
+            .iter()
+            .position(|(_, preset)| *preset == self)
+    }
+
     pub(super) fn shows_usage(self) -> bool {
         self.tokens || self.cost
     }
@@ -181,13 +232,7 @@ impl Settings {
                 )
                 .clicked()
             {
-                if profile_json::write(&self.path, &self.draft).is_ok() {
-                    self.saved = self.draft;
-                    self.message = None;
-                    changed = true;
-                } else {
-                    self.message = Some("Could not save the tray layout.");
-                }
+                changed = self.save(self.draft);
             }
             if ui.button("Reset to default").clicked() {
                 self.draft = Layout::default();
@@ -207,23 +252,58 @@ impl Settings {
         }
         changed
     }
+
+    fn save(&mut self, layout: Layout) -> bool {
+        if profile_json::write(&self.path, &layout).is_err() {
+            self.message = Some("Could not save the tray layout.");
+            return false;
+        }
+        self.saved = layout;
+        self.message = None;
+        true
+    }
+
+    fn apply_display(&mut self, layout: Layout) -> bool {
+        let previous = self.saved;
+        if previous.display_preset() == layout.display_preset() || !self.save(layout) {
+            return false;
+        }
+        if self.draft == previous {
+            self.draft = layout;
+        }
+        true
+    }
 }
 
 struct MenuCommands {
     refresh: MenuItem,
     views: Submenu,
+    display: Submenu,
+    displays: Vec<CheckMenuItem>,
     settings: MenuItem,
     quit: MenuItem,
 }
 
-type MenuAction = (MenuId, fn() -> Action);
+enum MenuAction {
+    Route(fn() -> Action),
+    Display(Layout),
+}
+
+impl MenuAction {
+    fn action(&self) -> Action {
+        match self {
+            Self::Route(route) => route(),
+            Self::Display(layout) => Action::TrayDisplay(*layout),
+        }
+    }
+}
 
 impl MenuCommands {
-    fn new() -> tray_icon::menu::Result<(Self, Vec<MenuAction>)> {
+    fn new() -> tray_icon::menu::Result<(Self, Vec<(MenuId, MenuAction)>)> {
         let mut callbacks = Vec::new();
         let mut item = |label, action: fn() -> Action| {
             let item = MenuItem::new(label, true, None);
-            callbacks.push((item.id().clone(), action));
+            callbacks.push((item.id().clone(), MenuAction::Route(action)));
             item
         };
         let views = Submenu::new("Open View", true);
@@ -234,19 +314,43 @@ impl MenuCommands {
         views.append(&item("Limits", || Action::CodexLimits))?;
         views.append(&item("Trends", || Action::Dashboard(Some(Period::Last30))))?;
         views.append(&item("Status", || Action::ProviderStatus))?;
-        let commands = Self {
+        let display = Submenu::new("Tray Display", true);
+        let mut commands = Self {
             refresh: item("Refresh Now", || Action::Refresh),
             views,
+            display,
+            displays: Vec::new(),
             settings: item("Settings…", || Action::Settings),
             quit: item("Quit", || Action::Quit),
         };
+        for (label, layout) in DISPLAY_PRESETS {
+            let check = CheckMenuItem::new(label, true, false, None);
+            commands.display.append(&check)?;
+            callbacks.push((check.id().clone(), MenuAction::Display(layout)));
+            commands.displays.push(check);
+        }
+        let custom = CheckMenuItem::new("Custom", true, false, None);
+        commands.display.append(&custom)?;
+        callbacks.push((
+            custom.id().clone(),
+            MenuAction::Route(|| Action::SettingsTray),
+        ));
+        commands.displays.push(custom);
         Ok((commands, callbacks))
+    }
+
+    fn sync_display(&self, layout: Layout) {
+        let selected = layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
+        for (index, item) in self.displays.iter().enumerate() {
+            item.set_checked(index == selected);
+        }
     }
 
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
         menu.append(&self.views)?;
+        menu.append(&self.display)?;
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
             menu.append(row)?;
@@ -279,6 +383,8 @@ impl Surface {
         root: &Path,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (commands, callbacks) = MenuCommands::new()?;
+        let settings = Settings::open(root);
+        commands.sync_display(settings.saved);
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(commands.menu(&[])?))
@@ -290,7 +396,7 @@ impl Surface {
         let menu_sender = sender.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some((_, action)) = callbacks.iter().find(|(id, _)| *id == event.id) {
-                dispatch(&menu_sender, &menu_ctx, action());
+                dispatch(&menu_sender, &menu_ctx, action.action());
             }
         })));
         let tray_ctx = ctx.clone();
@@ -311,7 +417,7 @@ impl Surface {
             icon,
             commands,
             readouts: Vec::new(),
-            settings: Settings::open(root),
+            settings,
             last_currency: None,
             expiry: None,
             tooltip_retry: None,
@@ -323,10 +429,24 @@ impl Surface {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui) -> bool {
         let quota = self.shows_quota();
         if self.settings.ui(ui, &self.rows) {
+            self.commands.sync_display(self.settings.saved);
             self.invalidate();
             ui.ctx().request_repaint();
         }
         quota != self.shows_quota()
+    }
+
+    pub(super) fn apply_display(&mut self, layout: Layout) -> bool {
+        let quota = self.shows_quota();
+        if self.settings.apply_display(layout) {
+            self.invalidate();
+        }
+        self.commands.sync_display(self.settings.saved);
+        quota != self.shows_quota()
+    }
+
+    pub(super) fn restore_display_check(&self) {
+        self.commands.sync_display(self.settings.saved);
     }
 
     pub(super) fn shows_quota(&self) -> bool {
@@ -463,7 +583,7 @@ mod tests {
         };
         let (commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 5);
+        let original_ids = view_ids(&initial, 6);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
@@ -477,10 +597,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 11), original_ids);
+        assert_eq!(view_ids(&expanded, 12), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 5), original_ids);
+        assert_eq!(view_ids(&collapsed, 6), original_ids);
 
         let mut names = Vec::new();
         for item in commands.views.items() {
@@ -491,7 +611,7 @@ mod tests {
             let name = item.text();
             assert!(
                 matches!(
-                    (name.as_str(), action()),
+                    (name.as_str(), action.action()),
                     ("Home", Action::Show)
                         | ("Dashboard", Action::Dashboard(None))
                         | ("Projects", Action::Projects(ProjectRange::Today))
@@ -516,6 +636,113 @@ mod tests {
                 "Status"
             ]
         );
+    }
+
+    #[test]
+    fn native_display_menu_routes_and_restores_the_saved_selection() {
+        use tray_icon::menu::ContextMenu;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_CHECKED,
+        };
+
+        let (commands, callbacks) = MenuCommands::new().unwrap();
+        let native_items = |menu: &Menu| {
+            let sub = unsafe { GetSubMenu(menu.hpopupmenu() as _, 2) };
+            assert!(!sub.is_null());
+            assert_eq!(unsafe { GetMenuItemCount(sub) }, 11);
+            (0..11)
+                .map(|index| {
+                    let state = unsafe { GetMenuState(sub, index, MF_BYPOSITION) };
+                    assert_ne!(state, u32::MAX);
+                    let id = unsafe { GetMenuItemID(sub, index as i32) };
+                    assert_ne!(id, u32::MAX);
+                    (id, state & MF_CHECKED != 0)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        commands.sync_display(Layout::default());
+        let original = commands.menu(&[]).unwrap();
+        let initial = native_items(&original);
+        assert_eq!(initial.iter().position(|(_, checked)| *checked), Some(2));
+        for (index, item) in commands.displays.iter().enumerate() {
+            let (_, route) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
+            if let Some((label, layout)) = DISPLAY_PRESETS.get(index) {
+                assert_eq!(item.text(), *label);
+                assert!(matches!(route.action(), Action::TrayDisplay(saved) if saved == *layout));
+            } else {
+                assert_eq!(item.text(), "Custom");
+                assert!(matches!(route.action(), Action::SettingsTray));
+            }
+        }
+        let month = Layout::combined(Period::Month, false, true);
+        commands.sync_display(month);
+        commands.displays[4].set_checked(false);
+        commands.sync_display(month);
+        let rows = [MenuItem::new("Today · 140 tokens", false, None)];
+        let rebuilt = commands.menu(&rows).unwrap();
+        drop(original);
+        let updated = native_items(&rebuilt);
+        assert_eq!(
+            initial.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            updated.iter().map(|(id, _)| id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            updated
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, checked))| checked.then_some(index))
+                .collect::<Vec<_>>(),
+            [4]
+        );
+        commands.sync_display(Layout {
+            quota: true,
+            ..month
+        });
+        assert_eq!(
+            native_items(&rebuilt)
+                .iter()
+                .position(|(_, checked)| *checked),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn display_preset_reopens_and_preserves_an_unsaved_custom_layout() {
+        let root =
+            std::env::temp_dir().join(format!("token-monitor-tray-{}", uuid::Uuid::new_v4()));
+        let mut settings = Settings::open(&root);
+        let month = Layout::combined(Period::Month, false, true);
+        assert!(settings.apply_display(month));
+        assert_eq!(settings.saved, month);
+        assert_eq!(settings.draft, month);
+        assert_eq!(Settings::open(&root).saved, month);
+
+        settings.draft.quota = true;
+        let custom_draft = settings.draft;
+        let icon = Layout::combined(Period::Today, false, false);
+        assert!(settings.apply_display(icon));
+        assert_eq!(settings.draft, custom_draft);
+        assert!(!settings.apply_display(icon));
+        assert_eq!(Settings::open(&root).saved, icon);
+        assert_eq!(
+            Layout {
+                period: Period::Month,
+                by_tool: true,
+                ..icon
+            }
+            .display_preset(),
+            icon.display_preset()
+        );
+
+        let path = settings.path.clone();
+        settings.path = path.join("unwritable.json");
+        assert!(!settings.apply_display(month));
+        assert!(settings.message.is_some());
+        assert_eq!(settings.saved, icon);
+        assert_eq!(settings.draft, custom_draft);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]
