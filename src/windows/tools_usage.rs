@@ -86,7 +86,7 @@ impl TrayApp {
             return;
         }
         let period = self.period;
-        let usage = self.current_usage().tools_for_period(
+        let usage = self.current_usage().detail_for_period(
             period,
             self.usage_freshness(),
             &self.retained_history_days,
