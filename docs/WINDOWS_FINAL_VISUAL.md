@@ -6,7 +6,9 @@ Home puts the quota meters below the usage summary and the activity calendar abo
 
 ![Rust Home with generated usage, Codex limits, and activity.](assets/windows-final-home.jpg)
 
-[Same fixture in Javis](assets/windows-final-reference-home.jpg) · [Compact Light Home](assets/windows-final-compact.jpg) · [Dashboard Overview](assets/windows-final-dashboard.jpg) · [Trends](assets/windows-final-trends.jpg) · [Projects](assets/windows-final-projects.jpg) · [Activity](assets/windows-final-activity.jpg) · [Settings](assets/windows-final-settings.jpg) · [Codex Limits](assets/windows-final-limits.jpg)
+[Same fixture in Javis](assets/windows-final-reference-home.jpg) · [Compact Light Home](assets/windows-final-compact.jpg) · [Dashboard Overview](assets/windows-final-dashboard.jpg) · [Trends](assets/windows-final-trends.jpg) · [Projects](assets/windows-final-projects.jpg) · [Activity](assets/windows-final-activity.jpg) · [Earlier Settings](assets/windows-final-settings.jpg) · [Codex Limits](assets/windows-final-limits.jpg)
+
+[Current matched Settings captures](WINDOWS_MATCHED_PARITY.md#windows-settings-sections)
 
 ## Session replies
 

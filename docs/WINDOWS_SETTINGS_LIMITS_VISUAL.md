@@ -1,12 +1,12 @@
 # Windows Settings and Codex Limits visual pass
 
-[Latest screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+[Current Settings comparison](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Earlier Windows comparison and replay](WINDOWS_FINAL_VISUAL.md)
 
 I compared both apps at 760 × 700 and 100% scaling. Settings now uses one expandable section list above the usage total. The footer returns to the view that opened Settings. The existing controls sit under General, Main, Window, Appearance, Collection, AI Tool Limits, and Multi-device Sync.
 
 I saved Light, Largest text, and a manual rate of 0.9 EUR per USD in an isolated profile, then restarted on that profile. The theme, text size, and rate carried over. Home showed the same 290 tokens and the converted cost. I also opened the saved synthetic Codex model and checked that its name and rates stayed visible.
 
-![Current Windows Settings with the section list and 290 generated tokens.](assets/windows-settings-dark.jpg)
+![Earlier Windows Settings with the section list and 290 generated tokens.](assets/windows-settings-dark.jpg)
 
 [Light Settings after restart](assets/windows-settings-light.jpg) · [Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
 

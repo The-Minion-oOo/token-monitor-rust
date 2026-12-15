@@ -209,3 +209,17 @@ I opened the same generated Claude Code session in both apps on Day, in Dark mod
 The fixture uses USD per million tokens of $4 input, $16 output, $1 cache read, and $5 short cache write. Both session estimates total $0.001612. Javis splits that cost by each prompt’s share of the session’s tokens. Rust uses the recorded reply categories and rates. Chrome and row spacing still differ, and Rust keeps one prompt expanded at a time.
 
 [Compact Javis window](assets/windows-session-prompt-groups/javis-compact.jpg) · [Compact Rust window](assets/windows-session-prompt-groups/rust-compact.jpg)
+
+## Windows Settings sections
+
+I opened collapsed Settings on the same generated 290-token Day in Javis v0.109.0 and Rust. Both windows were in Dark mode at 100% scaling. General, Main, Window, and Appearance were visible at 340 × 390. The 900 × 700 windows showed the same nine shared sections in order. Rust keeps Status, Discord, and Import below the shared sections.
+
+| Javis v0.109.0 at 900 × 700 | Rust at 900 × 700 |
+| --- | --- |
+| ![Javis with the shared Settings sections collapsed](assets/windows-settings-sections/javis-wide.jpg) | ![Rust with the shared Settings sections collapsed](assets/windows-settings-sections/rust-wide.jpg) |
+
+I opened Collection, scrolled to Sync, and opened it directly. Collection closed, Sync stayed in view, and the usage footer stayed visible. In the compact Rust window, Shift+Tab moved focus to Import. Space opened it and Enter closed it without moving focus off the heading. Closing Settings returned to Home with the same usage.
+
+Language is under General on Windows. The compact replay checks the same seven choices and date formats, a saved language after restart, and switching back to English. Section icons, summaries, and expanded control layouts still differ.
+
+[Compact Javis window](assets/windows-settings-sections/javis-compact.jpg) · [Compact Rust window](assets/windows-settings-sections/rust-compact.jpg) · [Language replay](../benchmarks/desktop_locale_replay.py)
