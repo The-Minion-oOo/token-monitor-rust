@@ -119,6 +119,7 @@ enum Action {
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
     DashboardWindowTab(dashboard_window::Pane),
+    DashboardVelocity(bool),
     DashboardWindowTrendControls(dashboard_trends::BenchmarkControls),
     DashboardWindowTrends(dashboard_trends::Query),
     ObserveDashboardWindow(dashboard_window::ViewportObservation),
@@ -464,6 +465,8 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard" => Action::Dashboard(Some(Period::Last30)),
                 "dashboard-window" => Action::OpenDashboardWindow,
                 "dashboard-window-close" => Action::CloseDashboardWindow,
+                "dashboard-window-velocity-on" => Action::DashboardVelocity(true),
+                "dashboard-window-velocity-off" => Action::DashboardVelocity(false),
                 "dashboard-window-minimize" => Action::MinimizeDashboardWindow,
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
                 "dashboard-window-subscriptions" => {
@@ -676,6 +679,11 @@ enum BenchmarkEvent {
         open: bool,
         minimized: bool,
         native: bool,
+    },
+    DashboardVelocity {
+        visible: bool,
+        running_in_hero: usize,
+        has_rate: bool,
     },
     OverviewMetrics {
         period: Period,
@@ -2064,8 +2072,9 @@ impl TrayApp {
             separate_dashboard
                 || (visible && (self.page == Page::Usage || overview || local_session_list)),
         );
-        let live_rate =
-            self.home_settings.show_live_rate() || separate_dashboard || (visible && overview);
+        let live_rate = self.home_settings.show_live_rate()
+            || self.dashboard_window.show_velocity()
+            || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
             self.live_rate = live_rate::Tracker::default();
@@ -3663,6 +3672,10 @@ impl eframe::App for TrayApp {
                 }
                 Action::DashboardWindowTab(pane) => {
                     self.dashboard_window.set_pane(ctx, pane);
+                    self.sync_detail_visibility(ctx);
+                }
+                Action::DashboardVelocity(enabled) => {
+                    self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
                 }
                 Action::DashboardWindowTrendControls(controls) => {
