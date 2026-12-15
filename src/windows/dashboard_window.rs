@@ -1,5 +1,6 @@
 use super::activity::ActivityView;
 use super::appearance::Palette;
+use super::billing::{self, Billing};
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_trends;
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
@@ -123,11 +124,13 @@ pub(super) enum Pane {
     #[default]
     Overview,
     Trends,
+    Subscriptions,
 }
 
 enum Frame {
     Overview(Box<OverviewFrame>),
     Trends(dashboard_trends::Frame),
+    Subscriptions(billing::Frame),
 }
 
 struct WindowContent {
@@ -135,6 +138,8 @@ struct WindowContent {
     period: Period,
     trends: dashboard_trends::View,
     overview: Overview,
+    billing_list: billing::List,
+    reported_billing: Option<billing::Summary>,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
 }
@@ -153,6 +158,7 @@ pub(super) struct Window {
     pub(super) activity: ActivityView,
     content: Arc<Mutex<WindowContent>>,
     sender: Sender<Action>,
+    billing: Arc<Mutex<Billing>>,
     demand: Option<DetailView>,
     revision: u64,
     projects: Option<Arc<crate::projects::ProjectReport>>,
@@ -162,7 +168,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn load(root: &Path, sender: Sender<Action>) -> Self {
+    pub(super) fn load(root: &Path, sender: Sender<Action>, billing: Arc<Mutex<Billing>>) -> Self {
         let file = root.join("dashboard-window.json");
         let saved = profile_json::read::<Placement>(&file)
             .ok()
@@ -184,10 +190,13 @@ impl Window {
                 period: Period::Today,
                 trends: dashboard_trends::View::default(),
                 overview: Overview::default(),
+                billing_list: billing::List::default(),
+                reported_billing: None,
                 frame: None,
                 observation: None,
             })),
             sender,
+            billing,
             demand: None,
             revision: 0,
             projects: None,
@@ -214,6 +223,8 @@ impl Window {
                 period: Period::Today,
                 trends: dashboard_trends::View::default(),
                 overview: Overview::default(),
+                billing_list: billing::List::default(),
+                reported_billing: None,
                 frame: None,
                 observation: None,
             };
@@ -224,6 +235,12 @@ impl Window {
 
     pub(super) fn close(&mut self, ctx: &Context, benchmark: bool) {
         if self.shown() {
+            if self.pane == Pane::Subscriptions {
+                self.billing
+                    .lock()
+                    .expect("Billing")
+                    .close_dialogs(ctx, id());
+            }
             self.persist();
             self.builder = None;
             self.minimized = false;
@@ -253,6 +270,7 @@ impl Window {
         };
         let content = Arc::clone(&self.content);
         let sender = self.sender.clone();
+        let billing = Arc::clone(&self.billing);
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
             let mut content = content.lock().expect("Dashboard content");
             let observation = ViewportObservation::sample(ui.ctx(), class);
@@ -292,6 +310,11 @@ impl Window {
                             Pane::Trends,
                             desktop_locale::text(ui, Text::Trends),
                         );
+                        ui.selectable_value(
+                            &mut pane,
+                            Pane::Subscriptions,
+                            desktop_locale::text(ui, Text::Subscriptions),
+                        );
                         refresh = ui
                             .button(desktop_locale::text(ui, Text::RefreshUsage))
                             .clicked();
@@ -301,6 +324,8 @@ impl Window {
                         frame,
                         overview,
                         trends,
+                        billing_list,
+                        reported_billing,
                         period: previous_period,
                         ..
                     } = &mut *content;
@@ -323,9 +348,25 @@ impl Window {
                             };
                             trends.draw(ui, frame, benchmark, true);
                         }
+                        Pane::Subscriptions => {
+                            if let Some(Frame::Subscriptions(frame)) = frame {
+                                billing.lock().expect("Billing").dashboard(
+                                    ui,
+                                    *frame,
+                                    billing_list,
+                                    benchmark,
+                                    reported_billing,
+                                );
+                            } else {
+                                ui.small("Reading subscriptions…");
+                            }
+                        }
                     }
                 });
             if pane != content.pane {
+                if content.pane == Pane::Subscriptions {
+                    billing.lock().expect("Billing").close_dialogs(&ctx, id());
+                }
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
@@ -357,7 +398,13 @@ impl Window {
         }
     }
 
-    pub(super) fn set_pane(&mut self, pane: Pane) {
+    pub(super) fn set_pane(&mut self, ctx: &Context, pane: Pane) {
+        if self.pane == Pane::Subscriptions && pane != self.pane {
+            self.billing
+                .lock()
+                .expect("Billing")
+                .close_dialogs(ctx, id());
+        }
         self.pane = pane;
         let mut content = self.content.lock().expect("Dashboard content");
         if content.pane != pane {
@@ -377,9 +424,10 @@ impl Window {
 
     pub(super) fn apply_benchmark_controls(
         &mut self,
+        ctx: &Context,
         controls: dashboard_trends::BenchmarkControls,
     ) {
-        self.set_pane(Pane::Trends);
+        self.set_pane(ctx, Pane::Trends);
         self.trend_query = controls.query;
         let mut content = self.content.lock().expect("Dashboard content");
         let previous = content.trends.query();
@@ -413,6 +461,20 @@ impl Window {
         let mut content = self.content.lock().expect("Dashboard content");
         if content.pane == Pane::Trends && content.trends.query() == frame.query {
             content.frame = Some(Frame::Trends(frame));
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn showing_subscriptions(&self) -> bool {
+        self.reading() && self.pane == Pane::Subscriptions
+    }
+
+    pub(super) fn publish_subscriptions(&self, ctx: &Context, frame: billing::Frame) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Subscriptions
+            && !matches!(content.frame, Some(Frame::Subscriptions(current)) if current == frame)
+        {
+            content.frame = Some(Frame::Subscriptions(frame));
             ctx.request_repaint_of(id());
         }
     }
@@ -651,7 +713,11 @@ mod tests {
     fn saves_normal_bounds_and_keeps_an_open_window_when_opened_again() {
         let directory = tempfile::tempdir().unwrap();
         let ctx = Context::default();
-        let mut window = Window::load(directory.path(), std::sync::mpsc::channel().0);
+        let mut window = Window::load(
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
         window.open(&ctx);
         window.period = Period::Week;
         window.open(&ctx);
@@ -704,7 +770,11 @@ mod tests {
         window.observed = Some(bounds);
         window.close(&ctx, false);
         assert!(!window.shown());
-        let reopened = Window::load(directory.path(), std::sync::mpsc::channel().0);
+        let reopened = Window::load(
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
         assert!(reopened.saved == Some(bounds));
     }
 }
