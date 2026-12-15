@@ -75,3 +75,17 @@ The floating bubble can show Today, This Month, or Total. Older token-count layo
 With the same generated Codex and Claude Code logs, Javis v0.109.0 and Rust started at 400 tokens for Today, 660 for This Month, and 870 for Total. One new reply took those counts to 660, 920, and 1,130. Rust updated with Home hidden and restored each count on reopen. The replay used two extended displays at 100% scaling. [Focused replay](../benchmarks/windows_floating_bubble.py)
 
 The Month readout waits for verified history before showing the updated count. The matching window captures, native pointer checks, and other content modes remain open.
+
+## Estimated cost readout
+
+The Windows floating bubble can show estimated cost for Today, This Month, or Total. The label uses the Windows tray's currency and precision. With the generated sessions, Javis v0.109.0 and Rust read the same underlying USD amounts.
+
+| Range | Before the new reply | After the new reply |
+| --- | ---: | ---: |
+| Today | $0.003 | $0.00476 |
+| This Month | $0.00476 | $0.00652 |
+| Total | $0.00652 | $0.00828 |
+
+Rust recovered after a Today-only refresh and updated with the main window hidden. Each saved cost mode reopened with the updated amount. The width test measured an extended cost label at 100%, 125%, and 150% scaling. The two-display replay checked placement at 100%. Javis displays $0.00476 as $0.0048 in the fixture. Rust keeps the more precise tray label. [Focused replay](../benchmarks/windows_floating_bubble.py)
+
+Matched window captures, direct pointer behavior, and the combined and quota modes remain open.
