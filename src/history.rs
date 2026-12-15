@@ -773,7 +773,7 @@ mod tests {
                 .is_empty()
         );
         let mut index = SessionIndex::new(available.sessions, Default::default());
-        index.add_retained(records);
+        index.add_retained(records, Default::default());
         let row = &index.rows[1];
         assert!(row.is_retained());
         assert!(row.transcript.is_none());
@@ -811,6 +811,40 @@ mod tests {
                 .total
                 .unpriced,
             510
+        );
+    }
+
+    #[test]
+    fn a_saved_retained_title_still_matches_its_tool_name() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let key = (Tool::Codex, "fixture".to_owned());
+        let mut index = crate::session_history::SessionIndex::new(Vec::new(), Default::default());
+        index.add_retained(
+            RetainedSessions {
+                rows: vec![RetainedSession {
+                    tool: key.0,
+                    id: key.1.clone(),
+                    samples: vec![(day, 140)],
+                }],
+                limited: false,
+            },
+            BTreeMap::from([(
+                key,
+                crate::transcripts::SessionSource {
+                    title: Some("Warehouse count audit".to_owned()),
+                    ..Default::default()
+                },
+            )]),
+        );
+        assert_eq!(
+            index.search(
+                "codex warehouse",
+                None,
+                crate::session_history::SessionRange::AllDates,
+                day,
+                &BTreeMap::new(),
+            ),
+            [0]
         );
     }
 

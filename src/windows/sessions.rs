@@ -579,7 +579,7 @@ fn session_row(
         "Tokens unavailable".to_owned()
     };
     let name = format!(
-        "{} · {} · {} · {}",
+        "{} · {} · {} · {}{}",
         row.title,
         row.session.provider_name(),
         if row.session.usage_available() {
@@ -588,6 +588,11 @@ fn session_row(
             amount.clone()
         },
         activity,
+        if row.is_retained() {
+            " · Retained usage"
+        } else {
+            ""
+        },
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let metrics = ui

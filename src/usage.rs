@@ -634,8 +634,18 @@ fn scan_sessions(
         }
     }
     let retained = store.retained_sessions(calendar.day, &snapshot.sessions, &cancelled);
+    let retained_titles = titles.scan_detail_titles(
+        config,
+        &mut catalog,
+        retained
+            .rows
+            .iter()
+            .filter(|row| row.tool == Tool::Codex)
+            .map(|row| row.id.as_str()),
+        &cancelled,
+    );
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
-    index.add_retained(retained);
+    index.add_retained(retained, retained_titles);
     index.more_titles = catalog.more_titles;
     Ok(index)
 }

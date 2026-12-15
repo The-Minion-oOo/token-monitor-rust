@@ -197,7 +197,7 @@ impl SessionIndex {
         }
     }
 
-    pub(crate) fn add_retained(&mut self, retained: RetainedSessions) {
+    pub(crate) fn add_retained(&mut self, retained: RetainedSessions, mut titles: Sources) {
         self.retained_limited = retained.limited;
         for record in retained.rows {
             let mut samples = record.samples;
@@ -217,12 +217,17 @@ impl SessionIndex {
             let Some(&(day, _)) = samples.last() else {
                 continue;
             };
-            let title = format!("Retained {} session", record.tool.name());
-            let haystack = format!("{title}\n{}", record.id).to_lowercase();
+            let key = (record.tool, record.id);
+            let title = titles
+                .remove(&key)
+                .and_then(|source| source.title)
+                .unwrap_or_else(|| format!("Retained {} session", key.0.name()));
+            let haystack =
+                format!("{title}\n{}\n{}\nretained usage", key.0.name(), key.1).to_lowercase();
             self.rows.push(IndexedSession {
                 session: Session {
-                    tool: record.tool,
-                    id: record.id,
+                    tool: key.0,
+                    id: key.1,
                     last_active_ms: None,
                     tokens: Default::default(),
                     models: BTreeMap::new(),
