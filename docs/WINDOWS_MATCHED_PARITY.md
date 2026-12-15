@@ -290,6 +290,12 @@ Day kept the prompt from yesterday and showed only its 160-token Read reply. Yes
 
 The unit test covers missing and partial usage, numbering the visible replies, and keeping expanded groups after a transcript refresh. [Date and expansion regression](../src/windows/sessions/prompt_rows.rs)
 
+### Unpriced replies
+
+The generated mixed prompt showed a known USD 0.25 estimate and 100 measured tokens with no price. Javis v0.109.0 and Rust both kept the known amount alongside the unpriced count. A known zero stayed visible. A reply with unavailable usage kept its price field blank.
+
+The Rust reply label fits within the layout at 340 and 900 egui points in Light and Dark. The matched window captures, row spacing, and provider rate comparisons remain open. [Rust reply layout check](../src/windows/sessions.rs)
+
 ## Windows Tools view
 
 Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The 65% and 35% shares are calculated from the 400-token total. [Focused replay](../benchmarks/windows_tools_usage.py)
