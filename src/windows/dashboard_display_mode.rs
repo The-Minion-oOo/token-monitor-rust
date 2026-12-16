@@ -12,14 +12,17 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetMessageExtraInfo, GetMessageTime,
     GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, HTBORDER, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, IsZoomed, SC_MAXIMIZE, SC_MOVE, SC_SIZE, SIZE_MINIMIZED,
-    SendMessageW, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOMMAND,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    HTCAPTION, HTCLIENT, HTLEFT, IsZoomed, PostMessageW, SC_MAXIMIZE, SC_MOVE, SC_SIZE,
+    SIZE_MINIMIZED, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 pub(super) const TITLE: &str = "Token Monitor Rust Dashboard";
@@ -328,6 +331,7 @@ impl Native {
             // callback is removed before dropping the boxed state.
             if unsafe { SetWindowSubclass(window, Some(window_frame), FRAME_ID, data) } != 0 {
                 self.frame = Some(AttachedFrame { window, state });
+                apply_caption_style(window);
                 apply_window_corners(window);
             }
             window
@@ -365,6 +369,35 @@ fn apply_window_corners(window: HWND) {
     ] {
         unsafe { DwmSetWindowAttribute(window, attribute as u32, (&raw const value).cast(), 4) };
     }
+}
+
+fn apply_caption_style(window: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        let caption_style = without_system_caption(style);
+        if caption_style == style {
+            return;
+        }
+        SetWindowLongPtrW(window, GWL_STYLE, caption_style as i32 as isize);
+        SetWindowPos(
+            window,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+const fn without_system_caption(style: u32) -> u32 {
+    style & !WS_SYSMENU
+}
+
+fn is_keyboard_close(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    const ALT_HELD: LPARAM = 1 << 29;
+    message == WM_SYSKEYDOWN && wparam == usize::from(VK_F4) && lparam & ALT_HELD != 0
 }
 
 pub(super) fn is_dashboard(window: HWND) -> bool {
@@ -430,6 +463,19 @@ unsafe extern "system" fn window_frame(
     let Some(FrameState { mode, caption }) = state.config.get() else {
         return unsafe { DefSubclassProc(window, message, wparam, lparam) };
     };
+    if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE {
+        let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+        // Winit rebuilds styles during display mode and fullscreen changes.
+        if let Some(style) = unsafe { (lparam as *mut STYLESTRUCT).as_mut() } {
+            style.styleNew = without_system_caption(style.styleNew);
+        }
+        return result;
+    }
+    if is_keyboard_close(message, wparam, lparam)
+        && (lparam & (1 << 30) != 0 || unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0)
+    {
+        return 0;
+    }
     if message == MOVE_LOCK_PROBE {
         return if mode == Mode::Desktop {
             MOVE_LOCK_ACK
@@ -599,6 +645,20 @@ mod tests {
             mouse.take(&[button(false)], false).recent_release,
             Some(false)
         );
+    }
+
+    #[test]
+    fn dashboard_frame_keeps_native_sizing_and_handles_alt_f4() {
+        let resize = WS_THICKFRAME | WS_MAXIMIZEBOX;
+        assert_eq!(without_system_caption(resize | WS_SYSMENU), resize);
+        assert_eq!(without_system_caption(resize), resize);
+        assert!(is_keyboard_close(
+            WM_SYSKEYDOWN,
+            usize::from(VK_F4),
+            1 << 29
+        ));
+        assert!(!is_keyboard_close(WM_SYSKEYDOWN, usize::from(VK_F4), 0));
+        assert!(!is_keyboard_close(WM_SYSKEYDOWN, 0, 1 << 29));
     }
 
     #[test]
