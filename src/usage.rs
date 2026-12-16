@@ -1000,12 +1000,7 @@ fn read_projects(
     }
     let mut rows: Vec<_> = projects.into_values().collect();
     rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
-    Ok(ProjectReport {
-        day,
-        range,
-        rows,
-        totals,
-    })
+    Ok(ProjectReport::new(day, range, rows, totals))
 }
 
 fn scan_projects(
@@ -3526,6 +3521,9 @@ mod tests {
         .unwrap();
         assert_eq!(report.rows.len(), 3);
         assert_eq!(report.totals, crate::usage::core_counts(72, 123));
+        assert_eq!(report.headline.tokens, 195);
+        assert!((report.headline.cost_usd.unwrap() - 1.13).abs() < 1e-12);
+        assert_eq!(report.headline.unpriced_tokens, 82);
         let first = &report.rows[0];
         assert_eq!(first.key.as_deref(), Some("C:/one/work"));
         assert_eq!(first.tokens.total(), 80);

@@ -59,7 +59,15 @@ def verify_project_costs(rows, count):
             raise ValueError(f'Project tokens, prices, or unpriced tokens differ: {rows}')
 
 
-def rust_dashboard(process, counts, check_costs=False):
+def verify_headline(headline, count):
+    expected_tokens = 350 * count
+    expected_cost = 0.00288 * count
+    if (headline['tokens'] != expected_tokens or headline['unpricedTokens'] != 0
+            or not math.isclose(headline['costUsd'], expected_cost, rel_tol=0, abs_tol=1e-9)):
+        raise ValueError(f'Projects headline differs from priced fixture: {headline}')
+
+
+def rust_dashboard(process, counts, check_costs=False, check_headline=False):
     events = RenderEvents(process)
     events.wait(0, render={'tokens': 350 * counts['today']})
     trends = {}
@@ -80,12 +88,15 @@ def rust_dashboard(process, counts, check_costs=False):
         if check_costs:
             verify_project_costs(event['estimates'], count)
             projects[period]['estimates'] = event['estimates']
+        if check_headline:
+            verify_headline(event['headline'], count)
+            projects[period]['headline'] = event['headline']
     send_command(process, 'quit')
     process.wait(timeout=10)
     return {'trends': trends, 'projects': projects}
 
 
-def javis_dashboard(process, port, counts, dates, check_costs=False):
+def javis_dashboard(process, port, counts, dates, check_costs=False, check_headline=False):
     url = f'http://127.0.0.1:{port}'
 
     def target():
@@ -149,6 +160,19 @@ def javis_dashboard(process, port, counts, dates, check_costs=False):
                 row.pop('cost', None)
                 row.pop('unpriced', None)
 
+        headline = None
+        if check_headline:
+            headline = widget.evaluate("""(async () => {
+                const result = await window.tokenMonitor.getStats();
+                const today = (result?.stats ?? result).periods.today;
+                return {
+                    tokens: today.totalTokens,
+                    costUsd: today.costUsd,
+                    unpricedTokens: today.unpricedTokens ?? 0,
+                };
+            })()""")
+            verify_headline(headline, counts['today'])
+
         def history_ready():
             daily = widget.evaluate('''(async () => {
                 const result = await window.tokenMonitor.getDashboardHistory();
@@ -173,7 +197,10 @@ def javis_dashboard(process, port, counts, dates, check_costs=False):
         with suppress(OSError, websocket.WebSocketException):
             browser.call('Browser.close')
     process.wait(timeout=12)
-    return {'trends': trends, 'todayProjects': projects}
+    result = {'trends': trends, 'todayProjects': projects}
+    if check_headline:
+        result['todayHeadline'] = headline
+    return result
 
 
 def main():
@@ -183,8 +210,12 @@ def main():
     parser.add_argument('--reference-install', type=Path)
     parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--check-costs', action='store_true')
+    parser.add_argument('--check-headline', action='store_true',
+                        help='Compare the Projects headline with the generated custom prices')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    if args.check_headline and not args.check_costs:
+        parser.error('--check-headline requires --check-costs')
 
     install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
@@ -221,8 +252,10 @@ def main():
                                        stdin=subprocess.PIPE if rust else subprocess.DEVNULL,
                                        stdout=subprocess.PIPE if rust else log)
             try:
-                result = (rust_dashboard(process, counts, args.check_costs) if rust
-                          else javis_dashboard(process, port, counts, dates, args.check_costs))
+                if rust:
+                    result = rust_dashboard(process, counts, args.check_costs, args.check_headline)
+                else:
+                    result = javis_dashboard(process, port, counts, dates, args.check_costs, args.check_headline)
             finally:
                 if process.poll() is None:
                     with suppress(psutil.NoSuchProcess):
