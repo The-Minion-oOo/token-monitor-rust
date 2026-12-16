@@ -20,6 +20,8 @@ The separate Dashboard’s history summary shows total tokens, estimated cost, a
 
 **Attribution** follows the Overview date filter. Switch between Tokens and Cost, or show tools or models on their own. Open a row to see available token categories and its related tools or models. Retained tool counts can remain available after their model or pricing details are gone.
 
+Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see work for the selected date range. A session row opens its details at the same range. Workspaces use the available local logs, and Devices shows this computer.
+
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 
 [Matched Dashboard Overview captures](WINDOWS_MATCHED_PARITY.md#dashboard-overview) · [Previous Overview capture](assets/windows-final-dashboard.jpg)

@@ -678,3 +678,16 @@ I opened Javis v0.109.0 and Rust with the same generated Codex and Claude Code l
 | Last 7 Days cost | GPT-5.4 | $0.0026 | 45.8% |
 
 The Rust tests also check that unpriced usage clears cost shares and that retained tool counts survive when the period report no longer matches. Combining independently verified model and price rows across live and retained days, opening date-scoped sessions from a row, and matched native captures remain open.
+
+### Work views in the separate Windows Dashboard
+
+I ran Javis v0.109.0 and Rust with the same generated Codex and Claude Code logs, local dates, model prices, and Tokscale scanner. One Claude Code session had an 80-token reply yesterday and a 210-token reply today. The Today row showed 210 for that session, Yesterday showed 80, and Last 7 Days showed 290.
+
+| Date | Codex tokens | Claude Code tokens | Total |
+| --- | ---: | ---: | ---: |
+| Today | 140 | 210 | 350 |
+| Yesterday | 0 | 80 | 80 |
+| Week | 140 | 290 | 430 |
+| Last 7 Days | 140 | 290 | 430 |
+
+The apps agreed on the session estimates and the two workspace totals in the fixture. Rust uses local workspace keys to keep different folders with the same name distinct. Mixed retained session attribution, a matched Running interaction replay, fleet device scoping, and side-by-side native captures remain open.

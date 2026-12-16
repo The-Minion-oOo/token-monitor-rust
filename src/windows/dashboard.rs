@@ -5,8 +5,8 @@ use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
 use super::{
-    ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency, data_card,
-    format_rate, home, model_chart,
+    ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency,
+    dashboard_work, data_card, format_rate, home, model_chart,
 };
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::compact_tokens;
@@ -36,6 +36,8 @@ pub(super) struct Overview {
     reported_summary: Option<Summary>,
     reported_attribution: Option<(Period, dashboard_attribution::Frame)>,
     attribution: dashboard_attribution::View,
+    work: dashboard_work::View,
+    reported_work: Option<(Period, dashboard_work::Evidence)>,
     activity: activity_stage::View,
     requested_stage: Option<Stage>,
     requested_metric: Option<Metric>,
@@ -56,6 +58,10 @@ impl Overview {
 
     pub(super) fn close_attribution(&mut self) {
         self.attribution.close_detail();
+    }
+
+    pub(super) fn close_work(&mut self) {
+        self.work.clear();
     }
 
     pub(super) fn skyline_command(&mut self, command: activity_stage::skyline::Control) {
@@ -159,7 +165,7 @@ pub(super) struct OverviewDetails<'a> {
 }
 
 pub(super) enum Destination {
-    Session(Tool, String),
+    Session(Tool, String, crate::session_history::SessionRange),
     Limits,
 }
 
@@ -194,10 +200,16 @@ impl TrayApp {
 
     pub(super) fn open_from_overview(&mut self, ctx: &egui::Context, open: Option<Destination>) {
         match open {
-            Some(Destination::Session(tool, id)) => {
+            Some(Destination::Session(tool, id, range)) => {
+                let already_watching = self.page == Page::Sessions
+                    && self.detail_view == Some(crate::usage::DetailView::Sessions);
                 self.session_view.open_from_home(Some((tool, id)));
+                self.session_view.range = range;
                 self.hub_receiver.local_sessions();
                 self.set_page(Page::Sessions, ctx);
+                if already_watching {
+                    self.refresh_detail();
+                }
             }
             Some(Destination::Limits) => self.set_page(Page::CodexLimits, ctx),
             None => (),
@@ -339,6 +351,8 @@ impl TrayApp {
             history_summary,
             attribution,
             activity: None,
+            work: None,
+            work_error: false,
         }
     }
 }
@@ -363,6 +377,8 @@ pub(super) struct OverviewFrame {
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     pub(super) activity: Option<Arc<activity_stage::Frame>>,
+    pub(super) work: Option<Arc<crate::usage::WorkReport>>,
+    pub(super) work_error: bool,
 }
 
 impl OverviewFrame {
@@ -459,6 +475,7 @@ impl OverviewFrame {
             }
         }
         let mut open = None;
+        let mut work_open = None;
         let mut open_limits = false;
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
@@ -559,6 +576,37 @@ impl OverviewFrame {
                         overview.reported_summary = Some(summary.clone());
                     }
                 }
+                if preferences.is_some() {
+                    ui.add_space(14.0);
+                    data_card(ui, |ui| {
+                        let data = dashboard_work::Data {
+                            report: self.work.as_deref(),
+                            error: self.work_error,
+                            totals: self.by_tool,
+                            range_cost: self.cost,
+                            live: &self.home_sessions,
+                            now,
+                        };
+                        if let Some(session) = overview.work.draw(ui, period, data, self.currency) {
+                            work_open = Some(session);
+                        }
+                    });
+                    if benchmark && let Some(report) = &self.work {
+                        let evidence =
+                            dashboard_work::Evidence::from_report(report, &self.home_sessions, now);
+                        if overview
+                            .reported_work
+                            .as_ref()
+                            .is_none_or(|(previous, work)| *previous != period || *work != evidence)
+                        {
+                            super::emit_benchmark(super::BenchmarkEvent::DashboardWork {
+                                period,
+                                work: evidence.clone(),
+                            });
+                            overview.reported_work = Some((period, evidence));
+                        }
+                    }
+                }
                 if let Some(attribution) = &self.attribution {
                     ui.add_space(14.0);
                     data_card(ui, |ui| {
@@ -580,7 +628,13 @@ impl OverviewFrame {
                     }
                 }
             });
-        open.map(|(tool, id)| Destination::Session(tool, id))
+        work_open
+            .map(|(tool, id)| Destination::Session(tool, id, period.session_range()))
+            .or_else(|| {
+                open.map(|(tool, id)| {
+                    Destination::Session(tool, id, crate::session_history::SessionRange::AllDates)
+                })
+            })
             .or(open_limits.then_some(Destination::Limits))
     }
 }

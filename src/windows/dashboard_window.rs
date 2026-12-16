@@ -233,7 +233,10 @@ pub(super) struct Window {
     billing: Arc<Mutex<Billing>>,
     demand: Option<DetailView>,
     revision: u64,
-    projects: Option<Arc<crate::projects::ProjectReport>>,
+    work_demand: Option<crate::projects::ProjectRange>,
+    work_revision: u64,
+    work: Option<Arc<crate::usage::WorkReport>>,
+    work_error: Option<&'static str>,
     models: Option<Arc<crate::usage::ModelTrends>>,
     fetch_error: Option<&'static str>,
     benchmark_state: Option<(bool, bool)>,
@@ -283,7 +286,10 @@ impl Window {
             billing,
             demand: None,
             revision: 0,
-            projects: None,
+            work_demand: None,
+            work_revision: 0,
+            work: None,
+            work_error: None,
             models: None,
             fetch_error: None,
             benchmark_state: None,
@@ -611,12 +617,14 @@ impl Window {
                 }
                 content.overview.close_activity();
                 content.overview.close_attribution();
+                content.overview.close_work();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
             }
             if period != content.period {
                 content.overview.close_attribution();
+                content.overview.close_work();
                 content.period = period;
                 if matches!(content.frame, Some(Frame::Overview(_))) {
                     content.frame = None;
@@ -1088,7 +1096,8 @@ impl Window {
     }
 
     pub(super) fn clear_detail(&mut self) {
-        self.projects = None;
+        self.work = None;
+        self.work_error = None;
         self.models = None;
         self.fetch_error = None;
         self.activity = ActivityView::default();
@@ -1097,6 +1106,7 @@ impl Window {
 
     pub(super) fn restart_detail(&mut self, collector: &Collector, primary: Option<DetailView>) {
         self.demand = None;
+        self.work_demand = None;
         self.clear_detail();
         self.watch(collector, primary);
     }
@@ -1105,6 +1115,12 @@ impl Window {
         self.clear_detail();
         if self.demand.is_some() {
             self.revision = collector.watch_detail(DetailSurface::Dashboard, self.demand);
+        }
+        if let Some(range) = self.work_demand {
+            self.work_revision = collector.watch_detail(
+                DetailSurface::DashboardWork,
+                Some(DetailView::DashboardWork(range)),
+            );
         }
     }
 
@@ -1117,14 +1133,12 @@ impl Window {
                 extended: true,
             })
         } else {
-            self.overview_period().map(|period| {
-                dashboard::project_range(period)
-                    .map(DetailView::Projects)
-                    .unwrap_or(DetailView::ModelTrends {
-                        pricing: false,
-                        extended: false,
-                    })
-            })
+            self.overview_period()
+                .filter(|&period| dashboard::project_range(period).is_none())
+                .map(|_| DetailView::ModelTrends {
+                    pricing: false,
+                    extended: false,
+                })
         }
     }
 
@@ -1133,12 +1147,25 @@ impl Window {
     }
 
     pub(super) fn watch(&mut self, collector: &Collector, primary: Option<DetailView>) {
+        let work = self.overview_period().map(|period| match period {
+            Period::Yesterday => crate::projects::ProjectRange::Yesterday,
+            Period::Week => crate::projects::ProjectRange::Week,
+            period => dashboard::project_range(period).expect("dashboard range"),
+        });
+        if work != self.work_demand {
+            self.work_demand = work;
+            self.work = None;
+            self.work_error = None;
+            self.work_revision = collector.watch_detail(
+                DetailSurface::DashboardWork,
+                work.map(DetailView::DashboardWork),
+            );
+        }
         // A visible root view can already be watching the exact same report.
         let demand = self.desired_detail().filter(|view| Some(*view) != primary);
         if demand != self.demand {
             self.demand = demand;
             self.invalidate_activity_frame();
-            self.projects = None;
             self.models = None;
             self.fetch_error = None;
             if matches!(
@@ -1156,11 +1183,9 @@ impl Window {
             if self.shows_activity() {
                 self.invalidate_activity_frame();
             }
-            self.projects = None;
             self.models = None;
             self.fetch_error = None;
             match result {
-                Ok(DetailReport::Projects(report)) => self.projects = Some(Arc::from(report)),
                 Ok(DetailReport::Activity { history, warning }) => {
                     self.activity.update(history, warning)
                 }
@@ -1179,9 +1204,37 @@ impl Window {
                         self.activity.fail(error);
                     }
                 }
-                Ok(DetailReport::Sessions(_)) => (),
+                Ok(
+                    DetailReport::Sessions(_)
+                    | DetailReport::Projects(_)
+                    | DetailReport::DashboardWork(_),
+                ) => (),
             }
         }
+    }
+
+    pub(super) fn accept_work(
+        &mut self,
+        revision: u64,
+        result: Result<DetailReport, &'static str>,
+    ) {
+        if self.work_demand.is_some() && self.work_revision == revision {
+            match result {
+                Ok(DetailReport::DashboardWork(report)) => {
+                    self.work = Some(Arc::from(report));
+                    self.work_error = None;
+                }
+                Err(error) => {
+                    self.work = None;
+                    self.work_error = Some(error);
+                }
+                Ok(_) => (),
+            }
+        }
+    }
+
+    pub(super) fn work(&self) -> (Option<Arc<crate::usage::WorkReport>>, Option<&'static str>) {
+        (self.work.clone(), self.work_error)
     }
 
     pub(super) fn trend_details(
@@ -1195,15 +1248,17 @@ impl Window {
 
     pub(super) fn overview_details(&self) -> OverviewDetails<'_> {
         let project_range = dashboard::project_range(self.period);
-        let projects = self.projects.as_ref();
+        let projects = self.work.as_ref().map(|work| &work.projects);
         let model = self.models.as_ref();
         let error = self.fetch_error;
         OverviewDetails {
             model,
             model_error: project_range.is_none().then_some(error).flatten(),
             projects: projects.filter(|report| project_range == Some(report.range)),
-            projects_loading: project_range.is_some() && projects.is_none() && error.is_none(),
-            projects_error: project_range.is_some().then_some(error).flatten(),
+            projects_loading: project_range.is_some()
+                && projects.is_none()
+                && self.work_error.is_none(),
+            projects_error: project_range.is_some().then_some(self.work_error).flatten(),
         }
     }
 }

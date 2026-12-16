@@ -11,7 +11,10 @@ use crate::scanner_report::{
 mod agent_sources;
 mod amp_cache;
 mod claude_activity;
+mod dashboard_work;
 mod home_sessions;
+pub(crate) use dashboard_work::Row as WorkSessionRow;
+pub use dashboard_work::WorkReport;
 mod source_paths;
 pub(crate) mod wsl;
 
@@ -887,17 +890,12 @@ fn scan_sessions(
         })
         .collect();
     let mut snapshot = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
-    let wsl_files = if config.scan_wsl {
-        config.wsl_sources.read(&config.cache, &cancelled).roots
-    } else {
-        Vec::new()
-    };
-    let roots = config
-        .roots()
-        .chain(wsl_files)
-        .chain(agents.transcripts.iter().cloned())
-        .chain(source_paths::buddy_roots(&config.scanner_home));
-    let mut catalog = titles.scan(config, roots, &snapshot.sessions, &cancelled);
+    let mut catalog = titles.scan(
+        config,
+        session_source_roots(config, agents, &cancelled),
+        &snapshot.sessions,
+        &cancelled,
+    );
     transcripts::append_reasonix_sessions(
         config,
         &mut snapshot.sessions,
@@ -926,8 +924,25 @@ fn scan_sessions(
     Ok(index)
 }
 
+fn session_source_roots<'a>(
+    config: &'a Config,
+    agents: &'a agent_sources::AgentRoots,
+    cancelled: &impl Fn() -> bool,
+) -> impl Iterator<Item = (Tool, PathBuf)> + 'a {
+    let wsl_files = if config.scan_wsl {
+        config.wsl_sources.read(&config.cache, cancelled).roots
+    } else {
+        Vec::new()
+    };
+    config
+        .roots()
+        .chain(wsl_files)
+        .chain(agents.transcripts.iter().cloned())
+        .chain(source_paths::buddy_roots(&config.scanner_home))
+}
+
 fn read_projects(
-    report: Report,
+    report: &Report,
     day: NaiveDate,
     range: ProjectRange,
 ) -> Result<ProjectReport, &'static str> {
@@ -936,12 +951,15 @@ fn read_projects(
     }
     let mut projects = BTreeMap::new();
     let mut totals = empty_tool_counts::<u128>();
-    for row in report.entries {
+    for row in &report.entries {
         let tokens = row.tokens()?;
         totals[row.client.index()] += u128::from(tokens.total());
-        let key = row.workspace_key.filter(|key| !key.trim().is_empty());
-        let project = projects.entry(key.clone()).or_insert_with(|| {
-            let name = match key.as_deref() {
+        let key = row
+            .workspace_key
+            .as_ref()
+            .filter(|key| !key.trim().is_empty());
+        let project = projects.entry(key).or_insert_with(|| {
+            let name = match key.map(String::as_str) {
                 Some(key) => row
                     .workspace_label
                     .as_deref()
@@ -951,12 +969,14 @@ fn read_projects(
                 None => "Unassigned",
             };
             let name = name.to_owned();
-            Project::new(key, name)
+            Project::new(key.cloned(), name)
         });
         project.add(
             row.client,
-            row.client.local_model(row.model),
-            row.session_id.filter(|_| row.client != Tool::Reasonix),
+            row.client.local_model(row.model.clone()),
+            row.session_id
+                .clone()
+                .filter(|_| row.client != Tool::Reasonix),
             tokens,
         )?;
         project.cost.record(row.client, row.cost, tokens.total());
@@ -977,12 +997,22 @@ fn scan_projects(
     range: ProjectRange,
     cancelled: impl Fn() -> bool,
 ) -> Result<ProjectReport, &'static str> {
-    let arguments = range.start(calendar.day).map(|start| {
+    let report = project_entries(config, calendar, range, cancelled)?;
+    read_projects(&report, calendar.day, range)
+}
+
+fn project_entries(
+    config: &Config,
+    calendar: &Calendar,
+    range: ProjectRange,
+    cancelled: impl Fn() -> bool,
+) -> Result<Report, &'static str> {
+    let arguments = range.bounds(calendar.day).map(|(start, until)| {
         [
             "--since".into(),
             start.to_string(),
             "--until".into(),
-            calendar.day.to_string(),
+            until.to_string(),
         ]
     });
     let bytes = run_report(
@@ -992,9 +1022,7 @@ fn scan_projects(
         arguments.into_iter().flatten(),
         cancelled,
     )?;
-    let report = serde_json::from_slice(&bytes)
-        .map_err(|_| "The scanner returned unreadable project usage.")?;
-    read_projects(report, calendar.day, range)
+    serde_json::from_slice(&bytes).map_err(|_| "The scanner returned unreadable project usage.")
 }
 
 fn scan_history(
@@ -1358,6 +1386,7 @@ fn run_scanner(
 pub enum DetailView {
     Sessions,
     Projects(ProjectRange),
+    DashboardWork(ProjectRange),
     Activity,
     ModelTrends { pricing: bool, extended: bool },
 }
@@ -1366,15 +1395,17 @@ pub enum DetailView {
 pub enum DetailSurface {
     Main,
     Dashboard,
+    DashboardWork,
 }
 
 impl DetailSurface {
-    const ALL: [Self; 2] = [Self::Main, Self::Dashboard];
+    const ALL: [Self; 3] = [Self::Main, Self::Dashboard, Self::DashboardWork];
 
     fn index(self) -> usize {
         match self {
             Self::Main => 0,
             Self::Dashboard => 1,
+            Self::DashboardWork => 2,
         }
     }
 }
@@ -1411,6 +1442,7 @@ impl DetailDemand {
 pub enum DetailReport {
     Sessions(SessionIndex),
     Projects(Box<ProjectReport>),
+    DashboardWork(Box<WorkReport>),
     Activity {
         history: History,
         warning: Option<&'static str>,
@@ -1569,7 +1601,7 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
-    detail_revisions: Arc<[AtomicU64; 2]>,
+    detail_revisions: Arc<[AtomicU64; DetailSurface::ALL.len()]>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicBool>,
@@ -1791,7 +1823,7 @@ impl Collector {
                 let mut history_current = false;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
-                let mut details = [DetailDemand::default(); 2];
+                let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_shared_titles = None;
                 let mut titles = TitleCache::default();
                 let mut home = HomeSessions::default();
@@ -2133,6 +2165,16 @@ impl Collector {
                                     .map(Box::new)
                                     .map(DetailReport::Projects)
                             }
+                            DetailView::DashboardWork(range) => dashboard_work::scan(
+                                &config,
+                                calendar,
+                                range,
+                                &mut titles,
+                                &agents,
+                                cancelled,
+                            )
+                            .map(Box::new)
+                            .map(DetailReport::DashboardWork),
                             DetailView::Activity => scan_activity(
                                 &config, calendar, store, cancelled,
                             )
@@ -2177,6 +2219,9 @@ impl Collector {
                                     Some(HISTORY_RETRY)
                                 }
                                 Ok(DetailReport::Sessions(index)) if index.more_titles => {
+                                    Some(HISTORY_QUIET)
+                                }
+                                Ok(DetailReport::DashboardWork(report)) if report.more_titles => {
                                     Some(HISTORY_QUIET)
                                 }
                                 Ok(_) => (!smart).then_some(interval),
@@ -3410,7 +3455,7 @@ mod tests {
           ]
         }"#;
         let report = read_projects(
-            serde_json::from_slice(data).unwrap(),
+            &serde_json::from_slice(data).unwrap(),
             day,
             ProjectRange::Last7,
         )
@@ -3436,14 +3481,21 @@ mod tests {
         assert_eq!(report.rows[2].cost.usd, 0.42);
         assert_eq!(report.rows[2].cost.unpriced, 0);
         assert_eq!(
-            ProjectRange::Month.start(day).unwrap().to_string(),
+            ProjectRange::Month.bounds(day).unwrap().0.to_string(),
             "2027-01-01"
         );
         assert_eq!(
-            ProjectRange::Last7.start(day).unwrap().to_string(),
+            ProjectRange::Last7.bounds(day).unwrap().0.to_string(),
             "2026-12-27"
         );
-        assert_eq!(ProjectRange::AllTime.start(day), None);
+        assert_eq!(ProjectRange::AllTime.bounds(day), None);
+        let yesterday = day.pred_opt().unwrap();
+        assert_eq!(
+            ProjectRange::Yesterday.bounds(day),
+            Some((yesterday, yesterday))
+        );
+        let sunday = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        assert_eq!(ProjectRange::Week.bounds(day), Some((sunday, day)));
     }
 
     #[test]
