@@ -718,3 +718,17 @@ I switched all six Background choices in Javis v0.109.0 and Rust on the same Win
 | Accent Blur | Accent policy, system backdrop cleared | 89/255 |
 
 I checked Windows’s reported material type when switching out of Accent Blur to Mica, and reopened the Dashboard and restarted the app with Mica Alt selected. The test checked the saved preference, DWM attributes, and the renderer’s tint. Native side-by-side captures of the composited background remain open. [Windows backdrop types](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)
+
+## Live Flow in the separate Windows Dashboard
+
+I used the same generated Codex and Claude Code logs on Windows with Javis v0.109.0 and Rust. Both apps showed the following device totals and link amounts in the separate Dashboard.
+
+| Range | Device tokens | Tokens on each hop |
+| --- | ---: | --- |
+| Today | 350 | 210 and 140 |
+| Yesterday | 80 | 80 |
+| Last 7 Days | 430 | 290 and 140 |
+
+The 290-token route includes 80 from the previous day in the same Claude Code session. Both apps restored the staggered animation and hover preferences after restart. A separate Rust test checked one session split across two workspaces with 30 and 70 tokens on the corresponding links. The scanner gives a session timestamp for the range, so neither workspace link pulses when the current workspace is ambiguous. Yesterday shows the recorded routes without today's activity.
+
+Native cards, keyboard and pointer behavior, animation, and multi-device Live Flow still need side-by-side checks. The replay did not include a live session carried over from the previous day before it records new usage.
