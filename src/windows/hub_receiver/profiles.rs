@@ -210,11 +210,16 @@ impl Profiles {
     }
 
     pub(super) fn usage_device(&self, id: u64) -> Option<&str> {
-        let file = self.file.as_ref()?;
-        file.hubs
+        self.file
+            .as_ref()?
+            .hubs
             .iter()
             .find(|profile| profile.id == id && profile.share_usage)?;
-        file.producer_id.as_deref()
+        self.producer_id()
+    }
+
+    pub(super) fn producer_id(&self) -> Option<&str> {
+        self.file.as_ref()?.producer_id.as_deref()
     }
 
     pub(super) fn share_usage(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {

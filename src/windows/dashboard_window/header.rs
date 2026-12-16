@@ -113,14 +113,37 @@ pub(super) fn draw(
     let total_tab_gaps = (tabs.len() - 1) as f32 * STRIP_GAP + 2.0 * STRIP_INSET;
     let pane_width = pane_sizes.iter().sum::<f32>() + total_tab_gaps;
     let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+    let device_label = (rendered_pane != Pane::Subscriptions)
+        .then(|| content.devices.label(language))
+        .flatten();
+    let device_font = egui::TextStyle::Body.resolve(ui.style());
+    let device_width = device_label.map_or(0.0, |label| {
+        let text = egui::WidgetText::from(RichText::new(label).font(device_font.clone()))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+        (text.size().x + 2.0 * ui.spacing().button_padding.x + 2.0)
+            .ceil()
+            .clamp(60.0, 240.0)
+            .min((ui.available_width() - 350.0).max(60.0))
+    });
     let bounds = Header::arrange(
         ui.ctx().viewport_rect(),
         row.top(),
-        BRAND_SIZE,
+        BRAND_SIZE
+            + if device_width > 0.0 {
+                GROUP_GAP + device_width
+            } else {
+                0.0
+            },
         date_width,
         pane_width,
     );
     let mut left = scope(ui, "brand", bounds.brand);
+    left.spacing_mut().item_spacing.x = GROUP_GAP;
     let (mark, response) =
         left.allocate_exact_size(vec2(BRAND_SIZE, BRAND_SIZE), egui::Sense::hover());
     let sigma = [
@@ -138,6 +161,18 @@ pub(super) fn draw(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, language.text(Text::Dashboard))
     });
+    let (device, choice, device_menu_open) = if device_width > 0.0 {
+        content
+            .devices
+            .draw(&mut left, device_width, *period, device_font)
+    } else {
+        (Rect::ZERO, None, false)
+    };
+    if let Some(choice) = choice
+        && content.devices.select(choice)
+    {
+        content.clear_scope();
+    }
 
     let date_bounds = bounds.dates.shrink2(vec2(0.0, 0.5));
     let dates_visible = rendered_pane != Pane::Subscriptions && date_bounds.width() > 0.0;
@@ -226,7 +261,7 @@ pub(super) fn draw(
     }
     let ctx = ui.ctx();
     let viewport = ctx.viewport_rect();
-    let caption = if content.settings_popup.is_open() {
+    let caption = if content.settings_popup.is_open() || device_menu_open {
         None
     } else {
         ctx.input(|input| input.viewport().native_pixels_per_point)
@@ -234,7 +269,7 @@ pub(super) fn draw(
                 dashboard_display_mode::Caption::new(
                     viewport,
                     row.bottom() + row.top() - viewport.top(),
-                    [bounds.dates.union(bounds.panes), bounds.actions],
+                    [bounds.dates.union(bounds.panes), bounds.actions, device],
                     ctx.pixels_per_point(),
                     (native_scale * 96.0).round() as u32,
                 )

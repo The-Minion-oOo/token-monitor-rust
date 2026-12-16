@@ -244,18 +244,8 @@ impl TrayApp {
         standalone: bool,
     ) -> OverviewFrame {
         let range = project_range(period);
-        let today = Local::now().date_naive();
-        let usage = UsageView::current(
-            today,
-            self.snapshot.as_ref(),
-            self.history.as_ref(),
-            self.recent_models.as_ref(),
-            self.lifetime.as_ref(),
-        );
-        let (days, range_usage) = match period {
-            Period::Today | Period::AllTime => (Vec::new(), usage.range(period, None)),
-            period => usage.selected_range(period),
-        };
+        let (usage, days, range_usage) = self.dashboard_range_usage(period);
+        let today = usage.today;
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
         let model_report = details.model.filter(|report| {
             details.model_error.is_none()
@@ -307,26 +297,10 @@ impl TrayApp {
                 .filter(|_| report_matches)
                 .map(|report| token_parts(report.rows.iter().map(|row| &row.tokens)))
         });
-        let separate_parts = totals.filter(|_| standalone).map(|total| {
-            let known = if period == Period::Today {
-                parts.unwrap_or_default()
-            } else if period == Period::AllTime {
-                usage
-                    .lifetime
-                    .filter(|_| freshness.lifetime)
-                    .map_or([0; 4], |report| {
-                        token_parts(report.tools.values().map(|row| &row.tokens))
-                    })
-            } else {
-                range_token_parts(usage, &days, freshness, &self.retained_history_days)
-            };
-            token_anatomy(total, known)
-        });
-        let cost = range_usage.pricing.map(|pricing| {
-            let total = pricing.tool_totals().into_iter().sum();
-            let (usd, unpriced) = pricing.pricing_totals();
-            (usd, total, unpriced)
-        });
+        let separate_parts = totals
+            .filter(|_| standalone)
+            .map(|total| self.dashboard_token_parts(usage, period, &days, total, freshness));
+        let cost = dashboard_price(&range_usage);
         let status = if range.is_none() {
             details
                 .model_error
@@ -365,6 +339,75 @@ impl TrayApp {
             work_error: false,
         }
     }
+
+    pub(super) fn dashboard_device_accounting(
+        &self,
+        period: Period,
+    ) -> super::dashboard_window::DeviceUsage {
+        if !matches!(period, Period::Today | Period::Month | Period::AllTime) {
+            return super::dashboard_window::DeviceUsage::default();
+        }
+        let (usage, days, range) = self.dashboard_range_usage(period);
+        let totals = range.totals.map(|tokens| tokens.into_iter().sum());
+        let parts = totals.map(|total| {
+            self.dashboard_token_parts(usage, period, &days, total, self.usage_freshness())
+        });
+        super::dashboard_window::DeviceUsage::from_local(
+            totals,
+            dashboard_price(&range),
+            parts,
+            range.totals,
+        )
+    }
+
+    fn dashboard_range_usage(
+        &self,
+        period: Period,
+    ) -> (UsageView<'_>, Vec<ChartDay>, super::RangeUsage<'_>) {
+        let usage = UsageView::current(
+            Local::now().date_naive(),
+            self.snapshot.as_ref(),
+            self.history.as_ref(),
+            self.recent_models.as_ref(),
+            self.lifetime.as_ref(),
+        );
+        let (days, range) = match period {
+            Period::Today | Period::AllTime => (Vec::new(), usage.range(period, None)),
+            period => usage.selected_range(period),
+        };
+        (usage, days, range)
+    }
+
+    fn dashboard_token_parts(
+        &self,
+        usage: UsageView<'_>,
+        period: Period,
+        days: &[ChartDay],
+        total: u128,
+        freshness: super::export::Freshness,
+    ) -> [u128; 5] {
+        let known = match period {
+            Period::Today => usage
+                .snapshot
+                .map_or([0; 4], |snapshot| token_parts(snapshot.tools.values())),
+            Period::AllTime => usage
+                .lifetime
+                .filter(|_| freshness.lifetime)
+                .map_or([0; 4], |report| {
+                    token_parts(report.tools.values().map(|row| &row.tokens))
+                }),
+            _ => range_token_parts(usage, days, freshness, &self.retained_history_days),
+        };
+        token_anatomy(total, known)
+    }
+}
+
+fn dashboard_price(range: &super::RangeUsage<'_>) -> Option<(f64, u128, u128)> {
+    range.pricing.map(|pricing| {
+        let total = pricing.tool_totals().into_iter().sum();
+        let (usd, unpriced) = pricing.pricing_totals();
+        (usd, total, unpriced)
+    })
 }
 
 pub(super) struct OverviewFrame {
@@ -932,6 +975,35 @@ pub(super) fn duration_label(milliseconds: u64) -> String {
         format!("{minutes}m")
     } else {
         format!("{}h {}m", minutes / 60, minutes % 60)
+    }
+}
+
+pub(super) fn draw_device_usage(
+    ui: &mut Ui,
+    usage: super::dashboard_window::DeviceUsage,
+    currency: currency::Display,
+    grouping: RibbonGrouping,
+) {
+    let language = desktop_locale::language(ui);
+    let cost = usage.price.map(|(usd, total, unpriced)| {
+        (
+            currency.localized_cost(language, usd, total, unpriced),
+            unpriced,
+        )
+    });
+    let ribbon = Ribbon::new(Some(grouping), usage.parts, usage.tools.as_ref());
+    usage_card(
+        ui,
+        usage.tokens,
+        cost.as_ref(),
+        &ribbon,
+        OverviewCounts::default(),
+        0,
+    );
+    if usage.partial() {
+        ui.small(language.text(Text::DashboardPartialDevices));
+    } else if usage.tokens.is_none() {
+        ui.small(language.text(Text::UsageUnavailable));
     }
 }
 

@@ -130,6 +130,7 @@ enum Action {
     CloseDashboardWindow,
     MinimizeDashboardWindow,
     DashboardWindowRange(Period),
+    DashboardDevice(usize),
     DashboardFollowMain(bool),
     DashboardToggleRange(Period),
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
@@ -568,6 +569,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::DashboardMainRangesFixture(fixture)
                 }
                 "dashboard-window-day" => Action::DashboardWindowRange(Period::Today),
+                line if line.starts_with("dashboard-device ") => {
+                    let Ok(index) = line["dashboard-device ".len()..].parse() else {
+                        continue;
+                    };
+                    Action::DashboardDevice(index)
+                }
                 line if line.starts_with("dashboard-window-range ") => {
                     let Ok(period) = serde_json::from_str(&line["dashboard-window-range ".len()..])
                     else {
@@ -899,6 +906,10 @@ enum BenchmarkEvent {
     DashboardHeaderLayout {
         pane: dashboard_window::Pane,
         layout: dashboard_window::HeaderLayout,
+    },
+    DashboardDeviceScope {
+        #[serde(flatten)]
+        evidence: dashboard_window::DeviceEvidence,
     },
     DashboardAttribution {
         period: Period,
@@ -2556,6 +2567,22 @@ impl TrayApp {
     fn publish_dashboard_window(&mut self, ctx: &Context) {
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
+            if let Some(scope) = self.dashboard_window.device_scope() {
+                let local = if scope.local_usage() {
+                    self.dashboard_device_accounting(period)
+                } else {
+                    dashboard_window::DeviceUsage::default()
+                };
+                self.dashboard_window.publish_device_usage(
+                    ctx,
+                    &scope,
+                    period,
+                    scope.usage(period, local, Utc::now()),
+                    self.currency.display(),
+                    self.benchmark,
+                );
+                return;
+            }
             let today = Local::now().date_naive();
             if self.dashboard_window.activity_frame_needed(today) {
                 let (activity, report) = if shares_detail {
@@ -3997,6 +4024,7 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_period(ctx, period);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardDevice(index) => self.dashboard_window.select_device(ctx, index),
                 Action::DashboardFollowMain(follow) => {
                     self.dashboard_window.set_follow_main(ctx, follow);
                     self.sync_detail_visibility(ctx);
@@ -4180,6 +4208,14 @@ impl eframe::App for TrayApp {
             self.visible && self.page == Page::Sessions,
             self.benchmark,
         );
+        if self.dashboard_window.reading() {
+            let hosted = self.hub.as_ref().map(|hub| hub.address);
+            self.dashboard_window.sync_devices(
+                ctx,
+                self.hub_receiver.dashboard_devices(hosted),
+                self.hub.as_ref(),
+            );
+        }
         self.share_hub_usage();
         let finishing_cli = self.quitting && self.tool_limits.finishing_on_quit(ctx);
         if self.quitting && !self.export.in_progress() && !finishing_cli {
@@ -4244,7 +4280,7 @@ impl eframe::App for TrayApp {
             && self.dashboard_tab == DashboardTab::Overview
             && self.detail_view.is_some())
         .then_some(self.dashboard_overview_period);
-        let window_period = self.dashboard_window.overview_period();
+        let window_period = self.dashboard_window.local_accounting_period();
         let overview_ranges = [overview_period, window_period].into_iter().flatten();
         let overview_history = overview_ranges
             .clone()
@@ -4271,7 +4307,7 @@ impl eframe::App for TrayApp {
                         .any(|period| period != Period::AllTime),
             )
             .with_lifetime(
-                self.dashboard_window.overview_period().is_some()
+                self.dashboard_window.local_overview_period().is_some()
                     || overview_ranges
                         .into_iter()
                         .any(|period| period == Period::AllTime),

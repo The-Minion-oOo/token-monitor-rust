@@ -253,14 +253,14 @@ pub(super) struct Caption {
     width: i32,
     height: i32,
     dpi: u32,
-    excluded: [[i32; 4]; 2],
+    excluded: [[i32; 4]; 3],
 }
 
 impl Caption {
     pub(super) fn new(
         viewport: Rect,
         bottom: f32,
-        excluded: [Rect; 2],
+        excluded: [Rect; 3],
         scale: f32,
         dpi: u32,
     ) -> Self {
@@ -634,6 +634,7 @@ mod tests {
             [
                 Rect::from_min_max(pos2(46.0, 9.0), pos2(606.0, 41.0)),
                 Rect::from_min_max(pos2(616.0, 12.0), pos2(738.0, 38.0)),
+                Rect::from_min_max(pos2(40.0, 12.0), pos2(46.0, 38.0)),
             ],
             1.5,
             120,

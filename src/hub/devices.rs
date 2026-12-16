@@ -1,6 +1,8 @@
 use super::Published;
 use super::history::{self, HistoryDocument, HistoryUpdate, Source};
 use super::projects::{self, ProjectInfo, ProjectReport};
+#[cfg(windows)]
+use crate::usage::{ByTool, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 
@@ -348,10 +350,132 @@ pub(crate) struct DeviceSummary {
     pub observed_at: Option<DateTime<Utc>>,
     pub observation_day: Option<NaiveDate>,
     pub shares_projects: bool,
+    accounting: [Option<DeviceAccounting>; 3],
+    ends_at: [Option<DateTime<Utc>>; 2],
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DeviceAccounting {
+    pub tokens: u64,
+    pub cost_usd: Option<serde_json::Number>,
+    pub unpriced_tokens: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub output: Option<u64>,
+    pub unclassified: Option<u64>,
+    pub token_components: bool,
+    pub clients: Option<Box<ByTool<u64>>>,
+}
+
+#[cfg(windows)]
+impl DeviceAccounting {
+    fn read(row: &Value) -> Option<Self> {
+        let tokens = count(field(row, "totalTokens", "total_tokens"))?;
+        let usd = cost(field(row, "costUsd", "cost_usd")).or_else(|| cost(&row["cost"]));
+        let component =
+            |name, alias| count(field(row, name, alias)).filter(|&count| count <= tokens);
+        let cache_read = component("cacheReadTokens", "cache_read_tokens");
+        let cache_write = component("cacheWriteTokens", "cache_write_tokens");
+        let output = component("outputTokens", "output_tokens");
+        let token_components = row["capabilities"]["tokenComponents"].as_bool().unwrap_or(
+            tokens == 0
+                || [cache_read, cache_write, output]
+                    .into_iter()
+                    .any(|value| value.is_some()),
+        );
+        Some(Self {
+            tokens,
+            cost_usd: usd.and_then(serde_json::Number::from_f64),
+            unpriced_tokens: component("unpricedTokens", "unpriced_tokens"),
+            cache_read,
+            cache_write,
+            output,
+            unclassified: component("unclassifiedTokens", "unclassified_tokens"),
+            token_components,
+            clients: row["clients"].as_object().and_then(|clients| {
+                let counts =
+                    Tool::ALL.map(|tool| clients.get(tool.id()).and_then(count).unwrap_or(0));
+                (counts.iter().copied().map(u128::from).sum::<u128>() <= u128::from(tokens))
+                    .then(|| Box::new(counts))
+            }),
+        })
+    }
 }
 
 #[cfg(windows)]
 impl DeviceSummary {
+    pub(crate) fn accounting(&self, period: &str, now: DateTime<Utc>) -> Option<&DeviceAccounting> {
+        let index = PERIODS.iter().position(|&key| key == period)?;
+        if self.accounting_expired(index, now) {
+            return None;
+        }
+        self.accounting[index].as_ref()
+    }
+
+    fn accounting_expired(&self, index: usize, now: DateTime<Utc>) -> bool {
+        expired(
+            index,
+            self.ends_at.get(index).copied().flatten(),
+            self.observed_at.or(self.received_at),
+            now,
+        )
+    }
+
+    pub(crate) fn aggregate_period(
+        &self,
+        period: &str,
+        published_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> AggregatePeriod<'_> {
+        let Some(index) = PERIODS.iter().position(|&key| key == period) else {
+            return AggregatePeriod::Current(None);
+        };
+        let row = self.accounting[index].as_ref();
+        if !self.accounting_expired(index, now) {
+            return AggregatePeriod::Current(row);
+        }
+        let has_usage = row.is_some_and(|row| {
+            row.tokens > 0
+                || row
+                    .cost_usd
+                    .as_ref()
+                    .and_then(serde_json::Number::as_f64)
+                    .is_some_and(|usd| usd > 0.0)
+        });
+        if has_usage && published_at.is_none_or(|at| !self.accounting_expired(index, at)) {
+            AggregatePeriod::AwaitingPublication
+        } else {
+            AggregatePeriod::Excluded
+        }
+    }
+
+    pub(crate) fn next_accounting_expiry(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let today = now.date_naive();
+        let next_day = || today.succ_opt();
+        let next_month = || {
+            today
+                .with_day(1)?
+                .checked_add_months(chrono::Months::new(1))
+        };
+        ["today", "month"]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, key)| {
+                self.accounting(key, now)?;
+                self.ends_at[index].or_else(|| {
+                    self.observed_at.or(self.received_at)?;
+                    let day = if index == 0 {
+                        next_day()?
+                    } else {
+                        next_month()?
+                    };
+                    day.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc())
+                })
+            })
+            .min()
+    }
+
     pub(crate) fn read(devices: &Value, now: DateTime<Utc>) -> Vec<Self> {
         let Some(devices) = devices.as_array() else {
             return Vec::new();
@@ -364,19 +488,11 @@ impl DeviceSummary {
                     return None;
                 }
                 let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));
-                let end = time(&row["periodWindows"]["today"]["endsAt"]);
                 let observed_at = time(&row["updatedAt"]);
-                let updated = observed_at.or(received_at);
-                let today = if expired(0, end, updated, now) {
-                    None
-                } else {
-                    let period = &row["periods"]["today"];
-                    count(field(period, "totalTokens", "total_tokens"))
-                };
-                Some(Self {
+                let mut device = Self {
                     id: id.to_owned(),
                     name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
-                    today,
+                    today: None,
                     received_at,
                     stale: row["stale"] == true,
                     observed_at,
@@ -384,10 +500,28 @@ impl DeviceSummary {
                         .as_str()
                         .and_then(history::parse_date),
                     shares_projects: row["projectsEnabled"] != false,
-                })
+                    accounting: PERIODS.map(|key| {
+                        row["periods"]
+                            .get(key)
+                            .or_else(|| row.get(key))
+                            .and_then(DeviceAccounting::read)
+                    }),
+                    ends_at: std::array::from_fn(|index| {
+                        time(&row["periodWindows"][PERIODS[index]]["endsAt"])
+                    }),
+                };
+                device.today = device.accounting("today", now).map(|period| period.tokens);
+                Some(device)
             })
             .collect()
     }
+}
+
+#[cfg(windows)]
+pub(crate) enum AggregatePeriod<'a> {
+    Current(Option<&'a DeviceAccounting>),
+    Excluded,
+    AwaitingPublication,
 }
 
 pub(super) fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -674,6 +808,44 @@ mod tests {
         DateTime::parse_from_rfc3339(text)
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dashboard_accounting_keeps_unknown_values_and_expires_a_quiet_device() {
+        let now = instant("2026-12-16T00:05:00Z");
+        let devices = DeviceSummary::read(
+            &json!([{
+                "deviceId":"fixture-one", "hostname":"Fixture PC", "stale":true,
+                "updatedAt":"2026-12-15T23:50:00Z",
+                "periodWindows":{"today":{"endsAt":"2026-12-16T06:00:00Z"},
+                                 "month":{"endsAt":"2027-01-01T06:00:00Z"}},
+                "periods":{"today":{"totalTokens":12,"unpricedTokens":12,"outputTokens":0},
+                           "month":{"totalTokens":84,"costUsd":0.25,"unpricedTokens":0},
+                           "allTime":{"totalTokens":90}}
+            }]),
+            now,
+        );
+        let device = &devices[0];
+        assert!(device.stale);
+        assert_eq!(device.today, Some(12));
+        let today = device.accounting("today", now).unwrap();
+        assert_eq!(today.cost_usd, None);
+        assert_eq!(today.unpriced_tokens, Some(12));
+        assert_eq!(today.output, Some(0));
+        assert_eq!(today.cache_read, None);
+        let day_end = instant("2026-12-16T06:00:00Z");
+        assert!(device.accounting("today", day_end).is_none());
+        assert!(device.accounting("week", day_end).is_none());
+        let month = device.accounting("month", day_end).unwrap();
+        assert_eq!(
+            month.cost_usd.as_ref().and_then(serde_json::Number::as_f64),
+            Some(0.25)
+        );
+        assert_eq!(month.unpriced_tokens, Some(0));
+        let month_end = instant("2027-01-01T06:00:00Z");
+        assert!(device.accounting("month", month_end).is_none());
+        assert_eq!(device.accounting("allTime", month_end).unwrap().tokens, 90);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::activity::ActivityView;
+mod devices;
 mod header;
 mod settings_popup;
 
@@ -24,6 +25,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
+pub(super) use devices::{
+    Evidence as DeviceEvidence, Feed as DeviceFeed, Source as DeviceSource, Usage as DeviceUsage,
+};
 pub(super) use header::LayoutEvidence as HeaderLayout;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
@@ -144,6 +148,7 @@ pub(super) enum Pane {
 
 enum Frame {
     Overview(Box<OverviewFrame>),
+    DeviceUsage(Box<DeviceUsage>, super::currency::Display),
     Trends(dashboard_trends::Frame),
     Subscriptions(billing::Frame),
 }
@@ -187,6 +192,8 @@ struct WindowContent {
     settings_error: bool,
     settings_popup: settings_popup::View,
     caption: Option<dashboard_display_mode::Caption>,
+    devices: devices::State,
+    reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
     claude_quota: Option<DashboardQuota>,
     pane: Pane,
@@ -209,6 +216,8 @@ impl WindowContent {
             settings_error: false,
             settings_popup: settings_popup::View::default(),
             caption: None,
+            devices: devices::State::default(),
+            reported_scope: None,
             background: None,
             claude_quota: None,
             pane: Pane::Overview,
@@ -228,10 +237,21 @@ impl WindowContent {
     fn set_period(&mut self, period: Period) {
         if self.period != period {
             self.period = period;
-            if matches!(self.frame, Some(Frame::Overview(_))) {
+            if matches!(
+                self.frame,
+                Some(Frame::Overview(_) | Frame::DeviceUsage(..))
+            ) {
                 self.frame = None;
             }
         }
+    }
+
+    fn clear_scope(&mut self) {
+        if self.pane != Pane::Subscriptions {
+            self.frame = None;
+        }
+        self.overview = Overview::default();
+        self.reported_scope = None;
     }
 }
 
@@ -270,6 +290,7 @@ pub(super) struct Window {
     display_retry_until: Option<Instant>,
     background_native: dashboard_backdrop::Native,
     background_retry_until: Option<Instant>,
+    hosted_devices: Option<(Instant, DeviceFeed)>,
 }
 
 impl Window {
@@ -329,6 +350,7 @@ impl Window {
             display_retry_until: None,
             background_native: dashboard_backdrop::Native::default(),
             background_retry_until: None,
+            hosted_devices: None,
         }
     }
 
@@ -339,6 +361,7 @@ impl Window {
         } else {
             self.builder = Some(self.initial_builder(ctx));
             self.minimized = false;
+            self.hosted_devices = None;
             self.restore_position = self.saved.is_some();
             self.pane = Pane::Overview;
             let range_buttons = self.preferences.date_buttons.order(&self.main_ranges);
@@ -481,6 +504,7 @@ impl Window {
                     }
                     let preferences = content.preferences;
                     let claude_quota = content.claude_quota;
+                    let scoped = content.devices.scoped();
                     let WindowContent {
                         frame,
                         overview,
@@ -491,7 +515,20 @@ impl Window {
                     } = &mut *content;
                     match pane {
                         Pane::Overview => {
-                            if period == *previous_period
+                            if scoped {
+                                if period == *previous_period
+                                    && let Some(Frame::DeviceUsage(usage, currency)) = frame
+                                {
+                                    super::dashboard::draw_device_usage(
+                                        ui,
+                                        **usage,
+                                        *currency,
+                                        preferences.ribbon_grouping,
+                                    );
+                                } else {
+                                    ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                                }
+                            } else if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
                                 open = frame.draw(
@@ -507,11 +544,15 @@ impl Window {
                             }
                         }
                         Pane::Trends => {
-                            let frame = match frame {
-                                Some(Frame::Trends(frame)) => Some(&*frame),
-                                _ => None,
-                            };
-                            trends.draw(ui, frame, benchmark, true);
+                            if scoped {
+                                ui.small(desktop_locale::text(ui, Text::UsageUnavailable));
+                            } else {
+                                let frame = match frame {
+                                    Some(Frame::Trends(frame)) => Some(&*frame),
+                                    _ => None,
+                                };
+                                trends.draw(ui, frame, benchmark, true);
+                            }
                         }
                         Pane::Subscriptions => {
                             if let Some(Frame::Subscriptions(frame)) = frame {
@@ -548,7 +589,10 @@ impl Window {
                 content.overview.close_work();
                 content.overview.close_flow();
                 content.period = period;
-                if matches!(content.frame, Some(Frame::Overview(_))) {
+                if matches!(
+                    content.frame,
+                    Some(Frame::Overview(_) | Frame::DeviceUsage(..))
+                ) {
                     content.frame = None;
                 }
                 send(Action::DashboardWindowRange(period));
@@ -574,11 +618,11 @@ impl Window {
     }
 
     pub(super) fn shows_activity(&self) -> bool {
-        self.overview_period().is_some() && self.preferences.activity_stage.is_activity()
+        self.local_overview_period().is_some() && self.preferences.activity_stage.is_activity()
     }
 
     pub(super) fn needs_flow_rate(&self) -> bool {
-        self.overview_period()
+        self.local_overview_period()
             .is_some_and(dashboard_flow::shows_current_activity)
             && self.preferences.activity_stage == Stage::Flow
     }
@@ -690,11 +734,11 @@ impl Window {
     }
 
     pub(super) fn show_velocity(&self) -> bool {
-        self.preferences.show_velocity && self.overview_period().is_some()
+        self.preferences.show_velocity && self.local_overview_period().is_some()
     }
 
     pub(super) fn show_limits(&self) -> bool {
-        self.preferences.show_limits && self.overview_period().is_some()
+        self.preferences.show_limits && self.local_overview_period().is_some()
     }
 
     pub(super) fn sync_claude_limits(&mut self, ctx: &Context) {
@@ -914,13 +958,146 @@ impl Window {
         (self.reading() && self.pane == Pane::Overview).then_some(self.period)
     }
 
+    pub(super) fn local_overview_period(&self) -> Option<Period> {
+        self.overview_period().filter(|_| {
+            !self
+                .content
+                .lock()
+                .expect("Dashboard content")
+                .devices
+                .scoped()
+        })
+    }
+
+    pub(super) fn local_accounting_period(&self) -> Option<Period> {
+        self.overview_period().filter(|period| {
+            let content = self.content.lock().expect("Dashboard content");
+            !content.devices.scoped()
+                || content.devices.local_usage()
+                    && matches!(period, Period::Today | Period::Month | Period::AllTime)
+        })
+    }
+
     pub(super) fn trend_query(&self) -> Option<dashboard_trends::Query> {
-        (self.reading() && self.pane == Pane::Trends).then_some(self.trend_query)
+        (self.reading()
+            && self.pane == Pane::Trends
+            && !self
+                .content
+                .lock()
+                .expect("Dashboard content")
+                .devices
+                .scoped())
+        .then_some(self.trend_query)
+    }
+
+    pub(super) fn sync_devices(
+        &mut self,
+        ctx: &Context,
+        feed: Option<DeviceFeed>,
+        hosted: Option<&crate::hub::Hub>,
+    ) {
+        if !self.reading() {
+            return;
+        }
+        let now = Instant::now();
+        let feed = if feed.is_some() || hosted.is_none() {
+            self.hosted_devices = None;
+            feed
+        } else if let Some(hub) = hosted {
+            if self
+                .hosted_devices
+                .as_ref()
+                .is_none_or(|(next, _)| now >= *next)
+            {
+                let (devices, published_at) = hub.dashboard_device_publication();
+                self.hosted_devices = Some((
+                    now + Duration::from_secs(1),
+                    DeviceFeed {
+                        source: DeviceSource::Hosted,
+                        local_id: Some(crate::hub::LOCAL_DEVICE_ID.into()),
+                        devices: devices.into(),
+                        published_at,
+                        ready: true,
+                    },
+                ));
+            }
+            ctx.request_repaint_after(Duration::from_secs(1));
+            self.hosted_devices.as_ref().map(|(_, feed)| feed.clone())
+        } else {
+            None
+        };
+        if let Some(feed) = feed.as_ref().filter(|feed| feed.ready) {
+            let now = chrono::Utc::now();
+            if let Some(wait) = feed
+                .devices
+                .iter()
+                .filter_map(|device| device.next_accounting_expiry(now))
+                .min()
+                .and_then(|end| (end - now).to_std().ok())
+            {
+                ctx.request_repaint_after(wait);
+                ctx.request_repaint_after_for(wait, id());
+            }
+        }
+        let mut content = self.content.lock().expect("Dashboard content");
+        let generation = content.devices.generation();
+        if content.devices.sync(feed) {
+            content.clear_scope();
+        }
+        if generation != content.devices.generation() {
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn select_device(&mut self, ctx: &Context, index: usize) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.devices.select(index) {
+            content.clear_scope();
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
+    pub(super) fn device_scope(&self) -> Option<devices::State> {
+        let content = self.content.lock().expect("Dashboard content");
+        content.devices.scoped().then(|| content.devices.clone())
+    }
+
+    pub(super) fn publish_device_usage(
+        &self,
+        ctx: &Context,
+        scope: &devices::State,
+        period: Period,
+        usage: DeviceUsage,
+        currency: super::currency::Display,
+        benchmark: bool,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane != Pane::Overview
+            || content.period != period
+            || content.devices.generation() != scope.generation()
+        {
+            return;
+        }
+        let evidence = scope.evidence(period, &usage);
+        if let Some(Frame::DeviceUsage(stored, display)) = &mut content.frame {
+            **stored = usage;
+            *display = currency;
+        } else {
+            content.frame = Some(Frame::DeviceUsage(Box::new(usage), currency));
+        }
+        if benchmark && content.reported_scope != Some(evidence) {
+            content.reported_scope = Some(evidence);
+            emit_benchmark(BenchmarkEvent::DashboardDeviceScope { evidence });
+        }
+        ctx.request_repaint_of(id());
     }
 
     pub(super) fn publish_overview(&self, ctx: &Context, frame: OverviewFrame) {
         let mut content = self.content.lock().expect("Dashboard content");
-        if content.pane == Pane::Overview && content.period == self.period {
+        if content.pane == Pane::Overview
+            && content.period == self.period
+            && !content.devices.scoped()
+        {
             if let Some(Frame::Overview(stored)) = &mut content.frame {
                 **stored = frame;
             } else {
@@ -932,7 +1109,10 @@ impl Window {
 
     pub(super) fn publish_trends(&self, ctx: &Context, frame: dashboard_trends::Frame) {
         let mut content = self.content.lock().expect("Dashboard content");
-        if content.pane == Pane::Trends && content.trends.query() == frame.query {
+        if content.pane == Pane::Trends
+            && content.trends.query() == frame.query
+            && !content.devices.scoped()
+        {
             content.frame = Some(Frame::Trends(frame));
             ctx.request_repaint_of(id());
         }
@@ -1221,11 +1401,20 @@ impl Window {
     }
 
     pub(super) fn watch(&mut self, collector: &Collector, primary: Option<DetailView>) {
-        let work = self.overview_period().map(|period| match period {
-            Period::Yesterday => crate::projects::ProjectRange::Yesterday,
-            Period::Week => crate::projects::ProjectRange::Week,
-            period => dashboard::project_range(period).expect("dashboard range"),
-        });
+        let scoped = self
+            .content
+            .lock()
+            .expect("Dashboard content")
+            .devices
+            .scoped();
+        let work = self
+            .overview_period()
+            .filter(|_| !scoped)
+            .map(|period| match period {
+                Period::Yesterday => crate::projects::ProjectRange::Yesterday,
+                Period::Week => crate::projects::ProjectRange::Week,
+                period => dashboard::project_range(period).expect("dashboard range"),
+            });
         if work != self.work_demand {
             self.work_demand = work;
             self.work = None;
@@ -1236,7 +1425,9 @@ impl Window {
             );
         }
         // A visible root view can already be watching the exact same report.
-        let demand = self.desired_detail().filter(|view| Some(*view) != primary);
+        let demand = self
+            .desired_detail()
+            .filter(|view| !scoped && Some(*view) != primary);
         if demand != self.demand {
             self.demand = demand;
             self.invalidate_activity_frame();
