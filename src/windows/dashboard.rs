@@ -1,6 +1,7 @@
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::dashboard_attribution;
+use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
@@ -38,6 +39,8 @@ pub(super) struct Overview {
     attribution: dashboard_attribution::View,
     work: dashboard_work::View,
     reported_work: Option<(Period, dashboard_work::Evidence)>,
+    flow: dashboard_flow::View,
+    reported_flow: Option<(Period, dashboard_flow::Evidence)>,
     activity: activity_stage::View,
     requested_stage: Option<Stage>,
     requested_metric: Option<Metric>,
@@ -62,6 +65,10 @@ impl Overview {
 
     pub(super) fn close_work(&mut self) {
         self.work.clear();
+    }
+
+    pub(super) fn close_flow(&mut self) {
+        self.flow.clear();
     }
 
     pub(super) fn skyline_command(&mut self, command: activity_stage::skyline::Control) {
@@ -417,13 +424,19 @@ impl OverviewFrame {
             )
         });
         let now = Instant::now();
-        let reading = self
-            .reading
-            .filter(|rate| show_velocity && rate.expires > now);
-        if let Some(rate) = reading {
+        let active_rate = self.reading.filter(|rate| rate.expires > now);
+        let flow_is_current = dashboard_flow::shows_current_activity(period);
+        let flow_needs_rate = flow_is_current
+            && preferences.is_some_and(|prefs| prefs.activity_stage == Stage::Flow)
+            && self
+                .work
+                .as_deref()
+                .is_none_or(|work| !dashboard_flow::has_session_routes(work));
+        if let Some(rate) = active_rate.filter(|_| show_velocity || flow_needs_rate) {
             ui.ctx()
                 .request_repaint_after(rate.expires.saturating_duration_since(now));
         }
+        let reading = active_rate.filter(|_| show_velocity);
 
         let now = Utc::now();
         let running = self
@@ -524,6 +537,72 @@ impl OverviewFrame {
                                     );
                                 } else {
                                     ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                                }
+                                return;
+                            }
+                            if let Some(attribution) = &self.attribution {
+                                let data = dashboard_flow::Data {
+                                    work: self.work.as_ref(),
+                                    attribution,
+                                    tokens: totals,
+                                    price: self.cost,
+                                    live: if flow_is_current {
+                                        &self.home_sessions
+                                    } else {
+                                        &[]
+                                    },
+                                    now,
+                                    live_rate: flow_is_current && active_rate.is_some(),
+                                    settings: preferences.flow,
+                                    display: self.currency,
+                                };
+                                let (clicked, evidence) = overview.flow.draw(ui, data, benchmark);
+                                if let Some((key, opener)) = clicked {
+                                    match key {
+                                        dashboard_flow::Key::Device => {
+                                            overview.work.open_flow_detail(
+                                                period,
+                                                dashboard_work::Detail::Device,
+                                                opener,
+                                            )
+                                        }
+                                        dashboard_flow::Key::Workspace(key) => {
+                                            overview.work.open_flow_detail(
+                                                period,
+                                                dashboard_work::Detail::Workspace(key),
+                                                opener,
+                                            )
+                                        }
+                                        dashboard_flow::Key::Session(tool, id) => {
+                                            work_open = Some((tool, id))
+                                        }
+                                        dashboard_flow::Key::Tool(tool) => {
+                                            overview.attribution.open_flow_detail(
+                                                dashboard_attribution::Key::Tool(tool),
+                                                opener,
+                                            )
+                                        }
+                                        dashboard_flow::Key::Model(model) => {
+                                            overview.attribution.open_flow_detail(
+                                                dashboard_attribution::Key::Model(model),
+                                                opener,
+                                            )
+                                        }
+                                        dashboard_flow::Key::Unclassified => (),
+                                    }
+                                }
+                                if let Some(evidence) = evidence
+                                    && overview.reported_flow.as_ref().is_none_or(
+                                        |(previous, state)| {
+                                            *previous != period || *state != evidence
+                                        },
+                                    )
+                                {
+                                    super::emit_benchmark(super::BenchmarkEvent::DashboardFlow {
+                                        period,
+                                        evidence: evidence.clone(),
+                                    });
+                                    overview.reported_flow = Some((period, evidence));
                                 }
                                 return;
                             }

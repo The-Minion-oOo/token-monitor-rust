@@ -8,7 +8,9 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
 use super::{billing_calendar, billing_history};
-use super::{dashboard_dates, dashboard_display_mode, dashboard_ribbon, dashboard_trends};
+use super::{
+    dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
+};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -150,6 +152,7 @@ pub(super) struct Preferences {
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     pub(super) activity_stage: Stage,
     pub(super) activity_metric: Metric,
+    pub(super) flow: dashboard_flow::Settings,
     display_mode: dashboard_display_mode::Mode,
     background: Background,
     date_buttons: dashboard_dates::Choices,
@@ -165,6 +168,7 @@ impl Default for Preferences {
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
             activity_stage: Stage::default(),
             activity_metric: Metric::default(),
+            flow: dashboard_flow::Settings::default(),
             display_mode: dashboard_display_mode::Mode::default(),
             background: Background::default(),
             date_buttons: dashboard_dates::Choices::default(),
@@ -536,6 +540,37 @@ impl Window {
                                 content.preferences.ribbon_grouping = grouping;
                                 send(Action::DashboardRibbon(grouping));
                             }
+                            let mut animation = content.preferences.flow.animation;
+                            egui::ComboBox::from_label(desktop_locale::text(
+                                ui,
+                                Text::DashboardFlowAnimation,
+                            ))
+                            .selected_text(desktop_locale::text(ui, animation.label()))
+                            .show_ui(ui, |ui| {
+                                for choice in [
+                                    dashboard_flow::Animation::Sync,
+                                    dashboard_flow::Animation::Stagger,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut animation,
+                                        choice,
+                                        desktop_locale::text(ui, choice.label()),
+                                    );
+                                }
+                            });
+                            if animation != content.preferences.flow.animation {
+                                send(Action::DashboardFlowAnimation(animation));
+                            }
+                            let mut details = content.preferences.flow.hover_details;
+                            if ui
+                                .checkbox(
+                                    &mut details,
+                                    desktop_locale::text(ui, Text::DashboardFlowHoverDetails),
+                                )
+                                .changed()
+                            {
+                                send(Action::DashboardFlowHover(details));
+                            }
                             let mut mode = content.preferences.display_mode;
                             egui::ComboBox::from_label(desktop_locale::text(
                                 ui,
@@ -697,6 +732,7 @@ impl Window {
                 content.overview.close_activity();
                 content.overview.close_attribution();
                 content.overview.close_work();
+                content.overview.close_flow();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
@@ -704,6 +740,7 @@ impl Window {
             if period != content.period {
                 content.overview.close_attribution();
                 content.overview.close_work();
+                content.overview.close_flow();
                 content.period = period;
                 if matches!(content.frame, Some(Frame::Overview(_))) {
                     content.frame = None;
@@ -732,6 +769,36 @@ impl Window {
 
     pub(super) fn shows_activity(&self) -> bool {
         self.overview_period().is_some() && self.preferences.activity_stage.is_activity()
+    }
+
+    pub(super) fn needs_flow_rate(&self) -> bool {
+        self.overview_period()
+            .is_some_and(dashboard_flow::shows_current_activity)
+            && self.preferences.activity_stage == Stage::Flow
+            && self
+                .work
+                .as_deref()
+                .is_none_or(|work| !dashboard_flow::has_session_routes(work))
+    }
+
+    pub(super) fn set_flow_animation(
+        &mut self,
+        ctx: &Context,
+        animation: dashboard_flow::Animation,
+    ) {
+        if self.preferences.flow.animation != animation {
+            let mut pending = self.preferences;
+            pending.flow.animation = animation;
+            self.save_preferences(ctx, pending);
+        }
+    }
+
+    pub(super) fn set_flow_hover(&mut self, ctx: &Context, enabled: bool) {
+        if self.preferences.flow.hover_details != enabled {
+            let mut pending = self.preferences;
+            pending.flow.hover_details = enabled;
+            self.save_preferences(ctx, pending);
+        }
     }
 
     pub(super) fn activity_frame_needed(&self, today: chrono::NaiveDate) -> bool {

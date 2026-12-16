@@ -20,7 +20,7 @@ enum Mode {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-enum Detail {
+pub(super) enum Detail {
     Workspace(Option<String>),
     Device,
 }
@@ -58,7 +58,7 @@ impl Evidence {
         live: &[HomeSession],
         now: DateTime<Utc>,
     ) -> Self {
-        let (rows, session_count) = ranked(report, live, now, false);
+        let (rows, session_count) = ranked(report, live, now, false, ROW_LIMIT);
         Self {
             tokens: report.projects.totals.into_iter().sum(),
             session_count,
@@ -87,6 +87,11 @@ impl Evidence {
 }
 
 impl View {
+    pub(super) fn open_flow_detail(&mut self, period: Period, detail: Detail, opener: egui::Id) {
+        self.period = Some(period);
+        self.select(detail, opener);
+    }
+
     pub(super) fn clear(&mut self) {
         self.detail = None;
         self.opener = None;
@@ -317,7 +322,7 @@ fn sessions(
     display: currency::Display,
     running_only: bool,
 ) -> Option<(Tool, String)> {
-    let (rows, count) = ranked(report, data.live, data.now, running_only);
+    let (rows, count) = ranked(report, data.live, data.now, running_only, ROW_LIMIT);
     let language = desktop_locale::language(ui);
     if rows.is_empty() {
         ui.small(language.text(if running_only {
@@ -370,11 +375,12 @@ fn missing_rows(data: &Data<'_>, report: &WorkReport) -> Text {
     }
 }
 
-fn ranked<'a>(
+pub(super) fn ranked<'a>(
     report: &'a WorkReport,
     live: &[HomeSession],
     now: DateTime<Utc>,
     running_only: bool,
+    limit: usize,
 ) -> (Vec<(&'a crate::usage::WorkSessionRow, State)>, usize) {
     let live: BTreeMap<_, _> = live
         .iter()
@@ -413,9 +419,9 @@ fn ranked<'a>(
                 (a.0.session.tool, &a.0.session.id).cmp(&(b.0.session.tool, &b.0.session.id))
             })
     };
-    if rows.len() > ROW_LIMIT {
-        rows.select_nth_unstable_by(ROW_LIMIT, compare);
-        rows.truncate(ROW_LIMIT);
+    if rows.len() > limit {
+        rows.select_nth_unstable_by(limit, compare);
+        rows.truncate(limit);
     }
     rows.sort_unstable_by(compare);
     (rows, count)
