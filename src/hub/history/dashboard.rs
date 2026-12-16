@@ -3,6 +3,9 @@ use crate::hub::{DeviceAccounting, DeviceSummary};
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub(crate) mod trends;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DerivedRange {
@@ -27,7 +30,7 @@ impl DerivedRange {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct DeviceHistories(BTreeMap<String, Option<DeviceHistory>>);
 
 impl DeviceHistories {
@@ -57,15 +60,21 @@ impl DeviceHistories {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct DeviceHistory {
-    days: BTreeMap<NaiveDate, DeviceAccounting>,
+    overview: Option<OverviewDays>,
+    pub(crate) trends: Option<Arc<trends::TrendDays>>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
     zone: Option<chrono_tz::Tz>,
     cutoff: Option<NaiveDate>,
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
+}
+
+#[derive(Debug)]
+struct OverviewDays {
+    days: BTreeMap<NaiveDate, DeviceAccounting>,
     incomplete_daily: bool,
 }
 
@@ -75,6 +84,43 @@ impl DeviceHistory {
             return None;
         }
         let history = &row["history"];
+        let trends = history["daily"]
+            .as_array()
+            .and_then(|rows| trends::read(rows))
+            .map(Arc::new);
+        let overview = Self::overview_days(history);
+        if overview.is_none() && trends.is_none() {
+            return None;
+        }
+        let retained_activity = ["daily", "monthly", "dailyTotals"].iter().any(|key| {
+            history[*key]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        }) || [
+            &history["dailyTotalsOmitted"],
+            &history["summary"]["activeDays"],
+            &history["summary"]["totalTokens"],
+        ]
+        .iter()
+        .any(|value| value.as_u64().is_some_and(|count| count > 0));
+        let clock = &row["periodWindows"];
+        Some(Self {
+            overview,
+            trends,
+            snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
+            ends_at: clock["today"]["endsAt"]
+                .as_str()
+                .and_then(|value| value.parse().ok()),
+            zone: clock["timeZone"]
+                .as_str()
+                .and_then(|zone| zone.parse().ok()),
+            cutoff: row["historyThrough"].as_str().and_then(parse_date),
+            retained_activity,
+            snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
+        })
+    }
+
+    fn overview_days(history: &Value) -> Option<OverviewDays> {
         let omitted = history["dailyTotalsOmitted"].as_u64().unwrap_or(0);
         let compact = history["dailyTotals"]
             .as_array()
@@ -125,31 +171,9 @@ impl DeviceHistory {
         } else {
             days
         };
-        let retained_activity = ["daily", "monthly", "dailyTotals"].iter().any(|key| {
-            history[*key]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-        }) || [
-            &history["dailyTotalsOmitted"],
-            &history["summary"]["activeDays"],
-            &history["summary"]["totalTokens"],
-        ]
-        .iter()
-        .any(|value| value.as_u64().is_some_and(|count| count > 0));
-        let clock = &row["periodWindows"];
-        Some(Self {
+        Some(OverviewDays {
             days,
-            snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
-            ends_at: clock["today"]["endsAt"]
-                .as_str()
-                .and_then(|value| value.parse().ok()),
-            zone: clock["timeZone"]
-                .as_str()
-                .and_then(|zone| zone.parse().ok()),
-            cutoff: row["historyThrough"].as_str().and_then(parse_date),
-            retained_activity,
             incomplete_daily,
-            snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
         })
     }
 
@@ -202,6 +226,7 @@ impl DeviceHistory {
         range: DerivedRange,
         now: DateTime<Utc>,
     ) -> Option<BTreeMap<NaiveDate, &'a DeviceAccounting>> {
+        let overview = self.overview.as_ref()?;
         let Some(today) = self.today(now) else {
             let all_time_zero = device
                 .raw_accounting("allTime")
@@ -211,7 +236,7 @@ impl DeviceHistory {
                 .filter_map(|period| device.raw_accounting(period))
                 .any(has_activity);
             let has_retained_activity = self.retained_activity
-                || self.days.values().any(has_activity)
+                || overview.days.values().any(has_activity)
                 || self.snapshot_today.as_ref().is_some_and(has_activity);
             return (all_time_zero && !has_native_activity && !has_retained_activity)
                 .then(BTreeMap::new);
@@ -222,7 +247,7 @@ impl DeviceHistory {
         let live = device.observation_day.zip(device.raw_accounting("today"));
         let retained = self.snapshot_day.zip(self.snapshot_today.as_ref());
         let today_row = live.or(retained).filter(|(day, _)| *day <= today);
-        let mut selected = self
+        let mut selected = overview
             .days
             .range(first..=through)
             .map(|(&day, usage)| (day, usage))
@@ -235,7 +260,8 @@ impl DeviceHistory {
         {
             selected.insert(day, usage);
         }
-        if self.incomplete_daily && selected.len() != (through - first).num_days() as usize + 1 {
+        if overview.incomplete_daily && selected.len() != (through - first).num_days() as usize + 1
+        {
             return None;
         }
         if let Some(cutoff) = self.cutoff
@@ -343,7 +369,41 @@ mod tests {
         let history = DeviceHistories::read(&wire).unwrap();
         assert!(history.device("disabled").is_none());
         assert!(history.device("duplicate").is_none());
-        assert!(history.device("empty").unwrap().days.is_empty());
+        assert!(
+            history
+                .device("empty")
+                .unwrap()
+                .overview
+                .as_ref()
+                .unwrap()
+                .days
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_compact_totals_do_not_hide_valid_trends() {
+        let history = DeviceHistory::read(&json!({
+            "historyAvailable": true,
+            "history": {
+                "daily": [{"date":"2026-03-08","tokens":100}],
+                "dailyTotals": [{"date":"2026-03-08","tokens":80}],
+                "summary": {"activeDaysComplete":true}
+            }
+        }))
+        .unwrap();
+        assert!(history.overview.is_none());
+        assert_eq!(
+            history
+                .trends
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .total
+                .tokens,
+            100
+        );
     }
 
     #[test]
@@ -356,14 +416,15 @@ mod tests {
             "summary":{"activeDaysComplete":true}
         }});
         let device = DeviceHistory::read(&wire).unwrap();
-        let known = &device.days[&parse_date("2026-03-08").unwrap()];
+        let days = device.overview.unwrap().days;
+        let known = &days[&parse_date("2026-03-08").unwrap()];
         assert!(known.token_components);
         assert_eq!(
             known.cost_usd.as_ref().and_then(serde_json::Number::as_f64),
             Some(0.25)
         );
         assert_eq!(known.unpriced_tokens, Some(4));
-        assert!(!device.days[&parse_date("2026-03-09").unwrap()].token_components);
+        assert!(!days[&parse_date("2026-03-09").unwrap()].token_components);
     }
 
     #[test]

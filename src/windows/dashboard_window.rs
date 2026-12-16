@@ -16,6 +16,7 @@ use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
 use crate::desktop_locale::{self, Text};
+use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,8 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
-    Evidence as DeviceEvidence, Feed as DeviceFeed, Source as DeviceSource, Usage as DeviceUsage,
+    Evidence as DeviceEvidence, Feed as DeviceFeed, Mode as DeviceMode, RetainedTrends,
+    Source as DeviceSource, Usage as DeviceUsage,
 };
 pub(super) use header::LayoutEvidence as HeaderLayout;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
@@ -156,6 +158,7 @@ enum Frame {
     Overview(Box<OverviewFrame>),
     DeviceUsage(Box<DeviceUsage>, super::currency::Display),
     Trends(dashboard_trends::Frame),
+    ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(billing::Frame),
 }
 
@@ -256,6 +259,7 @@ impl WindowContent {
         if self.pane != Pane::Subscriptions {
             self.frame = None;
         }
+        self.trends.scope_changed();
         self.overview = Overview::default();
         self.reported_scope = None;
     }
@@ -298,6 +302,17 @@ pub(super) struct Window {
     background_retry_until: Option<Instant>,
     hosted_devices: Option<HostedPublication>,
     hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
+    local_trends: dashboard_trends::scoped::LocalDays,
+    scoped_trends: Option<TrendCache>,
+}
+
+struct TrendCache {
+    source: Arc<DeviceHistories>,
+    local: Option<Arc<TrendDays>>,
+    generation: u64,
+    today: chrono::NaiveDate,
+    local_partial: bool,
+    report: Option<RetainedTrends>,
 }
 
 impl Window {
@@ -359,6 +374,8 @@ impl Window {
             background_retry_until: None,
             hosted_devices: None,
             hosted_history: None,
+            local_trends: dashboard_trends::scoped::LocalDays::default(),
+            scoped_trends: None,
         }
     }
 
@@ -403,6 +420,8 @@ impl Window {
                 .settings_popup = settings_popup::View::default();
             self.builder = None;
             self.hosted_history = None;
+            self.scoped_trends = None;
+            self.local_trends = dashboard_trends::scoped::LocalDays::default();
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
@@ -552,17 +571,15 @@ impl Window {
                                 ui.small("Reading local usage…");
                             }
                         }
-                        Pane::Trends => {
-                            if scoped {
-                                ui.small(desktop_locale::text(ui, Text::UsageUnavailable));
-                            } else {
-                                let frame = match frame {
-                                    Some(Frame::Trends(frame)) => Some(&*frame),
-                                    _ => None,
-                                };
-                                trends.draw(ui, frame, benchmark, true);
+                        Pane::Trends => match frame {
+                            Some(Frame::ScopedTrends(frame)) if scoped => {
+                                trends.draw_scoped(ui, frame, benchmark)
                             }
-                        }
+                            Some(Frame::Trends(frame)) if !scoped => {
+                                trends.draw(ui, Some(frame), benchmark, true)
+                            }
+                            _ => trends.draw(ui, None, benchmark, true),
+                        },
                         Pane::Subscriptions => {
                             if let Some(Frame::Subscriptions(frame)) = frame {
                                 egui::ScrollArea::vertical()
@@ -1043,15 +1060,7 @@ impl Window {
     }
 
     pub(super) fn trend_query(&self) -> Option<dashboard_trends::Query> {
-        (self.reading()
-            && self.pane == Pane::Trends
-            && !self
-                .content
-                .lock()
-                .expect("Dashboard content")
-                .devices
-                .scoped())
-        .then_some(self.trend_query)
+        (self.reading() && self.pane == Pane::Trends).then_some(self.trend_query)
     }
 
     pub(super) fn sync_devices(
@@ -1163,6 +1172,69 @@ impl Window {
             && !content.devices.scoped()
         {
             content.frame = Some(Frame::Trends(frame));
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn prepare_scoped_trends(
+        &mut self,
+        scope: &devices::State,
+        source: Option<Arc<DeviceHistories>>,
+        today: chrono::NaiveDate,
+    ) -> Option<RetainedTrends> {
+        let Some(source) = source else {
+            self.scoped_trends = None;
+            return None;
+        };
+        let local = if scope.local_usage() {
+            self.local_trends
+                .report(self.activity.retained_history(today), self.models.as_ref())
+        } else {
+            None
+        };
+        let local_partial = scope.local_usage() && self.activity.trend_status(today).is_some();
+        let generation = scope.generation();
+        if self.scoped_trends.as_ref().is_none_or(|cache| {
+            !Arc::ptr_eq(&source, &cache.source)
+                || generation != cache.generation
+                || today != cache.today
+                || local_partial != cache.local_partial
+                || match (&local, &cache.local) {
+                    (Some(local), Some(old)) => !Arc::ptr_eq(local, old),
+                    (None, None) => false,
+                    _ => true,
+                }
+        }) {
+            let report =
+                scope
+                    .retained_trends(&source, local.as_deref(), today)
+                    .map(|mut report| {
+                        report.partial |= local_partial;
+                        report
+                    });
+            self.scoped_trends = Some(TrendCache {
+                source,
+                local,
+                generation,
+                today,
+                local_partial,
+                report,
+            });
+        }
+        self.scoped_trends
+            .as_ref()
+            .and_then(|cache| cache.report.clone())
+    }
+
+    pub(super) fn publish_scoped_trends(
+        &self,
+        ctx: &Context,
+        scope: &devices::State,
+        frame: dashboard_trends::scoped::Frame,
+    ) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Trends && content.devices.generation() == scope.generation() {
+            content.frame = Some(Frame::ScopedTrends(frame));
             ctx.request_repaint_of(id());
         }
     }
@@ -1429,7 +1501,16 @@ impl Window {
 
     fn desired_detail(&self) -> Option<DetailView> {
         if let Some(query) = self.trend_query() {
-            query.detail(true)
+            match self.device_scope().map(|scope| scope.mode()) {
+                Some(DeviceMode::All) => Some(DetailView::ModelTrends {
+                    pricing: true,
+                    extended: true,
+                }),
+                Some(DeviceMode::Peer) => None,
+                _ => query.detail(true),
+            }
+        } else if self.device_scope().is_some() {
+            None
         } else if self.shows_activity() {
             Some(DetailView::ModelTrends {
                 pricing: true,
@@ -1446,7 +1527,7 @@ impl Window {
     }
 
     pub(super) fn shares_detail(&self, primary: Option<DetailView>) -> bool {
-        primary.is_some() && primary == self.desired_detail()
+        primary.is_some() && self.device_scope().is_none() && primary == self.desired_detail()
     }
 
     pub(super) fn watch(&mut self, collector: &Collector, primary: Option<DetailView>) {
@@ -1476,7 +1557,7 @@ impl Window {
         // A visible root view can already be watching the exact same report.
         let demand = self
             .desired_detail()
-            .filter(|view| !scoped && Some(*view) != primary);
+            .filter(|view| scoped || Some(*view) != primary);
         if demand != self.demand {
             self.demand = demand;
             self.invalidate_activity_frame();

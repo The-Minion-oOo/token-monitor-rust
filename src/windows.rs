@@ -1141,6 +1141,9 @@ enum BenchmarkEvent {
     SeparateTrends {
         presentation: dashboard_trends::Presentation,
     },
+    ScopedTrends {
+        evidence: dashboard_trends::scoped::Evidence,
+    },
     ModelTrends {
         range: Period,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2676,6 +2679,30 @@ impl TrayApp {
             frame.work_error = error.is_some();
             self.dashboard_window.publish_overview(ctx, frame);
         } else if let Some(query) = self.dashboard_window.trend_query() {
+            if let Some(scope) = self.dashboard_window.device_scope() {
+                let today = Local::now().date_naive();
+                let external = self
+                    .hub_receiver
+                    .dashboard_history(!scope.uses_hosted_hub(), ctx);
+                let source = if scope.uses_hosted_hub() {
+                    self.dashboard_window.dashboard_hosted_history()
+                } else {
+                    external
+                };
+                let report = self
+                    .dashboard_window
+                    .prepare_scoped_trends(&scope, source, today);
+                let frame = dashboard_trends::scoped::Frame {
+                    scope: scope.mode(),
+                    today,
+                    report,
+                    aliases: self.model_settings.aliases.clone(),
+                    currency: self.currency.display(),
+                };
+                self.dashboard_window
+                    .publish_scoped_trends(ctx, &scope, frame);
+                return;
+            }
             let (activity, model, error) = if shares_detail {
                 (
                     &self.activity_view,
@@ -4346,6 +4373,10 @@ impl eframe::App for TrayApp {
                 || self.tray.shows_month()
                 || overview_history
                 || self.dashboard_window.trend_query().is_some()
+                    && self
+                        .dashboard_window
+                        .device_scope()
+                        .is_none_or(|scope| scope.local_usage())
                 || self.dashboard_window.showing_subscriptions()
                 || detail_history,
         );

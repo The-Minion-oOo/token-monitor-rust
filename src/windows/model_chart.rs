@@ -45,7 +45,7 @@ fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
 }
 
 pub(super) struct ModelChart<'a> {
-    report: &'a ModelTrends,
+    report: Option<&'a ModelTrends>,
     pub(super) legend: Vec<(&'a str, Color32)>,
     parts: Vec<Vec<u128>>,
     daily: Vec<Counts<'a>>,
@@ -58,7 +58,53 @@ impl<'a> ModelChart<'a> {
             .iter()
             .map(|day| counts(day, report.days.get(&day.date)))
             .collect();
-        Self::from_daily(daily, report, palette, Vec::new())
+        Self::from_daily(daily, Some(report), palette, Vec::new())
+    }
+
+    pub(super) fn from_series(
+        daily: Vec<Counts<'a>>,
+        palette: Palette,
+        incomplete: Vec<bool>,
+    ) -> Self {
+        Self::from_daily(daily, None, palette, incomplete)
+    }
+
+    pub(super) fn from_tool_series(
+        daily: Vec<Counts<'a>>,
+        palette: Palette,
+        incomplete: Vec<bool>,
+    ) -> Self {
+        let labels: BTreeSet<_> = daily.iter().flat_map(|day| day.keys().copied()).collect();
+        let legend: Vec<_> = labels
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let color = Tool::ALL
+                    .into_iter()
+                    .find(|tool| tool.name() == name)
+                    .map_or_else(
+                        || palette.model_colors[index % palette.model_colors.len()],
+                        |tool| palette.tool_color(tool),
+                    );
+                (name, color)
+            })
+            .collect();
+        let parts = daily
+            .iter()
+            .map(|day| {
+                legend
+                    .iter()
+                    .map(|(name, _)| day.get(name).copied().unwrap_or_default())
+                    .collect()
+            })
+            .collect();
+        Self {
+            report: None,
+            legend,
+            parts,
+            daily,
+            incomplete,
+        }
     }
 
     pub(super) fn filtered(&self, models: &BTreeSet<String>, palette: Palette) -> Self {
@@ -82,7 +128,7 @@ impl<'a> ModelChart<'a> {
 
     fn from_daily(
         daily: Vec<Counts<'a>>,
-        report: &'a ModelTrends,
+        report: Option<&'a ModelTrends>,
         palette: Palette,
         incomplete: Vec<bool>,
     ) -> Self {
@@ -109,11 +155,14 @@ impl<'a> ModelChart<'a> {
             .copied()
             .zip(palette.model_colors)
             .map(|(name, fallback)| {
-                let source = report.days.values().find_map(|day| {
-                    day.iter()
-                        .find(|(_, models)| models.contains_key(name))
-                        .map(|(tool, _)| *tool)
-                });
+                let source = report
+                    .into_iter()
+                    .flat_map(|report| report.days.values())
+                    .find_map(|day| {
+                        day.iter()
+                            .find(|(_, models)| models.contains_key(name))
+                            .map(|(tool, _)| *tool)
+                    });
                 let color = source.map_or(fallback, |tool| {
                     let count = variants.entry(tool).or_default();
                     let color = palette

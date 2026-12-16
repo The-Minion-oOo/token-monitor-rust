@@ -1,9 +1,10 @@
 use super::{Period, Text, desktop_locale};
+use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
 use crate::usage::ByTool;
 use crate::windows::appearance::Palette;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
 use std::sync::Arc;
@@ -57,6 +58,12 @@ pub(in crate::windows) struct State {
     feed: Option<Feed>,
     scope: Scope,
     generation: u64,
+}
+
+#[derive(Clone)]
+pub(in crate::windows) struct RetainedTrends {
+    pub days: Arc<TrendDays>,
+    pub partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -258,6 +265,49 @@ impl State {
         self.feed
             .as_ref()
             .is_some_and(|feed| feed.source == Source::Hosted)
+    }
+
+    pub(in crate::windows) fn retained_trends(
+        &self,
+        histories: &DeviceHistories,
+        local: Option<&TrendDays>,
+        today: NaiveDate,
+    ) -> Option<RetainedTrends> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        match &self.scope {
+            Scope::Peer(id) => Some(RetainedTrends {
+                days: Arc::clone(histories.device(id)?.trends.as_ref()?),
+                partial: false,
+            }),
+            Scope::Local => None,
+            Scope::All => {
+                let peers: Vec<_> = feed
+                    .peers()
+                    .map(|peer| {
+                        histories
+                            .device(&peer.id)
+                            .and_then(|history| history.trends.as_deref())
+                    })
+                    .collect();
+                let first = today.checked_sub_days(Days::new(369))?;
+                let mut days = TrendDays::new();
+                for source in local
+                    .into_iter()
+                    .chain(peers.iter().filter_map(|source| *source))
+                {
+                    for (&day, usage) in source.range(first..) {
+                        days.entry(day).or_default().add(usage);
+                    }
+                }
+                Some(RetainedTrends {
+                    days: Arc::new(days),
+                    partial: local.is_none() || peers.iter().any(Option::is_none),
+                })
+            }
+        }
     }
 
     pub(in crate::windows) fn retained_usage(
