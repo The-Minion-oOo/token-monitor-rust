@@ -610,11 +610,13 @@ impl Window {
                     billing.lock().expect("Billing").close_dialogs(&ctx, id());
                 }
                 content.overview.close_activity();
+                content.overview.close_attribution();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
             }
             if period != content.period {
+                content.overview.close_attribution();
                 content.period = period;
                 if matches!(content.frame, Some(Frame::Overview(_))) {
                     content.frame = None;

@@ -11,6 +11,7 @@ mod codex_limits;
 mod collection_settings;
 mod currency;
 mod dashboard;
+mod dashboard_attribution;
 mod dashboard_dates;
 mod dashboard_history_summary;
 mod dashboard_limits;
@@ -837,6 +838,10 @@ enum BenchmarkEvent {
     },
     DashboardHistorySummary {
         summary: dashboard_history_summary::Summary,
+    },
+    DashboardAttribution {
+        period: Period,
+        attribution: dashboard_attribution::Frame,
     },
     DashboardSkyline {
         presentation: activity_stage::skyline::Presentation,

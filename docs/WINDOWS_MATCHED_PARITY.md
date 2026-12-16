@@ -662,3 +662,19 @@ I opened the separate Dashboard in Javis v0.109.0 and Rust with the same generat
 | Messages | 5 | 5 |
 
 The oldest fixture day was 400 days back. Its 2,000 tokens still counted toward the total and peak, while the top model came from the last 370 calendar days. After I removed the 210-token log and restarted Rust, its available-log summary showed 2,490 tokens, two active days, and four messages. Native captures of the two Dashboard windows are still open.
+
+### Attribution in the separate Windows Dashboard
+
+I opened Javis v0.109.0 and Rust with the same generated Codex and Claude Code logs, local dates, prices, and Tokscale scanner. The matched fixture checked tool and model rows in Today, switched to Models and Cost, then opened Yesterday and Last 7 Days. Both apps divide each share by the entire date range.
+
+| Date and metric | Row | Value | Share |
+| --- | --- | ---: | ---: |
+| Today tokens | Codex | 280 | 57.1% |
+| Today tokens | Claude Code | 210 | 42.9% |
+| Today cost | Codex | $0.0026 | 62.9% |
+| Today cost | Claude Code | $0.0016 | 37.1% |
+| Yesterday cost | Claude Sonnet 4.6 | $0.0016 | 100.0% |
+| Last 7 Days cost | Claude Sonnet 4.6 | $0.0031 | 54.2% |
+| Last 7 Days cost | GPT-5.4 | $0.0026 | 45.8% |
+
+The Rust tests also check that unpriced usage clears cost shares and that retained tool counts survive when the period report no longer matches. Combining independently verified model and price rows across live and retained days, opening date-scoped sessions from a row, and matched native captures remain open.

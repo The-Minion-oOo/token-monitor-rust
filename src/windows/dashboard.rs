@@ -1,5 +1,6 @@
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
+use super::dashboard_attribution;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_limits;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
@@ -33,6 +34,8 @@ pub(super) struct Overview {
     reported_limits: Option<dashboard_limits::Presentation>,
     reported_ribbon: Option<(Period, RibbonGrouping, Vec<RibbonSlice>)>,
     reported_summary: Option<Summary>,
+    reported_attribution: Option<(Period, dashboard_attribution::Frame)>,
+    attribution: dashboard_attribution::View,
     activity: activity_stage::View,
     requested_stage: Option<Stage>,
     requested_metric: Option<Metric>,
@@ -49,6 +52,10 @@ impl Overview {
 
     pub(super) fn close_activity(&mut self) {
         self.activity.leave();
+    }
+
+    pub(super) fn close_attribution(&mut self) {
+        self.attribution.close_detail();
     }
 
     pub(super) fn skyline_command(&mut self, command: activity_stage::skyline::Control) {
@@ -250,6 +257,21 @@ impl TrayApp {
                 })
                 .unwrap_or_default()
         });
+        let attribution = standalone.then(|| {
+            let report = attribution_report(
+                usage,
+                period,
+                &days,
+                freshness,
+                range_usage.pricing,
+                &self.retained_history_days,
+            );
+            dashboard_attribution::Frame::new(
+                range_usage.totals,
+                report,
+                &self.model_settings.aliases,
+            )
+        });
         let metrics = overview_metrics(
             usage,
             period,
@@ -315,6 +337,7 @@ impl TrayApp {
             home_sessions: Arc::clone(&self.home_sessions),
             quota: self.quota,
             history_summary,
+            attribution,
             activity: None,
         }
     }
@@ -338,6 +361,7 @@ pub(super) struct OverviewFrame {
     home_sessions: Arc<[HomeSession]>,
     quota: Option<crate::tray_quota::Observation>,
     history_summary: Option<Summary>,
+    attribution: Option<dashboard_attribution::Frame>,
     pub(super) activity: Option<Arc<activity_stage::Frame>>,
 }
 
@@ -535,6 +559,26 @@ impl OverviewFrame {
                         overview.reported_summary = Some(summary.clone());
                     }
                 }
+                if let Some(attribution) = &self.attribution {
+                    ui.add_space(14.0);
+                    data_card(ui, |ui| {
+                        overview.attribution.draw(ui, attribution, self.currency)
+                    });
+                    if benchmark
+                        && overview
+                            .reported_attribution
+                            .as_ref()
+                            .is_none_or(|(previous, frame)| {
+                                *previous != period || frame != attribution
+                            })
+                    {
+                        super::emit_benchmark(super::BenchmarkEvent::DashboardAttribution {
+                            period,
+                            attribution: attribution.clone(),
+                        });
+                        overview.reported_attribution = Some((period, attribution.clone()));
+                    }
+                }
             });
         open.map(|(tool, id)| Destination::Session(tool, id))
             .or(open_limits.then_some(Destination::Limits))
@@ -623,6 +667,36 @@ fn verified_lifetime_overview<'a>(
                 .snapshot
                 .is_some_and(|snapshot| report.today == super::snapshot_totals(snapshot))
     })
+}
+
+fn attribution_report<'a>(
+    usage: UsageView<'a>,
+    period: Period,
+    days: &[ChartDay],
+    fresh: super::export::Freshness,
+    pricing: Option<&'a crate::usage::ModelReport>,
+    retained: &[chrono::NaiveDate],
+) -> Option<&'a crate::usage::ModelReport> {
+    match period {
+        Period::Today => pricing.filter(|_| fresh.snapshot && fresh.recent),
+        Period::AllTime => pricing.filter(|_| fresh.snapshot && fresh.lifetime),
+        Period::Month => pricing.filter(|_| {
+            fresh.snapshot
+                && fresh.history
+                && fresh.recent
+                && usage.recent.is_some_and(|recent| {
+                    days.iter().all(|day| {
+                        !retained.contains(&day.date)
+                            && match (recent.overview.get(&day.date), day.tokens) {
+                                (Some(row), Some(tokens)) => row.tokens == tokens,
+                                (None, Some(tokens)) => tokens.iter().all(|&count| count == 0),
+                                (_, None) => false,
+                            }
+                    })
+                })
+        }),
+        _ => usage.detail_for_period(period, fresh, retained).pricing,
+    }
 }
 
 fn overview_metrics(
