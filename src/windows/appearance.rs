@@ -32,6 +32,11 @@ const LIGHT_ACCENT: Color32 = rgb(26, 108, 73);
 const LIGHT_CLAUDE: Color32 = rgb(151, 78, 29);
 
 impl Palette {
+    pub(super) fn panel_fill(self, alpha: u8) -> Color32 {
+        let [red, green, blue, _] = self.panel.to_array();
+        Color32::from_rgba_unmultiplied(red, green, blue, alpha)
+    }
+
     pub(super) fn tool_color(self, tool: Tool) -> Color32 {
         match tool {
             Tool::Codex => self.accent,

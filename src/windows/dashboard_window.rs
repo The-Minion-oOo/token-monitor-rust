@@ -4,6 +4,7 @@ use super::appearance::Palette;
 use super::billing::{self, Billing};
 use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
+use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
 use super::{billing_calendar, billing_history};
@@ -150,6 +151,7 @@ pub(super) struct Preferences {
     pub(super) activity_stage: Stage,
     pub(super) activity_metric: Metric,
     display_mode: dashboard_display_mode::Mode,
+    background: Background,
     date_buttons: dashboard_dates::Choices,
 }
 
@@ -164,6 +166,7 @@ impl Default for Preferences {
             activity_stage: Stage::default(),
             activity_metric: Metric::default(),
             display_mode: dashboard_display_mode::Mode::default(),
+            background: Background::default(),
             date_buttons: dashboard_dates::Choices::default(),
         }
     }
@@ -172,6 +175,7 @@ impl Default for Preferences {
 struct WindowContent {
     preferences: Preferences,
     settings_error: bool,
+    background: Option<dashboard_backdrop::Presentation>,
     claude_quota: Option<DashboardQuota>,
     pane: Pane,
     period: Period,
@@ -190,6 +194,7 @@ impl WindowContent {
         Self {
             preferences,
             settings_error: false,
+            background: None,
             claude_quota: None,
             pane: Pane::Overview,
             period,
@@ -247,6 +252,8 @@ pub(super) struct Window {
     display_native: dashboard_display_mode::Native,
     reported_display: Option<dashboard_display_mode::Presentation>,
     display_retry_until: Option<Instant>,
+    background_native: dashboard_backdrop::Native,
+    background_retry_until: Option<Instant>,
 }
 
 impl Window {
@@ -304,6 +311,8 @@ impl Window {
             display_native: dashboard_display_mode::Native::default(),
             reported_display: None,
             display_retry_until: None,
+            background_native: dashboard_backdrop::Native::default(),
+            background_retry_until: None,
         }
     }
 
@@ -339,6 +348,8 @@ impl Window {
             self.native_viewport = false;
             self.reported_display = None;
             self.display_retry_until = None;
+            self.background_native = dashboard_backdrop::Native::default();
+            self.background_retry_until = None;
             self.builder = None;
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -391,7 +402,13 @@ impl Window {
             let mut open = None;
             let palette = Palette::workspace(ui);
             egui::Frame::new()
-                .fill(palette.panel)
+                .fill(
+                    palette.panel_fill(
+                        content
+                            .background
+                            .map_or(255, |background| background.alpha()),
+                    ),
+                )
                 .inner_margin(egui::Margin::symmetric(15, 9))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
@@ -536,6 +553,35 @@ impl Window {
                             });
                             if mode != content.preferences.display_mode {
                                 send(Action::DashboardDisplayMode(mode));
+                            }
+                            let mut background = content.preferences.background;
+                            let mica = content
+                                .background
+                                .is_some_and(|current| current.system_backdrop_available);
+                            let shown = if !mica && background.needs_system_backdrop() {
+                                Background::Acrylic
+                            } else {
+                                background
+                            };
+                            egui::ComboBox::from_label(desktop_locale::text(
+                                ui,
+                                Text::DashboardBackground,
+                            ))
+                            .selected_text(desktop_locale::text(ui, shown.label()))
+                            .show_ui(ui, |ui| {
+                                for choice in Background::ALL
+                                    .into_iter()
+                                    .filter(|choice| mica || !choice.needs_system_backdrop())
+                                {
+                                    ui.selectable_value(
+                                        &mut background,
+                                        choice,
+                                        desktop_locale::text(ui, choice.label()),
+                                    );
+                                }
+                            });
+                            if background != content.preferences.background {
+                                send(Action::DashboardBackground(background));
                             }
                             if ui
                                 .button(desktop_locale::text(ui, Text::OpenAppSettings))
@@ -910,6 +956,21 @@ impl Window {
         }
     }
 
+    pub(super) fn set_background(&mut self, ctx: &Context, background: Background) {
+        if self.preferences.background != background {
+            self.save_preferences(
+                ctx,
+                Preferences {
+                    background,
+                    ..self.preferences
+                },
+            );
+            if self.preferences.background == background {
+                self.background_retry_until = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
     fn sync_range_buttons(&mut self, ctx: &Context) {
         let order = self.preferences.date_buttons.order(&self.main_ranges);
         self.period = self.main_ranges.select(&order, Some(self.period));
@@ -1061,6 +1122,7 @@ impl Window {
             ViewportBuilder::default()
                 .with_title(dashboard_display_mode::TITLE)
                 .with_taskbar(true)
+                .with_transparent(true)
                 .with_maximize_button(self.preferences.display_mode.can_maximize())
                 .with_min_inner_size(minimum)
                 .with_inner_size(size.max(minimum)),
@@ -1123,6 +1185,45 @@ impl Window {
         }
     }
 
+    pub(super) fn sync_background(
+        &mut self,
+        ctx: &Context,
+        root: Option<HWND>,
+        inherit_glass: bool,
+        benchmark: bool,
+    ) {
+        let Some(root) = root.filter(|_| self.native_viewport && !self.minimized) else {
+            return;
+        };
+        let dark = ctx.theme() == egui::Theme::Dark;
+        let presentation =
+            self.background_native
+                .sync(root, self.preferences.background, inherit_glass, dark);
+        if let Some(wait) = self.background_native.policy_wait() {
+            ctx.request_repaint_after(wait);
+        }
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.background != presentation {
+            content.background = presentation;
+            ctx.request_repaint_of(id());
+            if benchmark && let Some(presentation) = presentation {
+                emit_benchmark(BenchmarkEvent::DashboardBackground {
+                    presentation,
+                    alpha: presentation.alpha(),
+                });
+            }
+        }
+        if presentation.is_none()
+            && self
+                .background_retry_until
+                .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            ctx.request_repaint_after(Duration::from_millis(360));
+        } else {
+            self.background_retry_until = None;
+        }
+    }
+
     fn report_state(&mut self, minimized: bool, native: bool) {
         self.benchmark_state = Some((minimized, native));
         emit_benchmark(BenchmarkEvent::SeparateDashboard {
@@ -1138,6 +1239,7 @@ impl Window {
         }
         if state.native && !self.native_viewport {
             self.display_retry_until = Some(Instant::now() + Duration::from_secs(1));
+            self.background_retry_until = Some(Instant::now() + Duration::from_secs(2));
         }
         self.native_viewport = state.native;
         if state.closed {
