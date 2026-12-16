@@ -4,9 +4,10 @@ use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextS
 use std::ops::Range;
 
 const BAR_HEIGHT: f32 = 6.0;
+const ROW_FOOTER: f32 = 13.0;
 
 pub(super) fn row_height(ui: &Ui) -> f32 {
-    heading_height(ui) + ui.spacing().item_spacing.y + BAR_HEIGHT
+    heading_height(ui) + ui.spacing().item_spacing.y + BAR_HEIGHT + ROW_FOOTER
 }
 
 fn heading_height(ui: &Ui) -> f32 {
@@ -58,14 +59,33 @@ pub(super) fn show(
             .layout(Layout::left_to_right(Align::Center)),
     );
     name_ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
-    let row = name_ui.add_sized(
-        title_rect.size(),
-        egui::Button::new(RichText::new(title))
-            .frame_when_inactive(selected)
-            .selected(selected)
-            .truncate(),
-    );
-
+    let mark_id = egui::IdSalt::new("project-folder");
+    let name = egui::Button::new((
+        egui::Atom::custom(mark_id, [12.0, 10.0]),
+        RichText::new(title).monospace(),
+        egui::Atom::grow(),
+    ))
+    .min_size(title_rect.size())
+    .frame_when_inactive(selected)
+    .selected(selected)
+    .truncate()
+    .atom_ui(&mut name_ui);
+    if let Some(rect) = name.rect(mark_id) {
+        let min = rect.min + egui::vec2(1.0, 2.0);
+        let point = |x, y| min + egui::vec2(x, y);
+        name_ui.painter().add(egui::Shape::closed_line(
+            vec![
+                point(0.0, 0.0),
+                point(4.0, 0.0),
+                point(5.0, 1.5),
+                point(9.0, 1.5),
+                point(9.0, 7.0),
+                point(0.0, 7.0),
+            ],
+            egui::Stroke::new(1.0, palette.secondary),
+        ));
+    }
+    let row = name.response;
     row.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -98,6 +118,13 @@ pub(super) fn show(
         .on_hover_text(estimate);
 
     draw_bar(ui, track, project, peak, palette);
+    let y = track.bottom() + 8.0;
+    ui.painter().hline(
+        track.x_range(),
+        y,
+        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.13)),
+    );
+    ui.add_space(ROW_FOOTER);
     row | pointer
 }
 
