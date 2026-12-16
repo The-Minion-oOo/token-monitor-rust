@@ -86,3 +86,9 @@ A verified Command Code account can use a shared label. The label follows the ac
 I compared two generated replies with Javis v0.109.0. The Rust desktop matched the reference keys, applied the saved card order, replayed an offline edit after restarting, and cleared a label against both Hubs. The other provider's label stayed in place. The pending edit journal held the shared key and label without the input credentials or the connection address.
 
 The replay loads two generated accounts together. A regular Windows quota check uses the selected account. Live Command Code sign-in remains open. [Replay with `--provider commandcode`](../benchmarks/windows_hub_provider_labels.py) · [Javis Command Code adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/commandcode/limits.js)
+
+### Factory Droid account labels
+
+Factory Droid can show a shared label when the account profile supplies a verified user ID. Rotating the bearer keeps the label for the same account. If the profile is unavailable, the selected account still shows its quota.
+
+I used two generated profiles. The Rust desktop matched the Javis v0.109.0 account keys, followed the saved order, applied an offline edit after restart, and cleared a label against both Hubs. The other provider kept its saved label. The pending edit journal held the shared key and label. The replay loads two accounts together. [Factory label replay](../benchmarks/windows_hub_provider_labels.py) · [Javis Factory adapter](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/providers/factory/limits.js)
