@@ -691,3 +691,15 @@ I ran Javis v0.109.0 and Rust with the same generated Codex and Claude Code logs
 | Last 7 Days | 140 | 290 | 430 |
 
 The apps agreed on the session estimates and the two workspace totals in the fixture. Rust uses local workspace keys to keep different folders with the same name distinct. Mixed retained session attribution, a matched Running interaction replay, fleet device scoping, and side-by-side native captures remain open.
+
+### Display mode in the separate Windows Dashboard
+
+I switched between the three Display mode options in Javis v0.109.0 and Rust, then closed and reopened the Dashboard and restarted each app. Both started in Normal on a fresh profile and restored Desktop pinned from the saved settings. For Rust I also checked the Windows style bits and the Dashboard’s move lock on each transition.
+
+| Mode | Topmost | Resize | Maximize | Move lock |
+| --- | --- | --- | --- | --- |
+| Normal window | Off | Enabled | Enabled | Off |
+| Floating above apps | On | Enabled | Enabled | Off |
+| Desktop pinned | Off | Disabled | Disabled | On |
+
+The table records the Rust window state. Javis uses the same topmost, draggable, and resizable settings in its native window. A side-by-side check of the caption and background is still open.
