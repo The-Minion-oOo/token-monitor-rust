@@ -732,3 +732,15 @@ I used the same generated Codex and Claude Code logs on Windows with Javis v0.10
 The 290-token route includes 80 from the previous day in the same Claude Code session. Both apps restored the staggered animation and hover preferences after restart. A separate Rust test checked one session split across two workspaces with 30 and 70 tokens on the corresponding links. The scanner gives a session timestamp for the range, so neither workspace link pulses when the current workspace is ambiguous. Yesterday shows the recorded routes without today's activity.
 
 Native cards, keyboard and pointer behavior, animation, and multi-device Live Flow still need side-by-side checks. The replay did not include a live session carried over from the previous day before it records new usage.
+
+## Live Flow card layout
+
+I compared the separate Dashboard with the same 350-token Codex and Claude Code fixture in both apps. Each layout had one device, two workspaces, and two sessions.
+
+| Window | Javis canvas | Rust canvas | Javis lane gap | Rust lane gap |
+| --- | ---: | ---: | ---: | ---: |
+| 760 × 640 | 674.0 × 214.0 | 674.0 × 214.0 | 24.0 | 24.0 |
+| 1120 × 760 | 659.7 × 214.0 | 659.7 × 214.0 | 47.0 | 47.0 |
+| 1440 × 840 | 831.5 × 214.0 | 831.5 × 214.0 | 60.0 | 60.0 |
+
+Dimensions are in logical pixels at 100% scaling. The replay checks the allocated card dimensions and the lane spacing. Light and Dark window captures, scroll clipping, keyboard traversal, and pointer behavior still need a side-by-side check.

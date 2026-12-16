@@ -775,10 +775,6 @@ impl Window {
         self.overview_period()
             .is_some_and(dashboard_flow::shows_current_activity)
             && self.preferences.activity_stage == Stage::Flow
-            && self
-                .work
-                .as_deref()
-                .is_none_or(|work| !dashboard_flow::has_session_routes(work))
     }
 
     pub(super) fn set_flow_animation(
