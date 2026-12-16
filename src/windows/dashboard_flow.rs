@@ -1,7 +1,9 @@
 mod cards;
 mod graph;
 
-use super::{appearance::Palette, currency, dashboard_attribution, dashboard_work, detail_tokens};
+use super::{
+    appearance::Palette, currency, dashboard_attribution, dashboard_work, detail_tokens, surface,
+};
 use crate::desktop_locale::{self, Text};
 use crate::session_activity::State;
 use crate::usage::{HomeSession, Tool, WorkReport};
@@ -12,9 +14,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
-};
 
 pub(super) use graph::Key;
 const PULSE_SECONDS: f64 = 2.9;
@@ -209,16 +208,7 @@ impl View {
                 .chain(&graph.second)
                 .any(|edge| edge.active);
             if active_links && self.next_motion_check.is_none_or(|next| app_time >= next) {
-                let mut enabled = 1_i32;
-                unsafe {
-                    SystemParametersInfoW(
-                        SPI_GETCLIENTAREAANIMATION,
-                        0,
-                        std::ptr::from_mut(&mut enabled).cast(),
-                        0,
-                    );
-                }
-                self.motion_allowed = enabled != 0;
+                self.motion_allowed = surface::client_animations_enabled();
                 self.next_motion_check = Some(app_time + Duration::from_secs(2));
             }
             draw_graph(
