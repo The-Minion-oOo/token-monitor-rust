@@ -26,8 +26,8 @@ use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
-pub(crate) use home_sessions::HomeSession;
 use home_sessions::HomeSessions;
+pub(crate) use home_sessions::{ClaudeProcessSession, HomeSession, SessionPreviews};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -1589,7 +1589,7 @@ pub enum Update {
     TrayQuota(Option<Observation>),
     Cached(Snapshot),
     Data(Snapshot, Option<Box<DailyTotal>>, Option<RateReport>),
-    HomeSessions(NaiveDate, Vec<HomeSession>),
+    HomeSessions(NaiveDate, SessionPreviews),
     History {
         history: History,
         reconciled: bool,

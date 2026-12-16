@@ -20,6 +20,36 @@ const MAX_LOOKUP_RETRIES: u8 = 2;
 type Key = (Tool, String);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ClaudeProcessSession {
+    pub(crate) since_ms: i64,
+    lease: claude_activity::Lease,
+}
+
+impl ClaudeProcessSession {
+    #[cfg(test)]
+    pub(crate) fn fixture(state: State, now_ms: i64) -> Self {
+        Self {
+            since_ms: now_ms,
+            lease: claude_activity::Lease::new(state, now_ms),
+        }
+    }
+
+    pub(crate) fn state(&self, now_ms: i64) -> Option<State> {
+        self.expires_after(now_ms).map(|_| self.lease.state)
+    }
+
+    pub(crate) fn expires_after(&self, now_ms: i64) -> Option<Duration> {
+        self.lease.expires_after(now_ms)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SessionPreviews {
+    pub(crate) recorded: Vec<HomeSession>,
+    pub(crate) claude: BTreeMap<String, ClaudeProcessSession>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HomeSession {
     pub key: Key,
     pub tokens: u128,
@@ -92,6 +122,7 @@ impl HomeSession {
 pub(super) struct HomeSessions {
     day: Option<NaiveDate>,
     today: Vec<HomeSession>,
+    extra_claude_today: Vec<HomeSession>,
     previous_tokens: BTreeMap<Key, u128>,
     previous_recent: Vec<HomeSession>,
     titles: TitleCache,
@@ -101,7 +132,7 @@ pub(super) struct HomeSessions {
     retry_at: Option<Instant>,
     lease_poll_at: Option<Instant>,
     retries: u8,
-    last_published: Vec<HomeSession>,
+    last_published: SessionPreviews,
 }
 
 impl HomeSessions {
@@ -120,6 +151,13 @@ impl HomeSessions {
             .sessions
             .iter()
             .take(ACTIVE_CANDIDATES)
+            .map(HomeSession::new)
+            .collect();
+        self.extra_claude_today = snapshot
+            .sessions
+            .iter()
+            .skip(ACTIVE_CANDIDATES)
+            .filter(|session| session.tool == Tool::Claude)
             .map(HomeSession::new)
             .collect();
     }
@@ -159,16 +197,10 @@ impl HomeSessions {
         config: &Config,
         now: DateTime<Utc>,
         cancelled: impl Fn() -> bool,
-    ) -> Option<Vec<HomeSession>> {
-        let today_keys: BTreeSet<_> = self.today.iter().map(|row| row.key.clone()).collect();
-        let mut rows: Vec<_> = self
-            .previous_recent
-            .iter()
-            .filter(|row| !today_keys.contains(&row.key))
-            .chain(&self.today)
-            .cloned()
-            .collect();
-        rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
+    ) -> Option<SessionPreviews> {
+        let now_ms = now.timestamp_millis();
+        let claude = self.read_claude(config, now_ms, &cancelled);
+        let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms);
         let keys: BTreeSet<_> = rows
             .iter()
             .enumerate()
@@ -220,37 +252,8 @@ impl HomeSessions {
             };
             self.next_lookup = Some(self.retry_at.unwrap_or(finished + LOOKUP_RETRY));
         }
-        let lease_deadline = Instant::now() + LEASE_BUDGET;
-        let claude_sessions = self
-            .today
-            .iter()
-            .filter(|row| row.key.0 == Tool::Claude)
-            .map(|row| row.key.1.as_str())
-            .collect();
-        let leases = claude_activity::read(
-            &config.claude_home,
-            &config.home,
-            &claude_sessions,
-            now.timestamp_millis(),
-            || cancelled() || Instant::now() >= lease_deadline,
-        );
-        self.lease_poll_at = leases
-            .as_ref()
-            .map(|_| Instant::now() + claude_activity::POLL_INTERVAL);
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
         for row in &mut rows {
-            let before_today = self.previous_tokens.get(&row.key).copied().unwrap_or(0);
-            row.tokens = if today_keys.contains(&row.key) {
-                row.tokens + before_today
-            } else {
-                before_today
-            };
-            if row.key.0 == Tool::Claude {
-                row.lease = leases
-                    .as_ref()
-                    .and_then(|leases| leases.get(&row.key.1))
-                    .copied();
-            }
             if let Some(source) = self.sources.get(&row.key) {
                 row.title = source.title.clone();
                 if !cancelled()
@@ -271,19 +274,89 @@ impl HomeSessions {
             index += 1;
             index <= RECENT_ROWS || row.state(now) != State::Idle
         });
-        if rows == self.last_published {
-            return None;
+        let preview = SessionPreviews {
+            recorded: rows,
+            claude,
+        };
+        (preview != self.last_published).then_some(preview)
+    }
+
+    fn measured_candidates(
+        &self,
+        claude: &BTreeMap<String, ClaudeProcessSession>,
+        now_ms: i64,
+    ) -> (Vec<HomeSession>, BTreeSet<Key>) {
+        let extra = self.extra_claude_today.iter().filter(|row| {
+            claude.get(&row.key.1).is_some_and(|process| {
+                matches!(process.state(now_ms), Some(State::Running | State::Waiting))
+            })
+        });
+        let mut rows: Vec<_> = self.today.iter().chain(extra).cloned().collect();
+        let today_keys: BTreeSet<_> = rows.iter().map(|row| row.key.clone()).collect();
+        rows.extend(
+            self.previous_recent
+                .iter()
+                .filter(|row| !today_keys.contains(&row.key))
+                .cloned(),
+        );
+        rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
+        for row in &mut rows {
+            let previous = self.previous_tokens.get(&row.key).copied().unwrap_or(0);
+            row.tokens = if today_keys.contains(&row.key) {
+                row.tokens + previous
+            } else {
+                previous
+            };
+            if row.key.0 == Tool::Claude {
+                row.lease = claude.get(&row.key.1).map(|process| process.lease);
+            }
         }
-        Some(rows)
+        (rows, today_keys)
+    }
+
+    fn read_claude(
+        &mut self,
+        config: &Config,
+        now_ms: i64,
+        cancelled: impl Fn() -> bool,
+    ) -> BTreeMap<String, ClaudeProcessSession> {
+        let lease_deadline = Instant::now() + LEASE_BUDGET;
+        let registry = claude_activity::read(&config.claude_home, &config.home, now_ms, || {
+            cancelled() || Instant::now() >= lease_deadline
+        });
+        self.lease_poll_at = registry
+            .as_ref()
+            .map(|_| Instant::now() + claude_activity::POLL_INTERVAL);
+        let previous = &self.last_published.claude;
+        let mut claude = BTreeMap::new();
+        if let Some(registry) = registry {
+            for (id, lease) in registry.leases {
+                let since_ms = previous
+                    .get(&id)
+                    .filter(|reading| {
+                        reading.lease.state != State::Idle && lease.state != State::Idle
+                    })
+                    .map_or(now_ms, |reading| reading.since_ms);
+                claude.insert(id, ClaudeProcessSession { since_ms, lease });
+            }
+            if !registry.complete {
+                for (id, row) in previous
+                    .iter()
+                    .filter(|(_, row)| row.expires_after(now_ms).is_some())
+                {
+                    claude.entry(id.clone()).or_insert_with(|| row.clone());
+                }
+            }
+        }
+        claude
     }
 
     pub(super) fn retry_at(&self) -> Option<Instant> {
         self.retry_at.into_iter().chain(self.lease_poll_at).min()
     }
 
-    pub(super) fn published(&mut self, rows: &[HomeSession]) {
-        self.last_published.clear();
-        self.last_published.extend_from_slice(rows);
+    pub(super) fn published(&mut self, preview: &SessionPreviews) {
+        self.last_published.clone_from(preview);
     }
 }
 
@@ -389,6 +462,39 @@ mod tests {
         assert_eq!(history.previous_tokens[&(Tool::Claude, "same".into())], 80);
         assert_eq!(history.previous_recent[0].last_active_ms, Some(4));
         assert_eq!(history.today[0].tokens, 80);
+
+        let live = || make(Tool::Claude, "same", 65, 5);
+        let mut recent: Vec<_> = (0..ACTIVE_CANDIDATES)
+            .map(|i| make(Tool::Codex, &format!("new-{i}"), 10, 10 + i as i64))
+            .collect();
+        recent.push(live());
+        history.today(&day(2026, 12, 14, recent));
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let processes = BTreeMap::from([
+            (
+                "same".to_owned(),
+                ClaudeProcessSession::fixture(State::Waiting, now_ms),
+            ),
+            (
+                "unmeasured".to_owned(),
+                ClaudeProcessSession::fixture(State::Running, now_ms),
+            ),
+        ]);
+        let (rows, today_keys) = history.measured_candidates(&processes, now_ms);
+        let key = (Tool::Claude, "same".to_owned());
+        let mut matching = rows.iter().filter(|row| row.key == key);
+        let resumed = matching.next().unwrap();
+        assert!(matching.next().is_none());
+        assert!(today_keys.contains(&key));
+        assert_eq!(resumed.last_active_ms, Some(5));
+        assert_eq!(resumed.tokens, 145);
+        assert_eq!(resumed.state(now), State::Waiting);
+        assert!(!rows.iter().any(|row| row.key.1 == "unmeasured"));
+        let (rows, today_keys) = history.measured_candidates(&processes, now_ms + 31_000);
+        assert!(!today_keys.contains(&key));
+        assert_eq!(rows.iter().find(|row| row.key == key).unwrap().tokens, 80);
+
         history.today(&day(2027, 1, 1, Vec::new()));
         assert!(history.previous_recent.is_empty() && history.previous_tokens.is_empty());
     }

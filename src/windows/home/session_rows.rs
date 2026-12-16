@@ -1,27 +1,77 @@
 use super::{jump_mark, section_open, text_column, tool_mark};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
-use crate::usage::{HomeSession, Tool};
+use crate::transcripts::is_conversation_uuid;
+use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
 use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 pub(in crate::windows) enum Open {
     List,
     Session(Tool, String),
+    ClaudeProcess(String),
+}
+
+pub(in crate::windows) fn claude_process_title(id: &str) -> String {
+    if is_conversation_uuid(id) {
+        format!("Claude Code session · {}", &id[..8])
+    } else {
+        "Claude Code session".to_owned()
+    }
+}
+
+enum ActiveRow<'a> {
+    Recorded(&'a HomeSession),
+    BeforeUsage(&'a str, &'a ClaudeProcessSession),
+}
+
+impl ActiveRow<'_> {
+    fn sort_time(&self) -> Option<i64> {
+        match self {
+            Self::Recorded(row) => row.last_active_ms,
+            Self::BeforeUsage(_, process) => Some(process.since_ms),
+        }
+    }
+
+    fn state(&self, now: DateTime<Utc>) -> State {
+        match self {
+            Self::Recorded(row) => row.state(now),
+            Self::BeforeUsage(_, process) => {
+                process.state(now.timestamp_millis()).unwrap_or(State::Idle)
+            }
+        }
+    }
 }
 
 pub(in crate::windows) fn show(
     ui: &mut Ui,
     rows: &[HomeSession],
+    processes: &BTreeMap<String, ClaudeProcessSession>,
     aliases: &Aliases,
 ) -> Option<Open> {
     let now = Utc::now();
+    let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
-    let running = rows
+    let mut active: Vec<_> = rows
+        .iter()
+        .filter(|row| row.state(now) != State::Idle)
+        .map(ActiveRow::Recorded)
+        .chain(processes.iter().filter_map(|(id, process)| {
+            (matches!(process.state(now_ms), Some(State::Running | State::Waiting))
+                && !rows
+                    .iter()
+                    .any(|row| row.key.0 == Tool::Claude && row.key.1 == *id))
+            .then_some(ActiveRow::BeforeUsage(id, process))
+        }))
+        .collect();
+    active.sort_by_key(|row| Reverse(row.sort_time()));
+    let running = active
         .iter()
         .filter(|row| row.state(now) == State::Running)
         .count();
@@ -46,25 +96,37 @@ pub(in crate::windows) fn show(
         "Open Sessions",
     )
     .then_some(Open::List);
-    if rows.is_empty() {
+    if rows.is_empty() && active.is_empty() {
         ui.small(RichText::new("No recent sessions.").color(palette.secondary));
         return open;
     }
-    if let Some(expiry) = rows.iter().filter_map(|row| row.expires_after(now)).min() {
+    if let Some(expiry) = rows
+        .iter()
+        .filter_map(|row| row.expires_after(now))
+        .chain(
+            processes
+                .values()
+                .filter_map(|process| process.expires_after(now_ms)),
+        )
+        .min()
+    {
         ui.ctx().request_repaint_after(expiry);
     }
-    let active = rows.iter().filter(|row| row.state(now) != State::Idle);
     let mut recent = rows
         .iter()
         .filter(|row| row.state(now) == State::Idle)
         .take(5)
         .peekable();
-    for row in active {
-        if let Some(target) = session_row(ui, row, now, aliases, palette) {
-            open = Some(target);
+    for row in &active {
+        let target = match row {
+            ActiveRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
+            ActiveRow::BeforeUsage(id, _) => unmeasured_row(ui, id, row.state(now), palette),
+        };
+        if target.is_some() {
+            open = target;
         }
     }
-    if rows.iter().any(|row| row.state(now) != State::Idle) && recent.peek().is_some() {
+    if !active.is_empty() && recent.peek().is_some() {
         ui.separator();
         ui.small(RichText::new("Recent").monospace().color(palette.secondary));
     }
@@ -74,6 +136,31 @@ pub(in crate::windows) fn show(
         }
     }
     open
+}
+
+fn unmeasured_row(ui: &mut Ui, id: &str, state: State, palette: Palette) -> Option<Open> {
+    let name = claude_process_title(id);
+    let status = if state == State::Waiting {
+        "Waiting"
+    } else {
+        "Running"
+    };
+    let heading = ui.horizontal(|ui| {
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+        tool_mark(ui, mark.center(), Tool::Claude, palette.text);
+        ui.add(egui::Label::new(RichText::new(&name).monospace()).truncate());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.small("—");
+        });
+    });
+    ui.small(RichText::new(status).monospace().color(palette.secondary));
+    section_open(
+        ui,
+        heading.response.rect,
+        ("home-session", Tool::Claude.index(), id),
+        &format!("{name} · {status} · Tokens unavailable"),
+    )
+    .then(|| Open::ClaudeProcess(id.to_owned()))
 }
 
 fn session_row(

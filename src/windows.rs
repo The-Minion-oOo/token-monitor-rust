@@ -61,8 +61,9 @@ use crate::session_history::{SessionIndex, SessionPeriod, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
-    ByTool, Collector, Config, DetailReport, DetailSurface, DetailView, HomeSession, ModelReport,
-    ModelTrends, RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
+    ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
+    HomeSession, ModelReport, ModelTrends, RecentModelReports, Snapshot, Tool, Update,
+    snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
@@ -1126,6 +1127,7 @@ enum BenchmarkEvent {
         running: usize,
         waiting: usize,
         tokens: u128,
+        unmeasured: usize,
     },
     Turns {
         rows: Vec<Turn>,
@@ -1985,6 +1987,10 @@ struct SessionView {
     focus_result: Option<(Tool, String)>,
     focused_result: Option<(egui::Id, Tool, String)>,
     report_activity: bool,
+    claude_processes: BTreeMap<String, ClaudeProcessSession>,
+    claude_positions: BTreeMap<String, usize>,
+    presented_count: Option<usize>,
+    selected_claude_process: Option<String>,
     reset_scroll: bool,
     select_first: bool,
     home_target: Option<(Tool, String)>,
@@ -2018,6 +2024,7 @@ impl SessionView {
                     self.prompts.open_on_load = self.selected.is_some();
                 }
                 self.index = Some(index);
+                self.match_claude_processes();
                 self.filtered_day = None;
                 self.period = None;
             })
@@ -2026,6 +2033,7 @@ impl SessionView {
 
     fn open_from_home(&mut self, target: Option<(Tool, String)>) {
         self.selected = None;
+        self.selected_claude_process = None;
         self.search.query.clear();
         self.search.open = false;
         self.search.focus = false;
@@ -2046,8 +2054,12 @@ impl SessionView {
         self.home_target = None;
         self.home_target_missing = false;
         self.index = None;
+        self.claude_processes.clear();
+        self.claude_positions.clear();
+        self.presented_count = None;
         self.matches.clear();
         self.selected = None;
+        self.selected_claude_process = None;
         self.filtered_day = None;
         self.period = None;
         self.error = None;
@@ -2703,7 +2715,7 @@ impl TrayApp {
             self.hub_receiver.sessions_ui(ui);
             return;
         }
-        if self.session_view.selected.is_some() {
+        if self.session_view.in_details() {
             self.period_total(ui, self.session_view.selected_period());
             if self.session_view.turns.is_some() {
                 self.model_settings.prepare_reply_prices();
@@ -3266,6 +3278,7 @@ impl TrayApp {
                         sessions_destination = home::session_rows::show(
                             ui,
                             home_sessions,
+                            &self.session_view.claude_processes,
                             &self.model_settings.aliases,
                         );
                         ui.separator();
@@ -3373,8 +3386,12 @@ impl TrayApp {
                     }
                 }
                 if show_sessions {
-                    sessions_destination =
-                        home::session_rows::show(ui, home_sessions, &self.model_settings.aliases);
+                    sessions_destination = home::session_rows::show(
+                        ui,
+                        home_sessions,
+                        &self.session_view.claude_processes,
+                        &self.model_settings.aliases,
+                    );
                 }
                 if !limits && self.home_settings.sections().next().is_none() {
                     ui.label("Choose sections under Settings → Main.");
@@ -3397,13 +3414,20 @@ impl TrayApp {
             emit_benchmark(BenchmarkEvent::Currency { amount });
         }
         if let Some(target) = sessions_destination {
+            let mut process = None;
             let chosen = match target {
                 home::session_rows::Open::List => None,
                 home::session_rows::Open::Session(tool, id) => Some((tool, id)),
+                home::session_rows::Open::ClaudeProcess(id) => {
+                    process = Some(id);
+                    None
+                }
             };
             self.hub_receiver.local_sessions();
             self.session_view.open_from_home(chosen);
             self.set_page(Page::Sessions, ui.ctx());
+            self.session_view.selected_claude_process = process;
+            self.session_view.focus_details |= self.session_view.selected_claude_process.is_some();
         } else if let Some(page) = destination {
             if page == Page::Dashboard {
                 self.dashboard_tab = home_dashboard_tab;
@@ -3844,9 +3868,10 @@ impl eframe::App for TrayApp {
                 }
                 Update::TrayQuota(reading) if self.quota_enabled => self.quota = reading,
                 Update::TrayQuota(_) => (),
-                Update::HomeSessions(day, rows) => {
+                Update::HomeSessions(day, preview) => {
                     if day == Local::now().date_naive() {
-                        self.home_sessions = rows.into();
+                        self.home_sessions = preview.recorded.into();
+                        self.session_view.set_claude_processes(preview.claude);
                     }
                 }
                 Update::Reset => {
@@ -4222,6 +4247,7 @@ impl eframe::App for TrayApp {
                     self.session_view.range = SessionRange::AllDates;
                     self.session_view.tool = None;
                     self.session_view.selected = None;
+                    self.session_view.selected_claude_process = None;
                     self.session_view.search.focus = true;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
@@ -4230,7 +4256,7 @@ impl eframe::App for TrayApp {
                     if self.benchmark
                         && self.page == Page::Sessions
                         && !self.hub_receiver.remote_sessions()
-                        && self.session_view.selected.is_none()
+                        && !self.session_view.in_details()
                     {
                         self.session_view.report_activity = true;
                     }

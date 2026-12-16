@@ -9,10 +9,11 @@ use crate::desktop_locale;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::{Turn, Turns, is_conversation_uuid};
-use crate::usage::{HomeSession, Session, Tokens, Tool};
+use crate::usage::{ClaudeProcessSession, HomeSession, Session, Tokens, Tool};
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 mod prompt_rows;
@@ -20,17 +21,81 @@ pub(super) use prompt_rows::PromptRows;
 use prompt_rows::Row as DetailRow;
 
 impl SessionView {
+    pub(super) fn in_details(&self) -> bool {
+        self.selected.is_some() || self.selected_claude_process.is_some()
+    }
+
+    pub(super) fn set_claude_processes(
+        &mut self,
+        processes: BTreeMap<String, ClaudeProcessSession>,
+    ) {
+        let keys_changed = processes.keys().ne(self.claude_processes.keys());
+        self.claude_processes = processes;
+        if keys_changed {
+            self.match_claude_processes();
+        }
+    }
+
+    pub(super) fn match_claude_processes(&mut self) {
+        self.claude_positions.clear();
+        if !self.claude_processes.is_empty()
+            && let Some(index) = &self.index
+        {
+            for (position, row) in index.rows.iter().enumerate() {
+                if row.session.tool == Tool::Claude
+                    && self.claude_processes.contains_key(&row.session.id)
+                {
+                    self.claude_positions
+                        .insert(row.session.id.clone(), position);
+                }
+            }
+        }
+    }
+
+    fn pending_claude(
+        &self,
+        today: NaiveDate,
+        now_ms: i64,
+    ) -> impl Iterator<Item = (&str, &ClaudeProcessSession, State)> {
+        let has_today = matches!(
+            self.range,
+            SessionRange::Today | SessionRange::ThisMonth | SessionRange::AllDates
+        );
+        self.claude_processes
+            .iter()
+            .filter_map(move |(id, process)| {
+                let state = process.state(now_ms)?;
+                if !has_today || state == State::Idle {
+                    return None;
+                }
+                let covered = self.claude_positions.get(id).is_some_and(|&position| {
+                    self.index.as_ref().is_some_and(|index| {
+                        index.rows[position].coverage(self.range, today).is_some()
+                    })
+                });
+                (!covered).then_some((id.as_str(), process, state))
+            })
+    }
+
     pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
-        self.sync_period(Local::now().date_naive());
-        if self.selected.is_some() {
+        let now = Local::now();
+        let today = now.date_naive();
+        self.sync_period(today, now.timestamp_millis());
+        if self.in_details() {
             return;
         }
         let Some((_, _, period)) = &self.period else {
             return;
         };
+        let pending = self
+            .pending_claude(today, now.timestamp_millis())
+            .next()
+            .is_some();
         let mut available: Vec<_> = Tool::ALL
             .into_iter()
-            .filter(|tool| period.tools[tool.index()].is_some())
+            .filter(|tool| {
+                period.tools[tool.index()].is_some() || (pending && *tool == Tool::Claude)
+            })
             .collect();
         if available.len() < 2 {
             return;
@@ -106,22 +171,28 @@ impl SessionView {
         }
     }
 
-    fn sync_period(&mut self, today: NaiveDate) {
+    fn sync_period(&mut self, today: NaiveDate, now_ms: i64) {
         if let Some(index) = &self.index
             && !self
                 .period
                 .as_ref()
                 .is_some_and(|(day, range, _)| *day == today && *range == self.range)
         {
-            let report = index.period(self.range, today);
-            if self
-                .tool
-                .is_some_and(|tool| report.tools[tool.index()].is_none())
-                || report.tools.iter().flatten().take(2).count() < 2
+            self.period = Some((today, self.range, index.period(self.range, today)));
+        }
+        if let (Some(tool), Some((_, _, report))) = (self.tool, &self.period) {
+            let pending = self.pending_claude(today, now_ms).next().is_some();
+            let available = |tool: Tool| {
+                report.tools[tool.index()].is_some() || (pending && tool == Tool::Claude)
+            };
+            if !available(tool)
+                || !Tool::ALL
+                    .into_iter()
+                    .any(|other| other != tool && available(other))
             {
                 self.tool = None;
+                self.invalidate_results();
             }
-            self.period = Some((today, self.range, report));
         }
     }
 
@@ -243,8 +314,27 @@ impl SessionView {
         currency: currency::Display,
         recent: &[HomeSession],
     ) -> Option<usize> {
-        self.sync_period(today);
-        if self.selected.is_none() {
+        let now_ms = Utc::now().timestamp_millis();
+        self.sync_period(today, now_ms);
+        if let Some(id) = &self.selected_claude_process {
+            let recorded = self.index.as_ref().and_then(|index| {
+                index.rows.iter().position(|row| {
+                    row.session.tool == Tool::Claude
+                        && row.session.id == *id
+                        && row.coverage(self.range, today).is_some()
+                })
+            });
+            if let Some(position) = recorded {
+                self.selected = Some(position);
+                self.selected_claude_process = None;
+                self.prompts = PromptRows::default();
+                self.focus_details = true;
+            } else {
+                self.claude_process_detail(ui, now_ms);
+                return None;
+            }
+        }
+        if !self.in_details() {
             self.heading(ui);
             let total = self.period.as_ref().map(|(_, _, report)| report.total);
             let price = total.and_then(|total| {
@@ -261,7 +351,7 @@ impl SessionView {
         ) {
             ui.small(self.range.label());
         }
-        if self.selected.is_none()
+        if !self.in_details()
             && let Some((_, _, report)) = &self.period
             && let Some(tool) = self.tool
             && let Some(selected) = report.tools[tool.index()]
@@ -354,12 +444,14 @@ impl SessionView {
             self.prompts.open_on_load = true;
             self.focus_details = true;
         }
-        if let Some(position) = self.selected {
+        let count = if let Some(position) = self.selected {
             self.detail(ui, position, models, currency, scope);
+            self.matches.len()
         } else {
-            self.list(ui, &models.aliases, currency, scope, recent);
-        }
-        changed.then_some(self.matches.len())
+            self.list(ui, &models.aliases, currency, scope, recent)
+        };
+        let count_changed = self.presented_count.replace(count) != Some(count);
+        (changed || count_changed).then_some(count)
     }
 
     fn list(
@@ -369,14 +461,61 @@ impl SessionView {
         currency: currency::Display,
         scope: (SessionRange, NaiveDate),
         recent: &[HomeSession],
-    ) {
+    ) -> usize {
         let index = self.index.as_ref().expect("session list has an index");
         let palette = Palette::workspace(ui);
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let query = self.search.query.trim();
+        let mut pending = Vec::new();
+        if !self.claude_processes.is_empty() && self.tool.is_none_or(|tool| tool == Tool::Claude) {
+            let lowercase = query.to_lowercase();
+            for (id, process, state) in self.pending_claude(scope.1, now_ms) {
+                let title = home::session_rows::claude_process_title(id);
+                if lowercase.is_empty() || {
+                    let visible_id = if is_conversation_uuid(id) { id } else { "" };
+                    let searchable = format!("{title} {visible_id} {}", scope.1).to_lowercase();
+                    lowercase
+                        .split_whitespace()
+                        .all(|term| searchable.contains(term))
+                } {
+                    pending.push((id.to_owned(), title, state, process.since_ms));
+                }
+            }
+        }
+        pending.sort_unstable_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+        let pending: Vec<_> = pending
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (id, title, state, since))| {
+                let position = if self.by_tokens {
+                    self.matches.len()
+                } else {
+                    self.matches.partition_point(|&i| {
+                        let row = &index.rows[i];
+                        let day = row.coverage(scope.0, scope.1).and_then(|(day, _)| day);
+                        (day, row.session.last_active_ms.filter(|ms| *ms > 0))
+                            >= (Some(scope.1), Some(since))
+                    })
+                };
+                (position + offset, id, title, state)
+            })
+            .collect();
+        let count = self.matches.len() + pending.len();
+        if scope.0 != SessionRange::Yesterday
+            && let Some(expiry) = self
+                .claude_processes
+                .values()
+                .filter_map(|process| process.expires_after(now_ms))
+                .min()
+        {
+            ui.ctx().request_repaint_after(expiry);
+        }
         if index.more_titles && !self.loading {
             ui.label("Reading saved session titles…");
         }
-        if !self.search.query.is_empty() || self.matches.is_empty() {
-            let label = match (self.matches.len(), self.search.query.trim().is_empty()) {
+        if !query.is_empty() || count == 0 {
+            let label = match (count, query.is_empty()) {
                 (0, true) => "No sessions in this date range.".to_owned(),
                 (0, false) => "No matching sessions.".to_owned(),
                 (1, _) => "1 matching session".to_owned(),
@@ -392,10 +531,23 @@ impl SessionView {
         let layout = SessionRowLayout::new(ui);
         let focus = self.focus_result.take();
         let focus_position = focus.as_ref().and_then(|(tool, id)| {
-            self.matches.iter().position(|&i| {
+            if *tool == Tool::Claude
+                && let Some((position, ..)) =
+                    pending.iter().find(|(_, pending_id, ..)| pending_id == id)
+            {
+                return Some(*position);
+            }
+            let mut position = self.matches.iter().position(|&i| {
                 let session = &index.rows[i].session;
                 session.tool == *tool && session.id == *id
-            })
+            })?;
+            for (insert, ..) in &pending {
+                if *insert > position {
+                    break;
+                }
+                position += 1;
+            }
+            Some(position)
         });
         if let Some(position) = focus_position {
             let pitch = layout.height() + ui.spacing().item_spacing.y;
@@ -407,24 +559,58 @@ impl SessionView {
         } else if reset_scroll {
             list = list.vertical_scroll_offset(0.0);
         }
-        let now = Utc::now();
         let report_activity = std::mem::take(&mut self.report_activity);
         let mut activity = [0; 3];
         let mut activity_tokens = 0_u128;
-        list.show_rows(ui, layout.height(), self.matches.len(), |ui, visible| {
+        let mut unmeasured = 0;
+        list.show_rows(ui, layout.height(), count, |ui, visible| {
             for position in visible {
-                let i = self.matches[position];
+                let before = pending.partition_point(|(at, ..)| *at < position);
+                if let Some((_, id, title, state)) =
+                    pending.get(before).filter(|(at, ..)| *at == position)
+                {
+                    let response = claude_process_row(ui, &layout, id, title, *state);
+                    if report_activity && ui.is_rect_visible(response.rect) {
+                        activity[state_index(*state)] += 1;
+                        unmeasured += 1;
+                    }
+                    if focus_position == Some(position) {
+                        response.request_focus();
+                    }
+                    if response.has_focus()
+                        && self
+                            .focused_result
+                            .as_ref()
+                            .is_none_or(|(focused, _, _)| *focused != response.id)
+                    {
+                        self.focused_result = Some((response.id, Tool::Claude, id.clone()));
+                    }
+                    if response.clicked() {
+                        self.selected_claude_process = Some(id.clone());
+                        self.focus_details = !response.clicked_by(egui::PointerButton::Primary);
+                        ui.ctx().request_repaint();
+                    }
+                    continue;
+                }
+                let i = self.matches[position - before];
                 let row = &index.rows[i];
                 let mut state = State::Idle;
-                if scope.0 != SessionRange::Yesterday
-                    && !row.is_retained()
-                    && let Some(item) = recent
-                        .iter()
-                        .find(|item| item.key.0 == row.session.tool && item.key.1 == row.session.id)
-                {
-                    state = item.state(now);
-                    if let Some(expires) = item.expires_after(now) {
-                        ui.ctx().request_repaint_after(expires);
+                if scope.0 != SessionRange::Yesterday {
+                    let lease = (row.session.tool == Tool::Claude)
+                        .then(|| self.claude_processes.get(&row.session.id))
+                        .flatten()
+                        .and_then(|process| process.state(now_ms));
+                    if let Some(verified) = lease {
+                        state = verified;
+                    } else if !row.is_retained()
+                        && let Some(item) = recent.iter().find(|item| {
+                            item.key.0 == row.session.tool && item.key.1 == row.session.id
+                        })
+                    {
+                        state = item.state(now);
+                        if let Some(expires) = item.expires_after(now) {
+                            ui.ctx().request_repaint_after(expires);
+                        }
                     }
                 }
                 let response = session_row(
@@ -437,11 +623,7 @@ impl SessionView {
                     (scope.0, scope.1, state),
                 );
                 if report_activity && ui.is_rect_visible(response.rect) {
-                    activity[match state {
-                        State::Idle => 0,
-                        State::Running => 1,
-                        State::Waiting => 2,
-                    }] += 1;
+                    activity[state_index(state)] += 1;
                     if row.session.usage_available()
                         && let Some((_, tokens)) = row.coverage(scope.0, scope.1)
                     {
@@ -475,12 +657,46 @@ impl SessionView {
                 running,
                 waiting,
                 tokens: activity_tokens,
+                unmeasured,
             });
         }
         if focus.is_some() && focus_position.is_none() {
             self.search.focus = true;
             ui.ctx().request_repaint();
         }
+        count
+    }
+
+    fn claude_process_detail(&mut self, ui: &mut Ui, now_ms: i64) {
+        let Some(id) = &self.selected_claude_process else {
+            return;
+        };
+        let title = home::session_rows::claude_process_title(id);
+        let back = session_detail_heading(ui, &title, None);
+        if std::mem::take(&mut self.focus_details) {
+            back.request_focus();
+        }
+        if back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if !back.clicked_by(egui::PointerButton::Primary) {
+                self.focus_result = Some((Tool::Claude, id.clone()));
+            }
+            self.selected_claude_process = None;
+            ui.ctx().request_repaint();
+            return;
+        }
+        if is_conversation_uuid(id) {
+            session_id_line(ui, id, Palette::workspace(ui));
+        }
+        ui.small("This device");
+        if let Some(process) = self.claude_processes.get(id)
+            && let Some(expiry) = process.expires_after(now_ms)
+        {
+            ui.ctx().request_repaint_after(expiry);
+            if let Some(state) = process.state(now_ms) {
+                ui.small(activity_name(state));
+            }
+        }
+        ui.label("Tokens unavailable until usage is recorded.");
     }
 
     fn detail(
@@ -889,6 +1105,97 @@ fn compact_activity(session: &Session, today: NaiveDate) -> Option<String> {
     Some(timestamp.format(format).to_string())
 }
 
+fn activity_name(state: State) -> &'static str {
+    match state {
+        State::Idle => "Idle",
+        State::Running => "Running",
+        State::Waiting => "Waiting",
+    }
+}
+
+fn state_index(state: State) -> usize {
+    match state {
+        State::Idle => 0,
+        State::Running => 1,
+        State::Waiting => 2,
+    }
+}
+
+fn claude_process_row(
+    ui: &mut Ui,
+    layout: &SessionRowLayout,
+    id: &str,
+    title: &str,
+    state: State,
+) -> egui::Response {
+    let palette = Palette::workspace(ui);
+    let width = (ui
+        .available_rect_before_wrap()
+        .right()
+        .min(ui.clip_rect().right())
+        - ui.available_rect_before_wrap().left())
+    .max(0.0);
+    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height()));
+    let id = ui.make_persistent_id(("session-result", Tool::Claude.index(), id));
+    let response = ui.interact(area, id, egui::Sense::click());
+    let status = activity_name(state);
+    let name = format!("{title} · {status} · Tokens unavailable");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
+    if response.hovered() {
+        ui.painter().rect_filled(area, 8, palette.card);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            area.shrink(1.0),
+            8,
+            egui::Stroke::new(1.0, palette.claude),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let top = area.top() + SessionRowLayout::TOP;
+    let left = area.left() + 17.0;
+    let right = area.right() - 6.0;
+    home::tool_mark(
+        ui,
+        egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0),
+        Tool::Claude,
+        palette.text,
+    );
+    let label = egui::WidgetText::from(
+        RichText::new(title)
+            .font(layout.title.clone())
+            .color(palette.text),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (right - left - 34.0).max(1.0),
+        egui::TextStyle::Body,
+    );
+    ui.painter()
+        .galley(egui::pos2(left, top), label, palette.text);
+    ui.painter().text(
+        egui::pos2(right, top),
+        egui::Align2::RIGHT_TOP,
+        "—",
+        layout.title.clone(),
+        palette.text,
+    );
+    ui.painter().text(
+        egui::pos2(left, top + layout.title_height),
+        egui::Align2::LEFT_TOP,
+        status,
+        layout.detail.clone(),
+        palette.secondary,
+    );
+    ui.painter().hline(
+        area.left()..=right,
+        area.bottom() - 1.0,
+        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.16)),
+    );
+    response.on_hover_text(name)
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
@@ -913,14 +1220,10 @@ fn session_row(
     let response = ui.interact(area, id, egui::Sense::click());
     let (day, tokens) = row.coverage(range, today).unwrap_or_default();
     let retained = row.is_retained();
-    let state = if retained {
-        ""
-    } else {
-        match state {
-            State::Running => "Running · ",
-            State::Waiting => "Waiting · ",
-            State::Idle => "",
-        }
+    let state = match state {
+        State::Running => "Running · ",
+        State::Waiting => "Waiting · ",
+        State::Idle => "",
     };
     let retained_date = day.filter(|_| retained).map(|day| day.to_string());
     let full_date = retained_date.as_deref().unwrap_or(&row.activity);
@@ -1808,6 +2111,11 @@ mod tests {
             Default::default(),
         );
         for (row, shows_metrics) in index.rows.iter().zip([true, false]) {
+            let state = if shows_metrics {
+                State::Waiting
+            } else {
+                State::Idle
+            };
             let context = egui::Context::default();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1825,7 +2133,7 @@ mod tests {
                     290,
                     &Aliases::default(),
                     currency,
-                    (SessionRange::AllDates, today, State::Waiting),
+                    (SessionRange::AllDates, today, state),
                 );
             });
             let texts: Vec<_> = output
@@ -1869,7 +2177,7 @@ mod tests {
                             290,
                             &Aliases::default(),
                             currency,
-                            (SessionRange::AllDates, today, State::Waiting),
+                            (SessionRange::AllDates, today, state),
                         );
                     });
                 },
@@ -1902,7 +2210,7 @@ mod tests {
                             290,
                             &Aliases::default(),
                             currency,
-                            (SessionRange::AllDates, today, State::Waiting),
+                            (SessionRange::AllDates, today, state),
                         ));
                         detail_tokens::finish_frame(ui.ctx());
                     },
@@ -2193,6 +2501,106 @@ mod tests {
             matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.fill == unknown_color)
         }));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn pre_usage_activity_stays_out_of_totals_and_yields_to_the_recorded_row() {
+        use egui::accesskit::{Role, TreeUpdate};
+
+        const ID: &str = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        const HIDDEN_ID: &str = "0000-hidden-registry-key";
+        let dir = tempfile::tempdir().unwrap();
+        let models = ModelSettings::open(dir.path(), dir.path());
+        let currency = currency::Settings::open(dir.path()).display();
+        let now = Local::now();
+        let day = now.date_naive();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut view = SessionView {
+            range: SessionRange::Today,
+            ..Default::default()
+        };
+        let index =
+            |sessions| crate::session_history::SessionIndex::new(sessions, Default::default());
+        view.update(Ok(index(vec![])));
+        view.set_claude_processes(BTreeMap::from([(
+            ID.to_owned(),
+            ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
+        )]));
+        let draw = |view: &mut SessionView| {
+            let mut count = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                count = view.results_ui(ui, day, &models, currency, &[]);
+            });
+            output.textures_delta.clear();
+            (count, output.platform_output.accesskit_update.unwrap())
+        };
+        let find = |tree: &TreeUpdate, phrase: &str| {
+            tree.nodes.iter().find_map(|(id, node)| {
+                (node.role() == Role::Button
+                    && node.label().is_some_and(|label| label.contains(phrase)))
+                .then_some(*id)
+            })
+        };
+
+        let (count, pending) = draw(&mut view);
+        assert_eq!(count, Some(1));
+        let pending_id = find(&pending, "Waiting · Tokens unavailable").unwrap();
+        assert_eq!(view.period.as_ref().unwrap().2.total.tokens, 0);
+        assert!(view.index.as_ref().unwrap().rows.is_empty());
+
+        view.set_claude_processes(BTreeMap::from([
+            (
+                ID.to_owned(),
+                ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
+            ),
+            (
+                HIDDEN_ID.to_owned(),
+                ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
+            ),
+        ]));
+        view.focus_result = Some((Tool::Claude, ID.to_owned()));
+        let (count, with_hidden_id) = draw(&mut view);
+        assert_eq!(count, Some(2));
+        assert_eq!(with_hidden_id.focus, pending_id);
+        assert!(find(&with_hidden_id, HIDDEN_ID).is_none());
+        view.search.query = HIDDEN_ID.into();
+        view.invalidate_results();
+        assert_eq!(draw(&mut view).0, Some(0));
+
+        view.range = SessionRange::Yesterday;
+        view.invalidate_results();
+        let (count, previous_day) = draw(&mut view);
+        assert_eq!(count, Some(0));
+        assert!(find(&previous_day, "Waiting · Tokens unavailable").is_none());
+        view.range = SessionRange::Today;
+        view.invalidate_results();
+
+        view.search.query = "only-this-unmatched-query".into();
+        assert_eq!(draw(&mut view).0, Some(0));
+        view.search.query = "990e64b1".into();
+        view.invalidate_results();
+        assert_eq!(draw(&mut view).0, Some(1));
+
+        view.update(Ok(index(vec![Session {
+            tool: Tool::Claude,
+            id: ID.to_owned(),
+            last_active_ms: Some(now.timestamp_millis()),
+            tokens: Tokens {
+                input: 65,
+                ..Tokens::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: Some(1),
+        }])));
+        let (count, recorded) = draw(&mut view);
+        assert_eq!(count, Some(1));
+        assert_eq!(find(&recorded, "65 tokens · Waiting"), Some(pending_id));
+        assert!(find(&recorded, "Waiting · Tokens unavailable").is_none());
+        assert_eq!(view.period.as_ref().unwrap().2.total.tokens, 65);
     }
 
     #[test]
