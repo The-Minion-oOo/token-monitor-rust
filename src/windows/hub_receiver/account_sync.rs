@@ -20,6 +20,7 @@ const JOURNAL_ERROR: &str = "Could not keep the pending account labels on this c
 pub(in crate::windows) enum Provider {
     Codex,
     CommandCode,
+    Factory,
     Notion,
     OpenDesign,
     Qoder,
@@ -34,6 +35,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::CommandCode => "commandcode",
+            Self::Factory => "factory",
             Self::Notion => "notion",
             Self::OpenDesign => "opendesign",
             Self::Qoder => "qoder",
@@ -75,6 +77,7 @@ impl Edit {
     fn account(&self) -> Option<(Provider, &str)> {
         let (provider, key) = match self.key.split_once('/') {
             Some(("commandcode", key)) => (Provider::CommandCode, key),
+            Some(("factory", key)) => (Provider::Factory, key),
             Some(("notion", key)) => (Provider::Notion, key),
             Some(("opendesign", key)) => (Provider::OpenDesign, key),
             Some(("qoder", key)) => (Provider::Qoder, key),

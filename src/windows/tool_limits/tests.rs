@@ -275,6 +275,80 @@ fn malformed_failed_or_cancelled_checks_do_not_publish_a_reading() {
 }
 
 #[test]
+fn factory_labels_require_a_verified_profile_and_survive_key_rotation() {
+    let quota = serde_json::to_vec(&fixture()["factory"]).unwrap();
+    let account = |key: &str, profile: Result<Vec<u8>, u32>| {
+        let bearer = format!("Bearer {key}");
+        let mut routes = Vec::new();
+        let result = check_api_with(
+            Source::Factory,
+            key,
+            &Team::default(),
+            &AtomicBool::new(false),
+            |host, route, headers| {
+                assert_eq!(host, "api.factory.ai");
+                assert!(headers.contains(&("Authorization", bearer.as_str())));
+                routes.push(route.to_owned());
+                match route {
+                    "/api/billing/limits" => Ok(quota.clone()),
+                    "/api/app/auth/me" => profile.clone().map_err(http::Error::Status),
+                    _ => panic!("Unexpected provider route"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(routes, ["/api/billing/limits", "/api/app/auth/me"]);
+        result
+    };
+    let east = account(
+        "factory-east-fixture",
+        Ok(br#"{"userProfile":{"id":"fixture-factory-east"}}"#.to_vec()),
+    );
+    let rotated = account(
+        "factory-east-rotated",
+        Ok(br#"{"userProfile":{"workosUser":{"id":"fixture-factory-east"}}}"#.to_vec()),
+    );
+    let west = account(
+        "factory-west-fixture",
+        Ok(br#"{"userProfile":{"id":"fixture-factory-west"}}"#.to_vec()),
+    );
+    let expected =
+        AccountIdentity::from_verified_parts(AccountProvider::Factory, &["fixture-factory-east"]);
+    for snapshot in [&east, &rotated] {
+        assert!(
+            snapshot
+                .rows
+                .iter()
+                .all(|row| row.account.as_ref() == Some(&expected))
+        );
+    }
+    assert_ne!(west.rows[0].account, east.rows[0].account);
+
+    for without_identity in [
+        account("factory-fixture-key", Err(503)),
+        account("factory-fixture-key", Ok(b"{".to_vec())),
+        account(
+            "factory-fixture-key",
+            Ok(br#"{"userProfile":{"id":"unknown"}}"#.to_vec()),
+        ),
+    ] {
+        assert_eq!(without_identity.rows.len(), east.rows.len());
+        assert!(
+            without_identity
+                .rows
+                .iter()
+                .zip(&east.rows)
+                .all(|(actual, expected)| {
+                    actual.account.is_none()
+                        && actual.label == expected.label
+                        && actual.amount == expected.amount
+                        && actual.resets_at == expected.resets_at
+                })
+        );
+    }
+}
+
+#[test]
 fn factory_accepts_older_reports_with_relative_resets_and_epoch_dates() {
     let report = json!({
         "usesTokenRateLimitsBilling": true,

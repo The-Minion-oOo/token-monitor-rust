@@ -192,6 +192,51 @@ Promise.all(accounts.map((account) => key(account, 'fixture-session')))
     ))
 
 
+def factory_fixture_keys(reference, fixture):
+    program = r"""
+const assert = require('node:assert/strict');
+const { fetchFactoryLimits } = require(process.argv[1]);
+const rows = JSON.parse(process.argv[2]);
+const now = () => Date.parse('2026-12-16T18:00:00Z');
+async function identity(row, token) {
+    const routes = [];
+    const result = await fetchFactoryLimits({ factoryApiKey: token }, {
+        now,
+        fetch: async (url, request) => {
+            const endpoint = new URL(url);
+            assert.equal(endpoint.origin, 'https://api.factory.ai');
+            assert.equal(request.headers.Authorization, 'Bearer ' + token);
+            routes.push(endpoint.pathname);
+            const responses = {
+                '/api/app/auth/me': row.profile,
+                '/api/billing/limits': row.quota
+            };
+            assert.ok(responses[endpoint.pathname]);
+            return { ok: true, json: async () => responses[endpoint.pathname] };
+        }
+    });
+    assert.deepEqual(routes, ['/api/app/auth/me', '/api/billing/limits']);
+    assert.equal(result.status, 'ok');
+    assert.equal(result.windows.length, 1);
+    assert.equal(result.windows[0].usedPercent, row.quota.limits.standard.fiveHour.usedPercent);
+    return result.accountKey;
+}
+(async () => {
+    const keys = [
+        await identity(rows[0], 'factory-east-fixture'),
+        await identity(rows[1], 'factory-west-fixture')
+    ];
+    assert.equal(await identity(rows[0], 'factory-east-rotated'), keys[0]);
+    console.log(JSON.stringify(keys));
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    source = reference / 'src/shared/providers/factory/limits.js'
+    return json.loads(subprocess.check_output(
+        ['node', '-e', program, str(source), json.dumps(fixture['factory'])],
+        encoding='utf-8', timeout=10,
+    ))
+
+
 def replay(args, root, mode, fixture, keys, private):
     hub = HubFixture(args, root / 'hub', mode)
     client_root = root / 'client'
@@ -269,6 +314,22 @@ def replay(args, root, mode, fixture, keys, private):
 
 
 def provider_fixture(provider):
+    if provider == 'factory':
+        source = Path(__file__).with_name('tool_quota_fixtures.json')
+        sampled = json.loads(source.read_text(encoding='utf-8'))['factory']
+        quota = {
+            'usesTokenRateLimitsBilling': True, 'hasActiveSubscription': True,
+            'limits': {'standard': {'fiveHour': sampled['limits']['standard']['fiveHour']}},
+        }
+        east, west = 'fixture-factory-east', 'fixture-factory-west'
+        accounts = [
+            {'quota': quota, 'profile': {'userProfile': {'id': east}}},
+            {'quota': quota, 'profile': {'userProfile': {'workosUser': {'id': west}}}},
+        ]
+        return {'factory': accounts}, None, (
+            east, west, 'factory-east-fixture', 'factory-east-rotated',
+            'factory-west-fixture', 'factory-fixture-key',
+        )
     if provider == 'commandcode':
         source = Path(__file__).with_name('dashboard_quota_fixtures.json')
         quota = json.loads(source.read_text(encoding='utf-8'))['commandcode']
@@ -342,7 +403,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('exe', 'scanner', 'reference', 'output'):
         parser.add_argument(f'--{option}', type=Path, required=True)
-    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty', 'workbuddy', 'commandcode'),
+    parser.add_argument('--provider', choices=('volcengine', 'zaiteam', 'qoder', 'thirdparty', 'workbuddy', 'commandcode', 'factory'),
                         default='volcengine')
     if not __debug__:
         parser.error('Run with Python assertions enabled')
@@ -350,7 +411,7 @@ def main():
     for option in ('exe', 'scanner', 'reference'):
         setattr(args, option, getattr(args, option).resolve(strict=True))
     expected_scanner = ('b918e0aba9354280cc01b0a9400bcf02c2e0dc7bc8eb2696bda24e334c6d3c37'
-                        if args.provider == 'commandcode' else SCANNER_SHA256)
+                        if args.provider in ('commandcode', 'factory') else SCANNER_SHA256)
     assert sha(args.scanner) == expected_scanner
     fixture, inputs, private = provider_fixture(args.provider)
     if args.provider == 'qoder':
@@ -361,6 +422,8 @@ def main():
         keys = workbuddy_fixture_keys(args.reference, fixture)
     elif args.provider == 'commandcode':
         keys = commandcode_fixture_keys(args.reference, fixture)
+    elif args.provider == 'factory':
+        keys = factory_fixture_keys(args.reference, fixture)
     else:
         keys = fixture_keys(args.reference, args.provider, inputs)
     assert len(set(keys)) == 2
@@ -380,6 +443,8 @@ def main():
         proof['reference_thirdparty_sha256'] = sha(args.reference / 'src/shared/providers/thirdparty/limits.js')
     if args.provider == 'commandcode':
         proof['reference_commandcode_sha256'] = sha(args.reference / 'src/shared/providers/commandcode/limits.js')
+    if args.provider == 'factory':
+        proof['reference_factory_sha256'] = sha(args.reference / 'src/shared/providers/factory/limits.js')
     if args.provider == 'workbuddy':
         proof['reference_workbuddy_sha256'] = sha(args.reference / 'src/shared/providers/workbuddy/limits.js')
     args.output.write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
