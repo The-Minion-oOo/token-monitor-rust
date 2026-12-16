@@ -426,12 +426,8 @@ impl OverviewFrame {
         let now = Instant::now();
         let active_rate = self.reading.filter(|rate| rate.expires > now);
         let flow_is_current = dashboard_flow::shows_current_activity(period);
-        let flow_needs_rate = flow_is_current
-            && preferences.is_some_and(|prefs| prefs.activity_stage == Stage::Flow)
-            && self
-                .work
-                .as_deref()
-                .is_none_or(|work| !dashboard_flow::has_session_routes(work));
+        let flow_stage = preferences.is_some_and(|prefs| prefs.activity_stage == Stage::Flow);
+        let flow_needs_rate = flow_is_current && flow_stage;
         if let Some(rate) = active_rate.filter(|_| show_velocity || flow_needs_rate) {
             ui.ctx()
                 .request_repaint_after(rate.expires.saturating_duration_since(now));
@@ -510,7 +506,7 @@ impl OverviewFrame {
                 if !show_velocity {
                     hero(ui);
                 } else if wide {
-                    overview_columns(ui, hero, velocity);
+                    overview_columns(ui, 0.66, hero, velocity);
                 } else {
                     hero(ui);
                     ui.add_space(14.0);
@@ -552,11 +548,14 @@ impl OverviewFrame {
                                         &[]
                                     },
                                     now,
-                                    live_rate: flow_is_current && active_rate.is_some(),
+                                    rate: active_rate.filter(|_| flow_is_current),
                                     settings: preferences.flow,
                                     display: self.currency,
                                 };
-                                let (clicked, evidence) = overview.flow.draw(ui, data, benchmark);
+                                let (clicked, evidence) = egui::Frame::new()
+                                    .inner_margin(egui::Margin::symmetric(7, 0))
+                                    .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
+                                    .inner;
                                 if let Some((key, opener)) = clicked {
                                     match key {
                                         dashboard_flow::Key::Device => {
@@ -636,14 +635,40 @@ impl OverviewFrame {
                         }
                     });
                 };
-                if wide && show_limits {
-                    overview_columns(ui, topology, draw_limits);
-                } else {
-                    topology(ui);
-                    if show_limits && limits.is_some() {
-                        ui.add_space(14.0);
-                        draw_limits(ui);
+                let split = show_limits
+                    && if flow_stage {
+                        ui.ctx().viewport_rect().width() > 960.0
+                    } else {
+                        wide
+                    };
+                let band = |ui: &mut Ui| {
+                    if split {
+                        let flow_ratio = 1.85 / (1.85 + 0.95);
+                        overview_columns(
+                            ui,
+                            if flow_stage { flow_ratio } else { 0.66 },
+                            topology,
+                            draw_limits,
+                        );
+                    } else {
+                        topology(ui);
+                        if show_limits && limits.is_some() {
+                            ui.add_space(14.0);
+                            draw_limits(ui);
+                        }
                     }
+                };
+                if flow_stage {
+                    let width = (ui.available_width() - 14.0).clamp(0.0, 1336.0);
+                    ui.vertical_centered(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            band,
+                        );
+                    });
+                } else {
+                    band(ui);
                 }
                 if let Some(summary) = &self.history_summary {
                     ui.add_space(14.0);
@@ -718,9 +743,14 @@ impl OverviewFrame {
     }
 }
 
-fn overview_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+fn overview_columns(
+    ui: &mut Ui,
+    left_ratio: f32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui),
+) {
     let width = ui.available_width() - 14.0;
-    let left_width = width * 0.66;
+    let left_width = width * left_ratio;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         let layout = egui::Layout::top_down(egui::Align::Min);

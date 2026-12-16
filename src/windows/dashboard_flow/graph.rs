@@ -65,6 +65,14 @@ impl Usage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(super) enum Details {
+    Device,
+    Workspace(Vec<Tool>),
+    Session { state: State, model: Option<String> },
+    Attribution,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Node {
     pub(super) key: Key,
     pub(super) label: String,
@@ -72,6 +80,7 @@ pub(super) struct Node {
     pub(super) accent: Option<Tool>,
     pub(super) active_count: usize,
     pub(super) sources: Vec<(String, u128)>,
+    pub(super) details: Details,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -100,6 +109,7 @@ pub(super) struct Graph {
     pub(super) first: Vec<Edge>,
     pub(super) second: Vec<Edge>,
     pub(super) active_workspaces: BTreeSet<Option<String>>,
+    pub(super) device_workspace: Option<String>,
 }
 
 impl Graph {
@@ -113,12 +123,14 @@ impl Graph {
                 accent: None,
                 active_count,
                 sources: Vec::new(),
+                details: Details::Device,
             },
             hubs: Vec::new(),
             endpoints: Vec::new(),
             first: Vec::new(),
             second: Vec::new(),
             active_workspaces: BTreeSet::new(),
+            device_workspace: None,
         }
     }
 
@@ -135,8 +147,21 @@ impl Graph {
             .collect();
         let mut graph = Self::empty(Kind::Sessions, label, usage, active.len());
         let mut active_locations = BTreeMap::new();
+        let latest = ranked
+            .iter()
+            .filter(|(row, _)| row.session.last_active_ms.is_some())
+            .max_by_key(|(row, state)| (*state != State::Idle, row.session.last_active_ms))
+            .map(|(row, _)| (row.session.tool, row.session.id.as_str()));
+        let mut latest_location = None;
         for (index, project) in projects.iter().enumerate() {
             for (tool, session, _) in project.session_amounts() {
+                if latest == Some((tool, session)) {
+                    latest_location = Some(if latest_location.is_none() {
+                        Some(index)
+                    } else {
+                        None
+                    });
+                }
                 if active.contains(&(tool, session)) {
                     // A range can record several workspaces without a timestamp for each allocation.
                     active_locations
@@ -146,6 +171,11 @@ impl Graph {
                 }
             }
         }
+        graph.device_workspace = latest_location
+            .flatten()
+            .map(|index| &projects[index])
+            .filter(|project| project.key.is_some())
+            .map(|project| project.name.clone());
 
         let mut workspaces: Vec<_> = projects
             .iter()
@@ -191,6 +221,8 @@ impl Graph {
                     .max_by_key(|(_, tokens)| tokens.total())
                     .map(|(&tool, _)| tool)
             });
+            let mut tools: Vec<_> = project.tools.iter().collect();
+            tools.sort_unstable_by_key(|(tool, tokens)| (Reverse(tokens.total()), **tool));
             graph.hubs.push(Node {
                 key: Key::Workspace(project.key.clone()),
                 label: project.name.clone(),
@@ -202,6 +234,9 @@ impl Graph {
                         .tools
                         .iter()
                         .map(|(&tool, count)| (tool.name().to_owned(), count.total().into())),
+                ),
+                details: Details::Workspace(
+                    tools.into_iter().take(3).map(|(&tool, _)| tool).collect(),
                 ),
             });
             graph.first.push(Edge {
@@ -240,6 +275,15 @@ impl Graph {
                         .iter()
                         .map(|&(hub, tokens, _)| (graph.hubs[hub].label.clone(), tokens.into())),
                 ),
+                details: Details::Session {
+                    state: *state,
+                    model: session
+                        .models
+                        .keys()
+                        .next()
+                        .filter(|_| session.models.len() == 1)
+                        .cloned(),
+                },
             });
             for &(hub, tokens, active) in memberships {
                 graph.second.push(Edge {
@@ -261,7 +305,7 @@ impl Graph {
         attribution: &dashboard_attribution::Frame,
         live_rate: bool,
     ) -> Self {
-        let mut graph = Self::empty(Kind::Tools, label, usage, usize::from(live_rate));
+        let mut graph = Self::empty(Kind::Tools, label, usage, 0);
         let mut tools: Vec<_> = attribution
             .tools
             .iter()
@@ -285,6 +329,7 @@ impl Graph {
                         .flatten()
                         .map(|value| (value.label.clone(), value.usage.tokens)),
                 ),
+                details: Details::Attribution,
             });
             graph.first.push(Edge {
                 from: 0,
@@ -329,6 +374,7 @@ impl Graph {
                 accent: Some(row.tool),
                 active_count: 0,
                 sources: largest(sources),
+                details: Details::Attribution,
             });
         }
         if graph.endpoints.len() < END_CAP {
@@ -369,6 +415,7 @@ impl Graph {
                     accent: None,
                     active_count: 0,
                     sources: largest(unknown),
+                    details: Details::Attribution,
                 });
             }
         }
@@ -437,6 +484,7 @@ mod tests {
         );
         assert_eq!(graph.hubs.len(), 2);
         assert!(graph.active_workspaces.is_empty());
+        assert_eq!(graph.device_workspace, None);
         assert_eq!(graph.endpoints.len(), 1);
         assert_eq!(graph.endpoints[0].active_count, 1);
         assert_eq!(
