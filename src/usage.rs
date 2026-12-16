@@ -403,14 +403,20 @@ pub(crate) struct OverviewDay {
 }
 
 impl OverviewDay {
-    fn from_graph(row: &Contribution, omitted_active_ms: Option<u64>) -> Option<Self> {
+    fn from_graph<'graph>(
+        row: &'graph Contribution,
+        omitted_active_ms: Option<u64>,
+        mut observe_model: impl FnMut(&'graph crate::scanner_report::GraphRow, u64),
+    ) -> Option<Self> {
         let mut tokens = empty_tool_counts::<u64>();
         #[cfg(windows)]
         let mut parts = [0; 4];
         for client in &row.clients {
             let tool = client.client.tool;
             let counts = client.tokens.counts(tool).ok()?;
-            tokens[tool.index()] = tokens[tool.index()].checked_add(counts.total())?;
+            let total = counts.total();
+            tokens[tool.index()] = tokens[tool.index()].checked_add(total)?;
+            observe_model(client, total);
             #[cfg(windows)]
             for (sum, part) in parts.iter_mut().zip(dashboard_token_parts(&counts)) {
                 *sum += part;
@@ -442,21 +448,35 @@ pub(crate) struct LifetimeOverview {
     pub today: ByTool<u64>,
     pub counts: OverviewCounts,
     pub peak_tokens: u128,
+    pub active_days: usize,
+    pub current_streak: usize,
+    pub favorite_model: Option<String>,
 }
 
 fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOverview> {
     let omitted = graph.omitted_daily_active_ms();
-    let mut dates = BTreeSet::new();
+    let mut dates = BTreeMap::new();
     let mut totals = empty_tool_counts::<u128>();
     let mut today = empty_tool_counts::<u64>();
     let mut counts = OverviewCounts::ZERO;
     let mut peak_tokens = 0;
+    let mut rolling_models = BTreeMap::<&str, u128>::new();
+    let rolling_start = history::activity_start(models.day);
     for row in &graph.contributions {
-        if row.date > models.day || !dates.insert(row.date) {
+        if row.date > models.day {
             return None;
         }
-        let day = OverviewDay::from_graph(row, omitted)?;
-        peak_tokens = peak_tokens.max(day.tokens.into_iter().map(u128::from).sum());
+        let day = OverviewDay::from_graph(row, omitted, |client, total| {
+            if row.date >= rolling_start && total > 0 {
+                let label = shared_model_label(client.client.tool.model_label(&client.model_id));
+                *rolling_models.entry(label).or_default() += u128::from(total);
+            }
+        })?;
+        let day_tokens = day.tokens.into_iter().map(u128::from).sum();
+        if dates.insert(row.date, day_tokens > 0).is_some() {
+            return None;
+        }
+        peak_tokens = peak_tokens.max(day_tokens);
         for (total, tokens) in totals.iter_mut().zip(day.tokens) {
             *total = total.checked_add(u128::from(tokens))?;
         }
@@ -469,10 +489,21 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
         return None;
     }
     counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
+    let active_days = dates.values().filter(|&&active| active).count();
+    let current_streak = std::iter::successors(Some(models.day), |day| day.pred_opt())
+        .take_while(|day| dates.get(day) == Some(&true))
+        .count();
+    let favorite_model = rolling_models
+        .into_iter()
+        .max_by(|(a, left), (b, right)| left.cmp(right).then_with(|| b.cmp(a)))
+        .map(|(label, _)| label.to_owned());
     Some(LifetimeOverview {
         today,
         counts,
         peak_tokens,
+        active_days,
+        current_streak,
+        favorite_model,
     })
 }
 
@@ -492,7 +523,7 @@ fn overview_days(
         }
         days.entry(row.date)
             .and_modify(|day| *day = None)
-            .or_insert_with(|| OverviewDay::from_graph(row, omitted_active_ms));
+            .or_insert_with(|| OverviewDay::from_graph(row, omitted_active_ms, |_, _| {}));
     }
     days.into_iter()
         .filter_map(|(date, day)| day.map(|day| (date, day)))
@@ -2843,6 +2874,77 @@ mod tests {
         assert!(parse(&graph).overview.is_none());
         graph["contributions"][1]["date"] = json!(day.succ_opt().unwrap());
         assert!(parse(&graph).overview.is_none());
+    }
+
+    #[test]
+    fn lifetime_history_keeps_old_peaks_but_ranks_models_in_the_rolling_window() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let entries = [
+            (today, "gpt-5.4", 140, 0.001, 120_000, 2),
+            (today.pred_opt().unwrap(), "gpt-5.5", 210, 0.002, 180_000, 3),
+            (
+                NaiveDate::from_ymd_opt(2024, 12, 1).unwrap(),
+                "o3",
+                600,
+                0.004,
+                240_000,
+                4,
+            ),
+        ];
+        let mut reports = Vec::new();
+        let mut daily = Vec::new();
+        for (date, model, input, cost, active_ms, messages) in entries {
+            let tokens = json!({"input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0});
+            let mut report = tokens.clone();
+            report["client"] = json!("codex");
+            report["model"] = json!(model);
+            report["cost"] = json!(cost);
+            reports.push(report);
+            daily.push(json!({
+                "date": date, "activeTimeMs": active_ms,
+                "clients": [{"client": "codex", "modelId": model, "cost": cost,
+                    "costProvenance": {"kind": "estimated"}, "messages": messages, "tokens": tokens}]
+            }));
+        }
+        let model_bytes = |rows| {
+            serde_json::to_vec(&json!({"groupBy": "client,model", "entries": rows})).unwrap()
+        };
+        let graph_bytes = |rows| serde_json::to_vec(&json!({"contributions": rows})).unwrap();
+        let report = model_bytes(&reports[..]);
+        let graph = graph_bytes(&daily[..]);
+        let available = parse_lifetime(&report, Some(&graph), today).unwrap();
+        let overview = available.overview.unwrap();
+        assert_eq!(available.models.tool_totals()[Tool::Codex.index()], 950);
+        let (usd, unpriced) = available.models.pricing_totals();
+        assert!((usd - 0.007).abs() < 1e-10);
+        assert_eq!(unpriced, 0);
+        assert_eq!(overview.active_days, 3);
+        assert_eq!(overview.current_streak, 2);
+        assert_eq!(overview.peak_tokens, 600);
+        assert_eq!(overview.favorite_model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(
+            overview.counts,
+            OverviewCounts {
+                messages: Some(9),
+                active_ms: Some(540_000)
+            }
+        );
+        let tomorrow = parse_lifetime(&report, Some(&graph), today.succ_opt().unwrap())
+            .unwrap()
+            .overview
+            .unwrap();
+        assert_eq!(tomorrow.current_streak, 0);
+        let older = parse_lifetime(
+            &model_bytes(&reports[2..]),
+            Some(&graph_bytes(&daily[2..])),
+            today,
+        )
+        .unwrap()
+        .overview
+        .unwrap();
+        assert_eq!(older.active_days, 1);
+        assert_eq!(older.peak_tokens, 600);
+        assert_eq!(older.favorite_model, None);
     }
 
     #[test]

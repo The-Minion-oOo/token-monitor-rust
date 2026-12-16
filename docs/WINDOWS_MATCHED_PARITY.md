@@ -645,3 +645,20 @@ The Tokens bar uses category counts captured with local session totals. After re
 | Last 7 Days with an older Rust archive row | 60 | 90 | 15 | 40 | 40 | 245 |
 
 The Tools bar still showed 50 Claude and 35 Codex tokens yesterday. Rust tests also cover a session whose categories change while its total stays the same, malformed optional counts, and the archive size limit. When optional counts make a day too large, the archive keeps the numeric usage totals and preserves other source profiles’ breakdowns wherever they fit.
+
+### History summary in the separate Windows Dashboard
+
+I opened the separate Dashboard in Javis v0.109.0 and Rust with the same generated Codex and Claude Code logs, model prices, and pinned Tokscale scanner. I started on Today and selected Yesterday. Both apps changed the range total from 490 to 210 tokens while the eight history values stayed the same. The table shows Javis’s card text and the underlying Rust values.
+
+| History card | Javis v0.109.0 | Rust |
+| --- | ---: | ---: |
+| Total tokens | 2.7K | 2,700 |
+| Estimated cost | $0.0208 | $0.02076 before display rounding |
+| Active days | 3 | 3 |
+| Current streak | 2 | 2 |
+| Active time | 8m | 8 min |
+| Peak-day tokens | 2K | 2,000 |
+| Top model | `claude-sonnet-4-6` | `claude-sonnet-4-6` |
+| Messages | 5 | 5 |
+
+The oldest fixture day was 400 days back. Its 2,000 tokens still counted toward the total and peak, while the top model came from the last 370 calendar days. After I removed the 210-token log and restarted Rust, its available-log summary showed 2,490 tokens, two active days, and four messages. Native captures of the two Dashboard windows are still open.

@@ -12,6 +12,7 @@ mod collection_settings;
 mod currency;
 mod dashboard;
 mod dashboard_dates;
+mod dashboard_history_summary;
 mod dashboard_limits;
 mod dashboard_ribbon;
 mod dashboard_trend_costs;
@@ -833,6 +834,9 @@ enum BenchmarkEvent {
     },
     DashboardActivityGrid {
         presentation: activity_stage::Presentation,
+    },
+    DashboardHistorySummary {
+        summary: dashboard_history_summary::Summary,
     },
     DashboardSkyline {
         presentation: activity_stage::skyline::Presentation,
@@ -4159,7 +4163,7 @@ impl eframe::App for TrayApp {
                         .any(|period| period != Period::AllTime),
             )
             .with_lifetime(
-                self.dashboard_window.shows_activity()
+                self.dashboard_window.overview_period().is_some()
                     || overview_ranges
                         .into_iter()
                         .any(|period| period == Period::AllTime),

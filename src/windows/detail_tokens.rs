@@ -78,6 +78,14 @@ impl Mode {
         self.display(tokens, language, format_tokens)
     }
 
+    pub(super) fn compact_count(self, tokens: u128, language: Language) -> String {
+        compact(tokens, self.units, language)
+    }
+
+    pub(super) fn compact_amount(self, amount: f64, language: Language) -> Option<String> {
+        compact_amount(amount, self.units, language)
+    }
+
     pub(super) fn localized_count(self, tokens: impl Into<u128>, language: Language) -> String {
         if self.enabled {
             self.count(tokens, language)
@@ -187,18 +195,25 @@ pub(super) fn range_total(ui: &mut Ui, tokens: impl Into<u128>, caption: &str, s
 }
 
 fn compact(tokens: u128, units: Units, language: Language) -> String {
+    compact_amount(tokens as f64, units, language).unwrap_or_else(|| tokens.to_string())
+}
+
+fn compact_amount(amount: f64, units: Units, language: Language) -> Option<String> {
+    if !amount.is_finite() {
+        return None;
+    }
     let western = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
     let localized = Units::localized_suffixes(language)
         .map(|[small, large]| [(10_000, small), (100_000_000, large)]);
     let localized = localized.as_ref().filter(|_| units == Units::Localized);
     let table = localized.map_or(western.as_slice(), |table| table.as_slice());
-    let Some(mut index) = table.iter().rposition(|&(divisor, _)| tokens >= divisor) else {
-        return tokens.to_string();
-    };
+    let mut index = table
+        .iter()
+        .rposition(|&(divisor, _)| amount >= divisor as f64)?;
     let promotion = if localized.is_some() { 10_000 } else { 1_000 };
     loop {
         let (divisor, suffix) = table[index];
-        let scaled = tokens as f64 / divisor as f64;
+        let scaled = amount / divisor as f64;
         let digits = if localized.is_some() && scaled < 10.0 {
             2
         } else {
@@ -210,10 +225,13 @@ fn compact(tokens: u128, units: Units, language: Language) -> String {
             let whole = rounded / power;
             let fraction = rounded % power;
             if fraction == 0 {
-                return format!("{whole}{suffix}");
+                return Some(format!("{whole}{suffix}"));
             }
             let fraction = format!("{fraction:0width$}", width = digits as usize);
-            return format!("{whole}.{}{suffix}", fraction.trim_end_matches('0'));
+            return Some(format!(
+                "{whole}.{}{suffix}",
+                fraction.trim_end_matches('0')
+            ));
         }
         index += 1;
     }
