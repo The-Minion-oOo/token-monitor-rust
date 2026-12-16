@@ -881,6 +881,10 @@ enum BenchmarkEvent {
     DashboardHistorySummary {
         summary: dashboard_history_summary::Summary,
     },
+    DashboardLowerBand {
+        period: Period,
+        layout: dashboard::LowerBandLayout,
+    },
     DashboardAttribution {
         period: Period,
         attribution: dashboard_attribution::Frame,

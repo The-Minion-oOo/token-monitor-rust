@@ -744,3 +744,15 @@ I compared the separate Dashboard with the same 350-token Codex and Claude Code 
 | 1440 × 840 | 831.5 × 214.0 | 831.5 × 214.0 | 60.0 | 60.0 |
 
 Dimensions are in logical pixels at 100% scaling. The replay checks the allocated card dimensions and the lane spacing. Light and Dark window captures, scroll clipping, keyboard traversal, and pointer behavior still need a side-by-side check.
+
+## Work and Attribution panel layout
+
+I used the same 350-token Codex and Claude Code fixture in both apps. Work and Attribution follow History Summary at all three sizes.
+
+| Window | Arrangement | Javis panel width | Rust panel width | Gap |
+| --- | --- | ---: | ---: | ---: |
+| 760 × 640 | Stacked | 716 | 716 | 14 |
+| 1120 × 760 | Two columns | 531 | 531 | 14 |
+| 1440 × 840 | Two columns | 661 | 661 | 14 |
+
+Measurements are in logical pixels at 100% scaling. The replay checks panel widths, their arrangement, and their order after the summary. Their vertical position in the window differed by 1.9 to 6.6 pixels. Native row rendering, scrolling, and drawer focus remain open.
