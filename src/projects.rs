@@ -16,26 +16,6 @@ pub enum ProjectRange {
 }
 
 impl ProjectRange {
-    pub const ALL: [Self; 5] = [
-        Self::Today,
-        Self::Last7,
-        Self::Month,
-        Self::Last30,
-        Self::AllTime,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::Week => "This week",
-            Self::Last7 => "Last 7 days",
-            Self::Month => "This month",
-            Self::Last30 => "Last 30 days",
-            Self::AllTime => "All time",
-        }
-    }
-
     pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         let range = match self {
             Self::Today => SessionRange::Today,

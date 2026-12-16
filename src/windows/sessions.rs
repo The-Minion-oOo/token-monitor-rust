@@ -157,21 +157,10 @@ impl SessionView {
 
     fn search_controls(&mut self, ui: &mut Ui) {
         let palette = Palette::workspace(ui);
-        if self.focus_search {
-            self.search_open = true;
-        }
-        let search_label = ui
+        let (search, toggle_changed) = ui
             .horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let search = ui.selectable_label(self.search_open, "Search sessions");
-                    if search.clicked() {
-                        self.search_open = !self.search_open;
-                        self.focus_search = self.search_open;
-                        if !self.search_open && !self.query.is_empty() {
-                            self.query.clear();
-                            self.invalidate_results();
-                        }
-                    }
+                    let search = self.search.button(ui, "Search sessions");
                     if ui
                         .button(if self.by_tokens {
                             "Most tokens"
@@ -183,45 +172,17 @@ impl SessionView {
                         self.by_tokens = !self.by_tokens;
                         self.invalidate_results();
                     }
-                    search.id
+                    search
                 })
                 .inner
             })
             .inner;
-        if self.search_open {
-            ui.horizontal(|ui| {
-                let has_query = !self.query.is_empty();
-                let width = ui.available_width() - if has_query { 56.0 } else { 0.0 };
-                let id = ui.make_persistent_id("session-search-input");
-                let escape = ui
-                    .memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
-                    && ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                    });
-                let search = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .id(id)
-                            .hint_text("Search sessions")
-                            .desired_width(width.max(80.0))
-                            .char_limit(256),
-                    )
-                    .labelled_by(search_label);
-                if std::mem::take(&mut self.focus_search) {
-                    search.request_focus();
-                }
-                let clear = has_query && ui.button("Clear").clicked();
-                if escape && !has_query {
-                    self.search_open = false;
-                    ui.memory_mut(|memory| memory.request_focus(search_label));
-                } else if clear || escape {
-                    self.query.clear();
-                    search.request_focus();
-                }
-                if search.changed() || clear || escape {
-                    self.invalidate_results();
-                }
-            });
+        if self
+            .search
+            .input(ui, search, "Search sessions", "session-search-input")
+            || toggle_changed
+        {
+            self.invalidate_results();
         }
         if let Some(error) = self.error {
             ui.label(error);
@@ -294,7 +255,13 @@ impl SessionView {
         let scope = (self.range, today);
         let changed = self.filtered_day != Some(today);
         if changed {
-            self.matches = index.search(&self.query, self.tool, self.range, today, &models.aliases);
+            self.matches = index.search(
+                &self.search.query,
+                self.tool,
+                self.range,
+                today,
+                &models.aliases,
+            );
             self.matches.sort_unstable_by(|&left, &right| {
                 let left = &index.rows[left];
                 let right = &index.rows[right];
@@ -363,8 +330,8 @@ impl SessionView {
         if index.more_titles && !self.loading {
             ui.label("Reading saved session titles…");
         }
-        if !self.query.is_empty() || self.matches.is_empty() {
-            let label = match (self.matches.len(), self.query.trim().is_empty()) {
+        if !self.search.query.is_empty() || self.matches.is_empty() {
+            let label = match (self.matches.len(), self.search.query.trim().is_empty()) {
                 (0, true) => "No sessions in this date range.".to_owned(),
                 (0, false) => "No matching sessions.".to_owned(),
                 (1, _) => "1 matching session".to_owned(),
@@ -424,7 +391,7 @@ impl SessionView {
             }
         });
         if focus_result.is_some() {
-            self.focus_search = true;
+            self.search.focus = true;
             ui.ctx().request_repaint();
         }
     }
@@ -1870,8 +1837,11 @@ mod tests {
     fn escape_clears_search_then_returns_focus_to_the_toggle() {
         let ctx = egui::Context::default();
         let mut view = SessionView {
-            query: "fixture session".into(),
-            focus_search: true,
+            search: super::super::SearchField {
+                query: "fixture session".into(),
+                focus: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let frame = |view: &mut SessionView, raw| {
@@ -1889,12 +1859,12 @@ mod tests {
             ..Default::default()
         };
         frame(&mut view, egui::RawInput::default());
-        assert!(view.search_open);
+        assert!(view.search.open);
         frame(&mut view, escape());
-        assert!(view.search_open && view.query.is_empty());
+        assert!(view.search.open && view.search.query.is_empty());
         frame(&mut view, egui::RawInput::default());
         frame(&mut view, escape());
-        assert!(!view.search_open);
+        assert!(!view.search.open);
         assert!(ctx.memory(|memory| memory.focused().is_some()));
     }
 }
