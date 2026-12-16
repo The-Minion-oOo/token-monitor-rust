@@ -1553,8 +1553,23 @@ impl From<Period> for ProjectRange {
 impl ProjectView {
     fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
         let mut selected = Period::from(self.range);
-        chrome.home_header(ui, |ui| {
-            usage_dates(ui, &mut selected, self.middle_range.into());
+        let remembered = Period::from(self.middle_range);
+        let middle = usage_middle(selected, remembered);
+        let language = desktop_locale::language(ui);
+        let width = [
+            (Period::Today, DATE_TAB_WIDTH),
+            (middle, MIDDLE_DATE_TAB_WIDTH),
+            (Period::AllTime, DATE_TAB_WIDTH),
+        ]
+        .into_iter()
+        .map(|(period, minimum)| date_tab_width(ui, period, language, minimum))
+        .sum::<f32>()
+            + 10.0;
+        let scope = ui.scope_id().with("projects-date-controls");
+        chrome.projects_header(ui, width, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                usage_dates(ui, &mut selected, remembered);
+            });
         });
         self.range = selected.into();
         if Period::MIDDLE.contains(&selected) {
@@ -4701,9 +4716,12 @@ fn date_tab_text(period: Period, language: Language) -> RichText {
         .small()
 }
 
+const DATE_TAB_WIDTH: f32 = 42.0;
+const MIDDLE_DATE_TAB_WIDTH: f32 = 58.0;
+
 fn date_tab(period: Period, selected: Period, language: Language) -> egui::Button<'static> {
     egui::Button::selectable(period == selected, date_tab_text(period, language))
-        .min_size(egui::vec2(42.0, 22.0))
+        .min_size(egui::vec2(DATE_TAB_WIDTH, 22.0))
 }
 
 fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
@@ -4722,23 +4740,24 @@ fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+fn date_tab_width(ui: &Ui, period: Period, language: Language, minimum: f32) -> f32 {
+    let text = egui::WidgetText::from(date_tab_text(period, language)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    (text.size().x + ui.spacing().button_padding.x * 2.0).max(minimum)
+}
+
 fn custom_date_tabs_width(ui: &Ui, order: &[Period]) -> f32 {
     let language = desktop_locale::language(ui);
-    let padding = ui.spacing().button_padding.x * 2.0;
-    let tab_widths: f32 = order
+    order
         .iter()
-        .map(|&period| {
-            let title = egui::WidgetText::from(date_tab_text(period, language));
-            let galley = title.into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Button,
-            );
-            (galley.size().x + padding).max(42.0)
-        })
-        .sum();
-    tab_widths + 2.0 * order.len() as f32 + 4.0
+        .map(|&period| date_tab_width(ui, period, language, DATE_TAB_WIDTH))
+        .sum::<f32>()
+        + 2.0 * order.len() as f32
+        + 4.0
 }
 
 fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
@@ -4760,14 +4779,18 @@ fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
     });
 }
 
+fn usage_middle(selected: Period, remembered: Period) -> Period {
+    if Period::MIDDLE.contains(&selected) {
+        selected
+    } else {
+        remembered
+    }
+}
+
 fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option<Period> {
     use egui::{Key, Modifiers, Popup, SetOpenCommand};
     let language = desktop_locale::language(ui);
-    let middle = if Period::MIDDLE.contains(selected) {
-        *selected
-    } else {
-        remembered
-    };
+    let middle = usage_middle(*selected, remembered);
     date_bar(ui, |ui| {
         let day = ui
             .add(date_tab(Period::Today, *selected, language))
@@ -4778,7 +4801,10 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
         }
         let active = *selected == middle;
         let response = ui
-            .add(date_tab(middle, *selected, language).min_size(egui::vec2(58.0, 22.0)))
+            .add(
+                date_tab(middle, *selected, language)
+                    .min_size(egui::vec2(MIDDLE_DATE_TAB_WIDTH, 22.0)),
+            )
             .on_hover_text(language.text(middle.title()));
         if response.clicked() {
             response.request_focus();
@@ -5807,15 +5833,25 @@ mod tests {
                 view.range = ProjectRange::Today;
                 let output = frame(&mut view, &mut chrome);
                 for label in ["DAY", "7D", "TOTAL"] {
-                    assert!(
-                        output.shapes.iter().any(|draw| {
-                            matches!(&draw.shape, egui::epaint::Shape::Text(text)
-                            if text.galley.text() == label
-                                && viewport.intersect(draw.clip_rect).contains_rect(
-                                    text.galley.rect.translate(text.pos.to_vec2())
-                                ))
-                        }),
-                        "{label} clipped in {theme:?} at {width} points"
+                    let rect = output
+                        .shapes
+                        .iter()
+                        .find_map(|draw| {
+                            let egui::epaint::Shape::Text(text) = &draw.shape else {
+                                return None;
+                            };
+                            let rect = text.galley.rect.translate(text.pos.to_vec2());
+                            (text.galley.text() == label
+                                && viewport.intersect(draw.clip_rect).contains_rect(rect))
+                            .then_some(rect)
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{label} clipped in {theme:?} at {width} points")
+                        });
+                    assert_eq!(
+                        rect.center().y < 34.0,
+                        width >= 340.0,
+                        "{label} at {rect:?} in {theme:?} at {width} points"
                     );
                 }
                 assert_eq!(view.range, ProjectRange::Today);
