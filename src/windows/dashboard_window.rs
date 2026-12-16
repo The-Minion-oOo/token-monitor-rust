@@ -72,21 +72,12 @@ impl Placement {
                 .all(|n| n.is_finite() && n > 0.0)
     }
 
-    fn target_display(self) -> Option<surface::Display> {
-        surface::displays()
-            .into_iter()
-            .filter_map(|display| {
-                let work = display.bounds;
-                let right =
-                    (self.position[0] + self.outer_size[0]).min((work.x + work.width) as f32);
-                let bottom =
-                    (self.position[1] + self.outer_size[1]).min((work.y + work.height) as f32);
-                let width = right - self.position[0].max(work.x as f32);
-                let height = bottom - self.position[1].max(work.y as f32);
-                (width > 0.0 && height > 0.0).then_some((display, width * height))
-            })
-            .max_by(|left, right| left.1.total_cmp(&right.1))
-            .map(|(display, _)| display)
+    fn overlap(self, bounds: surface::Rect) -> f32 {
+        let right = (self.position[0] + self.outer_size[0]).min((bounds.x + bounds.width) as f32);
+        let bottom = (self.position[1] + self.outer_size[1]).min((bounds.y + bounds.height) as f32);
+        let width = (right - self.position[0].max(bounds.x as f32)).max(0.0);
+        let height = (bottom - self.position[1].max(bounds.y as f32)).max(0.0);
+        width * height
     }
 
     fn fit_position(self, work: surface::Rect, outer_size: egui::Vec2) -> egui::Pos2 {
@@ -99,6 +90,15 @@ impl Placement {
             self.position[1].clamp(y, limit_y),
         )
     }
+}
+
+fn target_display(saved: Option<Placement>) -> Option<surface::Display> {
+    let overlap = |display: &surface::Display| saved.map_or(0.0, |p| p.overlap(display.bounds));
+    surface::displays().into_iter().max_by(|left, right| {
+        overlap(left)
+            .total_cmp(&overlap(right))
+            .then_with(|| left.primary.cmp(&right.primary))
+    })
 }
 
 fn display_scale(display: &surface::Display) -> Option<egui::Vec2> {
@@ -186,6 +186,7 @@ struct WindowContent {
     preferences: Preferences,
     settings_error: bool,
     settings_popup: settings_popup::View,
+    caption: Option<dashboard_display_mode::Caption>,
     background: Option<dashboard_backdrop::Presentation>,
     claude_quota: Option<DashboardQuota>,
     pane: Pane,
@@ -207,6 +208,7 @@ impl WindowContent {
             preferences,
             settings_error: false,
             settings_popup: settings_popup::View::default(),
+            caption: None,
             background: None,
             claude_quota: None,
             pane: Pane::Overview,
@@ -970,9 +972,7 @@ impl Window {
 
     fn initial_builder(&self, ctx: &Context) -> ViewportBuilder {
         let zoom = ctx.zoom_factor();
-        let available = self
-            .saved
-            .and_then(Placement::target_display)
+        let available = target_display(self.saved)
             .and_then(|display| {
                 display_scale(&display).map(|scale| {
                     let size = egui::vec2(display.work.width as f32, display.work.height as f32);
@@ -980,7 +980,7 @@ impl Window {
                 })
             })
             .or_else(|| ctx.input(|input| input.viewport().monitor_size))
-            .map(|size| (size - egui::vec2(16.0, 42.0) / zoom).max(egui::vec2(1.0, 1.0)));
+            .map(|size| size.max(egui::vec2(1.0, 1.0)));
         let mut size = egui::Vec2::from(self.saved.map_or(DEFAULT_SIZE, |p| p.content_size)) / zoom;
         let mut minimum = egui::Vec2::from(MINIMUM_SIZE) / zoom;
         if let Some(available) = available {
@@ -1030,9 +1030,10 @@ impl Window {
             && !self.minimized
         {
             let mode = self.preferences.display_mode;
+            let caption = self.content.lock().expect("Dashboard content").caption;
             let presentation = self
                 .display_native
-                .sync(mode, root, benchmark)
+                .sync(mode, caption, root, benchmark)
                 .filter(|state| state.applied());
             if let Some(presentation) = presentation
                 && self.reported_display != Some(presentation)
@@ -1040,8 +1041,8 @@ impl Window {
                 self.reported_display = Some(presentation);
                 emit_benchmark(BenchmarkEvent::DashboardDisplayMode { presentation });
             }
-            let should_retry = (benchmark && presentation.is_none())
-                || (mode == dashboard_display_mode::Mode::Desktop && !self.display_native.locked());
+            let should_retry =
+                (benchmark && presentation.is_none()) || !self.display_native.attached();
             if should_retry
                 && self
                     .display_retry_until
@@ -1122,7 +1123,7 @@ impl Window {
         if let Some(placement) = state.placement {
             if std::mem::take(&mut self.restore_position)
                 && let (Some(saved), Some(scale)) = (self.saved, state.scale)
-                && let Some(display) = saved.target_display()
+                && let Some(display) = target_display(Some(saved))
             {
                 let dpi = display_scale(&display).unwrap_or(egui::Vec2::splat(scale));
                 let size = egui::Vec2::from(placement.outer_size);

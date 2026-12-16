@@ -461,6 +461,28 @@ unsafe extern "system" fn frame_hit_test(
 }
 
 fn hit_region(window: HWND, cursor: LPARAM, caption: CaptionPixels) -> Option<u32> {
+    let (POINT { x, y }, rect) = client_hit_point(window, cursor)?;
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    if unsafe { IsZoomed(window) == 0 }
+        && let Some(edge) = resize_hit_region(x, y, rect.right, rect.bottom, dpi)
+    {
+        return Some(edge);
+    }
+    let px = |logical| logical * dpi as i32 / 96;
+    let controls = if caption.controls == 0 {
+        px(CONTROLS_WIDTH as i32 + 15)
+    } else {
+        i32::from(caption.controls)
+    };
+    let title_height = if caption.height == 0 {
+        px(CAPTION_HEIGHT as i32)
+    } else {
+        i32::from(caption.height)
+    };
+    (y < title_height && x < rect.right - controls).then_some(HTCAPTION)
+}
+
+pub(super) fn client_hit_point(window: HWND, cursor: LPARAM) -> Option<(POINT, RECT)> {
     let mut point = POINT {
         x: cursor as i16 as i32,
         y: (cursor >> 16) as i16 as i32,
@@ -475,54 +497,59 @@ fn hit_region(window: HWND, cursor: LPARAM, caption: CaptionPixels) -> Option<u3
     if !(0..rect.right).contains(&x) || !(0..rect.bottom).contains(&y) {
         return None;
     }
-    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
-    let px = |logical| logical * dpi / 96;
-    if unsafe { IsZoomed(window) == 0 } {
-        let edge = px(6);
-        let corner = px(13);
-        let left = x < edge;
-        let right = x >= rect.right - edge;
-        let top = y < edge;
-        let bottom = y >= rect.bottom - edge;
-        let region = if (top && x < corner) || (left && y < corner) {
-            Some(HTTOPLEFT)
-        } else if (top && x >= rect.right - corner) || (right && y < corner) {
-            Some(HTTOPRIGHT)
-        } else if (bottom && x < corner) || (left && y >= rect.bottom - corner) {
-            Some(HTBOTTOMLEFT)
-        } else if (bottom && x >= rect.right - corner) || (right && y >= rect.bottom - corner) {
-            Some(HTBOTTOMRIGHT)
-        } else if top {
-            Some(HTTOP)
-        } else if bottom {
-            Some(HTBOTTOM)
-        } else if left {
-            Some(HTLEFT)
-        } else if right {
-            Some(HTRIGHT)
-        } else {
-            None
-        };
-        if region.is_some() {
-            return region;
-        }
+    Some((point, rect))
+}
+
+pub(super) fn resize_hit_region(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> Option<u32> {
+    let edge = 6 * dpi as i32 / 96;
+    let corner = 13 * dpi as i32 / 96;
+    let left = x < edge;
+    let right = x >= width - edge;
+    let top = y < edge;
+    let bottom = y >= height - edge;
+    if (top && x < corner) || (left && y < corner) {
+        Some(HTTOPLEFT)
+    } else if (top && x >= width - corner) || (right && y < corner) {
+        Some(HTTOPRIGHT)
+    } else if (bottom && x < corner) || (left && y >= height - corner) {
+        Some(HTBOTTOMLEFT)
+    } else if (bottom && x >= width - corner) || (right && y >= height - corner) {
+        Some(HTBOTTOMRIGHT)
+    } else if top {
+        Some(HTTOP)
+    } else if bottom {
+        Some(HTBOTTOM)
+    } else if left {
+        Some(HTLEFT)
+    } else if right {
+        Some(HTRIGHT)
+    } else {
+        None
     }
-    let controls = if caption.controls == 0 {
-        px(CONTROLS_WIDTH as i32 + 15)
-    } else {
-        i32::from(caption.controls)
-    };
-    let title_height = if caption.height == 0 {
-        px(CAPTION_HEIGHT as i32)
-    } else {
-        i32::from(caption.height)
-    };
-    (y < title_height && x < rect.right - controls).then_some(HTCAPTION)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_regions_scale_with_monitor_dpi() {
+        for (x, y, expected) in [
+            (8, 18, Some(HTTOPLEFT)),
+            (891, 18, Some(HTTOPRIGHT)),
+            (8, 581, Some(HTBOTTOMLEFT)),
+            (891, 581, Some(HTBOTTOMRIGHT)),
+            (8, 300, Some(HTLEFT)),
+            (891, 300, Some(HTRIGHT)),
+            (450, 8, Some(HTTOP)),
+            (450, 591, Some(HTBOTTOM)),
+            (450, 300, None),
+        ] {
+            assert_eq!(resize_hit_region(x, y, 900, 600, 144), expected);
+        }
+        assert_eq!(resize_hit_region(8, 300, 900, 600, 96), None);
+        assert_eq!(resize_hit_region(5, 300, 900, 600, 96), Some(HTLEFT));
+    }
 
     #[test]
     fn saved_window_mode_applies_after_restart_and_survives_write_failure() {
