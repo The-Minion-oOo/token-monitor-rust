@@ -69,6 +69,18 @@ impl Transcript {
         Ok(path)
     }
 
+    fn refresh_stamp(&mut self) -> bool {
+        let Ok(metadata) = fs::symlink_metadata(&self.path) else {
+            return false;
+        };
+        if !metadata.is_file() || !ordinary(&metadata) || metadata.len() > FILE_LIMIT {
+            return false;
+        }
+        self.modified = metadata.modified().ok();
+        self.len = metadata.len();
+        true
+    }
+
     fn open(&self) -> io::Result<File> {
         open_local(&self.checked_path()?)
     }
@@ -92,7 +104,7 @@ fn open_local(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionSource {
     pub title: Option<String>,
     pub transcript: Option<Transcript>,
@@ -125,6 +137,152 @@ struct CodexTitles {
     next: u64,
     done: bool,
     names: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+pub(crate) struct ClaudeActivityCatalog {
+    titles: TitleCache,
+    sources: Sources,
+    keys: Vec<(Tool, String)>,
+    directories: Vec<(PathBuf, PathBuf)>,
+    next: usize,
+}
+
+impl ClaudeActivityCatalog {
+    pub(crate) fn scan(
+        &mut self,
+        roots: impl Iterator<Item = PathBuf>,
+        keys: Vec<(Tool, String)>,
+        stopped: impl Fn() -> bool,
+        budget: Duration,
+    ) -> (&Sources, bool) {
+        if keys.is_empty() {
+            *self = Self::default();
+            return (&self.sources, true);
+        }
+
+        let mut directories = Vec::new();
+        let mut readable = true;
+        for path in roots {
+            let root = match path.canonicalize() {
+                Ok(root) => root,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    readable = false;
+                    continue;
+                }
+            };
+            directories.push((root.clone(), root.clone()));
+            match fs::read_dir(&root) {
+                Ok(entries) => {
+                    let mut projects = 0;
+                    for entry in entries {
+                        if stopped() {
+                            return (&self.sources, false);
+                        }
+                        let Ok(entry) = entry else {
+                            readable = false;
+                            continue;
+                        };
+                        match entry.file_type() {
+                            Ok(kind) if kind.is_dir() => {
+                                let dir = entry.path();
+                                match fs::symlink_metadata(&dir) {
+                                    Ok(meta) if meta.is_dir() && ordinary(&meta) => {
+                                        directories.push((root.clone(), dir));
+                                        projects += 1;
+                                        if projects == 256 {
+                                            break;
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                                    Err(_) => readable = false,
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => readable = false,
+                        }
+                    }
+                }
+                Err(_) => readable = false,
+            }
+        }
+        directories.sort_unstable();
+        if self.keys != keys || self.directories != directories {
+            self.next = 0;
+            self.keys = keys;
+            self.directories = directories;
+        }
+
+        let deadline = Instant::now() + budget;
+        let cancelled = || stopped() || Instant::now() >= deadline;
+        let mut search_deadline = None;
+        self.sources.retain(|key, source| {
+            self.keys.binary_search(key).is_ok()
+                && source.transcript.as_mut().is_some_and(|transcript| {
+                    self.directories.iter().any(|(root, dir)| {
+                        *root == transcript.root && transcript.path.parent() == Some(dir)
+                    }) && transcript.checked_path().is_ok()
+                        && transcript.refresh_stamp()
+                })
+        });
+        for source in self.sources.values_mut() {
+            if let Some(transcript) = &source.transcript {
+                let (title, pending) =
+                    self.titles
+                        .claude_title(transcript, &mut search_deadline, cancelled);
+                if title.is_some() || !pending {
+                    source.title = title;
+                }
+            }
+        }
+
+        let combinations = self.keys.len() * self.directories.len();
+        let first = self.next;
+        while self.next < combinations && !stopped() && (self.next == first || !cancelled()) {
+            let (root, dir) = &self.directories[self.next / self.keys.len()];
+            let key = &self.keys[self.next % self.keys.len()];
+            self.next += 1;
+            if self.sources.contains_key(key) {
+                continue;
+            }
+            let path = dir.join(format!("{}.jsonl", key.1));
+            let mut transcript = Transcript {
+                tool: Tool::Claude,
+                path,
+                root: root.clone(),
+                modified: None,
+                len: 0,
+                backing: Backing::Jsonl,
+            };
+            if transcript.refresh_stamp() && transcript.checked_path().is_ok() {
+                let (title, _) =
+                    self.titles
+                        .claude_title(&transcript, &mut search_deadline, cancelled);
+                self.sources.insert(
+                    key.clone(),
+                    SessionSource {
+                        title,
+                        transcript: Some(transcript),
+                    },
+                );
+            }
+        }
+        let complete = self.next == combinations;
+        if complete {
+            self.next = 0;
+        }
+        self.titles.claude.retain(|path, _| {
+            self.sources.values().any(|source| {
+                source
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|transcript| &transcript.path == path)
+            })
+        });
+        (&self.sources, complete && readable)
+    }
 }
 
 impl TitleCache {
@@ -1194,6 +1352,67 @@ fn finish_turns(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_activity_finds_an_exact_prompt_only_transcript() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("projects");
+        let project = root.join("z-fixture");
+        let nested = project.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        for index in 0..260 {
+            fs::write(root.join(format!("a-{index:03}.jsonl")), "").unwrap();
+        }
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10".to_owned();
+        let other = "e7d1b16e-64ec-436c-b08e-285eb11d7e2c".to_owned();
+        let text = concat!(
+            r#"{"type":"ai-title","aiTitle":"Generated name"}"#,
+            "\n",
+            r#"{"type":"custom-title","customTitle":"Inventory aisle review"}"#,
+            "\n",
+            r#"{"type":"user","timestamp":"2026-12-16T15:00:00Z","message":{"content":[{"type":"text","text":"List the open aisles."}]}}"#,
+            "\n",
+        );
+        fs::write(project.join(format!("{id}.jsonl")), text).unwrap();
+        fs::write(nested.join(format!("{other}.jsonl")), text).unwrap();
+        let mut cache = ClaudeActivityCatalog::default();
+        let key = (Tool::Claude, id);
+        let other = (Tool::Claude, other);
+        let mut keys = vec![key.clone(), other.clone()];
+        keys.sort_unstable();
+        let (sources, complete) = cache.scan(
+            [root.clone()].into_iter(),
+            keys.clone(),
+            || false,
+            Duration::from_secs(2),
+        );
+        assert!(complete);
+        let source = &sources[&key];
+        assert_eq!(source.title.as_deref(), Some("Inventory aisle review"));
+        let turns = read_turns(source.transcript.as_ref().unwrap(), || false).unwrap();
+        assert!(turns.complete);
+        assert!(turns.rows.is_empty());
+        assert_eq!(turns.total, 0);
+        assert!(!sources.contains_key(&other));
+
+        let (sources, complete) = cache.scan(
+            [root.clone()].into_iter(),
+            keys.clone(),
+            || false,
+            Duration::ZERO,
+        );
+        assert!(!complete);
+        assert_eq!(
+            sources[&key].title.as_deref(),
+            Some("Inventory aisle review")
+        );
+
+        fs::remove_file(project.join(format!("{}.jsonl", key.1))).unwrap();
+        let (sources, complete) =
+            cache.scan([root].into_iter(), keys, || false, Duration::from_secs(2));
+        assert!(complete);
+        assert!(!sources.contains_key(&key));
+    }
 
     #[test]
     fn prompt_boundaries_skip_tool_results_and_repeated_reply_records() {

@@ -683,11 +683,21 @@ impl SessionView {
         count
     }
 
+    pub(super) fn live_claude_detail(&self, now_ms: i64) -> Option<&ClaudeProcessSession> {
+        let process = self
+            .claude_processes
+            .get(self.selected_claude_process.as_ref()?)?;
+        matches!(process.state(now_ms), Some(State::Running | State::Waiting)).then_some(process)
+    }
+
     fn claude_process_detail(&mut self, ui: &mut Ui, now_ms: i64) {
         let Some(id) = &self.selected_claude_process else {
             return;
         };
-        let title = home::session_rows::claude_process_title(id);
+        let title = self
+            .live_claude_detail(now_ms)
+            .and_then(|process| process.source.title.clone())
+            .unwrap_or_else(|| home::session_rows::claude_process_title(id));
         let back = session_detail_heading(ui, &title, None);
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
@@ -704,7 +714,8 @@ impl SessionView {
             session_id_line(ui, id, Palette::workspace(ui));
         }
         ui.small("This device");
-        if let Some(process) = self.claude_processes.get(id)
+        let process = self.live_claude_detail(now_ms);
+        if let Some(process) = process
             && let Some(expiry) = process.expires_after(now_ms)
         {
             ui.ctx().request_repaint_after(expiry);
@@ -713,6 +724,24 @@ impl SessionView {
             }
         }
         ui.label("Tokens unavailable until usage is recorded.");
+        let source = process.and_then(|process| process.source.transcript.as_ref());
+        let status = match (source, self.turns.as_ref()) {
+            (None, _) if process.is_some_and(|process| !process.source_search_complete) => {
+                "Looking for the local session transcript…"
+            }
+            (None, _) => "No local session transcript found.",
+            (source, _) if source != self.turn_source.as_ref() => {
+                "Reading the local session transcript…"
+            }
+            (_, None) => "Reading the local session transcript…",
+            (_, Some(Err(message))) => message,
+            (_, Some(Ok(turns))) if !turns.complete => {
+                "The local session transcript is incomplete."
+            }
+            (_, Some(Ok(turns))) if turns.rows.is_empty() => "No recorded replies yet.",
+            (_, Some(Ok(_))) => "Waiting for recorded usage to refresh.",
+        };
+        ui.small(status);
     }
 
     fn detail(
