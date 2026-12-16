@@ -43,6 +43,8 @@ catalog! {
     DashboardLimitsHighlight => ["Highlight low limits", "標示即將用盡的額度", "标出即将用尽的额度", "남은 한도가 적을 때 강조", "残りが少ない上限を強調", "Destacar limites baixos", "Resaltar límites bajos"],
     DashboardLimitProviderOrder => ["Limit provider order", "額度供應商順序", "额度提供商顺序", "한도 공급자 순서", "利用上限のプロバイダー順", "Ordem dos provedores de limites", "Orden de proveedores de límites"],
     DashboardSettingsTitle => ["Dashboard settings", "儀表板設定", "仪表板设置", "대시보드 설정", "ダッシュボード設定", "Configurações do painel", "Configuración del panel"],
+    DashboardMinimizeWindow => ["Minimize Dashboard", "最小化儀表板", "最小化仪表板", "대시보드 최소화", "ダッシュボードを最小化", "Minimizar painel", "Minimizar panel"],
+    DashboardCloseWindow => ["Close Dashboard", "關閉儀表板", "关闭仪表板", "대시보드 닫기", "ダッシュボードを閉じる", "Fechar painel", "Cerrar panel"],
     DashboardProviderOrderHint => ["Least remaining first by default. Drag to set a custom order.", "預設將剩餘額度最少的項目排在最前面。拖曳可自訂順序。", "默认将剩余额度最少的项目排在最前面。拖动可自定义顺序。", "기본적으로 남은 한도가 가장 적은 항목이 먼저 표시됩니다. 드래그하여 순서를 바꿀 수 있습니다.", "既定では残量が少ない順です。ドラッグして並べ替えできます。", "Por padrão, o menor saldo aparece primeiro. Arraste para mudar a ordem.", "El menor saldo aparece primero de forma predeterminada. Arrastra para cambiar el orden."],
     DashboardProviderOrderMove => ["Move {name}", "移動 {name}", "移动 {name}", "{name} 이동", "{name} を移動", "Mover {name}", "Mover {name}"],
     DashboardLimitAutomaticOrder => ["Use automatic order", "使用自動排序", "使用自动排序", "자동 정렬 사용", "自動並べ替えを使う", "Usar ordem automática", "Usar orden automático"],

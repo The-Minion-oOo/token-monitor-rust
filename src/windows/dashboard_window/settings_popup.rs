@@ -56,19 +56,24 @@ impl View {
 }
 
 impl WindowContent {
-    pub(super) fn draw_settings(&mut self, ui: &mut Ui, send: impl Fn(Action), benchmark: bool) {
+    pub(super) fn draw_settings(
+        &mut self,
+        ui: &mut Ui,
+        send: impl Fn(Action),
+        benchmark: bool,
+    ) -> egui::Rect {
         let language = desktop_locale::language(ui);
         let name = language.text(Text::DashboardSettingsTitle);
         let trigger = settings_trigger(ui, name);
         if trigger.clicked() {
             if self.settings_popup.open {
                 self.close_settings(ui, &trigger);
-                return;
+                return trigger.rect;
             }
             self.settings_popup = View::new(Page::Main);
         }
         if !self.settings_popup.open {
-            return;
+            return trigger.rect;
         }
         // ComboBox keeps its own popup in egui memory. The outer dialog stays open
         // while a dropdown receives the pointer or Escape.
@@ -76,7 +81,7 @@ impl WindowContent {
         let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
         if escape && !nested_open {
             self.close_settings(ui, &trigger);
-            return;
+            return trigger.rect;
         }
         let viewport = ui.ctx().viewport_rect();
         let width = OUTER_WIDTH.min(viewport.width() - 16.0).max(FRAME_WIDTH);
@@ -143,6 +148,7 @@ impl WindowContent {
         }) {
             self.close_settings(ui, &trigger);
         }
+        trigger.rect
     }
 
     fn close_settings(&mut self, ui: &Ui, trigger: &Response) {
@@ -398,7 +404,7 @@ impl WindowContent {
 }
 
 fn settings_trigger(ui: &mut Ui, name: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
     let visual = ui.style().interact(&response);
     let painter = ui.painter();
     if response.hovered() || response.has_focus() {
