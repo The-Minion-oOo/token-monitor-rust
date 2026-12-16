@@ -896,6 +896,10 @@ enum BenchmarkEvent {
     DashboardSettingsLayout {
         layout: dashboard_window::SettingsLayout,
     },
+    DashboardHeaderLayout {
+        pane: dashboard_window::Pane,
+        layout: dashboard_window::HeaderLayout,
+    },
     DashboardAttribution {
         period: Period,
         attribution: dashboard_attribution::Frame,

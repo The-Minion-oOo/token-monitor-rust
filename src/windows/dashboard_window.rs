@@ -1,4 +1,5 @@
 use super::activity::ActivityView;
+mod header;
 mod settings_popup;
 
 use super::activity_stage::{self, Metric, Stage};
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
+pub(super) use header::LayoutEvidence as HeaderLayout;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
@@ -191,6 +193,7 @@ struct WindowContent {
     range_buttons: Vec<Period>,
     reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
     reported_stage: Option<(Stage, Metric)>,
+    reported_header: Option<(Pane, HeaderLayout)>,
     trends: dashboard_trends::View,
     overview: Overview,
     billing_view: billing::DashboardView,
@@ -211,6 +214,7 @@ impl WindowContent {
             range_buttons,
             reported_ranges: None,
             reported_stage: None,
+            reported_header: None,
             trends: dashboard_trends::View::default(),
             overview: Overview::default(),
             billing_view: billing::DashboardView::default(),
@@ -427,40 +431,10 @@ impl Window {
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     palette.workspace_style(ui);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(
-                            &mut pane,
-                            Pane::Overview,
-                            desktop_locale::text(ui, Text::Overview),
-                        );
-                        ui.selectable_value(
-                            &mut pane,
-                            Pane::Trends,
-                            desktop_locale::text(ui, Text::Trends),
-                        );
-                        ui.selectable_value(
-                            &mut pane,
-                            Pane::Subscriptions,
-                            desktop_locale::text(ui, Text::Subscriptions),
-                        );
-                        refresh = ui
-                            .button(desktop_locale::text(ui, Text::RefreshUsage))
-                            .clicked();
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            content.draw_settings(ui, send, benchmark);
-                        });
-                    });
+                    refresh =
+                        header::draw(ui, &mut content, &mut pane, &mut period, &send, benchmark);
                     if content.settings_error {
                         ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
-                    }
-                    if pane != Pane::Subscriptions {
-                        let language = desktop_locale::language(ui);
-                        dashboard::draw_range_buttons(
-                            ui,
-                            &mut period,
-                            &content.range_buttons,
-                            language,
-                        );
                     }
                     ui.add_space(8.0);
                     if benchmark {
