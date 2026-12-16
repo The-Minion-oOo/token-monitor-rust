@@ -24,6 +24,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(super) use lower_band::LayoutEvidence as LowerBandLayout;
+
 #[derive(Default)]
 pub(super) struct Overview {
     project: Option<String>,
@@ -39,6 +41,7 @@ pub(super) struct Overview {
     attribution: dashboard_attribution::View,
     work: dashboard_work::View,
     reported_work: Option<(Period, dashboard_work::Evidence)>,
+    reported_lower_band: Option<(Period, LowerBandLayout)>,
     flow: dashboard_flow::View,
     reported_flow: Option<(Period, dashboard_flow::Evidence)>,
     activity: activity_stage::View,
@@ -659,40 +662,59 @@ impl OverviewFrame {
                     }
                 };
                 if flow_stage {
-                    let width = (ui.available_width() - 14.0).clamp(0.0, 1336.0);
-                    ui.vertical_centered(|ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(width, 0.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            band,
-                        );
-                    });
+                    lower_band::centered(ui, band);
                 } else {
                     band(ui);
                 }
-                if let Some(summary) = &self.history_summary {
+                let summary_bottom = if let Some(summary) = &self.history_summary {
                     ui.add_space(14.0);
-                    data_card(ui, |ui| summary.draw(ui, self.currency));
+                    lower_band::centered(ui, |ui| {
+                        data_card(ui, |ui| summary.draw(ui, self.currency));
+                    });
                     if benchmark && overview.reported_summary.as_ref() != Some(summary) {
                         super::emit_benchmark(super::BenchmarkEvent::DashboardHistorySummary {
                             summary: summary.clone(),
                         });
                         overview.reported_summary = Some(summary.clone());
                     }
-                }
+                    Some(ui.cursor().top())
+                } else {
+                    None
+                };
                 if preferences.is_some() {
                     ui.add_space(14.0);
-                    data_card(ui, |ui| {
-                        let data = dashboard_work::Data {
-                            report: self.work.as_deref(),
-                            error: self.work_error,
-                            totals: self.by_tool,
-                            range_cost: self.cost,
-                            live: &self.home_sessions,
-                            now,
-                        };
-                        if let Some(session) = overview.work.draw(ui, period, data, self.currency) {
-                            work_open = Some(session);
+                    let work = &mut overview.work;
+                    let attribution = &mut overview.attribution;
+                    lower_band::centered(ui, |ui| {
+                        let areas = lower_band::draw(
+                            ui,
+                            |ui| {
+                                let data = dashboard_work::Data {
+                                    report: self.work.as_deref(),
+                                    error: self.work_error,
+                                    totals: self.by_tool,
+                                    range_cost: self.cost,
+                                    live: &self.home_sessions,
+                                    now,
+                                };
+                                work_open = work.draw(ui, period, data, self.currency);
+                            },
+                            |ui| {
+                                if let Some(frame) = &self.attribution {
+                                    attribution.draw(ui, frame, self.currency);
+                                }
+                            },
+                        );
+                        if benchmark && self.work.is_some() {
+                            let layout =
+                                lower_band::LayoutEvidence::capture(ui, summary_bottom, areas);
+                            if overview.reported_lower_band.as_ref() != Some(&(period, layout)) {
+                                overview.reported_lower_band = Some((period, layout));
+                                super::emit_benchmark(super::BenchmarkEvent::DashboardLowerBand {
+                                    period,
+                                    layout,
+                                });
+                            }
                         }
                     });
                     if benchmark && let Some(report) = &self.work {
@@ -711,25 +733,18 @@ impl OverviewFrame {
                         }
                     }
                 }
-                if let Some(attribution) = &self.attribution {
-                    ui.add_space(14.0);
-                    data_card(ui, |ui| {
-                        overview.attribution.draw(ui, attribution, self.currency)
+                if benchmark
+                    && let Some(attribution) = &self.attribution
+                    && overview
+                        .reported_attribution
+                        .as_ref()
+                        .is_none_or(|(previous, frame)| *previous != period || frame != attribution)
+                {
+                    super::emit_benchmark(super::BenchmarkEvent::DashboardAttribution {
+                        period,
+                        attribution: attribution.clone(),
                     });
-                    if benchmark
-                        && overview
-                            .reported_attribution
-                            .as_ref()
-                            .is_none_or(|(previous, frame)| {
-                                *previous != period || frame != attribution
-                            })
-                    {
-                        super::emit_benchmark(super::BenchmarkEvent::DashboardAttribution {
-                            period,
-                            attribution: attribution.clone(),
-                        });
-                        overview.reported_attribution = Some((period, attribution.clone()));
-                    }
+                    overview.reported_attribution = Some((period, attribution.clone()));
                 }
             });
         work_open
@@ -1867,3 +1882,4 @@ mod tests {
         );
     }
 }
+mod lower_band;
