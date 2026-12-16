@@ -476,7 +476,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
             &cancel,
             |_, _, _| {
                 cancel.store(true, Ordering::Relaxed);
-                Ok(payload)
+                Ok(payload.clone())
             }
         )
         .is_err()

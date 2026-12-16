@@ -279,7 +279,7 @@ impl Source {
                 "OpenCode Go API key",
             ),
             Self::Factory => (
-                "api.factory.ai",
+                FACTORY_HOST,
                 "/api/billing/limits",
                 "Factory account API key",
             ),
@@ -361,6 +361,8 @@ impl Source {
 }
 
 const FRESH_FOR: Duration = Duration::from_secs(300);
+const FACTORY_HOST: &str = "api.factory.ai";
+const FACTORY_IDENTITY: &str = "/api/app/auth/me";
 const MAX_KEY_LENGTH: usize = 8192;
 
 fn valid_key(key: &str) -> bool {
@@ -507,6 +509,8 @@ impl Limits {
         } else if let Ok(command_code) = serde_json::from_str::<CommandCodeAccountsFixture>(fixture)
         {
             (Source::Web(web::Provider::CommandCode), command_code.read())
+        } else if let Ok(factory) = serde_json::from_str::<FactoryAccountsFixture>(fixture) {
+            (Source::Factory, factory.read())
         } else if let Ok(workbuddy) = serde_json::from_str::<WorkBuddyAccountsFixture>(fixture) {
             (Source::Web(web::Provider::WorkBuddyCn), workbuddy.read())
         } else if let Ok(sub2api) =
@@ -726,6 +730,17 @@ fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<
         return alibaba_team::check(cancel);
     }
     check_api_with(source, key, team, cancel, |host, route, headers| {
+        if route == FACTORY_IDENTITY {
+            return http::request_bounded(
+                host,
+                443,
+                route,
+                http::Method::Get,
+                headers,
+                http::RESPONSE_LIMIT,
+                2_000,
+            );
+        }
         http::request(
             host,
             443,
@@ -763,7 +778,7 @@ impl TeamAccountsFixture {
                 "fixture-key",
                 &team,
                 &AtomicBool::new(false),
-                |_, _, _| Ok(payload),
+                |_, _, _| Ok(payload.clone()),
             )
         };
         let mut snapshot = check(first)?;
@@ -861,46 +876,101 @@ impl WorkBuddyAccountsFixture {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct FactoryAccountsFixture {
+    factory: [FactoryAccountFixture; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct FactoryAccountFixture {
+    quota: serde_json::Value,
+    profile: serde_json::Value,
+}
+
+impl FactoryAccountsFixture {
+    fn read(self) -> Result<Snapshot, Error> {
+        let [first, second] = self.factory;
+        let check = |account: FactoryAccountFixture| {
+            check_api_with(
+                Source::Factory,
+                "factory-fixture-key",
+                &Team::default(),
+                &AtomicBool::new(false),
+                |_, route, _| {
+                    let data = if route == FACTORY_IDENTITY {
+                        &account.profile
+                    } else {
+                        &account.quota
+                    };
+                    serde_json::to_vec(data).map_err(|_| http::Error::Transport)
+                },
+            )
+        };
+        let mut snapshot = check(first)?;
+        snapshot.rows.extend(check(second)?.rows);
+        Ok(snapshot)
+    }
+}
+
 fn check_api_with(
     source: Source,
     key: &str,
     team: &Team,
     cancel: &AtomicBool,
-    request: impl FnOnce(&str, &str, &[(&str, &str)]) -> Result<Vec<u8>, http::Error>,
+    mut request: impl FnMut(&str, &str, &[(&str, &str)]) -> Result<Vec<u8>, http::Error>,
 ) -> Result<Snapshot, Error> {
     if source == Source::ZaiTeam && !team.valid() {
         return Err(Error::Invalid);
     }
-    let mut snapshot = check_with(
-        source,
-        key,
-        cancel,
-        |host, route, key| {
-            let bearer = format!("Bearer {key}");
-            let mut headers = vec![
-                ("Authorization", bearer.as_str()),
-                ("Accept", "application/json"),
-            ];
-            if source == Source::ZaiTeam {
-                headers.extend([
-                    ("bigmodel-organization", team.organization.as_str()),
-                    ("bigmodel-project", team.project.as_str()),
-                ]);
-            }
-            request(host, route, &headers)
-        },
-        cli::check,
-    )?;
-    if source == Source::ZaiTeam {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Unavailable);
+    let mut request_for = |host: &str, route: &str, key: &str| {
+        let bearer = Zeroizing::new(format!("Bearer {key}"));
+        let mut headers = vec![
+            ("Authorization", bearer.as_str()),
+            ("Accept", "application/json"),
+        ];
+        if source == Source::ZaiTeam {
+            headers.extend([
+                ("bigmodel-organization", team.organization.as_str()),
+                ("bigmodel-project", team.project.as_str()),
+            ]);
         }
-        let account = AccountIdentity::from_verified_parts(
-            AccountProvider::ZaiTeam,
-            &[&team.organization, &team.project],
-        );
-        snapshot.rows = readings::identify(snapshot.rows, Some(account));
-    }
+        if route == FACTORY_IDENTITY {
+            headers.extend([
+                ("Origin", "https://app.factory.ai"),
+                ("Referer", "https://app.factory.ai/"),
+                ("x-factory-client", "web-app"),
+            ]);
+        }
+        request(host, route, &headers)
+    };
+    let mut snapshot = check_with(source, key, cancel, &mut request_for, cli::check)?;
+    let account = match source {
+        Source::ZaiTeam => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Unavailable);
+            }
+            Some(AccountIdentity::from_verified_parts(
+                AccountProvider::ZaiTeam,
+                &[&team.organization, &team.project],
+            ))
+        }
+        Source::Factory if !snapshot.rows.is_empty() && !cancel.load(Ordering::Relaxed) => {
+            request_for(FACTORY_HOST, FACTORY_IDENTITY, key)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|body| {
+                    let profile = &body["userProfile"];
+                    let id = web::verified_provider_id(&profile["id"])
+                        .or_else(|| web::verified_provider_id(&profile["workosUser"]["id"]))?;
+                    Some(AccountIdentity::from_verified_parts(
+                        AccountProvider::Factory,
+                        &[&id],
+                    ))
+                })
+        }
+        _ => None,
+    };
+    snapshot.rows = readings::identify(snapshot.rows, account);
     Ok(snapshot)
 }
 

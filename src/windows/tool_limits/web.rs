@@ -564,7 +564,7 @@ fn qoder_target(input: &str) -> Option<(&'static str, &'static str)> {
     Some((host, route))
 }
 
-fn verified_provider_id(value: &Value) -> Option<String> {
+pub(super) fn verified_provider_id(value: &Value) -> Option<String> {
     if let Some(id) = value.as_str() {
         let id = id.trim();
         (valid_id(id) && !id.eq_ignore_ascii_case("unknown")).then(|| id.to_owned())
