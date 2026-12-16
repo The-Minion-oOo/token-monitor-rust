@@ -116,7 +116,10 @@ def exercise(app, root, sample, hold=False):
 
 def exercise_before_usage(app, root, sample, hold, first_reply):
     def wait(phase, rows, tokens, unmeasured, waiting=None):
+        current = None
+
         def matches():
+            nonlocal current
             current = sample()
             if current and (sum(current[state] for state in STATES), current['tokens'], current['unmeasured']) == (
                 rows, tokens, unmeasured,
@@ -125,7 +128,13 @@ def exercise_before_usage(app, root, sample, hold, first_reply):
             time.sleep(0.25)
             return None
 
-        return repeat_until(matches, phase, app, timeout=POLL_TIMEOUT)
+        try:
+            return repeat_until(matches, phase, app, timeout=POLL_TIMEOUT)
+        except TimeoutError as error:
+            raise RuntimeError(
+                f'{phase}: wanted {rows} rows, {tokens} tokens, {unmeasured} unmeasured, '
+                f'{waiting} waiting; last sample {current}'
+            ) from error
 
     transcript_dir = root / 'home/.claude/projects/fixture-workspace'
     original = digest(transcript_dir / f'{CLAUDE_ID}.jsonl')
@@ -294,7 +303,8 @@ def main():
         if is_rust:
             usage = Path(env['TOKSCALE_CONFIG_DIR']).with_name('usage')
             usage.mkdir()
-            (usage / 'collection.json').write_text('{"cadence":"smart"}', encoding='utf-8')
+            cadence = 'live' if args.before_usage else 'smart'
+            (usage / 'collection.json').write_text(json.dumps({'cadence': cadence}), encoding='utf-8')
             (usage / 'appearance.json').write_text('{"theme":"light"}', encoding='utf-8')
             env['TOKEN_MONITOR_BENCHMARK_VIEWPORT'] = '[95,110,900,700]'
             cmd = [str(exe), '--benchmark', '--scanner', str(scanner)]
