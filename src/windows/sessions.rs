@@ -7,7 +7,7 @@ use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::{Turn, Turns, is_conversation_uuid};
 use crate::usage::{HomeSession, Session, Tokens, Tool};
-use chrono::{Local, NaiveDate, Utc};
+use chrono::{Local, NaiveDate, TimeZone, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -329,11 +329,9 @@ impl SessionView {
             self.max_tokens = self
                 .matches
                 .iter()
-                .filter_map(|&i| {
-                    index.rows[i]
-                        .coverage(scope.0, scope.1)
-                        .map(|(_, tokens)| tokens)
-                })
+                .map(|&i| &index.rows[i])
+                .filter(|row| row.session.usage_available())
+                .filter_map(|row| row.coverage(scope.0, scope.1).map(|(_, tokens)| tokens))
                 .max()
                 .unwrap_or(0);
             self.filtered_day = Some(today);
@@ -382,12 +380,10 @@ impl SessionView {
         if std::mem::take(&mut self.reset_scroll) {
             list = list.vertical_scroll_offset(0.0);
         }
-        let height = ui.text_style_height(&egui::TextStyle::Body)
-            + 2.0 * ui.text_style_height(&egui::TextStyle::Small)
-            + 16.0;
+        let layout = SessionRowLayout::new(ui);
         let mut focus_result = self.focus_result.take();
         let now = Utc::now();
-        list.show_rows(ui, height, self.matches.len(), |ui, visible| {
+        list.show_rows(ui, layout.height(), self.matches.len(), |ui, visible| {
             for position in visible {
                 let i = self.matches[position];
                 let row = &index.rows[i];
@@ -406,7 +402,7 @@ impl SessionView {
                 let response = session_row(
                     ui,
                     row,
-                    height,
+                    &layout,
                     self.max_tokens,
                     aliases,
                     currency,
@@ -790,10 +786,59 @@ fn call_label(session: &Session) -> Option<String> {
     Some(format!("{} {unit}", format_tokens(count)))
 }
 
+struct SessionRowLayout {
+    title: egui::FontId,
+    detail: egui::FontId,
+    title_height: f32,
+    detail_height: f32,
+}
+
+impl SessionRowLayout {
+    const TOP: f32 = 4.0;
+    const BAR_GAP: f32 = 5.0;
+    const BAR_HEIGHT: f32 = 5.0;
+    const FOOTER: f32 = 11.0;
+
+    fn new(ui: &Ui) -> Self {
+        let size = egui::TextStyle::Small.resolve(ui.style()).size;
+        let title = egui::FontId::monospace(size * 1.2);
+        let detail = egui::FontId::monospace(size);
+        let (title_height, detail_height) =
+            ui.fonts_mut(|fonts| (fonts.row_height(&title), fonts.row_height(&detail)));
+        Self {
+            title,
+            detail,
+            title_height: title_height.ceil(),
+            detail_height: detail_height.ceil(),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        Self::TOP
+            + self.title_height
+            + 2.0 * self.detail_height
+            + Self::BAR_GAP
+            + Self::BAR_HEIGHT
+            + Self::FOOTER
+    }
+}
+
+fn compact_activity(session: &Session, today: NaiveDate) -> Option<String> {
+    let timestamp = Local
+        .timestamp_millis_opt(session.last_active_ms.filter(|ms| *ms > 0)?)
+        .single()?;
+    let format = if timestamp.date_naive() == today {
+        "%H:%M"
+    } else {
+        "%m/%d %H:%M"
+    };
+    Some(timestamp.format(format).to_string())
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &IndexedSession,
-    height: f32,
+    layout: &SessionRowLayout,
     max: u64,
     aliases: &Aliases,
     currency: currency::Display,
@@ -802,54 +847,56 @@ fn session_row(
     let palette = Palette::workspace(ui);
     let color = palette.tool_color(row.session.tool);
     let mode = detail_tokens::Mode::read(ui);
-    let separate_tokens = mode.enabled() && row.session.usage_available();
-    let sense = if separate_tokens {
-        egui::Sense::hover()
-    } else {
-        egui::Sense::click()
-    };
-    let (area, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
-    let left = area.left() + 6.0;
+    let bounds = ui.available_rect_before_wrap();
+    let width = (bounds.right().min(ui.clip_rect().right()) - bounds.left()).max(0.0);
+    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height()));
+    let left = area.left() + 17.0;
     let right = area.right() - 6.0;
-    let top = area.top() + 3.0;
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let small = egui::TextStyle::Small.resolve(ui.style());
+    let top = area.top() + SessionRowLayout::TOP;
+    let model_top = top + layout.title_height;
+    let activity_top = model_top + layout.detail_height;
+    let id = ui.make_persistent_id(("session-result", row.session.tool.index(), &row.session.id));
+    let response = ui.interact(area, id, egui::Sense::click());
     let (day, tokens) = row.coverage(range, today).unwrap_or_default();
-    let activity = if row.is_retained() {
-        std::borrow::Cow::Owned(day.map_or_else(|| row.activity.clone(), |day| day.to_string()))
+    let retained = row.is_retained();
+    let state = if retained {
+        ""
     } else {
         match state {
-            State::Running => std::borrow::Cow::Owned(format!("Running · {}", row.activity)),
-            State::Waiting => std::borrow::Cow::Owned(format!("Waiting · {}", row.activity)),
-            State::Idle => std::borrow::Cow::Borrowed(row.activity.as_str()),
+            State::Running => "Running · ",
+            State::Waiting => "Waiting · ",
+            State::Idle => "",
         }
     };
-    let amount = if row.session.usage_available() {
+    let retained_date = day.filter(|_| retained).map(|day| day.to_string());
+    let full_date = retained_date.as_deref().unwrap_or(&row.activity);
+    let time = (!retained)
+        .then(|| compact_activity(&row.session, today))
+        .flatten();
+    let activity = format!("{state}{}", time.as_deref().unwrap_or(full_date));
+    let has_usage = row.session.usage_available();
+    let amount = if has_usage {
         mode.count(tokens, desktop_locale::language(ui))
     } else {
-        "Tokens unavailable".to_owned()
+        "—".to_owned()
     };
-    let cache = if !row.is_retained() {
-        session_cache_label(&row.session)
-    } else {
+    let cache = if retained {
         None
+    } else {
+        session_cache_label(&row.session)
     };
     let calls = call_label(&row.session);
+    let price = session_cost(currency, &row.session);
     let mut name = format!(
-        "{} · {} · {} · {}{}",
+        "{} · {} · {} · {state}{full_date}{}",
         row.title,
         row.session.provider_name(),
-        if row.session.usage_available() {
+        if has_usage {
             format!("{} tokens", format_tokens(tokens))
         } else {
-            amount.clone()
+            "Tokens unavailable".to_owned()
         },
-        activity,
-        if row.is_retained() {
-            " · Retained usage"
-        } else {
-            ""
-        },
+        if retained { " · Retained usage" } else { "" },
     );
     if let Some(calls) = &calls {
         let _ = write!(name, " · {calls} across the session");
@@ -857,58 +904,58 @@ fn session_row(
     if let Some(cache) = &cache {
         let _ = write!(name, " · {cache} cache hit");
     }
-    let metrics = ui
-        .painter()
-        .layout_no_wrap(amount, body.clone(), palette.text);
-    let amount_pos = egui::pos2(right - metrics.size().x, top);
-    let response = if separate_tokens {
-        let split = (amount_pos.x - 3.0).clamp(area.left(), area.right());
+    if let Some(price) = &price {
+        let _ = write!(name, " · {price}");
+    }
+    let text = |label: &str, font: &egui::FontId, width: f32, color| {
+        egui::WidgetText::from(RichText::new(label).font(font.clone()).color(color)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            width.max(1.0),
+            egui::TextStyle::Body,
+        )
+    };
+    let metrics_limit = area.width() * 0.55;
+    let amount = text(&amount, &layout.title, metrics_limit, palette.text);
+    let price = price.map(|price| text(&price, &layout.detail, metrics_limit, palette.secondary));
+    let metrics_width = amount
+        .size()
+        .x
+        .max(price.as_ref().map_or(0.0, |label| label.size().x))
+        .max(66.0_f32.min(metrics_limit));
+    let amount_pos = egui::pos2(right - amount.size().x, top);
+    if mode.enabled() && has_usage {
         let count = egui::Rect::from_min_max(
-            egui::pos2(split, area.top()),
-            egui::pos2(area.right(), top + metrics.size().y + 3.0),
+            egui::pos2((amount_pos.x - 3.0).max(area.left()), area.top()),
+            egui::pos2(area.right(), model_top),
         );
-        let id = egui::Id::unique(("session-result", row.session.tool.name(), &row.session.id));
-        let response = ui.interact(area, id, egui::Sense::click());
         let value = ui.interact(count, id.with("tokens"), egui::Sense::click());
         mode.decorate(ui, value, || format_tokens(tokens))
             .on_hover_text(mode.hint());
-        response
-    } else {
-        response
-    };
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if response.hovered() {
-        ui.painter().rect_filled(area, 4, palette.card);
+        ui.painter().rect_filled(area, 8, palette.card);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             area.shrink(1.0),
-            4,
+            8,
             egui::Stroke::new(1.0, color),
             egui::StrokeKind::Inside,
         );
     }
-    let title = egui::WidgetText::from(
-        RichText::new(&row.title)
-            .strong()
-            .monospace()
-            .color(palette.text),
-    )
-    .into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (right - left - metrics.size().x - 26.0).max(1.0),
-        egui::TextStyle::Body,
-    );
+    let text_width = right - left - metrics_width - 8.0;
+    let title = text(&row.title, &layout.title, text_width, palette.text);
     home::tool_mark(
         ui,
-        egui::pos2(left + 4.0, top + body.size * 0.55),
+        egui::pos2(area.left() + 6.0, top + layout.title_height / 2.0),
         row.session.tool,
         palette.text,
     );
     ui.painter()
-        .galley(egui::pos2(left + 15.0, top), title, palette.text);
-    ui.painter().galley(amount_pos, metrics, palette.text);
+        .galley(egui::pos2(left, top), title, palette.text);
+    ui.painter().galley(amount_pos, amount, palette.text);
     let model = row
         .session
         .models
@@ -918,71 +965,78 @@ fn session_row(
             || row.session.provider_name(),
             |(name, _)| model_label(aliases, name),
         );
-    let price = session_cost(currency, &row.session).map(|amount| {
-        ui.painter()
-            .layout_no_wrap(amount, small.clone(), palette.secondary)
-    });
-    let price_width = price.as_ref().map_or(0.0, |price| price.size().x + 8.0);
     if let Some(price) = price {
         ui.painter().galley(
-            egui::pos2(right - price.size().x, top + body.size + 3.0),
+            egui::pos2(right - price.size().x, model_top),
             price,
             palette.secondary,
         );
     }
-    let activity_top = top + body.size + 3.0 + small.size * 1.12;
-    let activity_metrics = match (calls, cache) {
-        (Some(calls), Some(cache)) => Some(format!("{calls} · {cache}")),
-        (calls, cache) => calls.or(cache),
-    };
-    let mut metrics_width = 0.0;
-    if let Some(metrics) = activity_metrics {
-        let label = egui::WidgetText::from(RichText::new(metrics).small().color(palette.secondary))
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Truncate),
-                ((right - left) * 0.6).max(1.0),
-                egui::TextStyle::Small,
-            );
-        metrics_width = label.size().x + 8.0;
-        ui.painter().galley(
-            egui::pos2(right - label.size().x, activity_top),
-            label,
-            palette.secondary,
-        );
-    }
     let provider = row.session.provider_name();
-    let detail = if row.is_retained() {
+    let detail = if retained {
         std::borrow::Cow::Borrowed("Retained usage")
     } else if matches!(row.session.tool, Tool::Claude | Tool::Codex) || provider == model {
         std::borrow::Cow::Borrowed(model)
     } else {
         std::borrow::Cow::Owned(format!("{provider} · {model}"))
     };
-    for (text, y, reserved) in [
-        (detail.as_ref(), top + body.size + 3.0, price_width),
-        (activity.as_ref(), activity_top, metrics_width),
-    ] {
-        let galley = egui::WidgetText::from(
-            RichText::new(text)
-                .small()
-                .monospace()
-                .color(palette.secondary),
-        )
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            (right - left - 15.0 - reserved).max(1.0),
-            egui::TextStyle::Small,
-        );
+    let draw_detail = |label, x, y| {
         ui.painter()
-            .galley(egui::pos2(left + 15.0, y), galley, palette.secondary);
-    }
-    let bar = egui::Rect::from_min_max(
-        egui::pos2(left, area.bottom() - 7.0),
-        egui::pos2(right, area.bottom()),
+            .galley(egui::pos2(x, y), label, palette.secondary);
+    };
+    draw_detail(
+        text(&detail, &layout.detail, text_width, palette.secondary),
+        left,
+        model_top,
     );
-    paint_bar(ui, bar, tokens as f32 / max.max(1) as f32, color);
+    let metadata = match (calls, cache) {
+        (Some(calls), Some(cache)) => Some(format!("{calls} · {cache}")),
+        (calls, cache) => calls.or(cache),
+    };
+    let activity_width = right - left;
+    let combined = metadata
+        .as_ref()
+        .map(|metrics| format!("{activity} · {metrics}"));
+    let line = text(
+        combined.as_deref().unwrap_or(&activity),
+        &layout.detail,
+        activity_width,
+        palette.secondary,
+    );
+    if let Some(metrics) = metadata.filter(|_| line.elided) {
+        let metrics = text(&metrics, &layout.detail, activity_width, palette.secondary);
+        let metrics_x = right - metrics.size().x;
+        let activity = text(
+            &activity,
+            &layout.detail,
+            metrics_x - left - 6.0,
+            palette.secondary,
+        );
+        draw_detail(activity, left, activity_top);
+        draw_detail(metrics, metrics_x, activity_top);
+    } else {
+        draw_detail(line, left, activity_top);
+    }
+    let bar = egui::Rect::from_min_size(
+        egui::pos2(
+            area.left(),
+            activity_top + layout.detail_height + SessionRowLayout::BAR_GAP,
+        ),
+        egui::vec2((right - area.left()).max(0.0), SessionRowLayout::BAR_HEIGHT),
+    );
+    ui.painter()
+        .rect_filled(bar, 2, palette.secondary.gamma_multiply(0.20));
+    if has_usage && tokens > 0 {
+        let fraction = (tokens as f32 / max.max(1) as f32).clamp(0.02, 1.0);
+        let fill =
+            egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
+        ui.painter().rect_filled(fill, 2, color);
+    }
+    ui.painter().hline(
+        bar.x_range(),
+        area.bottom() - 1.0,
+        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.16)),
+    );
     response.on_hover_text(name)
 }
 
@@ -1709,10 +1763,11 @@ mod tests {
                 ..Default::default()
             };
             let mut output = context.run_ui(input, |ui| {
+                let layout = SessionRowLayout::new(ui);
                 session_row(
                     ui,
                     row,
-                    62.0,
+                    &layout,
                     290,
                     &Aliases::default(),
                     currency,
@@ -1728,13 +1783,49 @@ mod tests {
                 })
                 .collect();
             assert!(texts.contains(&"290"), "{texts:?}");
-            assert_eq!(texts.contains(&"2 calls · 40%"), shows_metrics, "{texts:?}");
+            assert_eq!(
+                texts.iter().any(|text| text.contains("2 calls · 40%")),
+                shows_metrics,
+                "{texts:?}"
+            );
             assert_eq!(
                 texts.iter().any(|text| text.starts_with("Waiting")),
                 shows_metrics,
                 "{texts:?}"
             );
             output.textures_delta.clear();
+
+            let mut compact = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(212.5, 390.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    egui::Frame::new().inner_margin(15).show(ui, |ui| {
+                        session_row(
+                            ui,
+                            row,
+                            &SessionRowLayout::new(ui),
+                            290,
+                            &Aliases::default(),
+                            currency,
+                            (SessionRange::AllDates, today, State::Waiting),
+                        );
+                    });
+                },
+            );
+            let visible_metrics = compact.shapes.iter().any(|shape| {
+                matches!(&shape.shape, Shape::Text(text)
+                    if !text.galley.elided && text.galley.text().contains("2 calls · 40%"))
+            });
+            assert_eq!(visible_metrics, shows_metrics);
+            compact.textures_delta.clear();
 
             detail_tokens::configure(&context, true, detail_tokens::Units::Western);
             let frame = |events| {
@@ -1749,10 +1840,11 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
+                        let layout = SessionRowLayout::new(ui);
                         result = Some(session_row(
                             ui,
                             row,
-                            62.0,
+                            &layout,
                             290,
                             &Aliases::default(),
                             currency,
@@ -1788,6 +1880,171 @@ mod tests {
             assert!(click(egui::pos2(card.right() - 10.0, card.bottom() - 12.0)));
             assert!(click(egui::pos2(card.left() + 28.0, card.top() + 7.0)));
         }
+    }
+
+    #[test]
+    fn compact_activity_uses_local_day_and_omits_invalid_times() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let timestamp = Local
+            .from_local_datetime(&day.and_hms_opt(13, 45, 0).unwrap())
+            .single()
+            .unwrap();
+        let mut session = Session {
+            tool: Tool::Codex,
+            id: "generated".into(),
+            last_active_ms: Some(timestamp.timestamp_millis()),
+            tokens: Tokens::default(),
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        assert_eq!(compact_activity(&session, day).as_deref(), Some("13:45"));
+        assert_eq!(
+            compact_activity(&session, day.succ_opt().unwrap()).as_deref(),
+            Some("12/16 13:45")
+        );
+        for invalid in [None, Some(0), Some(i64::MAX)] {
+            session.last_active_ms = invalid;
+            assert_eq!(compact_activity(&session, day), None);
+        }
+    }
+
+    #[test]
+    fn focused_session_keeps_its_id_when_the_list_reorders() {
+        use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let dir = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(dir.path()).display();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let fixture = |tool, id: &str, output| Session {
+            tool,
+            id: id.into(),
+            last_active_ms: None,
+            tokens: Tokens {
+                output,
+                ..Tokens::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: Some(1),
+        };
+        let index = crate::session_history::SessionIndex::new(
+            vec![
+                fixture(Tool::Codex, "shared-id", 340),
+                fixture(Tool::Claude, "shared-id", 290),
+                fixture(Tool::Codex, "refresh-id", 400),
+                fixture(Tool::Reasonix, "unknown-id", 1_000),
+            ],
+            Default::default(),
+        );
+        let find = |tool, id: &str| {
+            index
+                .rows
+                .iter()
+                .position(|row| row.session.tool == tool && row.session.id == id)
+                .unwrap()
+        };
+        let codex = find(Tool::Codex, "shared-id");
+        let claude = find(Tool::Claude, "shared-id");
+        let inserted = find(Tool::Codex, "refresh-id");
+        let unknown = find(Tool::Reasonix, "unknown-id");
+        let mut view = SessionView {
+            index: Some(index),
+            matches: vec![codex, claude],
+            max_tokens: 340,
+            ..Default::default()
+        };
+        let frame = |view: &mut SessionView, width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    view.list(
+                        ui,
+                        &Aliases::default(),
+                        currency,
+                        (SessionRange::AllDates, day),
+                        &[],
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let row_button = |tree: &TreeUpdate, provider: &str, count: &str| {
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label().is_some_and(|label| {
+                            label.starts_with(provider)
+                                && label.contains("shared-id")
+                                && label.contains(count)
+                        })
+                })
+                .expect("session button");
+            (*id, node.bounds().unwrap())
+        };
+        let action = |target_node, action| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let original = frame(&mut view, 900.0, vec![]);
+        let (codex_id, _) = row_button(&original, "Codex", "340 tokens");
+        let (claude_id, _) = row_button(&original, "Claude Code", "290 tokens");
+        assert_ne!(codex_id, claude_id);
+        let focused = frame(&mut view, 900.0, vec![action(codex_id, Action::Focus)]);
+        assert_eq!(focused.focus, codex_id);
+        view.matches = vec![inserted, claude, codex, unknown];
+        view.max_tokens = 400;
+        detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
+        let refreshed = frame(&mut view, 212.5, vec![]);
+        let (id, rect) = row_button(&refreshed, "Codex", "340 tokens");
+        assert_eq!(id, codex_id);
+        assert_eq!(refreshed.focus, codex_id);
+        assert!(rect.x0 >= 0.0 && rect.x1 <= 212.5, "{rect:?}");
+        assert!(refreshed.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label().is_some_and(|label| {
+                    label.contains("unknown-id") && label.contains("Tokens unavailable")
+                })
+        }));
+        frame(&mut view, 212.5, vec![action(codex_id, Action::Click)]);
+        assert_eq!(view.selected, Some(codex));
+
+        view.selected = None;
+        view.range = SessionRange::AllDates;
+        let models = ModelSettings::open(dir.path(), dir.path());
+        let mut unknown_color = egui::Color32::TRANSPARENT;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            unknown_color = Palette::workspace(ui).tool_color(Tool::Reasonix);
+            view.results_ui(ui, day, &models, currency, &[]);
+        });
+        assert_eq!(view.max_tokens, 400);
+        assert!(!output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.fill == unknown_color)
+        }));
+        output.textures_delta.clear();
     }
 
     #[test]
