@@ -134,6 +134,7 @@ enum Action {
     DashboardToggleRange(Period),
     DashboardMainRangesFixture(dashboard_dates::MainFixture),
     DashboardWindowTab(dashboard_window::Pane),
+    DashboardWindowSettings(Option<dashboard_window::SettingsPage>),
     DashboardActivityStage(activity_stage::Stage),
     DashboardActivityMetric(activity_stage::Metric),
     DashboardActivityDay(Option<NaiveDate>),
@@ -520,6 +521,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 }
                 "dashboard-flow-details-on" => Action::DashboardFlowHover(true),
                 "dashboard-flow-details-off" => Action::DashboardFlowHover(false),
+                "dashboard-settings-open" => {
+                    Action::DashboardWindowSettings(Some(dashboard_window::SettingsPage::Main))
+                }
+                "dashboard-settings-provider-order" => Action::DashboardWindowSettings(Some(
+                    dashboard_window::SettingsPage::ProviderOrder,
+                )),
+                "dashboard-settings-close" => Action::DashboardWindowSettings(None),
                 "dashboard-window-ribbon-tools" => {
                     Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tools)
                 }
@@ -884,6 +892,9 @@ enum BenchmarkEvent {
     DashboardLowerBand {
         period: Period,
         layout: dashboard::LowerBandLayout,
+    },
+    DashboardSettingsLayout {
+        layout: dashboard_window::SettingsLayout,
     },
     DashboardAttribution {
         period: Period,
@@ -4030,6 +4041,9 @@ impl eframe::App for TrayApp {
                 }
                 Action::DashboardFlowHover(enabled) => {
                     self.dashboard_window.set_flow_hover(ctx, enabled);
+                }
+                Action::DashboardWindowSettings(page) => {
+                    self.dashboard_window.benchmark_settings_page(ctx, page);
                 }
                 Action::DashboardLimitsVisible(enabled) => {
                     self.dashboard_window.set_show_limits(ctx, enabled);

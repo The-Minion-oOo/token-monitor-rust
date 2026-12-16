@@ -756,3 +756,16 @@ I used the same 350-token Codex and Claude Code fixture in both apps. Work and A
 | 1440 × 840 | Two columns | 661 | 661 | 14 |
 
 Measurements are in logical pixels at 100% scaling. The replay checks panel widths, their arrangement, and their order after the summary. Their vertical position in the window differed by 1.9 to 6.6 pixels. Native row rendering, scrolling, and drawer focus remain open.
+
+## Dashboard Settings popover
+
+I compared the separate Dashboard with the same generated Codex and Claude Code usage at matching window sizes and 100% scaling. In both apps the Settings and provider-order pages aligned with the Settings trigger and opened 8 logical pixels below it.
+
+| Window | Page | Javis width × height | Rust width × height |
+| --- | --- | ---: | ---: |
+| 760 × 640 | Settings | 320.0 × 565.5 | 320.0 × 572.0 |
+| 760 × 640 | Provider order | 320.0 × 182.4 | 320.5 × 186.0 |
+| 1120 × 760 | Settings | 320.0 × 565.5 | 320.0 × 572.0 |
+| 1120 × 760 | Provider order | 320.0 × 182.4 | 320.5 × 186.0 |
+
+The header position and popover heights still differ. Rust tests covered nested selectors, caption clicks, and keyboard provider order. The native header, focus, and scroll comparison remains open.
