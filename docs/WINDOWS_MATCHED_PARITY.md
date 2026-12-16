@@ -781,3 +781,23 @@ I compared Overview, Trends, Subscriptions, and the return to Overview in both a
 | 1440 × 840 | 360.55 / 357.56 | 234.69 / 233.31 | 1298 / 1298 | 2.99 px |
 
 Positions and sizes are in logical pixels. The measured regions are the Sigma mark, date group, tab group, and Settings button. The native title bar, drag and resize behavior, and matched Light and Dark captures are still open.
+
+## Windows Dashboard frame
+
+The separate Dashboard now uses its in-app header. Both apps kept the selected display mode after restarting.
+
+| Mode | Topmost | Resizable | Move lock |
+| --- | --- | --- | --- |
+| Normal | No | Yes | No |
+| Floating | Yes | Yes | No |
+| Desktop | No | No | Yes |
+
+I compared Overview, Trends, Subscriptions, and the return to Overview in both apps with the same generated Codex and Claude Code usage at 100% scaling. Both apps kept the date group in place while its controls were hidden in Subscriptions.
+
+| Window | Date group width Javis / Rust | View tabs width Javis / Rust | Settings x Javis / Rust | Largest measured difference |
+| --- | ---: | ---: | ---: | ---: |
+| 760 × 640 | 315.31 / 316.69 | 234.69 / 233.31 | 648 / 648 | 1.38 px |
+| 1120 × 760 | 360.55 / 357.56 | 234.69 / 233.31 | 1008 / 1008 | 2.99 px |
+| 1440 × 840 | 360.55 / 357.56 | 234.69 / 233.31 | 1298 / 1298 | 2.99 px |
+
+The Rust tests covered the caption, protected button groups, all eight resize regions, and the Desktop resize lock. The isolated run checked native Rust window styles through mode changes and reopening. Physical drag, Alt+F4, taskbar placement, mixed-DPI behavior, and matched Light and Dark captures remain open.

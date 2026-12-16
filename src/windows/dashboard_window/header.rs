@@ -1,6 +1,6 @@
 use super::{
-    Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates, desktop_locale,
-    emit_benchmark,
+    Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates,
+    dashboard_display_mode, desktop_locale, emit_benchmark,
 };
 use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Ui, pos2, vec2};
 use serde::Serialize;
@@ -224,8 +224,27 @@ pub(super) fn draw(
     ) {
         send(Action::CloseDashboardWindow);
     }
+    let ctx = ui.ctx();
+    let viewport = ctx.viewport_rect();
+    let caption = if content.settings_popup.is_open() {
+        None
+    } else {
+        ctx.input(|input| input.viewport().native_pixels_per_point)
+            .map(|native_scale| {
+                dashboard_display_mode::Caption::new(
+                    viewport,
+                    row.bottom() + row.top() - viewport.top(),
+                    [bounds.dates.union(bounds.panes), bounds.actions],
+                    ctx.pixels_per_point(),
+                    (native_scale * 96.0).round() as u32,
+                )
+            })
+    };
+    if content.caption != caption {
+        content.caption = caption;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
     if benchmark {
-        let viewport = ui.ctx().viewport_rect();
         let rect = |bounds: Rect| [bounds.left(), bounds.top(), bounds.width(), bounds.height()];
         let layout = LayoutEvidence {
             viewport: [viewport.width(), viewport.height()],

@@ -1,18 +1,26 @@
+use super::chrome::{client_hit_point, resize_hit_region};
 use crate::desktop_locale::Text;
-use eframe::egui::{ViewportBuilder, WindowLevel};
+use eframe::egui::{Rect, ViewportBuilder, WindowLevel};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::ptr;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowTextW,
-    GetWindowThreadProcessId, HTBORDER, HTCAPTION, SC_MAXIMIZE, SC_MOVE, SendMessageW, WM_APP,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    GetWindowThreadProcessId, HTBORDER, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, IsZoomed,
+    SC_MAXIMIZE, SC_MOVE, SC_SIZE, SendMessageW, WM_APP, WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 pub(super) const TITLE: &str = "Token Monitor Rust Dashboard";
-const MOVE_LOCK_ID: usize = 1;
+const FRAME_ID: usize = 1;
 const MOVE_LOCK_PROBE: u32 = WM_APP + 0x317;
 const MOVE_LOCK_ACK: LRESULT = 0x544d;
 
@@ -44,6 +52,7 @@ impl Mode {
             WindowLevel::Normal
         };
         builder
+            .with_decorations(false)
             .with_window_level(level)
             .with_resizable(self.can_maximize())
     }
@@ -73,32 +82,98 @@ impl Presentation {
 
 #[derive(Default)]
 pub(super) struct Native {
-    locked: Option<HWND>,
+    frame: Option<AttachedFrame>,
+}
+
+struct AttachedFrame {
+    window: HWND,
+    state: Box<Cell<Option<FrameState>>>,
+}
+
+#[derive(Clone, Copy)]
+struct FrameState {
+    mode: Mode,
+    caption: Option<Caption>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Caption {
+    width: i32,
+    height: i32,
+    dpi: u32,
+    excluded: [[i32; 4]; 2],
+}
+
+impl Caption {
+    pub(super) fn new(
+        viewport: Rect,
+        bottom: f32,
+        excluded: [Rect; 2],
+        scale: f32,
+        dpi: u32,
+    ) -> Self {
+        let px = |point: f32| (point * scale).round() as i32;
+        Self {
+            width: px(viewport.width()),
+            height: px(bottom - viewport.top()),
+            dpi,
+            excluded: excluded.map(|rect| {
+                [
+                    ((rect.left() - viewport.left()) * scale).floor() as i32,
+                    ((rect.top() - viewport.top()) * scale).floor() as i32,
+                    ((rect.right() - viewport.left()) * scale).ceil() as i32,
+                    ((rect.bottom() - viewport.top()) * scale).ceil() as i32,
+                ]
+            }),
+        }
+    }
+
+    fn includes(self, x: i32, y: i32, width: i32, dpi: u32) -> bool {
+        self.width.abs_diff(width) <= 1
+            && self.dpi == dpi
+            && y < self.height
+            && !self.excluded.into_iter().any(|[left, top, right, bottom]| {
+                (left..right).contains(&x) && (top..bottom).contains(&y)
+            })
+    }
 }
 
 impl Native {
-    pub(super) fn locked(&self) -> bool {
-        self.locked.is_some()
+    pub(super) fn attached(&self) -> bool {
+        self.frame.is_some()
     }
 
-    pub(super) fn sync(&mut self, mode: Mode, root: HWND, observe: bool) -> Option<Presentation> {
-        if mode != Mode::Desktop {
-            self.clear();
-            if !observe {
-                return None;
-            }
-        }
-        self.locked = self.locked.filter(|&window| is_dashboard(window));
-        let window = self.locked.or_else(|| find(root))?;
-        // Discovery is limited to this thread, so the subclass is always installed
-        // and removed by the window's own UI thread.
-        if mode == Mode::Desktop
-            && self.locked != Some(window)
-            && unsafe { SetWindowSubclass(window, Some(move_lock), MOVE_LOCK_ID, 0) != 0 }
+    pub(super) fn sync(
+        &mut self,
+        mode: Mode,
+        caption: Option<Caption>,
+        root: HWND,
+        observe: bool,
+    ) -> Option<Presentation> {
+        let state = FrameState { mode, caption };
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| frame.state.get().is_none())
         {
-            self.locked = Some(window);
+            self.clear();
         }
-        observe.then(|| unsafe {
+        let window = if let Some(frame) = &self.frame {
+            frame.state.set(Some(state));
+            frame.window
+        } else {
+            let window = find(root)?;
+            let state = Box::new(Cell::new(Some(state)));
+            let data = (&raw const *state) as usize;
+            // Discovery and installation run on the Dashboard's UI thread. The
+            // callback is removed before dropping the boxed state.
+            if unsafe { SetWindowSubclass(window, Some(window_frame), FRAME_ID, data) } != 0 {
+                self.frame = Some(AttachedFrame { window, state });
+                apply_window_corners(window);
+            }
+            window
+        };
+        (observe && self.attached()).then(|| unsafe {
             let style = GetWindowLongPtrW(window, GWL_STYLE);
             Presentation {
                 mode,
@@ -111,17 +186,24 @@ impl Native {
     }
 
     pub(super) fn clear(&mut self) {
-        if let Some(window) = self.locked.take().filter(|&window| is_dashboard(window)) {
-            // The subclass belongs to this window and callback, and WM_NCDESTROY
-            // also removes it if the OS has already closed the viewport.
-            unsafe { RemoveWindowSubclass(window, Some(move_lock), MOVE_LOCK_ID) };
+        self.frame = None;
+    }
+}
+
+impl Drop for AttachedFrame {
+    fn drop(&mut self) {
+        if self.state.get().is_some() {
+            unsafe { RemoveWindowSubclass(self.window, Some(window_frame), FRAME_ID) };
         }
     }
 }
 
-impl Drop for Native {
-    fn drop(&mut self) {
-        self.clear();
+fn apply_window_corners(window: HWND) {
+    for (attribute, value) in [
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+        (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+    ] {
+        unsafe { DwmSetWindowAttribute(window, attribute as u32, (&raw const value).cast(), 4) };
     }
 }
 
@@ -169,25 +251,56 @@ pub(super) fn find(root: HWND) -> Option<HWND> {
     (!search.matched.is_null()).then_some(search.matched)
 }
 
-unsafe extern "system" fn move_lock(
+unsafe extern "system" fn window_frame(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     subclass: usize,
-    _: usize,
+    data: usize,
 ) -> LRESULT {
-    if message == MOVE_LOCK_PROBE {
-        return MOVE_LOCK_ACK;
+    // AttachedFrame owns this value for the lifetime of the UI-thread callback.
+    let state = unsafe { &*(data as *const Cell<Option<FrameState>>) };
+    if message == WM_NCDESTROY {
+        state.set(None);
+        unsafe { RemoveWindowSubclass(window, Some(window_frame), subclass) };
+        return unsafe { DefSubclassProc(window, message, wparam, lparam) };
     }
-    if is_pinned_command(message, wparam) {
+    let Some(FrameState { mode, caption }) = state.get() else {
+        return unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    };
+    if message == MOVE_LOCK_PROBE {
+        return if mode == Mode::Desktop {
+            MOVE_LOCK_ACK
+        } else {
+            0
+        };
+    }
+    if mode == Mode::Desktop && is_pinned_command(message, wparam) {
         return 0;
     }
-    if message == WM_NCDESTROY {
-        unsafe { RemoveWindowSubclass(window, Some(move_lock), subclass) };
+    if message == WM_NCHITTEST
+        && let Some((POINT { x, y }, rect)) = client_hit_point(window, lparam)
+    {
+        let dpi = unsafe { GetDpiForWindow(window) };
+        if mode != Mode::Desktop {
+            if unsafe { IsZoomed(window) == 0 }
+                && let Some(edge) = resize_hit_region(x, y, rect.right, rect.bottom, dpi.max(96))
+            {
+                return edge as LRESULT;
+            }
+            if caption.is_some_and(|caption| caption.includes(x, y, rect.right, dpi)) {
+                return HTCAPTION as LRESULT;
+            }
+        }
+        return HTCLIENT as LRESULT;
     }
     let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
-    if message == WM_NCHITTEST && result == HTCAPTION as LRESULT {
+    if mode == Mode::Desktop
+        && message == WM_NCHITTEST
+        && (result == HTCAPTION as LRESULT
+            || (HTLEFT as LRESULT..=HTBOTTOMRIGHT as LRESULT).contains(&result))
+    {
         HTBORDER as LRESULT
     } else {
         result
@@ -196,7 +309,7 @@ unsafe extern "system" fn move_lock(
 
 fn is_pinned_command(message: u32, wparam: WPARAM) -> bool {
     let command = (wparam & 0xfff0) as u32;
-    message == WM_SYSCOMMAND && matches!(command, SC_MOVE | SC_MAXIMIZE)
+    message == WM_SYSCOMMAND && matches!(command, SC_MOVE | SC_SIZE | SC_MAXIMIZE)
 }
 
 #[cfg(test)]
@@ -211,6 +324,7 @@ mod tests {
             (Mode::Desktop, WindowLevel::Normal, false),
         ] {
             let builder = mode.apply(ViewportBuilder::default());
+            assert_eq!(builder.decorations, Some(false));
             assert_eq!(builder.window_level, Some(level));
             assert_eq!(builder.resizable, Some(resizable));
         }
@@ -219,8 +333,33 @@ mod tests {
             Mode::Normal
         );
         assert!(is_pinned_command(WM_SYSCOMMAND, SC_MOVE as WPARAM | 2));
+        assert!(is_pinned_command(WM_SYSCOMMAND, SC_SIZE as WPARAM | 3));
         assert!(is_pinned_command(WM_SYSCOMMAND, SC_MAXIMIZE as WPARAM));
         assert!(!is_pinned_command(WM_SYSCOMMAND, 0xf060));
         assert!(!is_pinned_command(WM_NCHITTEST, SC_MOVE as WPARAM));
+    }
+
+    #[test]
+    fn caption_keeps_scaled_control_groups_clickable_and_rejects_stale_geometry() {
+        use eframe::egui::{pos2, vec2};
+
+        let caption = Caption::new(
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 640.0)),
+            50.0,
+            [
+                Rect::from_min_max(pos2(46.0, 9.0), pos2(606.0, 41.0)),
+                Rect::from_min_max(pos2(616.0, 12.0), pos2(738.0, 38.0)),
+            ],
+            1.5,
+            120,
+        );
+        assert!(caption.includes(35, 37, 1140, 120));
+        assert!(!caption.includes(101, 34, 1140, 120));
+        assert!(!caption.includes(924, 18, 1140, 120));
+        assert!(caption.includes(951, 60, 1140, 120));
+        assert!(!caption.includes(35, 76, 1140, 120));
+        assert!(caption.includes(35, 37, 1141, 120));
+        assert!(!caption.includes(35, 37, 1160, 120));
+        assert!(!caption.includes(35, 37, 1140, 144));
     }
 }

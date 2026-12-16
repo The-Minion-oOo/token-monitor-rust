@@ -42,6 +42,10 @@ pub(in crate::windows) struct LayoutEvidence {
 }
 
 impl View {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub(super) fn new(page: Page) -> Self {
         Self {
             open: true,
