@@ -165,6 +165,7 @@ enum Action {
     Activity,
     Projects(ProjectRange),
     SearchSessions(String),
+    InspectSessionActivity,
     OpenSession(String),
     Export(export::BenchmarkRequest),
     Hide,
@@ -462,6 +463,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
                 "sessions" => Action::Sessions,
+                "inspect-session-activity" => Action::InspectSessionActivity,
                 "tools" => Action::Tools,
                 "models" => Action::Models,
                 "codex-limits" => Action::CodexLimits,
@@ -1118,6 +1120,12 @@ enum BenchmarkEvent {
     },
     Sessions {
         matches: usize,
+    },
+    SessionActivity {
+        idle: usize,
+        running: usize,
+        waiting: usize,
+        tokens: u128,
     },
     Turns {
         rows: Vec<Turn>,
@@ -1976,6 +1984,7 @@ struct SessionView {
     focus_details: bool,
     focus_result: Option<(Tool, String)>,
     focused_result: Option<(egui::Id, Tool, String)>,
+    report_activity: bool,
     reset_scroll: bool,
     select_first: bool,
     home_target: Option<(Tool, String)>,
@@ -4216,6 +4225,15 @@ impl eframe::App for TrayApp {
                     self.session_view.search.focus = true;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
+                }
+                Action::InspectSessionActivity => {
+                    if self.benchmark
+                        && self.page == Page::Sessions
+                        && !self.hub_receiver.remote_sessions()
+                        && self.session_view.selected.is_none()
+                    {
+                        self.session_view.report_activity = true;
+                    }
                 }
                 Action::OpenSession(query) => {
                     self.hub_receiver.local_sessions();
