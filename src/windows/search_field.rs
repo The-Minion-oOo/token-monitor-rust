@@ -1,4 +1,4 @@
-use eframe::egui::{Id, Key, Modifiers, TextEdit, Ui};
+use eframe::egui::{self, Id, Key, Modifiers, Response, TextEdit, Ui};
 
 #[derive(Default)]
 pub(super) struct SearchField {
@@ -11,6 +11,34 @@ impl SearchField {
     pub(super) fn button(&mut self, ui: &mut Ui, label: &str) -> (Id, bool) {
         self.open |= self.focus;
         let button = ui.selectable_label(self.open, label);
+        self.toggle(&button)
+    }
+
+    pub(super) fn icon_button(&mut self, ui: &mut Ui, label: &str, height: f32) -> (Id, bool) {
+        self.open |= self.focus;
+        let button = ui.add_sized(
+            [28.0, height],
+            egui::Button::new("").frame_when_inactive(false),
+        );
+        let center = button.rect.center() - egui::vec2(1.0, 1.0);
+        let color = if self.open {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.style().interact(&button).fg_stroke.color
+        };
+        let stroke = egui::Stroke::new(1.25, color);
+        ui.painter().circle_stroke(center, 3.5, stroke);
+        ui.painter().line_segment(
+            [center + egui::vec2(2.5, 2.5), center + egui::vec2(5.0, 5.0)],
+            stroke,
+        );
+        let toggled = self.toggle(&button);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        button.on_hover_text(label);
+        toggled
+    }
+
+    fn toggle(&mut self, button: &Response) -> (Id, bool) {
         let mut changed = false;
         if button.clicked() {
             self.open = !self.open;
@@ -50,6 +78,7 @@ impl SearchField {
             if escape && !has_query {
                 self.open = false;
                 ui.memory_mut(|memory| memory.request_focus(button));
+                ui.ctx().request_repaint();
             } else if clear || escape {
                 self.query.clear();
                 input.request_focus();

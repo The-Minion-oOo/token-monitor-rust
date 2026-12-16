@@ -122,7 +122,7 @@ impl SessionView {
         }
     }
 
-    fn heading(&self, ui: &mut Ui, currency: currency::Display) {
+    fn heading(&self, ui: &mut Ui) {
         let palette = Palette::workspace(ui);
         ui.label(
             RichText::new("TOTAL TOKENS")
@@ -145,34 +145,64 @@ impl SessionView {
                 .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
                 .strong(),
         );
-        if let Some(total) = self.period.as_ref().map(|(_, _, report)| report.total) {
-            if let Some(price) = cost_text(currency, total.cost_usd, total.tokens, total.unpriced) {
-                ui.small(RichText::new(price).monospace().color(palette.secondary));
-            }
-            if total.has_missing_usage {
-                ui.small("Some sessions have unavailable usage.");
-            }
-        }
     }
 
-    fn search_controls(&mut self, ui: &mut Ui) {
+    fn search_controls(&mut self, ui: &mut Ui, price: Option<&str>) {
         let palette = Palette::workspace(ui);
+        let label = if self.by_tokens {
+            "Most tokens"
+        } else {
+            "Newest"
+        };
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let measure = |text: &str| {
+            ui.painter().layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::monospace(font.size),
+                egui::Color32::PLACEHOLDER,
+            )
+        };
+        let sort_text = measure(&format!("⇅ {label}"));
+        let sort_width = sort_text.size().x.ceil() + 14.0;
+        let button_height = (font.size + 10.0).max(28.0);
+        let spacing = ui.spacing().item_spacing.x;
+        let actions_width = sort_width + 28.0 + spacing;
+        let price_fits = price.is_none_or(|price| {
+            measure(price).size().x + actions_width + spacing <= ui.available_width()
+        });
+        let price_label = |ui: &mut Ui, price: &str| {
+            ui.small(RichText::new(price).monospace().color(palette.secondary));
+        };
+        if !price_fits && let Some(price) = price {
+            price_label(ui, price);
+        }
+        let actions_id = ui.make_persistent_id("session-search-actions");
         let (search, toggle_changed) = ui
             .horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let search = self.search.button(ui, "Search sessions");
-                    if ui
-                        .button(if self.by_tokens {
-                            "Most tokens"
-                        } else {
-                            "Newest"
-                        })
-                        .clicked()
-                    {
+                if price_fits && let Some(price) = price {
+                    price_label(ui, price);
+                }
+                let spacer = (ui.available_width() - actions_width - spacing).floor();
+                if spacer > 0.0 {
+                    ui.add_space(spacer);
+                }
+                ui.scope_builder(egui::UiBuilder::new().scope_id(actions_id), |ui| {
+                    let sort = ui.add_sized(
+                        [sort_width, button_height],
+                        egui::Button::new("").frame_when_inactive(false),
+                    );
+                    ui.painter().galley(
+                        sort.rect.center() - sort_text.size() * 0.5,
+                        sort_text,
+                        ui.style().interact(&sort).fg_stroke.color,
+                    );
+                    sort.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                    if sort.clicked() {
                         self.by_tokens = !self.by_tokens;
                         self.invalidate_results();
                     }
-                    search
+                    self.search
+                        .icon_button(ui, "Search sessions", button_height)
                 })
                 .inner
             })
@@ -184,6 +214,8 @@ impl SessionView {
         {
             self.invalidate_results();
         }
+        ui.ctx()
+            .accesskit_node_builder(search, |node| node.set_expanded(self.search.open));
         if let Some(error) = self.error {
             ui.label(error);
             if self.index.is_some() {
@@ -210,7 +242,15 @@ impl SessionView {
     ) -> Option<usize> {
         self.sync_period(today);
         if self.selected.is_none() {
-            self.heading(ui, currency);
+            self.heading(ui);
+            let total = self.period.as_ref().map(|(_, _, report)| report.total);
+            let price = total.and_then(|total| {
+                cost_text(currency, total.cost_usd, total.tokens, total.unpriced)
+            });
+            self.search_controls(ui, price.as_deref());
+            if total.is_some_and(|total| total.has_missing_usage) {
+                ui.small("Some sessions have unavailable usage.");
+            }
         }
         if !matches!(
             self.range,
@@ -244,9 +284,6 @@ impl SessionView {
         }
         if self.home_target_missing {
             ui.small("The session selected on Home is no longer available.");
-        }
-        if self.selected.is_none() {
-            self.search_controls(ui);
         }
         let index = self.index.as_ref()?;
         if index.retained_limited {
@@ -1834,8 +1871,74 @@ mod tests {
     }
 
     #[test]
+    fn search_and_sort_stay_named_and_available_when_price_wraps() {
+        use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut view = SessionView::default();
+        let mut frame = |width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    view.search_controls(ui, Some("€123,456.123456 EUR partial"));
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let button = |tree: &TreeUpdate, label| {
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing button {label}"));
+            (
+                *id,
+                node.bounds().expect("button bounds"),
+                node.is_expanded(),
+            )
+        };
+        let click = |target_node| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let wide = frame(900.0, vec![]);
+        let (search, _, expanded) = button(&wide, "Search sessions");
+        assert_eq!(expanded, Some(false));
+        let (sort, _, _) = button(&wide, "Newest");
+        let narrow = frame(212.5, vec![]);
+        let (narrow_search, search_rect, _) = button(&narrow, "Search sessions");
+        let (narrow_sort, sort_rect, _) = button(&narrow, "Newest");
+        assert_eq!((narrow_search, narrow_sort), (search, sort));
+        assert!(
+            sort_rect.x1 <= search_rect.x0 && search_rect.x1 <= 212.5,
+            "sort {sort_rect:?}, search {search_rect:?}"
+        );
+        frame(212.5, vec![click(sort)]);
+        let opened = frame(212.5, vec![click(search)]);
+        assert_eq!(button(&opened, "Search sessions").2, Some(true));
+        assert_eq!(button(&opened, "Most tokens").0, sort);
+    }
+
+    #[test]
     fn escape_clears_search_then_returns_focus_to_the_toggle() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let mut view = SessionView {
             search: super::super::SearchField {
                 query: "fixture session".into(),
@@ -1845,8 +1948,9 @@ mod tests {
             ..Default::default()
         };
         let frame = |view: &mut SessionView, raw| {
-            let mut output = ctx.run_ui(raw, |ui| view.search_controls(ui));
+            let mut output = ctx.run_ui(raw, |ui| view.search_controls(ui, None));
             output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
         };
         let escape = || egui::RawInput {
             events: vec![egui::Event::Key {
@@ -1858,13 +1962,24 @@ mod tests {
             }],
             ..Default::default()
         };
-        frame(&mut view, egui::RawInput::default());
+        let opened = frame(&mut view, egui::RawInput::default());
+        let (button, _) = opened
+            .nodes
+            .iter()
+            .find(|(_, node)| node.is_expanded() == Some(true))
+            .expect("expanded search button");
         assert!(view.search.open);
         frame(&mut view, escape());
         assert!(view.search.open && view.search.query.is_empty());
         frame(&mut view, egui::RawInput::default());
-        frame(&mut view, escape());
+        let closed = frame(&mut view, escape());
         assert!(!view.search.open);
-        assert!(ctx.memory(|memory| memory.focused().is_some()));
+        assert_eq!(closed.focus, *button);
+        assert!(
+            closed
+                .nodes
+                .iter()
+                .any(|(id, node)| id == button && node.is_expanded() == Some(false))
+        );
     }
 }
