@@ -633,3 +633,15 @@ Choose **3D** in the separate Dashboard to show activity as a skyline. Tower hei
 | After panning right and zooming in | 18 points · 1.15× | 18 points · 1.15× |
 
 The replay checks day selection, returning to 3D from Flow and restarting with the saved metric. Camera and coloring return to their defaults after opening a new Dashboard window. The projection, pointer selection and ordinary wheel routing also have Rust tests. Animated camera easing, matched native captures, and device-scoped history remain open.
+
+### Retained token categories in the separate Windows Dashboard
+
+The Tokens bar uses category counts captured with local session totals. After removing a generated Claude Code log and restarting, I checked the same synthetic dates in both apps.
+
+| Range after restart | Input | Cache read | Cache write | Output | Unclassified | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Yesterday, both apps | 30 | 30 | 5 | 20 | 0 | 85 |
+| Last 7 Days, both apps | 60 | 90 | 15 | 40 | 0 | 205 |
+| Last 7 Days with an older Rust archive row | 60 | 90 | 15 | 40 | 40 | 245 |
+
+The Tools bar still showed 50 Claude and 35 Codex tokens yesterday. Rust tests also cover a session whose categories change while its total stays the same, malformed optional counts, and the archive size limit. When optional counts make a day too large, the archive keeps the numeric usage totals and preserves other source profiles’ breakdowns wherever they fit.

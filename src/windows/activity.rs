@@ -372,14 +372,8 @@ mod tests {
             History {
                 through: today,
                 days: vec![
-                    DailyTotal {
-                        day: excluded,
-                        tokens: crate::usage::core_counts(900, 0),
-                    },
-                    DailyTotal {
-                        day: leap_day,
-                        tokens: crate::usage::core_counts(140, 210),
-                    },
+                    DailyTotal::new(excluded, crate::usage::core_counts(900, 0)),
+                    DailyTotal::new(leap_day, crate::usage::core_counts(140, 210)),
                 ]
                 .into(),
             },
