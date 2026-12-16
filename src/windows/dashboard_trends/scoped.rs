@@ -246,55 +246,37 @@ impl View {
     }
 
     pub(in crate::windows) fn draw_scoped(&mut self, ui: &mut Ui, frame: &Frame, benchmark: bool) {
-        self.controls.dates(ui, &mut self.period);
-        ui.horizontal_wrapped(|ui| {
-            self.controls.chart_controls(ui, &mut self.breakdown);
-            let Some(report) = &frame.report else {
-                return;
-            };
-            let by_model = self.breakdown == TrendBreakdown::Model;
-            let keys: BTreeSet<_> = report
-                .days
-                .values()
+        egui::ScrollArea::vertical()
+            .id_salt("dashboard-trends")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.draw_scoped_cards(ui, frame, benchmark));
+    }
+
+    fn draw_scoped_cards(&mut self, ui: &mut Ui, frame: &Frame, benchmark: bool) {
+        let mut card = data_card_frame(ui).begin(ui);
+        let inside = &mut card.content_ui;
+        inside.set_min_width(inside.available_width());
+        self.separate_toolbar(inside, &frame.aliases, benchmark, |axis, selected| {
+            let by_model = axis == TrendBreakdown::Model;
+            frame
+                .report
+                .iter()
+                .flat_map(|report| report.days.values())
                 .flat_map(|day| series(day, by_model).keys())
-                .collect();
-            if by_model {
-                selection(
-                    ui,
-                    "models",
-                    &mut self.controls.model_query,
-                    &mut self.controls.models,
-                    |selected| {
-                        keys.into_iter()
-                            .chain(selected.iter())
-                            .collect::<BTreeSet<_>>()
-                            .into_iter()
-                            .map(|key| {
-                                (
-                                    super::super::model_label(&frame.aliases, key).to_owned(),
-                                    key.clone(),
-                                )
-                            })
-                            .collect()
-                    },
-                );
-            } else {
-                selection(
-                    ui,
-                    "tools",
-                    &mut self.controls.tool_query,
-                    &mut self.controls.tools,
-                    |selected| {
-                        keys.into_iter()
-                            .chain(selected.iter())
-                            .collect::<BTreeSet<_>>()
-                            .into_iter()
-                            .map(|key| (series_label(key, false).to_owned(), key.clone()))
-                            .collect()
-                    },
-                );
-            }
+                .chain(selected)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|key| {
+                    let label = if by_model {
+                        super::super::model_label(&frame.aliases, key)
+                    } else {
+                        series_label(key, false)
+                    };
+                    (label.to_owned(), key.clone())
+                })
+                .collect()
         });
+        inside.add_space(8.0);
         let by_model = self.breakdown == TrendBreakdown::Model;
         let picks = if by_model {
             self.controls.models.iter().map(String::as_str).collect()
@@ -318,10 +300,10 @@ impl View {
             ledger: None,
         });
         if partial {
-            ui.small("Some devices did not provide daily History.");
+            inside.small("Some devices did not provide daily History.");
         }
         if points.is_empty() {
-            ui.small(if frame.report.is_some() {
+            inside.small(if frame.report.is_some() {
                 "No recorded daily history."
             } else {
                 "Device History is unavailable."
@@ -329,6 +311,7 @@ impl View {
             if let Some(evidence) = evidence {
                 self.report_scoped_evidence(evidence);
             }
+            card.end(ui);
             return;
         }
         let days: Vec<_> = points
@@ -349,7 +332,7 @@ impl View {
             })
             .collect();
         let incomplete = points.iter().map(|point| point.amount.is_none()).collect();
-        let palette = Palette::workspace(ui);
+        let palette = Palette::workspace(inside);
         let chart = if by_model {
             ModelChart::from_series(counts, palette, incomplete)
         } else {
@@ -374,25 +357,32 @@ impl View {
         } else {
             &no_aliases
         };
-        let ledger = egui::ScrollArea::vertical()
-            .id_salt("dashboard-trends")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if !self.controls.pricing {
-                    self.controls
-                        .draw(ui, &days, &days, BarMode::Model(&chart, aliases), false);
-                    ui.add_space(8.0);
-                }
-                dashboard_trend_costs::draw_scoped(
-                    ui,
-                    &points,
-                    &chart,
-                    &self.controls,
-                    by_model,
-                    (aliases, frame.currency, !picks.is_empty(), benchmark),
-                )
-            })
-            .inner;
+        let prices = dashboard_trend_costs::scoped_prices(&points, &chart, by_model);
+        let mode = BarMode::Model(&chart, aliases);
+        if self.controls.pricing {
+            dashboard_trend_costs::price_panel(
+                inside,
+                &prices,
+                Some(&chart),
+                self.controls.graph,
+                by_model,
+                (aliases, frame.currency),
+            );
+        } else {
+            self.controls.plot(inside, &days, mode);
+        }
+        card.end(ui);
+        ui.add_space(8.0);
+        let ledger = dashboard_trend_costs::scoped_ledger(
+            ui,
+            &points,
+            &prices,
+            by_model,
+            (aliases, frame.currency, !picks.is_empty(), benchmark),
+        );
+        if !self.controls.pricing {
+            exact_counts(ui, &days, mode);
+        }
         if let Some(mut evidence) = evidence {
             evidence.ledger = ledger;
             self.report_scoped_evidence(evidence);
