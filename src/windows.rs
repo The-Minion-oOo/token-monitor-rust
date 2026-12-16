@@ -13,6 +13,7 @@ mod currency;
 mod dashboard;
 mod dashboard_attribution;
 mod dashboard_dates;
+mod dashboard_display_mode;
 mod dashboard_history_summary;
 mod dashboard_limits;
 mod dashboard_ribbon;
@@ -138,6 +139,7 @@ enum Action {
     DashboardCalendar(billing_calendar::Control),
     DashboardBillingChart(billing_history::Control),
     DashboardVelocity(bool),
+    DashboardDisplayMode(dashboard_display_mode::Mode),
     DashboardLimitsVisible(bool),
     DashboardLimitsHighlight(bool),
     DashboardLimitsOrder(Option<dashboard_limits::Provider>),
@@ -490,6 +492,13 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "dashboard-window-close" => Action::CloseDashboardWindow,
                 "dashboard-window-velocity-on" => Action::DashboardVelocity(true),
                 "dashboard-window-velocity-off" => Action::DashboardVelocity(false),
+                line if line.starts_with("dashboard-display-mode ") => {
+                    let Ok(mode) = serde_json::from_str(&line["dashboard-display-mode ".len()..])
+                    else {
+                        continue;
+                    };
+                    Action::DashboardDisplayMode(mode)
+                }
                 "dashboard-window-ribbon-tools" => {
                     Action::DashboardRibbon(dashboard_ribbon::RibbonGrouping::Tools)
                 }
@@ -817,6 +826,9 @@ enum BenchmarkEvent {
         visible: bool,
         running_in_hero: usize,
         has_rate: bool,
+    },
+    DashboardDisplayMode {
+        presentation: dashboard_display_mode::Presentation,
     },
     DashboardLimits {
         presentation: dashboard_limits::Presentation,
@@ -3973,6 +3985,9 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.set_show_velocity(ctx, enabled);
                     self.sync_detail_visibility(ctx);
                 }
+                Action::DashboardDisplayMode(mode) => {
+                    self.dashboard_window.set_display_mode(ctx, mode);
+                }
                 Action::DashboardLimitsVisible(enabled) => {
                     self.dashboard_window.set_show_limits(ctx, enabled);
                     self.sync_quota_demand();
@@ -4076,6 +4091,8 @@ impl eframe::App for TrayApp {
                 }
             }
         }
+        self.dashboard_window
+            .sync_display_mode(ctx, frame_window(frame), self.benchmark);
         let visible_status = self.visible
             && !self.quitting
             && self.page == Page::ProviderStatus

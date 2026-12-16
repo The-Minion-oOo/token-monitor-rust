@@ -7,7 +7,7 @@ use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_limits::{Provider, claude_source};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
 use super::{billing_calendar, billing_history};
-use super::{dashboard_dates, dashboard_ribbon, dashboard_trends};
+use super::{dashboard_dates, dashboard_display_mode, dashboard_ribbon, dashboard_trends};
 use crate::desktop_locale::{self, Text};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc::Sender};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
@@ -148,6 +149,7 @@ pub(super) struct Preferences {
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     pub(super) activity_stage: Stage,
     pub(super) activity_metric: Metric,
+    display_mode: dashboard_display_mode::Mode,
     date_buttons: dashboard_dates::Choices,
 }
 
@@ -161,6 +163,7 @@ impl Default for Preferences {
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
             activity_stage: Stage::default(),
             activity_metric: Metric::default(),
+            display_mode: dashboard_display_mode::Mode::default(),
             date_buttons: dashboard_dates::Choices::default(),
         }
     }
@@ -240,6 +243,10 @@ pub(super) struct Window {
     models: Option<Arc<crate::usage::ModelTrends>>,
     fetch_error: Option<&'static str>,
     benchmark_state: Option<(bool, bool)>,
+    native_viewport: bool,
+    display_native: dashboard_display_mode::Native,
+    reported_display: Option<dashboard_display_mode::Presentation>,
+    display_retry_until: Option<Instant>,
 }
 
 impl Window {
@@ -293,6 +300,10 @@ impl Window {
             models: None,
             fetch_error: None,
             benchmark_state: None,
+            native_viewport: false,
+            display_native: dashboard_display_mode::Native::default(),
+            reported_display: None,
+            display_retry_until: None,
         }
     }
 
@@ -324,6 +335,10 @@ impl Window {
                     .close_dialogs(ctx, id());
             }
             self.persist();
+            self.display_native.clear();
+            self.native_viewport = false;
+            self.reported_display = None;
+            self.display_retry_until = None;
             self.builder = None;
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -503,6 +518,24 @@ impl Window {
                             if grouping != content.preferences.ribbon_grouping {
                                 content.preferences.ribbon_grouping = grouping;
                                 send(Action::DashboardRibbon(grouping));
+                            }
+                            let mut mode = content.preferences.display_mode;
+                            egui::ComboBox::from_label(desktop_locale::text(
+                                ui,
+                                Text::DashboardDisplayMode,
+                            ))
+                            .selected_text(desktop_locale::text(ui, mode.label()))
+                            .show_ui(ui, |ui| {
+                                for choice in dashboard_display_mode::Mode::ALL {
+                                    ui.selectable_value(
+                                        &mut mode,
+                                        choice,
+                                        desktop_locale::text(ui, choice.label()),
+                                    );
+                                }
+                            });
+                            if mode != content.preferences.display_mode {
+                                send(Action::DashboardDisplayMode(mode));
                             }
                             if ui
                                 .button(desktop_locale::text(ui, Text::OpenAppSettings))
@@ -852,6 +885,31 @@ impl Window {
         self.sync_range_buttons(ctx);
     }
 
+    pub(super) fn set_display_mode(&mut self, ctx: &Context, mode: dashboard_display_mode::Mode) {
+        if self.preferences.display_mode != mode {
+            let preferences = Preferences {
+                display_mode: mode,
+                ..self.preferences
+            };
+            self.save_preferences(ctx, preferences);
+            if self.preferences.display_mode == mode {
+                self.builder = self.builder.take().map(|builder| mode.apply(builder));
+                self.reported_display = None;
+                self.display_retry_until = Some(Instant::now() + Duration::from_secs(1));
+                if self.shown() {
+                    ctx.send_viewport_cmd_to(
+                        id(),
+                        ViewportCommand::EnableButtons {
+                            close: true,
+                            minimized: true,
+                            maximize: mode.can_maximize(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     fn sync_range_buttons(&mut self, ctx: &Context) {
         let order = self.preferences.date_buttons.order(&self.main_ranges);
         self.period = self.main_ranges.select(&order, Some(self.period));
@@ -999,11 +1057,14 @@ impl Window {
             minimum = minimum.min(available);
             size = size.min(available);
         }
-        ViewportBuilder::default()
-            .with_title("Token Monitor Rust Dashboard")
-            .with_taskbar(true)
-            .with_min_inner_size(minimum)
-            .with_inner_size(size.max(minimum))
+        self.preferences.display_mode.apply(
+            ViewportBuilder::default()
+                .with_title(dashboard_display_mode::TITLE)
+                .with_taskbar(true)
+                .with_maximize_button(self.preferences.display_mode.can_maximize())
+                .with_min_inner_size(minimum)
+                .with_inner_size(size.max(minimum)),
+        )
     }
 
     pub(super) fn sync_native_state(&mut self, ctx: &Context, benchmark: bool) {
@@ -1032,6 +1093,36 @@ impl Window {
         }
     }
 
+    pub(super) fn sync_display_mode(&mut self, ctx: &Context, root: Option<HWND>, benchmark: bool) {
+        if let Some(root) = root
+            && self.native_viewport
+            && !self.minimized
+        {
+            let mode = self.preferences.display_mode;
+            let presentation = self
+                .display_native
+                .sync(mode, root, benchmark)
+                .filter(|state| state.applied());
+            if let Some(presentation) = presentation
+                && self.reported_display != Some(presentation)
+            {
+                self.reported_display = Some(presentation);
+                emit_benchmark(BenchmarkEvent::DashboardDisplayMode { presentation });
+            }
+            let should_retry = (benchmark && presentation.is_none())
+                || (mode == dashboard_display_mode::Mode::Desktop && !self.display_native.locked());
+            if should_retry
+                && self
+                    .display_retry_until
+                    .is_some_and(|deadline| Instant::now() < deadline)
+            {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            } else {
+                self.display_retry_until = None;
+            }
+        }
+    }
+
     fn report_state(&mut self, minimized: bool, native: bool) {
         self.benchmark_state = Some((minimized, native));
         emit_benchmark(BenchmarkEvent::SeparateDashboard {
@@ -1045,6 +1136,10 @@ impl Window {
         if !self.shown() {
             return;
         }
+        if state.native && !self.native_viewport {
+            self.display_retry_until = Some(Instant::now() + Duration::from_secs(1));
+        }
+        self.native_viewport = state.native;
         if state.closed {
             self.close(ctx, benchmark);
             return;
@@ -1266,6 +1361,35 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_mode_survives_reopen_and_a_failed_save_keeps_the_native_builder() {
+        use dashboard_display_mode::Mode;
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        let mut window = load();
+        window.open(&ctx);
+        window.set_display_mode(&ctx, Mode::Desktop);
+        assert_eq!(window.builder.as_ref().unwrap().resizable, Some(false));
+        let mut reopened = load();
+        reopened.open(&ctx);
+        assert_eq!(reopened.preferences.display_mode, Mode::Desktop);
+        let file = directory.path().join("occupied");
+        std::fs::write(&file, "").unwrap();
+        reopened.preferences_file = file.join("settings.json");
+        reopened.set_display_mode(&ctx, Mode::Floating);
+        assert_eq!(reopened.preferences.display_mode, Mode::Desktop);
+        assert_eq!(reopened.builder.as_ref().unwrap().resizable, Some(false));
+        assert!(reopened.content.lock().unwrap().settings_error);
+    }
 
     #[test]
     fn standalone_activity_rebuilds_only_after_the_current_detail_revision_arrives() {
