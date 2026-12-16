@@ -703,3 +703,18 @@ I switched between the three Display mode options in Javis v0.109.0 and Rust, th
 | Desktop pinned | Off | Disabled | Disabled | On |
 
 The table records the Rust window state. Javis uses the same topmost, draggable, and resizable settings in its native window. A side-by-side check of the caption and background is still open.
+
+### Background in the separate Windows Dashboard
+
+I switched all six Background choices in Javis v0.109.0 and Rust on the same Windows host. Solid used an opaque fill in both apps. The other choices used the same 35 percent Dashboard tint for this fixture. Changing the Dashboard preference left the main app setting in place.
+
+| Dashboard choice | Rust material on the test host | Dashboard tint alpha |
+| --- | --- | ---: |
+| Inherit from app | Acrylic | 89/255 |
+| Solid | No system backdrop | 255/255 |
+| Acrylic | Acrylic | 89/255 |
+| Mica | Mica | 89/255 |
+| Mica Alt | Mica Alt | 89/255 |
+| Accent Blur | Accent policy, system backdrop cleared | 89/255 |
+
+I checked Windows’s reported material type when switching out of Accent Blur to Mica, and reopened the Dashboard and restarted the app with Mica Alt selected. The test checked the saved preference, DWM attributes, and the renderer’s tint. Native side-by-side captures of the composited background remain open. [Windows backdrop types](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)
