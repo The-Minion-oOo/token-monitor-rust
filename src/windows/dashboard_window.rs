@@ -1,4 +1,6 @@
 use super::activity::ActivityView;
+mod settings_popup;
+
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::billing::{self, Billing};
@@ -6,7 +8,7 @@ use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
-use super::{Action, BenchmarkEvent, Period, emit_benchmark, ordered_rows, profile_json, surface};
+use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
 use super::{billing_calendar, billing_history};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
@@ -20,6 +22,8 @@ use std::sync::{Arc, Mutex, mpsc::Sender};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
 const MINIMUM_SIZE: [f32; 2] = [720.0, 520.0];
@@ -179,6 +183,7 @@ impl Default for Preferences {
 struct WindowContent {
     preferences: Preferences,
     settings_error: bool,
+    settings_popup: settings_popup::View,
     background: Option<dashboard_backdrop::Presentation>,
     claude_quota: Option<DashboardQuota>,
     pane: Pane,
@@ -198,6 +203,7 @@ impl WindowContent {
         Self {
             preferences,
             settings_error: false,
+            settings_popup: settings_popup::View::default(),
             background: None,
             claude_quota: None,
             pane: Pane::Overview,
@@ -354,6 +360,10 @@ impl Window {
             self.display_retry_until = None;
             self.background_native = dashboard_backdrop::Native::default();
             self.background_retry_until = None;
+            self.content
+                .lock()
+                .expect("Dashboard content")
+                .settings_popup = settings_popup::View::default();
             self.builder = None;
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -436,195 +446,8 @@ impl Window {
                         refresh = ui
                             .button(desktop_locale::text(ui, Text::RefreshUsage))
                             .clicked();
-                        ui.menu_button(desktop_locale::text(ui, Text::Settings), |ui| {
-                            if ui
-                                .checkbox(
-                                    &mut content.preferences.show_velocity,
-                                    desktop_locale::text(ui, Text::DashboardLiveVelocity),
-                                )
-                                .changed()
-                            {
-                                send(Action::DashboardVelocity(content.preferences.show_velocity));
-                            }
-                            let mut limits = content.preferences.show_limits;
-                            if ui
-                                .checkbox(&mut limits, desktop_locale::text(ui, Text::Limits))
-                                .changed()
-                            {
-                                send(Action::DashboardLimitsVisible(limits));
-                            }
-                            let mut highlight = content.preferences.highlight_low_limits;
-                            if ui
-                                .checkbox(
-                                    &mut highlight,
-                                    desktop_locale::text(ui, Text::DashboardLimitsHighlight),
-                                )
-                                .changed()
-                            {
-                                send(Action::DashboardLimitsHighlight(highlight));
-                            }
-                            egui::CollapsingHeader::new(desktop_locale::text(
-                                ui,
-                                Text::DashboardLimitProviderOrder,
-                            ))
-                            .show(ui, |ui| {
-                                let first = content.preferences.preferred_limit_provider;
-                                let order = Provider::order(first);
-                                if ordered_rows::edit(ui, order.map(Provider::label), None)
-                                    .is_some()
-                                {
-                                    send(Action::DashboardLimitsOrder(Some(order[1])));
-                                }
-                                if ui
-                                    .add_enabled(
-                                        first.is_some(),
-                                        egui::Button::new(desktop_locale::text(
-                                            ui,
-                                            Text::DashboardLimitAutomaticOrder,
-                                        )),
-                                    )
-                                    .clicked()
-                                {
-                                    send(Action::DashboardLimitsOrder(None));
-                                }
-                            });
-                            let date_buttons = content.preferences.date_buttons;
-                            let mut follow = date_buttons.follow_main;
-                            ui.label(desktop_locale::text(ui, Text::DashboardRangeButtons));
-                            if ui
-                                .checkbox(
-                                    &mut follow,
-                                    desktop_locale::text(ui, Text::DashboardFollowMain),
-                                )
-                                .changed()
-                            {
-                                send(Action::DashboardFollowMain(follow));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                let language = desktop_locale::language(ui);
-                                for (index, &range) in dashboard_dates::ORDER.iter().enumerate() {
-                                    if ui
-                                        .add_enabled(
-                                            date_buttons.can_toggle(index),
-                                            egui::Button::selectable(
-                                                content.range_buttons.contains(&range),
-                                                dashboard_dates::label(range, language),
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        send(Action::DashboardToggleRange(range));
-                                    }
-                                }
-                            });
-                            ui.separator();
-                            let mut grouping = content.preferences.ribbon_grouping;
-                            egui::ComboBox::from_label(desktop_locale::text(
-                                ui,
-                                Text::RibbonGrouping,
-                            ))
-                            .selected_text(desktop_locale::text(ui, grouping.label()))
-                            .show_ui(ui, |ui| {
-                                for mode in [
-                                    dashboard_ribbon::RibbonGrouping::Tools,
-                                    dashboard_ribbon::RibbonGrouping::Tokens,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut grouping,
-                                        mode,
-                                        desktop_locale::text(ui, mode.label()),
-                                    );
-                                }
-                            });
-                            if grouping != content.preferences.ribbon_grouping {
-                                content.preferences.ribbon_grouping = grouping;
-                                send(Action::DashboardRibbon(grouping));
-                            }
-                            let mut animation = content.preferences.flow.animation;
-                            egui::ComboBox::from_label(desktop_locale::text(
-                                ui,
-                                Text::DashboardFlowAnimation,
-                            ))
-                            .selected_text(desktop_locale::text(ui, animation.label()))
-                            .show_ui(ui, |ui| {
-                                for choice in [
-                                    dashboard_flow::Animation::Sync,
-                                    dashboard_flow::Animation::Stagger,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut animation,
-                                        choice,
-                                        desktop_locale::text(ui, choice.label()),
-                                    );
-                                }
-                            });
-                            if animation != content.preferences.flow.animation {
-                                send(Action::DashboardFlowAnimation(animation));
-                            }
-                            let mut details = content.preferences.flow.hover_details;
-                            if ui
-                                .checkbox(
-                                    &mut details,
-                                    desktop_locale::text(ui, Text::DashboardFlowHoverDetails),
-                                )
-                                .changed()
-                            {
-                                send(Action::DashboardFlowHover(details));
-                            }
-                            let mut mode = content.preferences.display_mode;
-                            egui::ComboBox::from_label(desktop_locale::text(
-                                ui,
-                                Text::DashboardDisplayMode,
-                            ))
-                            .selected_text(desktop_locale::text(ui, mode.label()))
-                            .show_ui(ui, |ui| {
-                                for choice in dashboard_display_mode::Mode::ALL {
-                                    ui.selectable_value(
-                                        &mut mode,
-                                        choice,
-                                        desktop_locale::text(ui, choice.label()),
-                                    );
-                                }
-                            });
-                            if mode != content.preferences.display_mode {
-                                send(Action::DashboardDisplayMode(mode));
-                            }
-                            let mut background = content.preferences.background;
-                            let mica = content
-                                .background
-                                .is_some_and(|current| current.system_backdrop_available);
-                            let shown = if !mica && background.needs_system_backdrop() {
-                                Background::Acrylic
-                            } else {
-                                background
-                            };
-                            egui::ComboBox::from_label(desktop_locale::text(
-                                ui,
-                                Text::DashboardBackground,
-                            ))
-                            .selected_text(desktop_locale::text(ui, shown.label()))
-                            .show_ui(ui, |ui| {
-                                for choice in Background::ALL
-                                    .into_iter()
-                                    .filter(|choice| mica || !choice.needs_system_backdrop())
-                                {
-                                    ui.selectable_value(
-                                        &mut background,
-                                        choice,
-                                        desktop_locale::text(ui, choice.label()),
-                                    );
-                                }
-                            });
-                            if background != content.preferences.background {
-                                send(Action::DashboardBackground(background));
-                            }
-                            if ui
-                                .button(desktop_locale::text(ui, Text::OpenAppSettings))
-                                .clicked()
-                            {
-                                ui.close();
-                                send(Action::Settings);
-                            }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            content.draw_settings(ui, send, benchmark);
                         });
                     });
                     if content.settings_error {
@@ -775,6 +598,15 @@ impl Window {
         self.overview_period()
             .is_some_and(dashboard_flow::shows_current_activity)
             && self.preferences.activity_stage == Stage::Flow
+    }
+
+    pub(super) fn benchmark_settings_page(&self, ctx: &Context, page: Option<SettingsPage>) {
+        self.content
+            .lock()
+            .expect("Dashboard content")
+            .settings_popup =
+            page.map_or_else(settings_popup::View::default, settings_popup::View::new);
+        ctx.request_repaint_of(id());
     }
 
     pub(super) fn set_flow_animation(
