@@ -234,7 +234,7 @@ impl TrayApp {
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
         self.prepare_dashboard_overview(period, details, false)
-            .draw(ui, overview, self.benchmark, None, None)
+            .draw(ui, overview, self.benchmark, None, None, Default::default())
     }
 
     pub(super) fn prepare_dashboard_overview(
@@ -399,6 +399,7 @@ impl OverviewFrame {
         benchmark: bool,
         preferences: Option<super::dashboard_window::Preferences>,
         claude_quota: Option<super::codex_limits::claude::DashboardQuota>,
+        pointer: super::dashboard_display_mode::PointerFrame,
     ) -> Option<Destination> {
         let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
         let show_limits = preferences.is_none_or(|prefs| prefs.show_limits);
@@ -529,10 +530,10 @@ impl OverviewFrame {
                                     overview.activity.draw(
                                         ui,
                                         activity,
-                                        stage,
-                                        metric,
+                                        (stage, metric),
                                         self.currency,
                                         benchmark,
+                                        pointer,
                                     );
                                 } else {
                                     ui.small(desktop_locale::text(ui, Text::CollectingUsage));
