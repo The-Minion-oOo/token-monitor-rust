@@ -399,6 +399,7 @@ impl Window {
         let content = Arc::clone(&self.content);
         let sender = self.sender.clone();
         let billing = Arc::clone(&self.billing);
+        let pointer_timing = self.display_native.pointer_timing();
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
             let mut content = content.lock().expect("Dashboard content");
             let observation = ViewportObservation::sample(ui.ctx(), class);
@@ -415,6 +416,11 @@ impl Window {
             if observation.closed || observation.minimized {
                 return;
             }
+            let pointer = if observation.native && ctx.current_pass_index() == 0 {
+                ctx.input(|input| pointer_timing.take(input))
+            } else {
+                dashboard_display_mode::PointerFrame::default()
+            };
             let mut pane = content.pane;
             let mut period = content.period;
             let query = content.trends.query();
@@ -494,6 +500,7 @@ impl Window {
                                     benchmark,
                                     Some(preferences),
                                     claude_quota,
+                                    pointer,
                                 );
                             } else {
                                 ui.small("Reading local usage…");

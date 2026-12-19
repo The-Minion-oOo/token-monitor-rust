@@ -1,9 +1,10 @@
 use super::chrome::{client_hit_point, resize_hit_region};
 use crate::desktop_locale::Text;
-use eframe::egui::{Rect, ViewportBuilder, WindowLevel};
+use eframe::egui::{Event, InputState, PointerButton, Rect, ViewportBuilder, WindowLevel};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -13,9 +14,11 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowTextW,
-    GetWindowThreadProcessId, HTBORDER, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, IsZoomed,
-    SC_MAXIMIZE, SC_MOVE, SC_SIZE, SendMessageW, WM_APP, WM_NCDESTROY, WM_NCHITTEST, WM_SYSCOMMAND,
+    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetMessageExtraInfo, GetMessageTime,
+    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, HTBORDER, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, IsZoomed, SC_MAXIMIZE, SC_MOVE, SC_SIZE, SIZE_MINIMIZED,
+    SendMessageW, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOMMAND,
     WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
@@ -83,17 +86,166 @@ impl Presentation {
 #[derive(Default)]
 pub(super) struct Native {
     frame: Option<AttachedFrame>,
+    pointer: PointerTiming,
 }
 
 struct AttachedFrame {
     window: HWND,
-    state: Box<Cell<Option<FrameState>>>,
+    state: Box<FrameHook>,
+}
+
+struct FrameHook {
+    config: Cell<Option<FrameState>>,
+    pointer: PointerTiming,
 }
 
 #[derive(Clone, Copy)]
 struct FrameState {
     mode: Mode,
     caption: Option<Caption>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PointerTiming(Arc<Mutex<MouseHistory>>);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PointerFrame {
+    pub(super) recent_release: Option<bool>,
+    pub(super) restart_at: Option<usize>,
+}
+
+#[derive(Default)]
+struct MouseHistory {
+    position: Option<LPARAM>,
+    down: bool,
+    moved_at: Option<u32>,
+    presses: u8,
+    releases: u8,
+    release_age: Option<u32>,
+    interrupted: bool,
+    mixed_touch: bool,
+}
+
+impl MouseHistory {
+    fn press(&mut self) {
+        self.presses = self.presses.saturating_add(1);
+        self.down = true;
+        self.moved_at = None;
+    }
+
+    fn moved(&mut self, position: LPARAM, time: u32) {
+        if self.position.replace(position) != Some(position) && self.down {
+            self.moved_at = Some(time);
+        }
+    }
+
+    fn release(&mut self, time: u32) {
+        self.releases = self.releases.saturating_add(1);
+        self.release_age = if std::mem::take(&mut self.down) {
+            self.moved_at.take().map(|at| time.wrapping_sub(at))
+        } else {
+            None
+        };
+    }
+
+    fn interrupt(&mut self) {
+        *self = Self {
+            interrupted: true,
+            ..Self::default()
+        };
+    }
+
+    fn take(&mut self, events: &[Event], active_touch: bool) -> PointerFrame {
+        let presses = std::mem::take(&mut self.presses);
+        let releases = std::mem::take(&mut self.releases);
+        let age = self.release_age.take();
+        let interrupted = std::mem::take(&mut self.interrupted);
+        let mixed_touch = self.mixed_touch
+            || active_touch
+            || events
+                .iter()
+                .any(|event| matches!(event, Event::Touch { .. }));
+        self.mixed_touch = self.down && mixed_touch;
+        if releases == 0 && !interrupted {
+            return PointerFrame::default();
+        }
+        let mut last_press = None;
+        let mut egui_releases = 0;
+        for (index, event) in events.iter().enumerate() {
+            match event {
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => last_press = Some(index),
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => egui_releases += 1,
+                _ => (),
+            }
+        }
+        // After a cancellation, only use a fresh press we can identify in the egui batch.
+        let restart_at = interrupted.then(|| {
+            if presses == 1 && !mixed_touch {
+                last_press.unwrap_or(usize::MAX)
+            } else {
+                usize::MAX
+            }
+        });
+        PointerFrame {
+            recent_release: Some(
+                releases == 1
+                    && egui_releases == 1
+                    && !mixed_touch
+                    && restart_at != Some(usize::MAX)
+                    && age.is_some_and(|ms| ms <= 55),
+            ),
+            restart_at,
+        }
+    }
+}
+
+impl PointerTiming {
+    pub(super) fn take(&self, input: &InputState) -> PointerFrame {
+        self.0
+            .lock()
+            .expect("Dashboard pointer timing")
+            .take(&input.events, input.any_touches())
+    }
+
+    fn observe(&self, window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
+        match message {
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+                // Windows also promotes some pen and touch input to mouse messages.
+                if unsafe { GetMessageExtraInfo() } as u32 & 0xffff_ff00 == 0xff51_5700 {
+                    return;
+                }
+                let mut mouse = self.0.lock().expect("Dashboard pointer timing");
+                match message {
+                    WM_LBUTTONDOWN => mouse.press(),
+                    WM_MOUSEMOVE => mouse.moved(lparam, unsafe { GetMessageTime() } as u32),
+                    _ => mouse.release(unsafe { GetMessageTime() } as u32),
+                }
+            }
+            WM_CAPTURECHANGED if lparam as HWND != window => {
+                let mut mouse = self.0.lock().expect("Dashboard pointer timing");
+                // A normal button-up can release capture while Winit handles it.
+                if mouse.down {
+                    mouse.interrupt();
+                }
+            }
+            WM_CANCELMODE | WM_KILLFOCUS | WM_NCDESTROY => self.interrupt(),
+            WM_SIZE if wparam == SIZE_MINIMIZED as usize => self.interrupt(),
+            WM_SHOWWINDOW if wparam == 0 => self.interrupt(),
+            _ => (),
+        }
+    }
+
+    fn interrupt(&self) {
+        self.0.lock().expect("Dashboard pointer timing").interrupt();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -139,6 +291,10 @@ impl Caption {
 }
 
 impl Native {
+    pub(super) fn pointer_timing(&self) -> PointerTiming {
+        self.pointer.clone()
+    }
+
     pub(super) fn attached(&self) -> bool {
         self.frame.is_some()
     }
@@ -154,16 +310,19 @@ impl Native {
         if self
             .frame
             .as_ref()
-            .is_some_and(|frame| frame.state.get().is_none())
+            .is_some_and(|frame| frame.state.config.get().is_none())
         {
             self.clear();
         }
         let window = if let Some(frame) = &self.frame {
-            frame.state.set(Some(state));
+            frame.state.config.set(Some(state));
             frame.window
         } else {
             let window = find(root)?;
-            let state = Box::new(Cell::new(Some(state)));
+            let state = Box::new(FrameHook {
+                config: Cell::new(Some(state)),
+                pointer: self.pointer_timing(),
+            });
             let data = (&raw const *state) as usize;
             // Discovery and installation run on the Dashboard's UI thread. The
             // callback is removed before dropping the boxed state.
@@ -187,12 +346,13 @@ impl Native {
 
     pub(super) fn clear(&mut self) {
         self.frame = None;
+        self.pointer.interrupt();
     }
 }
 
 impl Drop for AttachedFrame {
     fn drop(&mut self) {
-        if self.state.get().is_some() {
+        if self.state.config.get().is_some() {
             unsafe { RemoveWindowSubclass(self.window, Some(window_frame), FRAME_ID) };
         }
     }
@@ -260,13 +420,14 @@ unsafe extern "system" fn window_frame(
     data: usize,
 ) -> LRESULT {
     // AttachedFrame owns this value for the lifetime of the UI-thread callback.
-    let state = unsafe { &*(data as *const Cell<Option<FrameState>>) };
+    let state = unsafe { &*(data as *const FrameHook) };
+    state.pointer.observe(window, message, wparam, lparam);
     if message == WM_NCDESTROY {
-        state.set(None);
+        state.config.set(None);
         unsafe { RemoveWindowSubclass(window, Some(window_frame), subclass) };
         return unsafe { DefSubclassProc(window, message, wparam, lparam) };
     }
-    let Some(FrameState { mode, caption }) = state.get() else {
+    let Some(FrameState { mode, caption }) = state.config.get() else {
         return unsafe { DefSubclassProc(window, message, wparam, lparam) };
     };
     if message == MOVE_LOCK_PROBE {
@@ -315,6 +476,130 @@ fn is_pinned_command(message: u32, wparam: WPARAM) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_release_uses_message_time_once_and_ignores_duplicate_moves() {
+        let release = Event::PointerButton {
+            pos: eframe::egui::Pos2::ZERO,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        for (elapsed, recent) in [(55, true), (56, false)] {
+            let mut mouse = MouseHistory::default();
+            mouse.press();
+            mouse.moved(20, u32::MAX - 30);
+            mouse.moved(20, 20);
+            mouse.release((u32::MAX - 30).wrapping_add(elapsed));
+            assert_eq!(
+                mouse
+                    .take(std::slice::from_ref(&release), false)
+                    .recent_release,
+                Some(recent)
+            );
+            assert_eq!(
+                mouse
+                    .take(std::slice::from_ref(&release), false)
+                    .recent_release,
+                None
+            );
+        }
+
+        let mut mouse = MouseHistory::default();
+        mouse.press();
+        mouse.moved(25, 100);
+        mouse.release(110);
+        mouse.press();
+        mouse.moved(30, 120);
+        mouse.release(130);
+        assert_eq!(
+            mouse
+                .take(std::slice::from_ref(&release), false)
+                .recent_release,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn losing_capture_cancels_a_held_press_and_preserves_an_observed_release() {
+        let timing = PointerTiming::default();
+        let window = 1usize as HWND;
+        let release = Event::PointerButton {
+            pos: eframe::egui::Pos2::ZERO,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        for released_first in [true, false] {
+            {
+                let mut mouse = timing.0.lock().unwrap();
+                mouse.press();
+                mouse.moved(10, 1);
+                if released_first {
+                    mouse.release(2);
+                }
+            }
+            timing.observe(window, WM_CAPTURECHANGED, 0, 0);
+            let frame = timing
+                .0
+                .lock()
+                .unwrap()
+                .take(std::slice::from_ref(&release), false);
+            assert_eq!(frame.restart_at, (!released_first).then_some(usize::MAX));
+            assert_eq!(frame.recent_release, Some(released_first));
+        }
+    }
+
+    #[test]
+    fn capture_loss_restarts_at_the_next_press_and_touch_disqualifies_later_release() {
+        use eframe::egui::{Modifiers, Pos2, TouchDeviceId, TouchId, TouchPhase};
+
+        let button = |pressed| Event::PointerButton {
+            pos: Pos2::ZERO,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut mouse = MouseHistory::default();
+        mouse.press();
+        mouse.interrupt();
+        mouse.press();
+        mouse.moved(10, 50);
+        mouse.release(60);
+        let frame = mouse.take(
+            &[Event::PointerMoved(Pos2::ZERO), button(true), button(false)],
+            false,
+        );
+        assert_eq!(frame.restart_at, Some(1));
+        assert_eq!(frame.recent_release, Some(true));
+
+        mouse.press();
+        mouse.moved(20, 100);
+        let _ = mouse.take(
+            &[Event::Touch {
+                device_id: TouchDeviceId(1),
+                id: TouchId(1),
+                phase: TouchPhase::Move,
+                pos: Pos2::ZERO,
+                force: None,
+            }],
+            false,
+        );
+        mouse.release(110);
+        assert_eq!(
+            mouse.take(&[button(false)], false).recent_release,
+            Some(false)
+        );
+
+        mouse.press();
+        mouse.moved(30, 120);
+        mouse.take(&[], true);
+        mouse.release(130);
+        assert_eq!(
+            mouse.take(&[button(false)], false).recent_release,
+            Some(false)
+        );
+    }
 
     #[test]
     fn modes_keep_normal_as_the_default_and_only_pinned_blocks_moves() {

@@ -1,6 +1,7 @@
 use super::{Cell, Frame, Metric, Palette, currency, desktop_locale};
 use crate::desktop_locale::Text;
 use crate::usage::Tool;
+use crate::windows::dashboard_display_mode::PointerFrame;
 use crate::windows::surface;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui, Vec2};
 use serde::Serialize;
@@ -495,6 +496,7 @@ impl View {
         metric: Metric,
         currency: currency::Display,
         palette: Palette,
+        pointer: PointerFrame,
     ) -> Option<Date> {
         if frame.cells.is_empty() {
             return None;
@@ -520,7 +522,7 @@ impl View {
             self.layout = None;
             self.picked = None;
         }
-        let (moved, blocked) = self.update_camera(ui, &canvas, rect);
+        let (moved, blocked) = self.update_camera(ui, &canvas, rect, pointer);
         let scene = self.scene.as_ref().expect("activity scene");
         if self
             .layout
@@ -704,7 +706,13 @@ impl View {
         }
     }
 
-    fn update_camera(&mut self, ui: &Ui, canvas: &egui::Response, rect: Rect) -> (bool, bool) {
+    fn update_camera(
+        &mut self,
+        ui: &Ui,
+        canvas: &egui::Response,
+        rect: Rect,
+        pointer: PointerFrame,
+    ) -> (bool, bool) {
         use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton};
         let before = (self.camera, self.coloring);
         let size = rect.size();
@@ -714,17 +722,23 @@ impl View {
         }
 
         let focused = canvas.has_focus();
-        let mut blocked = false;
+        let mut blocked = pointer.restart_at.is_some();
+        if blocked {
+            self.drag = None;
+        }
+        let first_pass = ui.ctx().current_pass_index() == 0;
         let mut released = false;
         ui.input_mut(|input| {
-            for event in &input.events {
+            for (index, event) in input.events.iter().enumerate() {
+                let pointer_input = first_pass && index >= pointer.restart_at.unwrap_or(0);
                 match *event {
                     Event::PointerButton {
                         pos,
                         button,
                         pressed: true,
                         modifiers,
-                    } if self.drag.is_none()
+                    } if pointer_input
+                        && self.drag.is_none()
                         && rect.contains(pos)
                         && (canvas.is_pointer_button_down_on() || canvas.contains_pointer())
                         && matches!(
@@ -745,7 +759,7 @@ impl View {
                             velocity: Vec2::ZERO,
                         });
                     }
-                    Event::PointerMoved(pos) if self.drag.is_some() => {
+                    Event::PointerMoved(pos) if pointer_input && self.drag.is_some() => {
                         let drag = self.drag.as_mut().expect("camera drag");
                         let delta = pos - drag.last;
                         drag.last = pos;
@@ -762,18 +776,24 @@ impl View {
                         button,
                         pressed: false,
                         ..
-                    } if self.drag.as_ref().is_some_and(|drag| drag.button == button) => {
+                    } if pointer_input
+                        && self.drag.as_ref().is_some_and(|drag| drag.button == button) =>
+                    {
                         let drag = self.drag.take().expect("camera drag");
                         blocked |= drag.moved || drag.pan;
                         if !drag.pan
-                            && now - drag.last_move <= 0.055
+                            && pointer.recent_release.unwrap_or_else(|| {
+                                let age = now - drag.last_move;
+                                // Events drained together have no ordering in frame time.
+                                age > 0.0 && age <= 0.055
+                            })
                             && drag.velocity.x.abs().max(drag.velocity.y.abs()) > 0.0005
                         {
                             self.motion = CameraMotion::Coast(drag.velocity);
                             released = true;
                         }
                     }
-                    Event::PointerGone => {
+                    Event::PointerGone | Event::WindowFocused(false) => {
                         self.drag = None;
                         blocked = true;
                     }
@@ -872,7 +892,7 @@ impl View {
             let animate = self.motion_preference.is_some_and(|(_, allowed)| allowed);
             if !animate {
                 self.motion.advance(&mut self.camera, 0.0, false);
-            } else if !released && self.last_motion_frame != Some(now) {
+            } else if first_pass && !released && self.last_motion_frame != Some(now) {
                 let elapsed = self
                     .last_motion_frame
                     .map_or(16.0, |last| ((now - last) * 1000.0).clamp(4.0, 48.0) as f32);
@@ -1339,7 +1359,14 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                selected = view.draw(ui, &frame, Metric::Tokens, currency, Palette::workspace(ui));
+                selected = view.draw(
+                    ui,
+                    &frame,
+                    Metric::Tokens,
+                    currency,
+                    Palette::workspace(ui),
+                    PointerFrame::default(),
+                );
             });
             output.textures_delta.clear();
             selected
@@ -1436,6 +1463,82 @@ mod tests {
     }
 
     #[test]
+    fn coasting_after_a_batched_move_and_release_uses_native_timing() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+
+        let start = egui::pos2(20.0, 20.0);
+        let end = start + egui::vec2(32.0, 20.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 400.0));
+        let mut expected = Camera::default();
+        expected.orbit(end - start);
+        for recent in [Some(true), Some(false), None] {
+            let mut view = View {
+                drag: Some(Drag {
+                    button: PointerButton::Primary,
+                    origin: start,
+                    last: start,
+                    moved: false,
+                    pan: false,
+                    last_move: 0.95,
+                    velocity: Vec2::ZERO,
+                }),
+                motion_preference: Some((1.0, true)),
+                ..View::default()
+            };
+            let events = vec![
+                Event::PointerMoved(end),
+                Event::PointerButton {
+                    pos: end,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            let input = RawInput {
+                screen_rect: Some(rect),
+                time: Some(1.0),
+                events,
+                ..RawInput::default()
+            };
+            let mut output = egui::Context::default().run_ui(input, |ui| {
+                let pass = ui.ctx().current_pass_index();
+                let canvas = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                view.update_camera(
+                    ui,
+                    &canvas,
+                    rect,
+                    PointerFrame {
+                        recent_release: if pass == 0 { recent } else { None },
+                        restart_at: None,
+                    },
+                );
+                if pass == 0 {
+                    ui.ctx()
+                        .request_discard("test the release frame on a second pass");
+                }
+            });
+            output.textures_delta.clear();
+            assert_eq!(view.camera, expected);
+            assert!(view.drag.is_none());
+            assert_eq!(
+                matches!(view.motion, CameraMotion::Coast(_)),
+                recent == Some(true)
+            );
+            if recent == Some(true) {
+                view.motion.advance(&mut view.camera, 16.0 / 16.667, true);
+                assert!((view.camera.yaw - 0.013038219).abs() < 1e-5);
+                assert!((view.camera.pitch - 0.6710201).abs() < 1e-5);
+                for _ in 1..29 {
+                    view.motion.advance(&mut view.camera, 1.0, true);
+                }
+                assert!(view.motion == CameraMotion::Idle);
+                assert!((view.camera.yaw - (-0.3747958)).abs() < 1e-5);
+                assert!((view.camera.pitch - 0.8624187).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn ordinary_wheel_scroll_stays_with_the_dashboard_until_zoomed() {
         let size = egui::vec2(692.0, 312.0);
         let mut camera = Camera::default();
@@ -1509,7 +1612,14 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 offset = egui::ScrollArea::vertical()
                     .show(ui, |ui| {
-                        view.draw(ui, &frame, Metric::Tokens, currency, Palette::workspace(ui));
+                        view.draw(
+                            ui,
+                            &frame,
+                            Metric::Tokens,
+                            currency,
+                            Palette::workspace(ui),
+                            PointerFrame::default(),
+                        );
                         ui.add_space(800.0);
                     })
                     .state

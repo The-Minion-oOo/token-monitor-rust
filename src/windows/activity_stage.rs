@@ -278,10 +278,10 @@ impl View {
         &mut self,
         ui: &mut Ui,
         frame: &Arc<Frame>,
-        stage: Stage,
-        metric: Metric,
+        (stage, metric): (Stage, Metric),
         display: currency::Display,
         benchmark: bool,
+        pointer: super::dashboard_display_mode::PointerFrame,
     ) {
         let palette = Palette::workspace(ui);
         let language = desktop_locale::language(ui);
@@ -297,7 +297,10 @@ impl View {
             ui.small(status);
         }
         if stage == Stage::Activity3d {
-            if let Some(day) = self.skyline.draw(ui, frame, metric, display, palette) {
+            if let Some(day) = self
+                .skyline
+                .draw(ui, frame, metric, display, palette, pointer)
+            {
                 self.detail = Some(day);
                 self.focus_detail = true;
                 self.return_to_grid = false;
@@ -714,10 +717,10 @@ mod tests {
                 view.draw(
                     ui,
                     &frame,
-                    Stage::Activity2d,
-                    Metric::Tokens,
+                    (Stage::Activity2d, Metric::Tokens),
                     display,
                     false,
+                    Default::default(),
                 );
             });
             output.textures_delta.clear();

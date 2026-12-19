@@ -826,3 +826,20 @@ The captures use the same generated Day totals, the default camera position, and
 | --- | --- | --- |
 | Dark | [Window capture](assets/windows-matched/dashboard-camera-javis-dark.jpg) | [Window capture](assets/windows-matched/dashboard-camera-rust-dark.jpg) |
 | Light | [Window capture](assets/windows-matched/dashboard-camera-javis-light.jpg) | [Window capture](assets/windows-matched/dashboard-camera-rust-light.jpg) |
+
+## Dashboard 3D orbit release timing
+
+I checked the same 32 × 20 logical-point drag in the Javis controller and the Rust input test. At release both cameras were at yaw 0.08400 and pitch 0.63600. The comparison uses a 16 ms first animation step and 16.667 ms between subsequent steps. Angles are in radians.
+
+| Time since the last move | Javis resting yaw and pitch | Rust resting yaw and pitch |
+| --- | ---: | ---: |
+| 55 ms | −0.37480, 0.86242 | −0.37480, 0.86242 |
+| 56 ms | 0.08400, 0.63600 | 0.08400, 0.63600 |
+
+The Rust tests also cover a move and release processed in one frame, Windows message time wrapping, repeated coordinates, capture loss, a subsequent press, and mixed touch input.
+
+I also ran one native 65 × 28 pixel drag in each app at 1120 × 760 and 100% scaling. Both coasted and returned to yaw 0.26, pitch 0.54, and zoom 1.00 after Reset. The settled angles differed in the native run. Javis ended at −1.05714 and 1.00081. Rust ended at −1.01942 and 0.98798. The native inputs used system timing. The controlled replay above used the same timestamps and animation intervals.
+
+[Javis native release](assets/windows-matched/dashboard-pointer-javis-release.jpg) · [Rust native release](assets/windows-matched/dashboard-pointer-rust-release.jpg)
+
+Rust native capture EXE SHA-256 `9519b4882ea999131a6ea25665fa3abb6c8fc98a7dbf203780438cb842eebc6f`.
