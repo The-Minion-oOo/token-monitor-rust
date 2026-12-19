@@ -843,3 +843,27 @@ I also ran one native 65 × 28 pixel drag in each app at 1120 × 760 and 100% sc
 [Javis native release](assets/windows-matched/dashboard-pointer-javis-release.jpg) · [Rust native release](assets/windows-matched/dashboard-pointer-rust-release.jpg)
 
 Rust native capture EXE SHA-256 `9519b4882ea999131a6ea25665fa3abb6c8fc98a7dbf203780438cb842eebc6f`.
+
+## Dashboard device scopes
+
+I used a generated local collector and two synthetic peers with the same display name. I compared the pinned Javis Dashboard model with the Windows app against a hosted Hub and a connected Hub.
+
+| Scope and range | Javis Dashboard model | Rust with hosted Hub |
+| --- | ---: | ---: |
+| All devices Today | 2,350 | 2,350 |
+| First peer Today | 730 | 730 |
+| First peer This Month | 930 | 930 |
+| First peer All Time | 1,530 | 1,530 |
+| Second peer Today | 1,270 | 1,270 |
+
+The connected Hub replay had a separate host with 350 tokens. All devices showed 2,700. Removing the selected second peer returned the Dashboard to All devices.
+
+The reported price was $0.25 for the first peer. The second peer did not send a price. Rust kept it unavailable and retained the known tool counts for the ribbon.
+
+For both Day and Month, the all-device total became unavailable at a nonzero peer's expiry until the Hub published again. The saved-profile replay also counted the local producer once, kept the selected peer by ID when its row moved, cleared its figures during a reconnect, and restored fresh figures in the same scope.
+
+The Rust picker lists the supplied peer names and exact counts. Javis displays device IDs and shares. The remaining scoped Overview panels, retained history, derived ranges, and Trends stay open.
+
+The Windows captures used Day, Dark, the same 2,350-token fixture, and 1120 × 760 windows at 100% scaling.
+
+[Javis device picker](assets/windows-matched/dashboard-device-picker-javis.jpg) · [Rust device picker](assets/windows-matched/dashboard-device-picker-rust.jpg)
