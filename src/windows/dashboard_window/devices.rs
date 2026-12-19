@@ -1,0 +1,627 @@
+use super::{Period, Text, desktop_locale};
+use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
+use crate::usage::ByTool;
+use crate::windows::appearance::Palette;
+use chrono::{DateTime, Utc};
+use eframe::egui::{self, Rect, Ui};
+use serde::Serialize;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::windows) enum Source {
+    Hosted,
+    Connected(uuid::Uuid),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::windows) struct Feed {
+    pub source: Source,
+    pub local_id: Option<Arc<str>>,
+    pub devices: Arc<[DeviceSummary]>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub ready: bool,
+}
+
+impl Feed {
+    fn peers(&self) -> impl Iterator<Item = &DeviceSummary> {
+        self.devices
+            .iter()
+            .filter(|device| self.local_id.as_deref() != Some(&device.id))
+    }
+
+    fn accounting<'a>(
+        &self,
+        device: &'a DeviceSummary,
+        key: &str,
+        now: DateTime<Utc>,
+    ) -> Option<&'a DeviceAccounting> {
+        if self.ready {
+            device.accounting(key, now)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+enum Scope {
+    #[default]
+    All,
+    Local,
+    Peer(String),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(in crate::windows) struct State {
+    feed: Option<Feed>,
+    scope: Scope,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::windows) struct Usage {
+    pub tokens: Option<u128>,
+    pub price: Option<(f64, u128, u128)>,
+    pub parts: Option<[u128; 5]>,
+    pub tools: Option<ByTool<u128>>,
+    pub sources: usize,
+    reported: usize,
+    cost_invalid: bool,
+}
+
+impl Usage {
+    pub fn from_local(
+        tokens: Option<u128>,
+        price: Option<(f64, u128, u128)>,
+        parts: Option<[u128; 5]>,
+        tools: Option<ByTool<u128>>,
+    ) -> Self {
+        let cost_invalid = price.is_some_and(|(usd, _, _)| !usd.is_finite());
+        let price =
+            price
+                .filter(|_| !cost_invalid)
+                .zip(tokens)
+                .map(|((usd, covered, unpriced), total)| {
+                    (
+                        usd,
+                        total,
+                        (unpriced + total.saturating_sub(covered)).min(total),
+                    )
+                });
+        Self {
+            tokens,
+            price,
+            parts,
+            tools,
+            sources: 1,
+            reported: usize::from(tokens.is_some()),
+            cost_invalid,
+        }
+    }
+
+    fn add(&mut self, usage: Option<&DeviceAccounting>) {
+        self.sources += 1;
+        let Some(usage) = usage else { return };
+        self.reported += 1;
+        let tokens = u128::from(usage.tokens);
+        let previous = self.tokens.unwrap_or(0);
+        self.tokens = Some(previous + tokens);
+
+        let usd = usage.cost_usd.as_ref().and_then(serde_json::Number::as_f64);
+        let unknown = usd.map_or(tokens, |_| u128::from(usage.unpriced_tokens.unwrap_or(0)));
+        let (current, priced_total, unpriced) = self.price.unwrap_or((0.0, previous, previous));
+        if !self.cost_invalid && (usd.is_some() || self.price.is_some()) {
+            let sum = current + usd.unwrap_or(0.0);
+            self.price =
+                sum.is_finite()
+                    .then_some((sum, priced_total + tokens, unpriced + unknown));
+            self.cost_invalid = self.price.is_none();
+        }
+
+        let read = u128::from(usage.cache_read.unwrap_or(0)).min(tokens);
+        let write = u128::from(usage.cache_write.unwrap_or(0)).min(tokens - read);
+        let output = u128::from(usage.output.unwrap_or(0)).min(tokens - read - write);
+        let remaining = tokens - read - write - output;
+        let unclassified = usage
+            .unclassified
+            .map(u128::from)
+            .unwrap_or(if usage.token_components { 0 } else { remaining })
+            .min(remaining);
+        let current = self.parts.unwrap_or([0, 0, 0, 0, previous]);
+        let extra = [remaining - unclassified, read, write, output, unclassified];
+        self.parts = Some(std::array::from_fn(|index| current[index] + extra[index]));
+        if let Some(clients) = &usage.clients {
+            let current = self.tools.get_or_insert([0; crate::usage::Tool::ALL.len()]);
+            for (total, tokens) in current.iter_mut().zip(clients.iter()) {
+                *total += u128::from(*tokens);
+            }
+        }
+    }
+
+    pub fn partial(self) -> bool {
+        self.reported < self.sources && self.tokens.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::windows) enum Mode {
+    All,
+    Local,
+    Peer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(in crate::windows) struct Evidence {
+    mode: Mode,
+    period: Period,
+    devices: usize,
+    total: Option<u128>,
+    price: Option<(f64, u128, u128)>,
+    tool_tokens: Option<u128>,
+    partial: bool,
+}
+
+impl State {
+    pub(super) fn sync(&mut self, feed: Option<Feed>) -> bool {
+        if feed == self.feed {
+            return false;
+        }
+        let source = self.feed.as_ref().map(|feed| feed.source);
+        let was_scoped = self.scoped();
+        let was_ready = self.feed.as_ref().is_some_and(|feed| feed.ready);
+        let prior_scope = self.scope.clone();
+        self.feed = feed;
+        if self.feed.as_ref().map(|feed| feed.source) != source
+            || !self.available()
+            || matches!(&self.scope, Scope::Peer(id) if self.peer(id).is_none())
+        {
+            self.scope = Scope::All;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        source != self.feed.as_ref().map(|feed| feed.source)
+            || was_scoped != self.scoped()
+            || was_ready != self.feed.as_ref().is_some_and(|feed| feed.ready)
+            || prior_scope != self.scope
+    }
+
+    fn peer(&self, id: &str) -> Option<&DeviceSummary> {
+        self.feed.as_ref()?.peers().find(|peer| peer.id == id)
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.feed
+            .as_ref()
+            .is_some_and(|feed| feed.peers().next().is_some())
+    }
+
+    pub(in crate::windows) fn scoped(&self) -> bool {
+        self.available() && self.scope != Scope::Local
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(in crate::windows) fn mode(&self) -> Mode {
+        match self.scope {
+            Scope::All => Mode::All,
+            Scope::Local => Mode::Local,
+            Scope::Peer(_) => Mode::Peer,
+        }
+    }
+
+    pub(super) fn evidence(&self, period: Period, usage: &Usage) -> Evidence {
+        Evidence {
+            mode: self.mode(),
+            period,
+            devices: usage.sources,
+            total: usage.tokens,
+            price: usage.price,
+            partial: usage.partial(),
+            tool_tokens: usage.tools.as_ref().map(|tools| tools.iter().sum()),
+        }
+    }
+
+    pub(super) fn select(&mut self, index: usize) -> bool {
+        if !self.available() {
+            return false;
+        }
+        let next = match index {
+            0 => Scope::All,
+            1 => Scope::Local,
+            index => {
+                let Some(peer) = self
+                    .feed
+                    .as_ref()
+                    .and_then(|feed| feed.peers().nth(index - 2))
+                else {
+                    return false;
+                };
+                Scope::Peer(peer.id.clone())
+            }
+        };
+        if self.scope == next {
+            return false;
+        }
+        self.scope = next;
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
+    pub(in crate::windows) fn local_usage(&self) -> bool {
+        !matches!(self.scope, Scope::Peer(_))
+    }
+
+    pub(in crate::windows) fn usage(
+        &self,
+        period: Period,
+        local: Usage,
+        now: DateTime<Utc>,
+    ) -> Usage {
+        let key = match period {
+            Period::Today => "today",
+            Period::Month => "month",
+            Period::AllTime => "allTime",
+            _ => return Usage::default(),
+        };
+        let Some(feed) = &self.feed else {
+            return local;
+        };
+        match &self.scope {
+            Scope::Local => local,
+            Scope::All => {
+                let mut totals = local;
+                for device in feed.peers() {
+                    if !feed.ready {
+                        totals.add(None);
+                        continue;
+                    }
+                    match device.aggregate_period(key, feed.published_at, now) {
+                        AggregatePeriod::Current(usage) => totals.add(usage),
+                        AggregatePeriod::Excluded => (),
+                        AggregatePeriod::AwaitingPublication => return Usage::default(),
+                    }
+                }
+                totals
+            }
+            Scope::Peer(id) => {
+                let mut totals = Usage::default();
+                totals.add(
+                    self.peer(id)
+                        .and_then(|peer| feed.accounting(peer, key, now)),
+                );
+                totals
+            }
+        }
+    }
+
+    pub(super) fn label(&self, language: desktop_locale::Language) -> Option<&str> {
+        if !self.available() {
+            return None;
+        }
+        Some(match &self.scope {
+            Scope::All => language.text(Text::DashboardAllDevices),
+            Scope::Local => language.text(Text::DashboardThisDevice),
+            Scope::Peer(id) => &self.peer(id)?.name,
+        })
+    }
+
+    pub(super) fn draw(
+        &self,
+        ui: &mut Ui,
+        width: f32,
+        period: Period,
+        font: egui::FontId,
+    ) -> (Rect, Option<usize>, bool) {
+        let language = desktop_locale::language(ui);
+        let Some(label) = self.label(language) else {
+            return (Rect::ZERO, None, false);
+        };
+        let title = language.text(Text::DashboardDevices);
+        let trigger = ui
+            .add_sized(
+                [width, 26.0],
+                egui::Button::new(egui::RichText::new(label).font(font)).truncate(),
+            )
+            .on_hover_text(label);
+        trigger.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}, {label}"))
+        });
+        let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 296.0);
+        let height = (ui.ctx().viewport_rect().height() - 70.0).max(1.0);
+        let palette = Palette::workspace(ui);
+        let popup_id = egui::Popup::default_response_id(&trigger);
+        let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let opened = egui::Popup::menu(&trigger)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(6.0)
+            .width(width)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(egui::Frame::popup(ui.style()).fill(palette.card))
+            .accessible_name(title)
+            .show(|ui| {
+                ui.set_width((width - 14.0).max(1.0));
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        let mut choice = None;
+                        let mut controls = Vec::new();
+                        let mut selected_index = 0;
+                        for (index, key, name) in [
+                            (0, Scope::All, language.text(Text::DashboardAllDevices)),
+                            (1, Scope::Local, language.text(Text::DashboardThisDevice)),
+                        ] {
+                            let selected = self.scope == key;
+                            let response = row(ui, name, selected);
+                            if selected {
+                                selected_index = index;
+                            }
+                            if response.clicked() {
+                                choice = Some(index);
+                            }
+                            controls.push(response);
+                        }
+                        if let Some(feed) = &self.feed {
+                            ui.separator();
+                            let key = match period {
+                                Period::Today => Some("today"),
+                                Period::Month => Some("month"),
+                                Period::AllTime => Some("allTime"),
+                                _ => None,
+                            };
+                            let now = Utc::now();
+                            for (index, device) in feed.peers().enumerate() {
+                                ui.push_id(&device.id, |ui| {
+                                    let selected =
+                                        matches!(&self.scope, Scope::Peer(id) if *id == device.id);
+                                    let amount = key
+                                        .filter(|_| feed.ready)
+                                        .and_then(|key| device.accounting(key, now));
+                                    let label = amount.map_or_else(
+                                        || device.name.clone(),
+                                        |amount| {
+                                            format!(
+                                                "{}  {}",
+                                                device.name,
+                                                language.count(amount.tokens)
+                                            )
+                                        },
+                                    );
+                                    let response =
+                                        row(ui, &label, selected).on_hover_text(&device.name);
+                                    if selected {
+                                        selected_index = index + 2;
+                                    }
+                                    if response.clicked() {
+                                        choice = Some(index + 2);
+                                    }
+                                    controls.push(response);
+                                });
+                            }
+                        }
+                        let focused = controls
+                            .iter()
+                            .position(egui::Response::has_focus)
+                            .unwrap_or(selected_index);
+                        let next = ui.input_mut(|input| {
+                            use egui::{Key, Modifiers};
+                            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                                Some((focused + 1) % controls.len())
+                            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                                Some((focused + controls.len() - 1) % controls.len())
+                            } else if input.consume_key(Modifiers::NONE, Key::Home) {
+                                Some(0)
+                            } else if input.consume_key(Modifiers::NONE, Key::End) {
+                                Some(controls.len() - 1)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(next) = next.or_else(|| (!was_open).then_some(selected_index)) {
+                            controls[next].request_focus();
+                            controls[next].scroll_to_me(None);
+                        }
+                        if choice.is_some() {
+                            ui.close();
+                        }
+                        choice
+                    })
+                    .inner
+            });
+        let choice = opened.as_ref().and_then(|popup| popup.inner);
+        if choice.is_some() || (was_open && ui.input(|input| input.key_pressed(egui::Key::Escape)))
+        {
+            trigger.request_focus();
+        }
+        if choice.is_some() {
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+        (trigger.rect, choice, opened.is_some())
+    }
+}
+
+fn row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    ui.add_sized(
+        [ui.available_width(), 26.0],
+        egui::Button::selectable(selected, label).truncate(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-16T13:00:00Z".parse().unwrap()
+    }
+
+    fn fixture(source: Source, ready: bool) -> Feed {
+        Feed {
+            source,
+            local_id: Some("local-copy".into()),
+            published_at: Some(now()),
+            devices: DeviceSummary::read(&json!([
+                {"deviceId":"local-copy", "hostname":"Fixture", "periods":{"today":{"totalTokens":999}}},
+                {"deviceId":"peer-1", "hostname":"Peer", "periods":{"today":{"totalTokens":20,"costUsd":0.1,"unpricedTokens":0,"clients":{"codex":20}},"month":{"totalTokens":80}}},
+                {"deviceId":"peer-2", "hostname":"Peer", "periods":{"today":{"totalTokens":30,"cacheReadTokens":0,"cacheWriteTokens":0,"outputTokens":0,"unclassifiedTokens":20,"capabilities":{"tokenComponents":false},"clients":{"claude":30}},"month":{"totalTokens":60,"outputTokens":10,"capabilities":{"tokenComponents":true}}}}
+            ]), now()).into(),
+            ready,
+        }
+    }
+
+    #[test]
+    fn all_replaces_the_local_copy_and_peer_never_uses_aggregate_fields() {
+        let mut state = State::default();
+        state.sync(Some(fixture(Source::Hosted, true)));
+        let local = Usage::from_local(Some(10), Some((0.05, 10, 0)), Some([10, 0, 0, 0, 0]), None);
+        let all = state.usage(Period::Today, local, now());
+        assert_eq!(all.sources, 3);
+        assert_eq!(all.tokens, Some(60));
+        let (usd, tokens, unpriced) = all.price.unwrap();
+        assert!((usd - 0.15).abs() < 1e-9);
+        assert_eq!((tokens, unpriced), (60, 30));
+        assert_eq!(all.parts, Some([20, 0, 0, 0, 40]));
+        let tools = all.tools.unwrap();
+        assert_eq!(tools.into_iter().sum::<u128>(), 50);
+        assert!(!all.partial());
+
+        assert!(state.select(3));
+        let peer = state.usage(Period::Today, local, now());
+        assert_eq!(peer.tokens, Some(30));
+        assert_eq!(peer.price, None);
+        assert_eq!(peer.parts, Some([10, 0, 0, 0, 20]));
+        assert_eq!(
+            state.usage(Period::Month, local, now()).parts,
+            Some([50, 0, 0, 10, 0])
+        );
+        assert_eq!(state.usage(Period::Week, local, now()).tokens, None);
+        assert!(state.select(2));
+        assert_eq!(state.usage(Period::Month, local, now()).tokens, Some(80));
+        assert!(state.select(1));
+        assert!(!state.scoped());
+    }
+
+    #[test]
+    fn all_waits_for_publication_when_nonzero_usage_rolls_over() {
+        let before = now();
+        let boundary = before + chrono::TimeDelta::hours(1);
+        let local = Usage::from_local(Some(10), None, None, None);
+        for (period, key) in [(Period::Today, "today"), (Period::Month, "month")] {
+            let mut feed = fixture(Source::Hosted, true);
+            feed.devices = DeviceSummary::read(
+                &json!([
+                    {"deviceId":"local-copy", "periods":{(key):{"totalTokens":999}},
+                    "periodWindows":{(key):{"endsAt":boundary}}},
+                    {"deviceId":"expired", "periods":{(key):{"totalTokens":20}},
+                    "periodWindows":{(key):{"endsAt":boundary}}},
+                    {"deviceId":"current", "periods":{(key):{"totalTokens":30}}}
+                ]),
+                before,
+            )
+            .into();
+            let mut state = State::default();
+            state.sync(Some(feed.clone()));
+            assert_eq!(state.usage(period, local, before).tokens, Some(60));
+            assert_eq!(state.usage(period, local, boundary).tokens, None);
+            assert!(state.select(2));
+            assert_eq!(state.usage(period, local, boundary).tokens, None);
+            assert!(state.select(0));
+
+            feed.published_at = Some(boundary);
+            state.sync(Some(feed.clone()));
+            let totals = state.usage(period, local, boundary);
+            assert_eq!(totals.tokens, Some(40));
+            assert!(!totals.partial());
+
+            feed.published_at = Some(before);
+            feed.devices = DeviceSummary::read(
+                &json!([
+                    {"deviceId":"expired", "periodWindows":{(key):{"endsAt":boundary}}},
+                    {"deviceId":"current", "periods":{(key):{"totalTokens":30}}}
+                ]),
+                boundary,
+            )
+            .into();
+            state.sync(Some(feed));
+            assert_eq!(state.usage(period, local, boundary).tokens, Some(40));
+        }
+    }
+
+    #[test]
+    fn cost_only_expiry_waits_for_a_publication_stamp() {
+        let before = now();
+        let boundary = before + chrono::TimeDelta::hours(1);
+        let mut feed = fixture(Source::Hosted, true);
+        feed.published_at = None;
+        feed.devices = DeviceSummary::read(
+            &json!([{
+                "deviceId":"cost-only", "periods":{"today":{"totalTokens":0,"costUsd":0.25}},
+                "periodWindows":{"today":{"endsAt":boundary}}
+            }]),
+            before,
+        )
+        .into();
+        let local = Usage::from_local(Some(10), None, None, None);
+        let mut state = State::default();
+        state.sync(Some(feed.clone()));
+        assert_eq!(state.usage(Period::Today, local, boundary).tokens, None);
+        feed.published_at = Some(boundary);
+        state.sync(Some(feed));
+        assert_eq!(state.usage(Period::Today, local, boundary).tokens, Some(10));
+    }
+
+    #[test]
+    fn reconnect_keeps_selection_until_device_or_profile_changes() {
+        let source = Source::Connected(uuid::Uuid::from_u128(1));
+        let mut state = State::default();
+        state.sync(Some(fixture(source, true)));
+        state.select(2);
+        state.sync(Some(fixture(source, false)));
+        assert_eq!(state.mode(), Mode::Peer);
+        assert_eq!(
+            state.usage(Period::Today, Usage::default(), now()).tokens,
+            None
+        );
+
+        state.sync(Some(fixture(source, true)));
+        assert_eq!(
+            state.usage(Period::Today, Usage::default(), now()).tokens,
+            Some(20)
+        );
+        let mut without_peer = fixture(source, true);
+        without_peer.devices = Arc::from(&without_peer.devices[2..]);
+        state.sync(Some(without_peer));
+        assert_eq!(state.mode(), Mode::All);
+
+        state.sync(Some(fixture(source, true)));
+        state.select(2);
+        state.sync(Some(fixture(
+            Source::Connected(uuid::Uuid::from_u128(2)),
+            true,
+        )));
+        assert_eq!(state.mode(), Mode::All);
+        state.sync(None);
+        assert!(!state.available());
+    }
+
+    #[test]
+    fn impossible_breakdowns_and_overflow_do_not_replace_valid_token_totals() {
+        let devices = DeviceSummary::read(
+            &json!([
+                {"deviceId":"a", "periods":{"today":{"totalTokens":20,"costUsd":1e308,"clients":{"codex":20,"claude":20}}}},
+                {"deviceId":"b", "periods":{"today":{"totalTokens":30,"costUsd":1e308}}},
+                {"deviceId":"c", "periods":{"today":{"totalTokens":40,"costUsd":1.0}}}
+            ]),
+            now(),
+        );
+        let mut total = Usage::default();
+        for device in devices {
+            total.add(device.accounting("today", now()));
+        }
+        assert_eq!(total.tokens, Some(90));
+        assert_eq!(total.price, None);
+        assert_eq!(total.tools, None);
+    }
+}

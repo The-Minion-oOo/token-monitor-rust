@@ -4,7 +4,7 @@ use crate::hub::history::RangeHistory;
 use crate::hub::projects::ProjectReport;
 pub(crate) use crate::hub_endpoint::Endpoint;
 use crate::hub_endpoint::read_json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -75,6 +75,7 @@ pub struct State {
 pub struct Snapshot {
     pub today: Option<u64>,
     pub devices: Arc<[DeviceSummary]>,
+    pub(crate) published_at: Option<DateTime<Utc>>,
     pub history_revision: Arc<str>,
     pub project_revision: u64,
     pub settings_revisions: [Option<u64>; 3],
@@ -479,6 +480,8 @@ struct Stats {
     devices: Value,
     periods: Option<Periods>,
     #[serde(default)]
+    updated_at: Value,
+    #[serde(default)]
     history_revision: String,
     #[serde(default)]
     history_preview: Value,
@@ -621,6 +624,11 @@ impl Events {
                         .and_then(|periods| periods.today)
                         .and_then(|today| today.total_tokens),
                     devices: devices.into(),
+                    published_at: report
+                        .stats
+                        .updated_at
+                        .as_str()
+                        .and_then(|at| at.parse().ok()),
                     history_revision: history_revision.into(),
                     project_revision,
                     settings_revisions,

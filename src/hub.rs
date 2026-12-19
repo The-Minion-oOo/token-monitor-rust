@@ -38,7 +38,7 @@ pub(crate) mod shared_settings;
 pub(crate) mod titles;
 mod uploads;
 #[cfg(windows)]
-pub(crate) use devices::DeviceSummary;
+pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
@@ -472,6 +472,24 @@ impl Hub {
         frame.map_or_else(Vec::new, |frame| {
             DeviceSummary::read(&frame.published.stats["devices"], Utc::now())
         })
+    }
+
+    pub(crate) fn dashboard_device_publication(
+        &self,
+    ) -> (Vec<DeviceSummary>, Option<DateTime<Utc>>) {
+        // Keep the roster through local midnight until the Hub publishes again.
+        // The Dashboard checks each producer's period window independently.
+        let frame = self.latest.borrow().frame.clone();
+        frame.map_or_else(
+            || (Vec::new(), None),
+            |frame| {
+                let stats = &frame.published.stats;
+                (
+                    DeviceSummary::read(&stats["devices"], Utc::now()),
+                    devices::time(&stats["updatedAt"]),
+                )
+            },
+        )
     }
 
     pub(crate) fn remove_device(&self, id: &str) {

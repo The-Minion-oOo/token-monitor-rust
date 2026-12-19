@@ -291,6 +291,26 @@ impl Receiver {
         })
     }
 
+    pub(super) fn dashboard_devices(
+        &self,
+        hosted: Option<std::net::SocketAddr>,
+    ) -> Option<super::dashboard_window::DeviceFeed> {
+        let connection = self.connection.as_ref()?;
+        if hosted.is_some_and(|address| connection.sends_to(address))
+            || !matches!(self.state.status, Status::Connected | Status::Reconnecting)
+        {
+            return None;
+        }
+        let snapshot = self.state.snapshot.as_ref()?;
+        Some(super::dashboard_window::DeviceFeed {
+            source: super::dashboard_window::DeviceSource::Connected(self.outbound_connection),
+            local_id: self.profiles.producer_id().map(Arc::from),
+            devices: Arc::clone(&snapshot.devices),
+            published_at: snapshot.published_at,
+            ready: self.state.status == Status::Connected,
+        })
+    }
+
     fn share_usage(&mut self, enabled: bool) {
         let Some(id) = self.active else {
             return;

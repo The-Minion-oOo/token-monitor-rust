@@ -146,6 +146,8 @@ catalog! {
     DashboardWorkWaiting => ["Waiting", "等待中", "等待中", "대기 중", "待機中", "Aguardando", "En espera"],
     DashboardNoRunning => ["No running sessions", "沒有執行中的工作階段", "没有运行中的会话", "실행 중인 세션 없음", "実行中のセッションはありません", "Nenhuma sessão em execução", "No hay sesiones en ejecución"],
     DashboardDevices => ["Devices", "裝置", "设备", "기기", "デバイス", "Dispositivos", "Dispositivos"],
+    DashboardAllDevices => ["All devices", "所有裝置", "所有设备", "모든 기기", "すべてのデバイス", "Todos os dispositivos", "Todos los dispositivos"],
+    DashboardPartialDevices => ["Usage from available devices", "可用裝置的用量", "可用设备的用量", "사용 가능한 기기의 사용량", "利用可能なデバイスの使用量", "Uso dos dispositivos disponíveis", "Uso de los dispositivos disponibles"],
     DashboardThisDevice => ["This device", "此裝置", "此设备", "이 기기", "このデバイス", "Este dispositivo", "Este dispositivo"],
     DashboardAttributionAll => ["All", "全部", "全部", "전체", "すべて", "Tudo", "Todo"],
     DashboardHistoryScope => ["Available local history", "可用的本機記錄", "可用的本地历史", "사용 가능한 로컬 기록", "利用できるローカル履歴", "Histórico local disponível", "Historial local disponible"],
