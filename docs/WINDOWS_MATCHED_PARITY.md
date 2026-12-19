@@ -801,3 +801,28 @@ I compared Overview, Trends, Subscriptions, and the return to Overview in both a
 | 1440 × 840 | 360.55 / 357.56 | 234.69 / 233.31 | 1298 / 1298 | 2.99 px |
 
 The Rust tests covered the caption, protected button groups, all eight resize regions, and the Desktop resize lock. The isolated run checked native Rust window styles through mode changes and reopening. Physical drag, Alt+F4, taskbar placement, mixed-DPI behavior, and matched Light and Dark captures remain open.
+
+## Dashboard 3D camera motion
+
+I checked 3D Activity with the same generated Codex and Claude Code history. Both apps kept the camera when I switched to Flow and came back. The fixture also covers the token and cost modes, the tool legend, opening a day, and restarting.
+
+Reset from the same starting camera produced these values in the pinned Javis controller and the Windows Rust replay.
+
+| Camera value | Javis first step | Rust first step | Resting value |
+| --- | ---: | ---: | ---: |
+| Yaw | 0.11794 | 0.11794 | 0.26000 |
+| Pitch | 0.61749 | 0.61749 | 0.54000 |
+| Zoom | 1.12108 | 1.12108 | 1.00000 |
+| Horizontal pan | 14.52917 | 14.52917 | 0.00000 |
+| Vertical pan | 0.00000 | 0.00000 | 0.00000 |
+
+The first step uses 16 ms in both implementations. Yaw and pitch are in radians. Pan is in logical pixels. The Rust replay sent the zoom and Reset commands and observed no further camera samples for 300 ms after they settled.
+
+The Rust tests covered fast and slow orbit release, fixed-time easing, pan, the camera position after reduced motion takes effect, and Reset after idle. The reduced-motion path follows the Windows animation setting. I used the same 65 × 28 pixel drag in both Windows Dashboard windows. Both apps orbited and returned to yaw 0.26, pitch 0.54, and zoom 1.00 after a double-click Reset. Rust turned farther before Reset. Event timing and the difference in the amount of rotation are tracked in [#399](https://github.com/The-Minion-oOo/token-monitor-rust/issues/399).
+
+The captures use the same generated Day totals, the default camera position, and a 1120 × 760 window at 100% scaling. The Activity controls and surrounding panels still differ.
+
+| Theme | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Dark | [Window capture](assets/windows-matched/dashboard-camera-javis-dark.jpg) | [Window capture](assets/windows-matched/dashboard-camera-rust-dark.jpg) |
+| Light | [Window capture](assets/windows-matched/dashboard-camera-javis-light.jpg) | [Window capture](assets/windows-matched/dashboard-camera-rust-light.jpg) |
