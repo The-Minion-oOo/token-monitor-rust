@@ -1,6 +1,7 @@
 use super::{Cell, Frame, Metric, Palette, currency, desktop_locale};
 use crate::desktop_locale::Text;
 use crate::usage::Tool;
+use crate::windows::surface;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui, Vec2};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -35,9 +36,15 @@ impl Default for Camera {
 }
 
 impl Camera {
-    pub(super) fn orbit(&mut self, delta: Vec2) {
-        self.yaw = normalize_yaw(self.yaw - delta.x * 0.0055);
-        self.pitch = (self.pitch + delta.y * 0.0048).clamp(0.22, 1.34);
+    fn rotate(&mut self, delta: Vec2) {
+        self.yaw = normalize_yaw(self.yaw + delta.x);
+        self.pitch = (self.pitch + delta.y).clamp(0.22, 1.34);
+    }
+
+    pub(super) fn orbit(&mut self, delta: Vec2) -> Vec2 {
+        let angle = delta * egui::vec2(-0.0055, 0.0048);
+        self.rotate(angle);
+        angle
     }
 
     pub(super) fn pan(&mut self, delta: Vec2, viewport: Vec2) {
@@ -55,6 +62,59 @@ impl Camera {
 
     pub(super) fn zoom(self) -> f32 {
         self.zoom
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum CameraMotion {
+    #[default]
+    Idle,
+    Ease(Camera),
+    Coast(Vec2),
+}
+
+impl CameraMotion {
+    fn target(self, camera: Camera) -> Camera {
+        match self {
+            Self::Ease(target) => target,
+            _ => camera,
+        }
+    }
+
+    fn advance(&mut self, camera: &mut Camera, elapsed: f32, animate: bool) {
+        match *self {
+            Self::Idle => (),
+            Self::Ease(target) => {
+                let yaw = normalize_yaw(target.yaw - camera.yaw);
+                let pitch = target.pitch - camera.pitch;
+                let zoom = target.zoom - camera.zoom;
+                let pan = target.pan - camera.pan;
+                if animate
+                    && (yaw.abs().max(pitch.abs()).max(zoom.abs()) > 0.0012
+                        || pan.x.abs().max(pan.y.abs()) > 0.4)
+                {
+                    let ease = 1.0 - 0.8_f32.powf(elapsed);
+                    camera.rotate(egui::vec2(yaw, pitch) * ease);
+                    camera.zoom += zoom * ease;
+                    let limit = (MAX_PAN * camera.zoom.max(1.0)).round();
+                    camera.pan = (camera.pan + pan * ease).clamp(-limit, limit);
+                } else {
+                    *camera = target;
+                    *self = Self::Idle;
+                }
+            }
+            Self::Coast(velocity) => {
+                if animate {
+                    camera.rotate(velocity * elapsed);
+                    let next = velocity * 0.84_f32.powf(elapsed);
+                    if next.x.abs().max(next.y.abs()) > 0.0005 {
+                        *self = Self::Coast(next);
+                        return;
+                    }
+                }
+                *self = Self::Idle;
+            }
+        }
     }
 }
 
@@ -390,11 +450,16 @@ struct Drag {
     last: Pos2,
     moved: bool,
     pan: bool,
+    last_move: f64,
+    velocity: Vec2,
 }
 
 #[derive(Default)]
 pub(super) struct View {
     camera: Camera,
+    motion: CameraMotion,
+    last_motion_frame: Option<f64>,
+    motion_preference: Option<(f64, bool)>,
     coloring: Coloring,
     drag: Option<Drag>,
     owns_wheel_scroll: bool,
@@ -403,6 +468,7 @@ pub(super) struct View {
     scene: Option<Scene>,
     layout: Option<Layout>,
     pending: Vec<Control>,
+    reported_motion: Option<MotionSample>,
     reported: Option<Presentation>,
 }
 
@@ -413,9 +479,12 @@ impl View {
 
     pub(super) fn leave(&mut self) {
         self.drag = None;
+        self.camera = self.motion.target(self.camera);
+        self.stop_motion();
         self.owns_wheel_scroll = false;
         self.picked = None;
         self.pending.clear();
+        self.reported_motion = None;
         self.reported = None;
     }
 
@@ -602,17 +671,35 @@ impl View {
     }
 
     fn reset(&mut self) {
-        self.camera = Camera::default();
+        self.motion = CameraMotion::Ease(Camera::default());
         self.hide_hint = true;
+    }
+
+    fn stop_motion(&mut self) {
+        self.motion = CameraMotion::Idle;
+        self.last_motion_frame = None;
+        self.motion_preference = None;
     }
 
     fn apply(&mut self, input: Control, size: Vec2) {
         match input {
             Control::Heat => self.coloring = Coloring::Heat,
             Control::TopTool => self.coloring = Coloring::Tool,
-            Control::Orbit(x, y) => self.camera.orbit(egui::vec2(x, y)),
-            Control::Pan(x, y) => self.camera.pan(egui::vec2(x, y), size),
-            Control::Zoom(delta) => self.camera.zoom_by(delta, size),
+            Control::Orbit(x, y) => {
+                self.camera = self.motion.target(self.camera);
+                self.stop_motion();
+                self.camera.orbit(egui::vec2(x, y));
+            }
+            Control::Pan(x, y) => {
+                self.camera = self.motion.target(self.camera);
+                self.stop_motion();
+                self.camera.pan(egui::vec2(x, y), size);
+            }
+            Control::Zoom(delta) => {
+                let mut target = self.motion.target(self.camera);
+                target.zoom_by(delta, size);
+                self.motion = CameraMotion::Ease(target);
+            }
             Control::Reset => self.reset(),
         }
     }
@@ -621,12 +708,14 @@ impl View {
         use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton};
         let before = (self.camera, self.coloring);
         let size = rect.size();
+        let now = ui.input(|input| input.time);
         for input in std::mem::take(&mut self.pending) {
             self.apply(input, size);
         }
 
         let focused = canvas.has_focus();
         let mut blocked = false;
+        let mut released = false;
         ui.input_mut(|input| {
             for event in &input.events {
                 match *event {
@@ -645,23 +734,27 @@ impl View {
                                 | PointerButton::Middle
                         ) =>
                     {
+                        self.stop_motion();
                         self.drag = Some(Drag {
                             button,
                             origin: pos,
                             last: pos,
                             moved: false,
                             pan: button != PointerButton::Primary || modifiers.shift,
+                            last_move: now,
+                            velocity: Vec2::ZERO,
                         });
                     }
                     Event::PointerMoved(pos) if self.drag.is_some() => {
                         let drag = self.drag.as_mut().expect("camera drag");
                         let delta = pos - drag.last;
                         drag.last = pos;
+                        drag.last_move = now;
                         drag.moved |= pos.distance(drag.origin) >= 4.0;
                         if drag.pan {
                             self.camera.pan(delta, size);
                         } else {
-                            self.camera.orbit(delta);
+                            drag.velocity = self.camera.orbit(delta) * egui::vec2(0.42, 0.38);
                         }
                         self.hide_hint |= drag.moved;
                     }
@@ -672,6 +765,13 @@ impl View {
                     } if self.drag.as_ref().is_some_and(|drag| drag.button == button) => {
                         let drag = self.drag.take().expect("camera drag");
                         blocked |= drag.moved || drag.pan;
+                        if !drag.pan
+                            && now - drag.last_move <= 0.055
+                            && drag.velocity.x.abs().max(drag.velocity.y.abs()) > 0.0005
+                        {
+                            self.motion = CameraMotion::Coast(drag.velocity);
+                            released = true;
+                        }
                     }
                     Event::PointerGone => {
                         self.drag = None;
@@ -689,8 +789,19 @@ impl View {
                                 MouseWheelUnit::Line => 16.0,
                                 MouseWheelUnit::Page => 120.0,
                             };
+                            let mut camera = self.motion.target(self.camera);
                             let (interacted, accepted) =
-                                wheel(&mut self.camera, delta, coefficient, modifiers, size);
+                                wheel(&mut camera, delta, coefficient, modifiers, size);
+                            if accepted {
+                                self.camera = camera;
+                                let zoom = modifiers.ctrl || modifiers.mac_cmd;
+                                if !matches!(self.motion, CameraMotion::Coast(_)) || !zoom {
+                                    self.stop_motion();
+                                }
+                                if !zoom && let Some(drag) = &mut self.drag {
+                                    drag.velocity = Vec2::ZERO;
+                                }
+                            }
                             self.hide_hint |= interacted;
                             accepted
                         } else {
@@ -698,6 +809,10 @@ impl View {
                         };
                     }
                     Event::Zoom(factor) if canvas.hovered() => {
+                        if let CameraMotion::Ease(target) = self.motion {
+                            self.camera = target;
+                            self.stop_motion();
+                        }
                         self.camera.zoom_by((factor - 1.0).clamp(-0.18, 0.18), size);
                     }
                     _ => {}
@@ -747,6 +862,30 @@ impl View {
             self.reset();
             blocked = true;
         }
+        if self.drag.is_none() && self.motion != CameraMotion::Idle {
+            if self
+                .motion_preference
+                .is_none_or(|(checked, _)| now - checked >= 2.0)
+            {
+                self.motion_preference = Some((now, surface::client_animations_enabled()));
+            }
+            let animate = self.motion_preference.is_some_and(|(_, allowed)| allowed);
+            if !animate {
+                self.motion.advance(&mut self.camera, 0.0, false);
+            } else if !released && self.last_motion_frame != Some(now) {
+                let elapsed = self
+                    .last_motion_frame
+                    .map_or(16.0, |last| ((now - last) * 1000.0).clamp(4.0, 48.0) as f32);
+                self.last_motion_frame = Some(now);
+                self.motion
+                    .advance(&mut self.camera, elapsed / 16.667, true);
+            }
+            if self.motion != CameraMotion::Idle {
+                ui.ctx().request_repaint();
+            } else {
+                self.stop_motion();
+            }
+        }
         if self.drag.is_some() || canvas.hovered() {
             ui.ctx().set_cursor_icon(if self.drag.is_some() {
                 egui::CursorIcon::Grabbing
@@ -763,6 +902,20 @@ impl View {
         let (Some(scene), Some(layout)) = (&self.scene, &self.layout) else {
             return;
         };
+        let sample = MotionSample {
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            zoom: self.camera.zoom,
+            pan: [self.camera.pan.x, self.camera.pan.y],
+            active: self.motion != CameraMotion::Idle,
+        };
+        if self.reported_motion != Some(sample) {
+            super::emit_benchmark(super::BenchmarkEvent::DashboardSkylineMotion { sample });
+            self.reported_motion = Some(sample);
+        }
+        if sample.active {
+            return;
+        }
         let first = scene.frame.cells.first().expect("activity cells").day;
         let days = scene
             .frame
@@ -1069,6 +1222,15 @@ pub(in crate::windows) struct Presentation {
     days: Vec<Reading>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(in crate::windows) struct MotionSample {
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    pan: [f32; 2],
+    active: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1094,6 +1256,50 @@ mod tests {
     }
 
     #[test]
+    fn reference_camera_motion_eases_coasts_and_obeys_reduced_motion() {
+        let tick = 16.0 / 16.667;
+        let mut camera = Camera {
+            yaw: 0.084,
+            pitch: 0.636,
+            zoom: 1.15,
+            pan: egui::vec2(18.0, 0.0),
+        };
+        let mut motion = CameraMotion::Ease(Camera::default());
+        motion.advance(&mut camera, tick, true);
+        assert!((camera.yaw - 0.117937).abs() < 1e-6);
+        assert!((camera.pitch - 0.617489).abs() < 1e-6);
+        assert!((camera.zoom - 1.121076).abs() < 1e-6);
+        assert!((camera.pan.x - 14.529169).abs() < 1e-5);
+        for _ in 0..40 {
+            motion.advance(&mut camera, 1.0, true);
+        }
+        assert_eq!(camera, Camera::default());
+        assert!(motion == CameraMotion::Idle);
+
+        let angle = camera.orbit(egui::vec2(32.0, 20.0));
+        motion = CameraMotion::Coast(angle * egui::vec2(0.42, 0.38));
+        motion.advance(&mut camera, tick, true);
+        assert!((camera.yaw - 0.013038).abs() < 1e-6);
+        assert!((camera.pitch - 0.671020).abs() < 1e-6);
+        let after_orbit = camera;
+        motion.advance(&mut camera, tick, false);
+        assert_eq!(camera, after_orbit);
+        assert!(motion == CameraMotion::Idle);
+        motion = CameraMotion::Ease(Camera::default());
+        motion.advance(&mut camera, tick, false);
+        assert_eq!(camera, Camera::default());
+        assert!(motion == CameraMotion::Idle);
+
+        camera.yaw = 3.1;
+        motion = CameraMotion::Ease(Camera {
+            yaw: -3.1,
+            ..camera
+        });
+        motion.advance(&mut camera, tick, true);
+        assert!(camera.yaw > 3.1, "yaw must cross the nearby wrap point");
+    }
+
+    #[test]
     fn heights_use_the_visible_maximum() {
         assert_eq!(height(0.0, 8.0, 0), PAD_HEIGHT);
         assert_eq!(height(400.0, 400.0, 3), MAX_HEIGHT);
@@ -1104,6 +1310,7 @@ mod tests {
     #[test]
     fn pointer_picks_a_recorded_tower_and_keeps_the_mode_of_an_active_drag() {
         use egui::{Event, Modifiers, PointerButton, RawInput};
+        use std::cell::Cell;
 
         let today = Date::from_ymd_opt(2026, 12, 15).unwrap();
         let days = super::super::home_activity_start(today)
@@ -1120,10 +1327,14 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(directory.path()).display();
         let mut view = View::default();
+        let time = Cell::new(0.0);
         let render = |view: &mut View, events| {
             let mut selected = None;
+            time.set(time.get() + 0.016);
+            view.motion_preference.get_or_insert((time.get(), true));
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 400.0))),
+                time: Some(time.get()),
                 events,
                 ..Default::default()
             };
@@ -1182,6 +1393,46 @@ mod tests {
         );
         assert_eq!(view.camera.pan, egui::vec2(32.0, 20.0));
         assert_eq!(view.camera.yaw, Camera::default().yaw);
+        assert!(view.motion == CameraMotion::Idle);
+
+        render(&mut view, vec![Event::PointerMoved(start)]);
+        render(&mut view, vec![pointer(start, true, Modifiers::NONE)]);
+        render(&mut view, vec![Event::PointerMoved(end)]);
+        time.set(time.get() + 0.060);
+        assert_eq!(
+            render(&mut view, vec![pointer(end, false, Modifiers::NONE)]),
+            None
+        );
+        assert!(view.motion == CameraMotion::Idle);
+
+        render(&mut view, vec![Event::PointerMoved(start)]);
+        render(&mut view, vec![pointer(start, true, Modifiers::NONE)]);
+        render(&mut view, vec![Event::PointerMoved(end)]);
+        let released = view.camera;
+        assert_eq!(
+            render(&mut view, vec![pointer(end, false, Modifiers::NONE)]),
+            None
+        );
+        assert!(matches!(view.motion, CameraMotion::Coast(_)));
+        assert_eq!(view.camera, released);
+        render(&mut view, Vec::new());
+        assert!(view.camera.yaw < released.yaw);
+        assert!(view.camera.pitch > released.pitch);
+        for _ in 0..50 {
+            render(&mut view, Vec::new());
+        }
+        let settled = view.camera;
+        assert!(view.motion == CameraMotion::Idle);
+        render(&mut view, Vec::new());
+        assert_eq!(view.camera, settled);
+
+        time.set(time.get() + 0.200);
+        view.command(Control::Reset);
+        render(&mut view, Vec::new());
+        let expected_yaw = settled.yaw
+            + normalize_yaw(Camera::default().yaw - settled.yaw)
+                * (1.0 - 0.8_f32.powf(16.0 / 16.667));
+        assert!((view.camera.yaw - expected_yaw).abs() < 1e-6);
     }
 
     #[test]

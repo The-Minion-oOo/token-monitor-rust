@@ -911,6 +911,9 @@ enum BenchmarkEvent {
     DashboardSkyline {
         presentation: activity_stage::skyline::Presentation,
     },
+    DashboardSkylineMotion {
+        sample: activity_stage::skyline::MotionSample,
+    },
     DashboardRibbon {
         period: Period,
         grouping: dashboard_ribbon::RibbonGrouping,

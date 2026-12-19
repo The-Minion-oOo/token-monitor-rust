@@ -16,6 +16,19 @@ use windows_sys::w;
 
 pub(super) const LAYOUT_CHANGED: u32 = WM_APP + 1;
 
+pub(super) fn client_animations_enabled() -> bool {
+    let mut enabled = 1_i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            std::ptr::from_mut(&mut enabled).cast(),
+            0,
+        );
+    }
+    enabled != 0
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Rect {
     pub x: i32,
