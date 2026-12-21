@@ -191,6 +191,12 @@ impl Mode {
                     color: palette.tool_color(tool),
                 })
                 .collect(),
+            Self::Models if project.models.len() == 1 => project
+                .models
+                .values()
+                .flatten()
+                .map(|(model, tokens)| Share::model(model, tokens.total(), aliases, palette))
+                .collect(),
             Self::Models => {
                 let mut model_totals = BTreeMap::<&str, u64>::new();
                 for (model, tokens) in project.models.values().flatten() {
@@ -305,6 +311,7 @@ mod tests {
         let path = folder.path().join("project-breakdown.json");
         let mut settings = Preference::open(folder.path());
         assert_eq!(settings.mode, Mode::Tools);
+        assert!(!path.exists());
 
         std::fs::create_dir(&path).unwrap();
         settings.choose(Mode::Models);
@@ -312,6 +319,10 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         settings.choose(Mode::Models);
         assert!(!settings.save_failed);
+        assert_eq!(
+            profile_json::read::<serde_json::Value>(&path).unwrap(),
+            serde_json::json!("models")
+        );
         assert_eq!(Preference::open(folder.path()).mode, Mode::Models);
     }
 
@@ -322,6 +333,7 @@ mod tests {
             (Tool::Claude, "claude-opus", 150),
             (Tool::Claude, "claude-sonnet", 60),
             (Tool::Codex, "codex", 140),
+            (Tool::Codex, "claude-opus", 30),
         ] {
             project
                 .add(
@@ -344,8 +356,8 @@ mod tests {
         let tool = Mode::Tools.shares(&project, &aliases, palette);
         let model = Mode::Models.shares(&project, &aliases, palette);
         let amounts = |shares: &[Share<'_>]| shares.iter().map(|s| s.tokens).collect::<Vec<_>>();
-        assert_eq!(amounts(&tool), [210, 140, 20]);
-        assert_eq!(amounts(&model), [150, 140, 60, 20]);
+        assert_eq!(amounts(&tool), [210, 170, 20]);
+        assert_eq!(amounts(&model), [180, 140, 60, 20]);
         assert_eq!(model[0].label, model[2].label);
         assert_ne!(model[0].source, model[2].source);
         assert_eq!(model[3].label, "Unknown");

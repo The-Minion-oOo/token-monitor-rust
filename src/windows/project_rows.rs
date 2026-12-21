@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn scales_project_tools_against_the_largest_row() {
+    fn scales_both_breakdowns_against_the_largest_row() {
         use crate::windows::project_shares::Mode;
         let palette = Palette::for_dark(false);
         let aliases = Default::default();
@@ -521,12 +521,14 @@ mod tests {
         )
         .unwrap();
         half.tokens.input = 175;
-        assert_eq!(
-            share_spans(&Mode::Tools.shares(&half, &aliases, palette), 350),
-            [
-                (palette.tool_color(Tool::Codex), 0.0..0.4),
-                (palette.secondary, 0.4..0.5)
-            ]
-        );
+        for mode in [Mode::Tools, Mode::Models] {
+            assert_eq!(
+                share_spans(&mode.shares(&half, &aliases, palette), 350),
+                [
+                    (palette.tool_color(Tool::Codex), 0.0..0.4),
+                    (palette.secondary, 0.4..0.5)
+                ]
+            );
+        }
     }
 }

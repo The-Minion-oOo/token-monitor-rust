@@ -5712,16 +5712,24 @@ mod tests {
             ["fixture/east/demo", "fixture/west/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(1));
+        assert!(view.show_breakdown(day));
+        assert!(!view.show_breakdown(day.succ_opt().unwrap()));
         view.update(Ok(report(
             ProjectRange::Today,
             ["fixture/east/demo", "fixture/west/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), None);
+        assert!(!view.show_breakdown(day));
         view.update(Ok(report(
             range,
             ["fixture/west/demo", "fixture/east/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(0));
+        assert!(view.show_breakdown(day));
+        view.search.query = "east".into();
+        assert!(!view.show_breakdown(day));
+        view.search.query = "WEST".into();
+        assert!(view.show_breakdown(day));
     }
     use crate::history::DailyTotal;
     use crate::usage::{Session, Tokens};
