@@ -64,6 +64,7 @@ pub(in crate::windows) struct State {
 pub(in crate::windows) struct RetainedTrends {
     pub days: Arc<TrendDays>,
     pub partial: bool,
+    pub missing_detail: Arc<[NaiveDate]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -281,10 +282,11 @@ impl State {
         let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
         match &self.scope {
             Scope::Peer(id) => {
-                let (days, partial) = histories.device(id)?.trends_in(first, last)?;
+                let (days, missing_detail) = histories.device(id)?.trend_days()?;
                 Some(RetainedTrends {
                     days: Arc::clone(days),
-                    partial,
+                    partial: false,
+                    missing_detail: Arc::clone(missing_detail),
                 })
             }
             Scope::Local => None,
@@ -294,7 +296,7 @@ impl State {
                     .map(|peer| {
                         histories
                             .device(&peer.id)
-                            .and_then(|history| history.trends_in(first, last))
+                            .and_then(|history| history.trend_days())
                     })
                     .collect();
                 let mut days = TrendDays::new();
@@ -309,10 +311,12 @@ impl State {
                 }
                 Some(RetainedTrends {
                     days: Arc::new(days),
-                    partial: local.is_none()
-                        || peers
-                            .iter()
-                            .any(|peer| peer.is_none_or(|(_, partial)| partial)),
+                    partial: local.is_none() || peers.iter().any(Option::is_none),
+                    missing_detail: peers
+                        .iter()
+                        .flatten()
+                        .flat_map(|(_, missing)| missing.iter().copied())
+                        .collect(),
                 })
             }
         }

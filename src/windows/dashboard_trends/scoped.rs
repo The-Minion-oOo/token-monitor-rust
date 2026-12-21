@@ -217,6 +217,19 @@ fn project<'a>(
         .collect()
 }
 
+fn partial_in_plot(report: &RetainedTrends, points: &[Point<'_>]) -> bool {
+    report.partial
+        || points
+            .first()
+            .zip(points.last())
+            .is_some_and(|(first, last)| {
+                report
+                    .missing_detail
+                    .iter()
+                    .any(|date| (first.date..=last.date).contains(date))
+            })
+}
+
 fn series_label(key: &str, by_model: bool) -> &str {
     if !by_model && let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.id() == key) {
         return tool.name();
@@ -291,7 +304,10 @@ impl View {
         let points = frame.report.as_ref().map_or_else(Vec::new, |report| {
             project(report, frame.today, self.query(), &picks)
         });
-        let partial = frame.report.as_ref().is_some_and(|report| report.partial);
+        let partial = frame
+            .report
+            .as_ref()
+            .is_some_and(|report| partial_in_plot(report, &points));
         let mut evidence = benchmark.then(|| Evidence {
             scope: frame.scope,
             by_model,
@@ -400,6 +416,7 @@ mod tests {
                 (future, TrendDay::default()),
             ])),
             partial: false,
+            missing_detail: Arc::from([future]),
         };
         let points = project(&report, today, Query::default(), &BTreeSet::new());
         assert_eq!(points.last().unwrap().date, tomorrow);
@@ -409,6 +426,12 @@ mod tests {
                 .any(|point| point.date == today && point.recorded)
         );
         assert!(!points.iter().any(|point| point.date == future));
+        assert!(!partial_in_plot(&report, &points));
+        let report = RetainedTrends {
+            missing_detail: Arc::from([today]),
+            ..report.clone()
+        };
+        assert!(partial_in_plot(&report, &points));
     }
 
     #[test]
@@ -440,6 +463,7 @@ mod tests {
                 .into(),
             ),
             partial: false,
+            missing_detail: Arc::default(),
         };
         let all = project(&report, date, Query::default(), &BTreeSet::new());
         let day = all.last().unwrap();

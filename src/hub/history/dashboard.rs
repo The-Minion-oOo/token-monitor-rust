@@ -64,7 +64,7 @@ impl DeviceHistories {
 pub(crate) struct DeviceHistory {
     overview: Option<OverviewDays>,
     trends: Option<Arc<trends::TrendDays>>,
-    missing_detail: Vec<NaiveDate>,
+    missing_detail: Arc<[NaiveDate]>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
     zone: Option<chrono_tz::Tz>,
@@ -136,20 +136,12 @@ impl DeviceHistory {
         })
     }
 
-    pub(crate) fn trends_in(
-        &self,
-        first: NaiveDate,
-        last: NaiveDate,
-    ) -> Option<(&Arc<trends::TrendDays>, bool)> {
+    pub(crate) fn trend_days(&self) -> Option<(&Arc<trends::TrendDays>, &Arc<[NaiveDate]>)> {
         let days = self
             .trends
             .as_ref()
             .filter(|days| !days.is_empty() || !self.retained_activity)?;
-        let partial = self
-            .missing_detail
-            .iter()
-            .any(|day| (first..=last).contains(day));
-        Some((days, partial))
+        Some((days, &self.missing_detail))
     }
 
     fn overview_days(history: &Value) -> Option<OverviewDays> {
@@ -447,21 +439,16 @@ mod tests {
         let yesterday = parse_date("2026-12-15").unwrap();
         let today = parse_date("2026-12-16").unwrap();
         let idle = DeviceHistory::read(&row).unwrap();
-        let (days, partial) = idle.trends_in(yesterday, today).unwrap();
-        assert!(days.is_empty() && !partial);
+        let (days, missing) = idle.trend_days().unwrap();
+        assert!(days.is_empty() && missing.is_empty());
         row["history"]["dailyTotals"] = json!([{"date": today, "tokens": 5}]);
-        assert!(
-            DeviceHistory::read(&row)
-                .unwrap()
-                .trends_in(yesterday, today)
-                .is_none()
-        );
+        assert!(DeviceHistory::read(&row).unwrap().trend_days().is_none());
 
         row["history"]["daily"] = json!([{"date": yesterday, "tokens": 10}]);
         let mixed = DeviceHistory::read(&row).unwrap();
-        let (days, partial) = mixed.trends_in(yesterday, today).unwrap();
-        assert!(partial && days.contains_key(&yesterday));
-        assert!(!mixed.trends_in(yesterday, yesterday).unwrap().1);
+        let (days, missing) = mixed.trend_days().unwrap();
+        assert!(days.contains_key(&yesterday));
+        assert_eq!(missing.as_ref(), &[today]);
     }
 
     #[test]
