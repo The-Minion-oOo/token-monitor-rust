@@ -198,7 +198,7 @@ fn compact(tokens: u128, units: Units, language: Language) -> String {
     compact_amount(tokens as f64, units, language).unwrap_or_else(|| tokens.to_string())
 }
 
-fn compact_amount(amount: f64, units: Units, language: Language) -> Option<String> {
+pub(super) fn compact_amount(amount: f64, units: Units, language: Language) -> Option<String> {
     if !amount.is_finite() {
         return None;
     }

@@ -52,7 +52,9 @@ use crate::android_sync::AndroidSync;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
-use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total};
+use crate::desktop_ui::{
+    compact_tokens, format_tokens, icon_pixels, token_total, token_total_with_caption,
+};
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
@@ -3308,13 +3310,13 @@ impl TrayApp {
                                 .as_ref()
                                 .map(|(label, unpriced)| (label.as_str(), *unpriced, currency));
                             if let Some(totals) = totals {
-                                let tools = self.appearance.tool_rows();
-                                home_summary(ui, totals, tools, cost_metric);
+                                home_summary(ui, totals, &self.appearance, cost_metric);
                                 if self.benchmark && self.period == Period::Today {
                                     let dark = ui.visuals().dark_mode;
                                     let text_size = self.appearance.text_size();
                                     let zoom = (ui.ctx().zoom_factor() * 100.0).round() as u8;
                                     let total = totals.into_iter().sum();
+                                    let tools = self.appearance.tool_rows();
                                     let state = (dark, text_size, zoom, tools, total);
                                     if self.reported_appearance != Some(state) {
                                         self.reported_appearance = Some(state);
@@ -3680,20 +3682,15 @@ impl TrayApp {
     fn show_period_total(&self, ui: &mut Ui, usage: &RangeUsage<'_>, include_cost_breakdown: bool) {
         let palette = Palette::workspace(ui);
         let language = desktop_locale::language(ui);
-        ui.label(
-            RichText::new(language.text(Text::TotalTokens))
-                .small()
-                .monospace()
-                .color(palette.secondary),
-        );
-        let amount = usage.totals.map_or_else(
-            || "—".to_owned(),
-            |totals| language.count(totals.into_iter().sum::<u128>()),
-        );
-        ui.label(
-            RichText::new(amount)
-                .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
-                .strong(),
+        let total = usage.totals.map(|totals| totals.into_iter().sum::<u128>());
+        let compact =
+            total.and_then(|tokens| self.appearance.compact_token_total(tokens, language));
+        token_total_with_caption(
+            ui,
+            total,
+            ui.visuals().strong_text_color(),
+            palette.secondary,
+            compact.as_deref(),
         );
         if let Some(report) = usage.pricing {
             let currency = self.currency.display();
@@ -5204,20 +5201,23 @@ fn data_card_frame(ui: &Ui) -> egui::Frame {
 fn home_summary(
     ui: &mut Ui,
     totals: ByTool<u128>,
-    tools: ToolRows,
+    appearance: &appearance::Settings,
     cost: Option<(&str, u128, currency::Display)>,
 ) {
     let palette = Palette::workspace(ui);
-    token_total(
+    let total = totals.into_iter().sum();
+    let compact = appearance.compact_token_total(total, desktop_locale::language(ui));
+    token_total_with_caption(
         ui,
-        totals.into_iter().sum(),
+        Some(total),
         palette.text,
         palette.secondary,
+        compact.as_deref(),
     );
     if let Some(cost) = cost {
         show_cost_metric(ui, cost);
     }
-    tool_summary(ui, totals, tools);
+    tool_summary(ui, totals, appearance.tool_rows());
 }
 
 fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
@@ -5674,6 +5674,58 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_total_keeps_the_exact_figure_visible_in_narrow_and_wide_windows() {
+        const EXACT: &str = "12,345,678";
+        const APPROX: &str = "≈ 12.3M";
+        let root = tempfile::tempdir().unwrap();
+        crate::profile_json::write(
+            &root.path().join("appearance.json"),
+            &serde_json::json!({ "showCompactTokenTotal": true, "compactTokenUnits": "western" }),
+        )
+        .unwrap();
+        let mut totals = [0; Tool::ALL.len()];
+        totals[Tool::Codex.index()] = 12_345_678;
+        for width in [212.5, 900.0] {
+            let ctx = Context::default();
+            let appearance = appearance::Settings::open(root.path(), &ctx);
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 230.0));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    home_summary(ui, totals, &appearance, None);
+                },
+            );
+            output.textures_delta.clear();
+            let rect = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|draw| {
+                        let egui::epaint::Shape::Text(text) = &draw.shape else {
+                            return None;
+                        };
+                        (text.galley.text() == label)
+                            .then(|| text.galley.rect.translate(text.pos.to_vec2()))
+                    })
+                    .expect("token figure")
+            };
+            let exact = rect(EXACT);
+            let compact = rect(APPROX);
+            assert!(bounds.contains_rect(exact) && bounds.contains_rect(compact));
+            assert!(!exact.intersects(compact));
+            if width > 300.0 {
+                assert!(compact.left() > exact.right());
+            }
+        }
+    }
 
     #[test]
     fn models_view_ranks_tokens_and_costs_and_searches_display_aliases() {
