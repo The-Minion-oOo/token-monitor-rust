@@ -325,6 +325,7 @@ impl Window {
         let preferences_file = root.join("dashboard-settings.json");
         let mut preferences =
             profile_json::read::<Preferences>(&preferences_file).unwrap_or_default();
+        preferences.background = preferences.background.dashboard_choice();
         preferences.date_buttons.normalize();
         let main_ranges = dashboard_dates::Main::default();
         let range_buttons = preferences.date_buttons.order(&main_ranges);
@@ -905,6 +906,7 @@ impl Window {
     }
 
     pub(super) fn set_background(&mut self, ctx: &Context, background: Background) {
+        let background = background.dashboard_choice();
         if self.preferences.background != background {
             self.save_preferences(
                 ctx,

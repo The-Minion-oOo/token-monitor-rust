@@ -281,11 +281,7 @@ impl Chrome {
     }
 
     pub(super) fn background_alpha(&self) -> u8 {
-        if self.backdrop.is_some_and(|backdrop| backdrop.translucent) {
-            221
-        } else {
-            255
-        }
+        self.backdrop.map_or(255, Presentation::main_alpha)
     }
 
     pub(super) fn window_background(&self) -> Background {
