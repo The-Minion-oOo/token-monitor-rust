@@ -1064,3 +1064,18 @@ For the live check, a third generated reply added 65 tokens. Both apps reported 
 | Compact Dark | [Rust](assets/windows-matched/session-reply-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-reply-javis-compact-dark.jpg) |
 | Wide Light | [Rust](assets/windows-matched/session-reply-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-reply-javis-wide-light.jpg) |
 | Wide Dark | [Rust](assets/windows-matched/session-reply-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-reply-javis-wide-dark.jpg) |
+
+## Windows session detail spacing
+
+Both Windows apps opened the same generated Claude Code conversation on Today in Light and Dark at 340 × 550 and 900 × 700 at 100% scaling. The two replies showed 130 and 160 tokens and the same category totals in both apps. [Reply pricing comparison](#windows-session-reply-token-and-price-layout)
+
+Rust now places prompt sort at the right edge of the header and uses less vertical space between replies. The prompt remains a named button and shows its expanded state to accessibility tools. A pointer click collapsed and reopened it. Tab reached the prompt and Enter expanded it. Escape returned focus to the session in the list. The Copy ID test verified the exact conversation ID.
+
+A third generated reply brought both apps to 355 tokens. Rust showed the new reply in the open prompt and kept focus on Back. The all-dates totals control and recorded-token summary still add two lines above the Rust prompt list. Javis uses tighter spacing below the device label.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Compact Light | [Rust](assets/windows-matched/session-spacing-rust-compact-light.jpg) | [Javis](assets/windows-matched/session-spacing-javis-compact-light.jpg) |
+| Compact Dark | [Rust](assets/windows-matched/session-spacing-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-spacing-javis-compact-dark.jpg) |
+| Wide Light | [Rust](assets/windows-matched/session-spacing-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-spacing-javis-wide-light.jpg) |
+| Wide Dark | [Rust](assets/windows-matched/session-spacing-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-spacing-javis-wide-dark.jpg) |

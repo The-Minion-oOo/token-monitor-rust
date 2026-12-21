@@ -855,7 +855,11 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
         ui.scope_builder(egui::UiBuilder::new().scope_id(back_id), |ui| {
             let name = format!("Back to Sessions · {title}");
             let response = ui
-                .add(egui::Button::new(format!("‹ {title}")).truncate())
+                .add(
+                    egui::Button::new(RichText::new(format!("‹ {title}")).monospace())
+                        .frame_when_inactive(false)
+                        .truncate(),
+                )
                 .on_hover_text(&name);
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
@@ -871,7 +875,7 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
     let sort_width = spaced_button_width(ui, label);
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
         if ui
-            .button(label)
+            .add(egui::Button::new(label).frame_when_inactive(false))
             .on_hover_text("Change prompt order")
             .clicked()
         {
@@ -889,7 +893,10 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
             .allocate_ui_with_layout(
                 egui::vec2(title_width, ui.spacing().interact_size.y),
                 egui::Layout::left_to_right(egui::Align::Center),
-                back,
+                |ui| {
+                    ui.set_min_width(title_width);
+                    back(ui)
+                },
             )
             .inner;
         sort(ui, by_tokens);
@@ -1003,7 +1010,10 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
                 },
             );
             let copy = ui
-                .button(if copied { COPIED } else { COPY })
+                .add(
+                    egui::Button::new(if copied { COPIED } else { COPY })
+                        .frame_when_inactive(false),
+                )
                 .on_hover_text("Copy session ID");
             copy.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy session ID")
@@ -1443,6 +1453,15 @@ fn session_row(
     response.on_hover_text(name)
 }
 
+fn detail_row_height(ui: &Ui) -> f32 {
+    reply_title_height(ui) + 3.0 * ui.text_style_height(&egui::TextStyle::Small) + 8.0
+}
+
+fn reply_title_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body)
+        .max(ui.text_style_height(&egui::TextStyle::Monospace))
+}
+
 fn show_turns(
     ui: &mut Ui,
     turns: &Turns,
@@ -1463,7 +1482,7 @@ fn show_turns(
     } else if mismatch {
         ui.label("Recorded turns do not add up to the session total.");
     }
-    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+    let height = detail_row_height(ui);
     let fallback = (turns.complete
         && turns.rows.len() == 1
         && turns.total == u128::from(session.total())
@@ -1489,8 +1508,10 @@ fn show_turns(
         .show_rows(ui, height, groups.rows.len(), |ui, visible| {
             for position in visible {
                 let width = ui.available_width();
-                ui.allocate_ui(egui::vec2(width, height), |ui| {
+                let row = ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
+                    let spacing = ui.spacing_mut();
+                    spacing.item_spacing.y = spacing.item_spacing.y.min(2.0);
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
@@ -1552,23 +1573,30 @@ fn show_turns(
                             .size()
                             .x;
                         let width = (ui.available_width() - amount_width - 16.0).max(36.0);
-                        let (_, rect) = ui.allocate_space(egui::vec2(
-                            width,
-                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
-                        ));
                         let id = egui::Id::unique((
                             "session-prompt",
                             session.tool.name(),
                             &session.id,
                             group.source,
                         ));
-                        let button = ui.interact(rect, id, egui::Sense::click());
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::DisclosureTriangle,
-                                ui.is_enabled(),
-                                title,
+                        let button = ui
+                            .scope_builder(
+                                egui::UiBuilder::new().scope_id(id.with("disclosure")),
+                                |ui| {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(
+                                            width,
+                                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
+                                        ),
+                                        egui::Sense::click(),
+                                    )
+                                    .1
+                                },
                             )
+                            .inner;
+                        let rect = button.rect;
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title)
                         });
                         let clicked = button.clicked();
                         ui.ctx().accesskit_node_builder(button.id, |node| {
@@ -1680,11 +1708,16 @@ fn show_turns(
                         });
                     });
                     let (area, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 6.0),
+                        egui::vec2(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
                     paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.accent);
                 });
+                debug_assert!(
+                    row.response.rect.height() <= height + 0.5,
+                    "Session detail row {position} exceeded fixed height: {} > {height}",
+                    row.response.rect.height(),
+                );
             }
         });
     groups.remember_scroll(turns, scroll.state.clamped_offset().y, height, pitch);
@@ -1773,8 +1806,10 @@ fn reply_ui(
     ui.indent("reply", |ui| {
         let right = egui::Layout::right_to_left(egui::Align::Center);
         let left = egui::Layout::left_to_right(egui::Align::Center);
-        ui.horizontal(|ui| {
-            ui.with_layout(right, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), reply_title_height(ui)),
+            right,
+            |ui| {
                 if turn.unavailable {
                     ui.label("Tokens unavailable");
                 } else {
@@ -1792,8 +1827,8 @@ fn reply_ui(
                         .unwrap_or_else(|| format!("AI Reply #{number}"));
                     ui.add(egui::Label::new(RichText::new(label).monospace()).truncate());
                 });
-            });
-        });
+            },
+        );
         let counts_id = ui.scope_id().with("reply-token-categories");
         let counts =
             (!turn.unavailable).then(|| reply_counts(turn, |tokens| mode.count(tokens, language)));
@@ -1841,19 +1876,31 @@ fn reply_ui(
                         > ui.available_width()
                 });
         if counts.is_some() || price.is_some() {
-            ui.horizontal(|ui| {
-                ui.with_layout(right, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    ui.text_style_height(&egui::TextStyle::Small),
+                ),
+                right,
+                |ui| {
                     if let Some((price, origin)) = &price {
                         detail_price_label(ui, price, palette).on_hover_text(*origin);
                     }
                     if let Some(counts) = counts.as_deref().filter(|_| !move_counts) {
                         show_counts(ui, counts);
                     }
-                });
-            });
+                },
+            );
         }
         if let Some(counts) = counts.as_deref().filter(|_| move_counts) {
-            show_counts(ui, counts);
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    ui.text_style_height(&egui::TextStyle::Small),
+                ),
+                left,
+                |ui| show_counts(ui, counts),
+            );
         }
 
         let metadata = turn
@@ -1999,7 +2046,22 @@ mod tests {
                 assert!(!labels(&initial, "Newest"));
                 assert!(initial.platform_output.commands.is_empty());
                 let (ready, _) = frame(Vec::new(), true, None);
-                assert!(labels(&ready, "Newest") && labels(&ready, "Copy ID"));
+                assert!(labels(&ready, "Copy ID"));
+                let sort_right = ready
+                    .shapes
+                    .iter()
+                    .find_map(|draw| {
+                        let Shape::Text(text) = &draw.shape else {
+                            return None;
+                        };
+                        (text.galley.text() == "Newest")
+                            .then(|| text.galley.rect.right() + text.pos.x)
+                    })
+                    .expect("prompt sort label");
+                assert!(
+                    sort_right <= width && sort_right >= width - 25.0,
+                    "{sort_right} at width {width}"
+                );
                 let (back, back_clicked) = frame(vec![enter(true)], true, None);
                 assert!(back_clicked);
                 assert!(back.platform_output.commands.is_empty());
@@ -2078,7 +2140,7 @@ mod tests {
                 },
                 |ui| {
                     let salt = ("session-turns", session.tool.name(), &session.id);
-                    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+                    let height = detail_row_height(ui);
                     pitch = height + ui.spacing().item_spacing.y;
                     id = Some(ui.make_persistent_id(IdSalt::new(salt)));
                     if seed {
@@ -2911,6 +2973,7 @@ mod tests {
         let mut groups = PromptRows::default();
         groups.prepare(&turns, (SessionRange::AllDates, day), false);
         groups.toggle(0, &turns);
+        let text_scale = std::cell::Cell::new(1.2);
         let mut frame = |width, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -2923,7 +2986,7 @@ mod tests {
                 },
                 |ui| {
                     for font in ui.style_mut().text_styles.values_mut() {
-                        font.size *= 1.2;
+                        font.size *= text_scale.get();
                     }
                     show_turns(ui, &turns, &session, &settings, currency, &mut groups);
                 },
@@ -2983,6 +3046,78 @@ mod tests {
         assert_eq!(
             exact.platform_output.accesskit_update.unwrap().focus,
             *counts_id
+        );
+        for scale in [1.0, 1.1] {
+            text_scale.set(scale);
+            frame(235.0, vec![]);
+            frame(900.0, vec![]);
+        }
+        let before_click = frame(235.0, vec![]);
+        let prompt = before_click
+            .shapes
+            .iter()
+            .find_map(|draw| {
+                let egui::epaint::Shape::Text(text) = &draw.shape else {
+                    return None;
+                };
+                text.galley
+                    .text()
+                    .contains("Generated prompt")
+                    .then(|| text.galley.rect.center() + text.pos.to_vec2())
+            })
+            .expect("prompt disclosure text");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: prompt,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(235.0, vec![egui::Event::PointerMoved(prompt)]);
+        frame(235.0, vec![click(true)]);
+        frame(235.0, vec![click(false)]);
+        let collapsed = frame(235.0, vec![]);
+        let has_reply = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|draw| {
+            matches!(&draw.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "AI Reply #1")
+        })
+        };
+        assert!(
+            !has_reply(&collapsed),
+            "pointer click should collapse the prompt"
+        );
+        let tree = collapsed.platform_output.accesskit_update.unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label() == Some("Generated prompt")
+                    && node.role() == egui::accesskit::Role::Button
+            })
+            .expect("named prompt disclosure");
+        assert_eq!(node.is_expanded(), Some(false));
+        let focused = frame(
+            235.0,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            })],
+        );
+        assert_eq!(focused.platform_output.accesskit_update.unwrap().focus, *id,);
+        frame(
+            235.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            has_reply(&frame(235.0, vec![])),
+            "Enter should expand the prompt"
         );
     }
 
