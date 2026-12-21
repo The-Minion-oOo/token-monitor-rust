@@ -370,7 +370,7 @@ The paired window captures, date-control comparison, and native keyboard checks 
 
 Windows Models keeps its token or estimated-cost ranking after reopening. With the generated 140-token Codex row at $0.42 and 260-token Claude Code row at $0.17, both Javis v0.109.0 and Rust put Codex first when ranked by cost. A range without prices uses token order and keeps the saved choice for priced ranges. Home keeps token order.
 
-The Rust layout test reopens the profile after saving and checks token order, cost order, and alias search. A separate test checks failure and retry when the ranking preference cannot be written. Matched window captures and native keyboard checks remain open.
+The Rust layout test reopens the profile after saving and checks token order, cost order, and alias search. A separate test checks failure and retry when the ranking preference cannot be written. [Current Main and Models results](#windows-main-model-ranking) include native Rust captures and a reference renderer replay. The native Javis selector capture and the V16 keyboard comparison remain open.
 
 ## Compact and wide header checks
 
@@ -1265,3 +1265,21 @@ Right Arrow switched through Edge Dock and Floating bubble, End opened Tray, and
 | Tray tab | [Rust Tray](assets/windows-matched/window-tray-tab-rust.jpg) | [Javis Tray](assets/windows-matched/window-tray-tab-javis.jpg) |
 
 Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)
+
+
+## Windows Main model ranking
+
+I chose **Cost** under **Settings → Main → Models** in Rust. Models put Daily Codex first, and Home kept Daily Claude first. Rust reopened with Cost saved. **Reset ranking** returned Today's Models to token order. The native Rust captures were 760 × 760 in Light.
+
+I replayed the same generated logs through the isolated Javis v0.109.0 renderer. It kept the Cost preference after reopening and returned to token order after saving Tokens. Both apps kept the Cost choice while using token order for Yesterday's unpriced data.
+
+| Generated usage | Models with Cost selected | Home |
+| --- | --- | --- |
+| Today, 400 tokens and $0.59 | Daily Codex first at 140 tokens and $0.42, then Daily Claude at 260 tokens and $0.17 | Daily Claude first |
+| Yesterday, 500 unpriced tokens | Archive Claude first at 320, then Archive Codex at 180 | Token order |
+
+![Rust Main with Cost selected in the Models settings](assets/windows-matched/ranking-main-rust.jpg)
+
+[Rust Models ranked by cost](assets/windows-matched/ranking-models-rust.jpg) · [Rust unpriced Models in token order](assets/windows-matched/ranking-unpriced-rust.jpg)
+
+The paired native Javis capture remains open. [Issue #452](https://github.com/The-Minion-oOo/token-monitor-rust/issues/452)

@@ -26,6 +26,10 @@ Choose a PNG or JPEG under **Background image**. The app keeps a copy in its pro
 
 In **Settings → Main → View switcher**, drag a shown view or use the arrow keys on its reorder handle. Select a view to show or hide it. [Matched Main view controls](WINDOWS_MATCHED_PARITY.md#windows-main-view-switcher)
 
+Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Models toolbar uses the same saved setting. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
+
+Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Models toolbar uses the same saved setting. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
+
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
 ![Earlier Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
