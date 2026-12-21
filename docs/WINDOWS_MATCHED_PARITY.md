@@ -971,3 +971,16 @@ I compared the same 525-token Projects Day in Light at 900 × 700 and Dark at 34
 ![Rust Projects estimate in Dark at 340 by 550](assets/windows-matched/projects-headline-rust-dark-compact.jpg)
 
 ![Javis Projects estimate in Dark at the same size](assets/windows-matched/projects-headline-javis-dark-compact.jpg)
+
+## Windows inline project details
+
+I opened the same generated project in Rust and Javis v0.109.0 with Day selected. The captures use one display at 900 × 700 in Light and 340 × 550 in Dark.
+
+Both apps showed 665 tokens across three projects. Tools showed 350 tokens from Claude for the selected project. Models showed Daily Claude at 210 tokens (60%) and Wide Claude at 140 tokens (40%). The 175-token project filled half the longest bar. Rust displayed the $0.00522 period estimate and Javis rounded it to $0.0052.
+
+Rust shows the breakdown below the row and remembers the Tools or Models selection. The keyboard test switches away from a tall breakdown and checks that the focused project stays visible after the switch and after a refresh that moves the row. The captures show differences in theme colors, search placement, and the footer.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Light, 900 × 700 | [Models](assets/windows-matched/projects-details-rust-light-wide.jpg) | [Models](assets/windows-matched/projects-details-javis-light-wide.jpg) |
+| Dark, 340 × 550 | [Models](assets/windows-matched/projects-details-rust-dark-compact.jpg) | [Models](assets/windows-matched/projects-details-javis-dark-compact.jpg) |
