@@ -1476,7 +1476,7 @@ mod tests {
     #[test]
     fn claude_activity_finds_an_exact_prompt_only_transcript() {
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().join("projects");
+        let root = folder.path().canonicalize().unwrap().join("projects");
         let project = root.join("z-fixture");
         let nested = project.join("nested");
         fs::create_dir_all(&nested).unwrap();
