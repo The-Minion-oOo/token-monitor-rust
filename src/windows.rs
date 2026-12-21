@@ -4709,7 +4709,7 @@ impl eframe::App for TrayApp {
             .inner_margin(egui::Margin::symmetric(15, 9))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                palette.workspace_style(ui);
+                palette.workspace_style(ui, true);
                 if matches!(self.page, Page::Usage | Page::Tools | Page::Models) {
                     let order = self.home_settings.date_tabs();
                     self.period = self.home_settings.visible_range(self.period);
@@ -6058,7 +6058,7 @@ mod tests {
                                 .inner_margin(egui::Margin::symmetric(15, 9))
                                 .show(ui, |ui| {
                                     ui.set_min_size(ui.available_size());
-                                    Palette::workspace(ui).workspace_style(ui);
+                                    Palette::workspace(ui).workspace_style(ui, true);
                                     if page == Page::Usage {
                                         chrome.home_header(ui, |ui| {
                                             usage_dates(ui, &mut selected, Period::Month);
