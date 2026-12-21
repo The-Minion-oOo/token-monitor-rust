@@ -45,19 +45,55 @@ impl ThemeChoice {
 }
 
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
+    token_total_with_caption(ui, Some(total), text, secondary, None);
+}
+
+pub(crate) fn token_total_with_caption(
+    ui: &mut Ui,
+    total: Option<u128>,
+    text: Color32,
+    secondary: Color32,
+    compact: Option<&str>,
+) {
+    let language = desktop_locale::language(ui);
     let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
     ui.label(
-        RichText::new(desktop_locale::text(ui, Text::TotalTokens))
+        RichText::new(language.text(Text::TotalTokens))
             .small()
             .monospace()
             .color(secondary),
     );
-    ui.label(
-        RichText::new(desktop_locale::language(ui).count(total))
-            .size(size)
-            .strong()
-            .color(text),
-    );
+    let exact = total.map_or_else(|| "—".to_owned(), |tokens| language.count(tokens));
+    let exact = RichText::new(exact).size(size).strong().color(text);
+    let Some(compact) = compact else {
+        ui.label(exact);
+        return;
+    };
+    let compact = RichText::new(format!("≈ {compact}")).color(secondary);
+    let width = |text: &RichText| {
+        egui::WidgetText::from(text.clone())
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x
+    };
+    if width(&exact) + width(&compact) + ui.spacing().item_spacing.x <= ui.available_width() {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), size),
+            egui::Layout::left_to_right(egui::Align::Max),
+            |ui| {
+                ui.label(exact);
+                ui.label(compact);
+            },
+        );
+    } else {
+        ui.label(exact);
+        ui.label(compact);
+    }
 }
 
 pub(crate) fn usage_row(ui: &mut Ui, name: &str, tokens: impl Display) {
