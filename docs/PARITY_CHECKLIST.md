@@ -18,7 +18,7 @@ Each PR records what changed and how I checked it. For benchmark runs I put the 
 
 The counts above cover the original 90 development steps. The lettered follow-ups below show what is left inside each open step. Each follow-up has a change or a test I can report in an issue and PR. I keep the original issue where one already exists and add the PR and results when the check passes.
 
-1. Finish [Windows Settings](#windows-visual-parity-open), starting with V10a, the Main model-ranking control. Continue through the remaining Dashboard, Projects, Sessions, Limits, tray, overlays, Tools, and Models checks.
+1. Finish [Windows Settings](#windows-visual-parity-open) and continue through the remaining Dashboard, Projects, Sessions, Limits, tray, overlays, Tools, and Models checks.
 2. Work through the [provider, WSL, and Hub checks](#full-desktop-coverage) as their inputs are available. Use generated inputs for repeatable cases and test accounts for the live rows.
 3. Recheck the shared Windows views in [V17](#windows-visual-parity-open) after the individual changes. Run the physical-device and signed-package checks when the required hardware, accounts, or release identities are available.
 
@@ -180,6 +180,7 @@ I reopened visual parity after comparing the two builds with the same generated 
   - [ ] **V10a Main model ranking.** Capture the Javis Models inspector in Main to finish the native visual comparison. [Issue #452](https://github.com/The-Minion-oOo/token-monitor-rust/issues/452)
     - [x] Add Tokens and Cost in Main. Verify reopening, reset, and priced and unpriced ordering in Rust and the Javis renderer. [PR #453](https://github.com/The-Minion-oOo/token-monitor-rust/pull/453) · [Results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
   - [ ] **V10b Main date and dashboard controls.** Compare the remaining Main switches, shared ranges, default selection, and the connection between the widget and Dashboard. Check restart and return navigation.
+    - [x] Set the default middle tab in Main. Verify the active range, the saved tab after restart, and the Dashboard's followed and independent date buttons. [Issue #454](https://github.com/The-Minion-oOo/token-monitor-rust/issues/454) · [PR #455](https://github.com/The-Minion-oOo/token-monitor-rust/pull/455) · [Results](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
   - [ ] **V10c General update check.** Compare installed and available versions, release notes, and offline errors from a controlled release feed. Check the visible release channel and preserve the user's choice.
   - [ ] **V10d General update installation.** Compare background download, update application, and rollback with verified publisher-signed builds. This check needs signed release packages.
   - [ ] **V10e General advanced settings.** Compare the Tokscale version and reference links, the config entry point, and any shared proxy controls. Check that the correct profile opens and secrets stay out of evidence.

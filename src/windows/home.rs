@@ -7,7 +7,10 @@ use super::{
     appearance::{Palette, muted},
     atomic_file, ordered_rows, profile_json,
 };
-use crate::tray_quota::{Observation, Window, duration_label};
+use crate::{
+    desktop_locale,
+    tray_quota::{Observation, Window, duration_label},
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -563,12 +566,45 @@ impl Settings {
     }
 
     pub(super) fn date_tab_settings(&mut self, ui: &mut Ui, selected: &mut Period) {
+        if self.date_tabs().is_empty() {
+            let language = desktop_locale::language(ui);
+            let saved = self.middle_range();
+            let mut choice = None;
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Default middle date tab");
+                egui::ComboBox::from_id_salt("home-default-middle-date")
+                    .selected_text(language.text(saved.title()))
+                    .show_ui(ui, |ui| {
+                        for period in Period::MIDDLE {
+                            if ui
+                                .selectable_label(period == saved, language.text(period.title()))
+                                .clicked()
+                            {
+                                choice = Some(period);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            if let Some(period) = choice {
+                self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
+            }
+        }
         if let Some(order) = date_tabs::edit(ui, self.date_tabs(), self.middle_range(), *selected) {
             self.date_tabs_save_failed = self.save_date_tabs(order, selected).is_err();
         }
         if self.date_tabs_save_failed {
             ui.label(RichText::new("Could not save date tabs. Try again.").color(muted(ui)));
         }
+    }
+
+    fn set_middle_date_tab(&mut self, period: Period, selected: &mut Period) -> io::Result<()> {
+        self.remember_middle_range(period)?;
+        if Period::MIDDLE.contains(selected) {
+            *selected = period;
+        }
+        Ok(())
     }
 
     fn save_date_tabs(&mut self, order: Vec<Period>, selected: &mut Period) -> io::Result<()> {
@@ -715,6 +751,35 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn middle_date_tab_setting_preserves_other_selections_and_unsaved_layout() {
+        use Period::*;
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.draft.default_range = AllTime;
+        for (selected, choice, expected) in [
+            (Today, Yesterday, Today),
+            (AllTime, Last7, AllTime),
+            (Month, Last7, Last7),
+            (Last7, Week, Week),
+        ] {
+            let mut selected = selected;
+            settings.set_middle_date_tab(choice, &mut selected).unwrap();
+            assert_eq!(selected, expected);
+            assert_eq!(Settings::open(root.path()).middle_range(), choice);
+        }
+        assert_eq!(settings.draft.default_range, AllTime);
+        assert_eq!(Settings::open(root.path()).default_range(), Today);
+
+        let path = root.path().join("home-layout.json");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut selected = Week;
+        assert!(settings.set_middle_date_tab(Last30, &mut selected).is_err());
+        assert_eq!(settings.middle_range(), Week);
+        assert_eq!(selected, Week);
+    }
 
     #[test]
     fn date_tabs_keep_layout_drafts_and_restore_the_remembered_range() {

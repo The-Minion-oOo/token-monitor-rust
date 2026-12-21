@@ -28,7 +28,7 @@ In **Settings → Main → View switcher**, drag a shown view or use the arrow k
 
 Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Models toolbar uses the same saved setting. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
 
-Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Models toolbar uses the same saved setting. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
+Choose **Default middle date tab** in **Settings → Main** to change the middle tab on the widget. **Default usage range** still sets the starting view. The middle tab control is hidden while a custom date order is active. Dashboard follows the widget's tabs when **Follow main app** is on. [Middle date tab comparison](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
 
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
