@@ -1454,7 +1454,12 @@ fn session_row(
 }
 
 fn detail_row_height(ui: &Ui) -> f32 {
-    4.0 * ui.text_style_height(&egui::TextStyle::Small) + 10.0
+    reply_title_height(ui) + 3.0 * ui.text_style_height(&egui::TextStyle::Small) + 8.0
+}
+
+fn reply_title_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body)
+        .max(ui.text_style_height(&egui::TextStyle::Monospace))
 }
 
 fn show_turns(
@@ -1503,9 +1508,10 @@ fn show_turns(
         .show_rows(ui, height, groups.rows.len(), |ui, visible| {
             for position in visible {
                 let width = ui.available_width();
-                ui.allocate_ui(egui::vec2(width, height), |ui| {
+                let row = ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
-                    ui.spacing_mut().item_spacing.y = ui.spacing().item_spacing.y.min(2.0);
+                    let spacing = ui.spacing_mut();
+                    spacing.item_spacing.y = spacing.item_spacing.y.min(2.0);
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
@@ -1700,6 +1706,11 @@ fn show_turns(
                     );
                     paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.accent);
                 });
+                debug_assert!(
+                    row.response.rect.height() <= height + 0.5,
+                    "Session detail row {position} exceeded fixed height: {} > {height}",
+                    row.response.rect.height(),
+                );
             }
         });
     groups.remember_scroll(turns, scroll.state.clamped_offset().y, height, pitch);
@@ -1788,8 +1799,10 @@ fn reply_ui(
     ui.indent("reply", |ui| {
         let right = egui::Layout::right_to_left(egui::Align::Center);
         let left = egui::Layout::left_to_right(egui::Align::Center);
-        ui.horizontal(|ui| {
-            ui.with_layout(right, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), reply_title_height(ui)),
+            right,
+            |ui| {
                 if turn.unavailable {
                     ui.label("Tokens unavailable");
                 } else {
@@ -1807,8 +1820,8 @@ fn reply_ui(
                         .unwrap_or_else(|| format!("AI Reply #{number}"));
                     ui.add(egui::Label::new(RichText::new(label).monospace()).truncate());
                 });
-            });
-        });
+            },
+        );
         let counts_id = ui.scope_id().with("reply-token-categories");
         let counts =
             (!turn.unavailable).then(|| reply_counts(turn, |tokens| mode.count(tokens, language)));
@@ -1856,19 +1869,31 @@ fn reply_ui(
                         > ui.available_width()
                 });
         if counts.is_some() || price.is_some() {
-            ui.horizontal(|ui| {
-                ui.with_layout(right, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    ui.text_style_height(&egui::TextStyle::Small),
+                ),
+                right,
+                |ui| {
                     if let Some((price, origin)) = &price {
                         detail_price_label(ui, price, palette).on_hover_text(*origin);
                     }
                     if let Some(counts) = counts.as_deref().filter(|_| !move_counts) {
                         show_counts(ui, counts);
                     }
-                });
-            });
+                },
+            );
         }
         if let Some(counts) = counts.as_deref().filter(|_| move_counts) {
-            show_counts(ui, counts);
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    ui.text_style_height(&egui::TextStyle::Small),
+                ),
+                left,
+                |ui| show_counts(ui, counts),
+            );
         }
 
         let metadata = turn
@@ -2941,6 +2966,7 @@ mod tests {
         let mut groups = PromptRows::default();
         groups.prepare(&turns, (SessionRange::AllDates, day), false);
         groups.toggle(0, &turns);
+        let text_scale = std::cell::Cell::new(1.2);
         let mut frame = |width, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -2953,7 +2979,7 @@ mod tests {
                 },
                 |ui| {
                     for font in ui.style_mut().text_styles.values_mut() {
-                        font.size *= 1.2;
+                        font.size *= text_scale.get();
                     }
                     show_turns(ui, &turns, &session, &settings, currency, &mut groups);
                 },
@@ -3014,6 +3040,11 @@ mod tests {
             exact.platform_output.accesskit_update.unwrap().focus,
             *counts_id
         );
+        for scale in [1.0, 1.1] {
+            text_scale.set(scale);
+            frame(235.0, vec![]);
+            frame(900.0, vec![]);
+        }
     }
 
     #[test]
