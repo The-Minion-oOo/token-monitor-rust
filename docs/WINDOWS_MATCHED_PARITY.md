@@ -995,3 +995,16 @@ Rust puts search and sort beside the period cost. I cleared the query with Escap
 | --- | --- | --- |
 | Light, 900 × 700, Most tokens | [Search result](assets/windows-matched/sessions-toolbar-rust-light-wide.jpg) | [Search result](assets/windows-matched/sessions-toolbar-javis-light-wide.jpg) |
 | Dark, 340 × 390, Newest | [Search result](assets/windows-matched/sessions-toolbar-rust-dark-compact.jpg) | [Search result](assets/windows-matched/sessions-toolbar-javis-dark-compact.jpg) |
+
+## Windows Sessions row layout and focus
+
+I used the same two generated sessions on the same display with Total selected. Both apps showed 630 tokens. The 340-token Codex session showed two calls and 11% cache share. The 290-token Claude Code session showed two calls and 40% cache share. With Most tokens selected, the Codex bar filled the track and the Claude Code bar filled about 85%.
+
+In the compact view, searching for `wa` kept the 340-token result and the 630-token total. In Rust, I opened that result and pressed Escape. Windows reported keyboard focus on Warehouse count audit again. The regression test also moves a session below the viewport before returning from details.
+
+Javis also shows a generation rate on the archived session and a context meter on the live session. Those readings are still gaps in the comparison.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Light, 900 × 700, unfiltered | [Sessions rows](assets/windows-matched/sessions-rows-rust-light-wide.jpg) | [Sessions rows](assets/windows-matched/sessions-rows-javis-light-wide.jpg) |
+| Dark, 340 × 390, filtered | [Sessions rows](assets/windows-matched/sessions-rows-rust-dark-compact.jpg) | [Sessions rows](assets/windows-matched/sessions-rows-javis-dark-compact.jpg) |
