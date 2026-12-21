@@ -130,6 +130,7 @@ catalog! {
     DashboardActivityTitle => ["Token Activity", "權杖活動", "令牌活动", "토큰 활동", "トークンのアクティビティ", "Atividade de tokens", "Actividad de tokens"],
     DashboardActivity2d => ["2D", "2D", "2D", "2D", "2D", "2D", "2D"],
     DashboardDisplayMode => ["Display mode", "顯示模式", "显示模式", "표시 모드", "表示モード", "Modo de exibição", "Modo de visualización"],
+    WindowsGlassStyle => ["Windows Glass Style", "Windows 玻璃樣式", "Windows 玻璃样式", "Windows 유리 스타일", "Windows ガラススタイル", "Estilo de vidro do Windows", "Estilo de cristal de Windows"],
     DashboardBackground => ["Background", "背景", "背景", "배경", "背景", "Fundo", "Fondo"],
     DashboardBackgroundInherit => ["Inherit from app", "跟隨主程式", "跟随主程序", "앱 설정 따르기", "アプリの設定に従う", "Herdar do aplicativo", "Heredar de la aplicación"],
     DashboardBackgroundSolid => ["Solid", "純色", "纯色", "단색", "単色", "Sólido", "Sólido"],

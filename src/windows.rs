@@ -875,6 +875,10 @@ enum BenchmarkEvent {
     DashboardDisplayMode {
         presentation: dashboard_display_mode::Presentation,
     },
+    MainWindowBackground {
+        presentation: dashboard_backdrop::Presentation,
+        alpha: u8,
+    },
     DashboardBackground {
         presentation: dashboard_backdrop::Presentation,
         alpha: u8,
@@ -2433,7 +2437,7 @@ impl TrayApp {
                 limits.close();
             }
         } else if !self.visible {
-            self.chrome.refresh_taskbar_on_show();
+            self.chrome.refresh_native_on_show();
             if let Some(limits) = self.limits(self.page) {
                 limits.refresh(ctx);
             }
@@ -3843,7 +3847,16 @@ impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
-        self.chrome.sync(ctx, frame, &self.tray);
+        if let Some(presentation) =
+            self.chrome
+                .sync(ctx, frame, &self.tray, self.appearance.glass_style())
+            && self.benchmark
+        {
+            emit_benchmark(BenchmarkEvent::MainWindowBackground {
+                presentation,
+                alpha: self.chrome.background_alpha(),
+            });
+        }
         self.currency.poll(ctx);
         if let Some(result) = self.export.poll()
             && self.benchmark
@@ -4503,7 +4516,7 @@ impl eframe::App for TrayApp {
         self.dashboard_window.sync_background(
             ctx,
             frame_window(frame),
-            self.chrome.has_glass(),
+            self.chrome.window_background(),
             self.benchmark,
         );
         let visible_status = self.visible

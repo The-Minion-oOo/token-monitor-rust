@@ -1367,7 +1367,7 @@ impl Window {
         &mut self,
         ctx: &Context,
         root: Option<HWND>,
-        inherit_glass: bool,
+        inherited: dashboard_backdrop::Background,
         benchmark: bool,
     ) {
         let Some(root) = root.filter(|_| self.native_viewport && !self.minimized) else {
@@ -1376,7 +1376,7 @@ impl Window {
         let dark = ctx.theme() == egui::Theme::Dark;
         let presentation =
             self.background_native
-                .sync(root, self.preferences.background, inherit_glass, dark);
+                .sync(root, self.preferences.background, inherited, dark);
         if let Some(wait) = self.background_native.policy_wait() {
             ctx.request_repaint_after(wait);
         }
