@@ -884,3 +884,22 @@ Switching to a second peer with History disabled left the period unavailable. Th
 The hosted All devices replay kept 290 Yesterday tokens and the same price (USD 0.25135) with a verified idle peer. All 290 tokens had prices. Disabling History for that peer made the derived total unavailable.
 
 Device-scoped Trends remains open.
+
+## Dashboard device Trends
+
+I compared the Windows chart and daily ledger with the pinned Javis Dashboard using generated days. The same device checks passed with a hosted Rust Hub and a connected Javis Hub.
+
+| Retained Today row | Tokens in both |
+| --- | ---: |
+| Selected device | 100 |
+| Selected Codex series | 60 |
+| Selected model series | 70 |
+| All devices | 650 |
+
+The first peer's retained Today row reported $1.00. The second peer's Today cost stayed unavailable. The replay checked the missing day, the recorded zero, the future producer date, and the selected tool when switching to This device and back.
+
+When a day has a token total without model attribution, the model-filtered view leaves a gap.
+
+The chart uses retained History. The newer live Today figure remains in Overview. Matched native captures are still open.
+
+Rust keeps the existing 370-day All window. When selected-series attribution is incomplete, Rust leaves that day unavailable while Javis sums the rows it has. Matched captures and a longer All window remain open.

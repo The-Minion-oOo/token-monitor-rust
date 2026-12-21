@@ -4,6 +4,7 @@ use super::dashboard_trends::{Controls, Graph, candles, legend_rows};
 use super::{Aliases, ChartDay, ModelChart, TrendBreakdown, data_card, history_date, model_label};
 use crate::desktop_locale::{self, Language};
 use crate::desktop_ui::compact_tokens;
+use crate::hub::history::dashboard::trends::TrendAmount;
 use crate::usage::{ModelReport, ModelUsage, OTHER_MODELS, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -14,6 +15,16 @@ struct Usage {
     usd: f64,
     tokens: u128,
     unpriced: u128,
+}
+
+impl From<TrendAmount> for Usage {
+    fn from(value: TrendAmount) -> Self {
+        Self {
+            usd: value.usd,
+            tokens: value.tokens,
+            unpriced: value.unpriced,
+        }
+    }
 }
 
 impl Usage {
@@ -57,7 +68,7 @@ fn group_overflow(series: &mut BTreeMap<&str, Usage>, named: &[(&str, Color32)])
             false
         }
     });
-    if other.tokens > 0 {
+    if other.tokens > 0 || other.usd > 0.0 {
         series.insert(OTHER_MODELS, other);
     }
 }
@@ -84,14 +95,34 @@ pub(super) fn draw(
     breakdown: TrendBreakdown,
     display: (&Aliases, currency::Display, bool),
 ) -> Option<LedgerPresentation> {
-    let (aliases, currency, record_chart) = display;
     let by_model = breakdown == TrendBreakdown::Model;
     let prices = priced_days(days, Some(reports), models, controls, by_model);
+    price_panel(
+        ui,
+        &prices,
+        models,
+        controls.graph,
+        by_model,
+        (display.0, display.1),
+    );
+    ui.add_space(8.0);
+    render_ledger(ui, days, &prices, models, controls, by_model, display)
+}
+
+fn price_panel(
+    ui: &mut Ui,
+    prices: &[Day<'_>],
+    models: Option<&ModelChart<'_>>,
+    graph: Graph,
+    by_model: bool,
+    display: (&Aliases, currency::Display),
+) {
+    let (aliases, currency) = display;
     data_card(ui, |ui| {
         let palette = Palette::workspace(ui);
         let mut series = BTreeMap::<&str, (Color32, f64)>::new();
-        if controls.graph == Graph::Bars {
-            for day in &prices {
+        if graph == Graph::Bars {
+            for day in prices {
                 if day.complete_cost().is_some() {
                     for (&name, row) in &day.by_series {
                         let (_, total) = series.entry(name).or_insert_with(|| {
@@ -105,7 +136,7 @@ pub(super) fn draw(
                 }
             }
         }
-        price_chart(ui, &prices, controls.graph, currency, &series);
+        price_chart(ui, prices, graph, currency, &series);
         let total: f64 = series.values().map(|(_, usd)| usd).sum();
         let language = desktop_locale::language(ui);
         let mut entries: Vec<_> = series
@@ -137,16 +168,6 @@ pub(super) fn draw(
     {
         ui.small("The chart leaves gaps for missing or partially priced days.");
     }
-    ui.add_space(8.0);
-    render_ledger(
-        ui,
-        days,
-        &prices,
-        models,
-        controls,
-        by_model,
-        (aliases, currency, record_chart),
-    )
 }
 
 pub(super) fn draw_ledger(
@@ -161,6 +182,74 @@ pub(super) fn draw_ledger(
     let by_model = breakdown == TrendBreakdown::Model;
     let prices = priced_days(days, reports, models, controls, by_model);
     render_ledger(ui, days, &prices, models, controls, by_model, display)
+}
+
+pub(super) fn draw_scoped(
+    ui: &mut Ui,
+    points: &[super::dashboard_trends::scoped::Point<'_>],
+    chart: &ModelChart<'_>,
+    controls: &Controls,
+    by_model: bool,
+    display: (&Aliases, currency::Display, bool, bool),
+) -> Option<LedgerPresentation> {
+    let (aliases, currency, filtered, benchmark) = display;
+    let prices: Vec<_> = points
+        .iter()
+        .map(|point| {
+            let mut by_series: BTreeMap<_, _> = point
+                .series
+                .iter()
+                .map(|(&key, &amount)| (key, amount.into()))
+                .collect();
+            if by_model {
+                group_overflow(&mut by_series, &chart.legend);
+            }
+            Day {
+                date: point.date,
+                usage: point.amount.map(Usage::from),
+                by_series,
+                activity: point.recorded,
+            }
+        })
+        .collect();
+    if controls.pricing {
+        price_panel(
+            ui,
+            &prices,
+            Some(chart),
+            controls.graph,
+            by_model,
+            (aliases, currency),
+        );
+        ui.add_space(8.0);
+    }
+    let accounting: Vec<_> = points
+        .iter()
+        .map(|point| {
+            let amount = point.amount?;
+            let lead = point
+                .series
+                .iter()
+                .filter(|(_, row)| row.tokens > 0)
+                .max_by_key(|(_, row)| row.tokens)
+                .map(|(&name, _)| {
+                    if by_model {
+                        model_label(aliases, name)
+                    } else {
+                        name
+                    }
+                });
+            Some((amount.tokens, lead))
+        })
+        .collect();
+    draw_accounting(
+        ui,
+        &prices,
+        &accounting,
+        by_model,
+        filtered,
+        (currency, benchmark),
+    )
 }
 
 fn priced_days<'a>(
@@ -209,52 +298,76 @@ fn render_ledger(
     display: (&Aliases, currency::Display, bool),
 ) -> Option<LedgerPresentation> {
     let (aliases, currency, record_chart) = display;
-    let accounting: Vec<_> =
-        days.iter()
-            .enumerate()
-            .map(|(index, day)| {
-                if by_model {
-                    let chart = models?;
-                    if chart.incomplete_on_day(index) {
-                        return None;
-                    }
-                    day.tokens?;
-                    let tokens = chart.models(index).map(|(_, count)| count).sum();
-                    let lead = chart
-                        .models(index)
-                        .max_by_key(|(_, count)| *count)
-                        .map(|(model, _)| model_label(aliases, model));
-                    Some((tokens, lead))
-                } else {
-                    let counts = day.tokens?;
-                    let selected = Tool::ALL.into_iter().zip(counts).filter(|(tool, _)| {
-                        controls.tools.is_empty() || controls.tools.contains(tool)
-                    });
-                    let tokens = selected.clone().map(|(_, count)| u128::from(count)).sum();
-                    let lead = selected
-                        .filter(|(_, count)| *count > 0)
-                        .max_by_key(|(_, count)| *count)
-                        .map(|(tool, _)| tool.name());
-                    Some((tokens, lead))
+    let accounting: Vec<_> = days
+        .iter()
+        .enumerate()
+        .map(|(index, day)| {
+            if by_model {
+                let chart = models?;
+                if chart.incomplete_on_day(index) {
+                    return None;
                 }
-            })
-            .collect();
+                day.tokens?;
+                let tokens = chart.models(index).map(|(_, count)| count).sum();
+                let lead = chart
+                    .models(index)
+                    .max_by_key(|(_, count)| *count)
+                    .map(|(model, _)| model_label(aliases, model));
+                Some((tokens, lead))
+            } else {
+                let counts = day.tokens?;
+                let selected = Tool::ALL.into_iter().zip(counts).filter(|(tool, _)| {
+                    controls.tools.is_empty() || controls.tools.contains(tool.id())
+                });
+                let tokens = selected.clone().map(|(_, count)| u128::from(count)).sum();
+                let lead = selected
+                    .filter(|(_, count)| *count > 0)
+                    .max_by_key(|(_, count)| *count)
+                    .map(|(tool, _)| tool.name());
+                Some((tokens, lead))
+            }
+        })
+        .collect();
     let filtered = if by_model {
         !controls.models.is_empty()
     } else {
         !controls.tools.is_empty()
     };
+    draw_accounting(
+        ui,
+        prices,
+        &accounting,
+        by_model,
+        filtered,
+        (currency, record_chart),
+    )
+}
+
+fn draw_accounting(
+    ui: &mut Ui,
+    prices: &[Day<'_>],
+    accounting: &[Option<(u128, Option<&str>)>],
+    by_model: bool,
+    filtered: bool,
+    display: (currency::Display, bool),
+) -> Option<LedgerPresentation> {
+    let (currency, record_chart) = display;
     let empty_selection = filtered
-        && !prices
-            .iter()
-            .zip(&accounting)
-            .any(|(day, row)| day.activity && row.is_some_and(|(tokens, _)| tokens > 0));
-    let recorded: Vec<_> = (0..days.len())
+        && !prices.iter().zip(accounting).any(|(day, row)| {
+            day.activity
+                && (row.is_some_and(|(tokens, _)| tokens > 0)
+                    || day
+                        .usage
+                        .as_ref()
+                        .and_then(Usage::cost)
+                        .is_some_and(|usd| usd > 0.0))
+        });
+    let recorded: Vec<_> = (0..prices.len())
         .rev()
         .filter(|&index| !empty_selection && prices[index].activity)
         .collect();
     data_card(ui, |ui| {
-        ledger(ui, prices, &accounting, &recorded, by_model, currency)
+        ledger(ui, prices, accounting, &recorded, by_model, currency)
     });
     record_chart.then(|| {
         let mut result = LedgerPresentation {
@@ -314,7 +427,7 @@ fn price_day<'a>(
         }
     } else {
         for (&tool, row) in &report.tools {
-            if controls.tools.is_empty() || controls.tools.contains(&tool) {
+            if controls.tools.is_empty() || controls.tools.contains(tool.id()) {
                 usage.add(row);
                 priced.by_series.entry(tool.name()).or_default().add(row);
             }
@@ -690,7 +803,7 @@ mod tests {
             .insert(Tool::Claude, [("gpt-5.4".into(), second)].into());
         let mut controls = Controls::default();
         controls.models.insert("gpt-5.4".into());
-        controls.tools.insert(Tool::Claude);
+        controls.tools.insert(Tool::Claude.id().to_owned());
         assert_eq!(
             price_day(&day, Some(&report), Some(125), true, &controls)
                 .usage

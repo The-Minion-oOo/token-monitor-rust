@@ -19,6 +19,12 @@ pub(super) struct ActivityView {
 }
 
 impl ActivityView {
+    pub(super) fn retained_history(&self, today: NaiveDate) -> Option<&History> {
+        self.history
+            .as_ref()
+            .filter(|history| history.through == today)
+    }
+
     pub(super) fn load(&mut self) {
         self.loading = true;
     }

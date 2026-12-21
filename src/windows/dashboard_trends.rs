@@ -13,6 +13,8 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+pub(super) mod scoped;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Graph {
@@ -42,7 +44,7 @@ impl ExtendedRange {
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) extended: Option<ExtendedRange>,
-    pub(super) tools: BTreeSet<Tool>,
+    pub(super) tools: BTreeSet<String>,
     pub(super) models: BTreeSet<String>,
     pub(super) graph: Graph,
     pub(super) pricing: bool,
@@ -51,6 +53,17 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    fn chart_controls(&mut self, ui: &mut Ui, breakdown: &mut TrendBreakdown) {
+        ui.selectable_value(&mut self.graph, Graph::Bars, "Bars");
+        ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
+        ui.separator();
+        ui.selectable_value(&mut self.pricing, false, "Tokens");
+        ui.selectable_value(&mut self.pricing, true, "Cost");
+        ui.separator();
+        ui.selectable_value(breakdown, TrendBreakdown::Tool, "By tool");
+        ui.selectable_value(breakdown, TrendBreakdown::Model, "By model");
+    }
+
     pub(super) fn dates(&mut self, ui: &mut Ui, period: &mut Period) {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [(Period::Last7, "7D"), (Period::Last30, "30D")] {
@@ -91,14 +104,7 @@ impl Controls {
         aliases: &super::Aliases,
     ) {
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.graph, Graph::Bars, "Bars");
-            ui.selectable_value(&mut self.graph, Graph::Candles, "K-line");
-            ui.separator();
-            ui.selectable_value(&mut self.pricing, false, "Tokens");
-            ui.selectable_value(&mut self.pricing, true, "Cost");
-            ui.separator();
-            ui.selectable_value(breakdown, TrendBreakdown::Tool, "By tool");
-            ui.selectable_value(breakdown, TrendBreakdown::Model, "By model");
+            self.chart_controls(ui, breakdown);
             match breakdown {
                 TrendBreakdown::Tool => {
                     selection(
@@ -107,17 +113,21 @@ impl Controls {
                         &mut self.tool_query,
                         &mut self.tools,
                         |selected| {
-                            Tool::ALL
+                            let available = Tool::ALL
                                 .into_iter()
                                 .filter(|tool| {
-                                    selected.contains(tool)
+                                    selected.contains(tool.id())
                                         || days.iter().any(|day| {
                                             day.tokens
                                                 .is_some_and(|counts| counts[tool.index()] > 0)
                                         })
                                 })
-                                .map(|tool| (tool.name().to_owned(), tool))
-                                .collect()
+                                .map(|tool| (tool.id().to_owned(), tool.name().to_owned()));
+                            let mut choices: BTreeMap<_, _> = available.collect();
+                            for id in selected {
+                                choices.entry(id.clone()).or_insert_with(|| id.clone());
+                            }
+                            choices.into_iter().map(|(id, label)| (label, id)).collect()
                         },
                     );
                 }
@@ -185,14 +195,14 @@ impl Controls {
     }
 }
 
-pub(super) fn filter_tools(days: &mut [ChartDay], picks: &BTreeSet<Tool>) {
+pub(super) fn filter_tools(days: &mut [ChartDay], picks: &BTreeSet<String>) {
     if picks.is_empty() {
         return;
     }
     for day in days {
         if let Some(counts) = &mut day.tokens {
             for (tool, total) in Tool::ALL.into_iter().zip(counts) {
-                if !picks.contains(&tool) {
+                if !picks.contains(tool.id()) {
                     *total = 0;
                 }
             }
@@ -647,6 +657,7 @@ pub(super) struct BenchmarkControls {
     pub query: Query,
     graph: Option<Graph>,
     tools: Option<BTreeSet<Tool>>,
+    tool_ids: Option<BTreeSet<String>>,
     models: Option<BTreeSet<String>>,
 }
 
@@ -657,6 +668,7 @@ pub(super) struct View {
     pub reported_models: Option<(Period, Option<ExtendedRange>)>,
     pub reported_dashboard: Option<(usize, ByTool<u128>)>,
     reported_presentation: Option<Presentation>,
+    reported_scoped: Option<scoped::Evidence>,
 }
 
 impl Default for View {
@@ -668,11 +680,17 @@ impl Default for View {
             reported_models: None,
             reported_dashboard: None,
             reported_presentation: None,
+            reported_scoped: None,
         }
     }
 }
 
 impl View {
+    pub(super) fn scope_changed(&mut self) {
+        self.reported_presentation = None;
+        self.reported_scoped = None;
+    }
+
     pub(super) fn query(&self) -> Query {
         Query {
             period: self.period,
@@ -705,7 +723,10 @@ impl View {
             self.controls.graph = graph;
         }
         if let Some(tools) = controls.tools {
-            self.controls.tools = tools;
+            self.controls.tools = tools.into_iter().map(|tool| tool.id().to_owned()).collect();
+        }
+        if let Some(tool_ids) = controls.tool_ids {
+            self.controls.tools = tool_ids;
         }
         if let Some(models) = controls.models {
             self.controls.models = models;
@@ -725,7 +746,7 @@ impl View {
                     for (tool, count) in Tool::ALL.into_iter().zip(counts) {
                         if count != 0
                             && (self.controls.tools.is_empty()
-                                || self.controls.tools.contains(&tool))
+                                || self.controls.tools.contains(tool.id()))
                         {
                             *tokens.entry(tool.name().to_owned()).or_default() += u128::from(count);
                         }
@@ -751,7 +772,10 @@ impl View {
                 candles: self.controls.graph == Graph::Candles,
                 pricing: self.controls.pricing,
             },
-            tools: self.controls.tools.clone(),
+            tools: Tool::ALL
+                .into_iter()
+                .filter(|tool| self.controls.tools.contains(tool.id()))
+                .collect(),
             models: self.controls.models.clone(),
             days: frame.days.len(),
             tokens,
