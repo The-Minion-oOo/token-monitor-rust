@@ -2,6 +2,8 @@
 
 Open **Home → Sessions** and type part of a Codex or Claude Code session title. The search field also accepts project, model, ID, and local date. Open a result and expand a prompt to see its recorded replies. Logs without a captured prompt start in the **(session start)** group. Use **Newest** to change prompt order, or open **Session totals** for the full usage breakdown. Select the title at the top to return to the results.
 
+A live Claude Code row can open its local transcript before the first recorded reply. A prompt-only transcript shows its saved title and an empty detail. The open detail updates when the matching file appears. [Matched captures](WINDOWS_MATCHED_PARITY.md#claude-code-transcripts-before-usage)
+
 ![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)
 
 [Earlier window capture](assets/windows-session-details.jpg)
