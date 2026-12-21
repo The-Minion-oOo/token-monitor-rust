@@ -2,15 +2,15 @@
 
 The verification and benchmarks below come from the first session history release. [Current visual pass](WINDOWS_SESSIONS_VISUAL.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
 
-Choose **Home → Sessions** or **Session history** from the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Select **Newest** to switch to **Most tokens**.
+Choose **Home → Sessions** or **Session history** from the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Use **Newest** to switch to **Most tokens**. Open **Search sessions** next to the period cost. With the field focused, Escape clears a query and Escape on an empty field returns focus to the search button.
 
 Open a result to see its ID, projects, models, and token breakdown. The date filter uses the session’s last activity. The token breakdown covers the whole session.
 
 Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. A scan uses the collector’s existing 30-second and 24 MiB report limits. When a refresh fails, the last successful results stay visible with an error.
 
-![Current Sessions list with two synthetic results and the shared view menu.](assets/windows-final-sessions.jpg)
+![Sessions search filtering two generated sessions.](assets/windows-matched/sessions-toolbar-rust-light-wide.jpg)
 
-[Earlier window capture](assets/windows-sessions.jpg)
+[Earlier window captures](assets/windows-sessions.jpg) · [Previous Sessions overview](assets/windows-final-sessions.jpg)
 
 [Original search benchmark graphic](assets/windows-session-history.svg)
 

@@ -1,6 +1,6 @@
 # Windows Sessions visual pass
 
-[Latest matched Sessions list](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search) · [Prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Session detail date ranges](WINDOWS_MATCHED_PARITY.md#session-detail-date-ranges) · [Earlier Windows screenshots and replay](WINDOWS_FINAL_VISUAL.md)
+[Matched Sessions search and sort](WINDOWS_MATCHED_PARITY.md#windows-sessions-search-and-sort-controls) · [Earlier matched Sessions list](WINDOWS_MATCHED_PARITY.md#sessions-list-and-search) · [Prompt groups](WINDOWS_MATCHED_PARITY.md#session-prompt-groups) · [Session detail date ranges](WINDOWS_MATCHED_PARITY.md#session-detail-date-ranges) · [Earlier Windows screenshots and replay](WINDOWS_FINAL_VISUAL.md)
 
 I opened Javis v0.108.0 and Rust with the same Codex archive and live Claude Code fixture. I compared both Windows views at 900 × 700 content size and 100% scaling. I also checked compact Rust at 430 × 580 in light mode with the largest text setting.
 
