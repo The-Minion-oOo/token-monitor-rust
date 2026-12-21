@@ -1118,3 +1118,21 @@ Tests cover totals below the selected unit, Western and localized units, and nar
 | Off | [Home with exact total](assets/windows-matched/compact-total-rust-off.jpg) | [Home with exact total](assets/windows-matched/compact-total-javis-off.jpg) |
 
 [Windows Appearance with the saved compact total](assets/windows-matched/compact-total-rust-appearance.jpg)
+
+## Windows glass styles
+
+I compared Acrylic, Accent Blur, Mica, and Mica Alt with Javis v0.109.0 on Windows 11. Both apps used the same 290 generated Today tokens. The captures use Light theme, a 760 × 760 window, and 100% scaling.
+
+I saved Mica Alt in Rust Appearance and restarted the same profile. Home reported Mica Alt after reopening. Dashboard followed the main window when set to **Inherit from app** and used Solid when set to **Solid**. The fallback to Acrylic when Mica is unavailable is covered by a test.
+
+| Selection | Rust main window | Windows DWM type | Dashboard inherits | Dashboard set to Solid |
+| --- | --- | ---: | --- | --- |
+| Acrylic | Acrylic | 3 | Acrylic | Solid |
+| Accent Blur | Accent Blur | 1 | Accent Blur | Solid |
+| Mica | Mica | 2 | Mica | Solid |
+| Mica Alt | Mica Alt | 4 | Mica Alt | Solid |
+
+| View | Rust | Javis |
+| --- | --- | --- |
+| Appearance | ![Rust Appearance with Mica Alt saved](assets/windows-matched/glass-style-rust-settings.jpg) | [Javis Appearance with Mica Alt selected](assets/windows-matched/glass-style-javis-settings.jpg) |
+| Home | [Rust Home after restarting with Mica Alt](assets/windows-matched/glass-style-rust-home.jpg) | [Javis Home with Mica Alt](assets/windows-matched/glass-style-javis-home.jpg) |
