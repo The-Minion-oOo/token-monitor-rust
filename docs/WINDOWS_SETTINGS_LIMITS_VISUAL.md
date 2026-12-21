@@ -8,7 +8,9 @@ I saved Light, Largest text, and a manual rate of 0.9 EUR per USD in an isolated
 
 ![Earlier Windows Settings with the section list and 290 generated tokens.](assets/windows-settings-dark.jpg)
 
-[Light Settings after restart](assets/windows-settings-light.jpg) · [Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
+[Light Settings after restart](assets/windows-settings-light.jpg) · [Current Appearance](assets/windows-matched/compact-total-rust-appearance.jpg) · [Earlier Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
+
+Turn on **Show compact token total** in Appearance to display an estimate beside the exact count. Counts below the first selected unit show the exact value alone. [Matched Home captures](WINDOWS_MATCHED_PARITY.md#windows-compact-token-total)
 
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 

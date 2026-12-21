@@ -1105,3 +1105,16 @@ Both settings started off, retained the enabled value after restarting, and reta
 | --- | --- | --- |
 | Off | [Rust](assets/windows-matched/taskbar-visibility-rust-shown.jpg) | [Javis](assets/windows-matched/taskbar-visibility-javis-shown.jpg) |
 | On after restart | [Rust](assets/windows-matched/taskbar-visibility-rust-hidden.jpg) | [Javis](assets/windows-matched/taskbar-visibility-javis-hidden.jpg) |
+
+## Windows compact token total
+
+I used the same generated Claude Code usage in both apps on Windows with Today selected, a 760 × 760 window, 100% scaling, and Light theme. Both apps showed 12,340 tokens with the option off. Turning it on added **≈ 12.3K** beside the exact count. I saved the Rust Appearance setting and restarted with the same profile. Home retained both numbers.
+
+Tests cover totals below the selected unit, Western and localized units, and narrow layouts that wrap the compact figure below the exact count. The separate **Compact detail tokens** setting controls the figures inside detail views.
+
+| Option | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| On | ![Rust Home showing 12,340 and approximately 12.3K](assets/windows-matched/compact-total-rust-on.jpg) | [Home with compact total](assets/windows-matched/compact-total-javis-on.jpg) |
+| Off | [Home with exact total](assets/windows-matched/compact-total-rust-off.jpg) | [Home with exact total](assets/windows-matched/compact-total-javis-off.jpg) |
+
+[Windows Appearance with the saved compact total](assets/windows-matched/compact-total-rust-appearance.jpg)
