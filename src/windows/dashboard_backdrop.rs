@@ -112,6 +112,14 @@ enum Surface {
 }
 
 impl Surface {
+    fn tint_alpha(self, requested_alpha: u8) -> u8 {
+        if self == Self::Solid {
+            255
+        } else {
+            requested_alpha
+        }
+    }
+
     fn dwm_type(self) -> i32 {
         match self {
             Self::Solid | Self::Transparent | Self::Accent => DWMSBT_NONE,
@@ -129,6 +137,8 @@ pub(super) struct Presentation {
     dwm_type: Option<i32>,
     pub(super) system_backdrop_available: bool,
     pub(super) translucent: bool,
+    #[serde(skip)]
+    tint_alpha: u8,
 }
 
 impl Presentation {
@@ -143,16 +153,8 @@ impl Presentation {
         }
     }
 
-    pub(super) fn main_alpha(self) -> u8 {
-        match self.effective {
-            Surface::Solid => 255,
-            Surface::Transparent => self.alpha(),
-            _ => 221,
-        }
-    }
-
     pub(super) fn alpha(self) -> u8 {
-        if self.translucent { 89 } else { 255 }
+        self.tint_alpha
     }
 }
 
@@ -183,12 +185,13 @@ impl Native {
         requested: Background,
         inherited: Background,
         dark: bool,
+        tint_alpha: u8,
     ) -> Option<Presentation> {
         let window = self
             .window
             .filter(|&window| dashboard_display_mode::is_dashboard(window))
             .or_else(|| dashboard_display_mode::find(root))?;
-        self.sync_window(window, requested, inherited, dark)
+        self.sync_window(window, requested, inherited, dark, tint_alpha)
     }
 
     pub(super) fn refresh_policy(&mut self) {
@@ -201,6 +204,7 @@ impl Native {
         requested: Background,
         inherited: Background,
         dark: bool,
+        tint_alpha: u8,
     ) -> Option<Presentation> {
         if self.window != Some(window) {
             *self = Self {
@@ -225,6 +229,7 @@ impl Native {
             && self.retry_after.is_none()
         {
             presentation.requested = requested;
+            presentation.tint_alpha = presentation.effective.tint_alpha(tint_alpha);
             self.current = Some((target, dark, presentation));
             return Some(presentation);
         }
@@ -240,6 +245,7 @@ impl Native {
                 dwm_type: dwm_type(window),
                 system_backdrop_available: self.system_backdrop_available,
                 translucent: effective != Surface::Solid,
+                tint_alpha: effective.tint_alpha(tint_alpha),
             };
             self.current = Some((target, dark, presentation));
             Some(presentation)
@@ -522,14 +528,16 @@ mod tests {
                 dwm_type: Some(effective.dwm_type()),
                 system_backdrop_available: true,
                 translucent: effective != Surface::Solid,
+                tint_alpha: effective.tint_alpha(179),
             };
+            let expected_alpha = if effective == Surface::Solid {
+                255
+            } else {
+                179
+            };
+            assert_eq!(presentation.alpha(), expected_alpha);
             if effective == Surface::Transparent {
-                assert_eq!(presentation.main_alpha(), 89);
-                assert_eq!(presentation.alpha(), 89);
                 assert_eq!(presentation.dwm_type, Some(DWMSBT_NONE));
-            } else if effective == Surface::Solid {
-                assert_eq!(presentation.main_alpha(), 255);
-                assert_eq!(presentation.alpha(), 255);
             }
         }
     }
