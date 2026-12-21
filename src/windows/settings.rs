@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::dashboard_backdrop::Background;
 use super::{BenchmarkEvent, Page, TrayApp, UsageView, emit_benchmark, model_settings};
 use crate::desktop_locale::{self, Text};
 use chrono::Local;
@@ -95,6 +96,7 @@ impl TrayApp {
             .show(ui, |ui| self.workspace_total(ui));
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
+        let translucent = self.chrome.window_background() != Background::Solid;
         let previous = self.settings.section;
         let scroll_to = self.settings.scroll_to.take();
         let count = format!("{} visible", self.home_settings.sections().count());
@@ -162,13 +164,23 @@ impl TrayApp {
                     .stroke(line)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
+                        let last = sections.len() - 1;
                         for (index, (section, title, summary)) in sections.into_iter().enumerate() {
                             if index != 0 {
                                 ui.separator();
                             }
                             let expanded = self.settings.section == Some(section);
-                            let header =
-                                section_header(ui, section, title, summary, expanded, palette);
+                            let background =
+                                translucent.then(|| ui.painter().add(egui::Shape::Noop));
+                            let header = section_header(
+                                ui,
+                                section,
+                                title,
+                                summary,
+                                expanded,
+                                palette,
+                                translucent,
+                            );
                             if scroll_to == Some(section) {
                                 header.scroll_to_me(None);
                             }
@@ -186,14 +198,37 @@ impl TrayApp {
                                     settings.conceal();
                                 }
                             }
-                            if self.settings.section == Some(section) {
-                                egui::Frame::new().fill(palette.card).inner_margin(12).show(
-                                    ui,
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.y = 6.0;
-                                        ui.set_min_width(ui.available_width());
-                                        self.settings_content(ui, frame, section);
-                                    },
+                            let expanded = self.settings.section == Some(section);
+                            let mut bounds = header.rect;
+                            if expanded {
+                                let body = egui::Frame::new().inner_margin(12);
+                                let body = if translucent {
+                                    body
+                                } else {
+                                    body.fill(palette.card)
+                                };
+                                let body = body.show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    ui.set_min_width(ui.available_width());
+                                    self.settings_content(ui, frame, section);
+                                });
+                                bounds = bounds.union(body.response.rect);
+                            }
+                            if let Some(background) = background {
+                                let top = if index == 0 { 9 } else { 0 };
+                                let bottom = if index == last { 9 } else { 0 };
+                                ui.painter().set(
+                                    background,
+                                    egui::Shape::rect_filled(
+                                        bounds,
+                                        egui::CornerRadius {
+                                            nw: top,
+                                            ne: top,
+                                            sw: bottom,
+                                            se: bottom,
+                                        },
+                                        palette.panel_fill(if expanded { 140 } else { 89 }),
+                                    ),
                                 );
                             }
                         }
@@ -394,6 +429,7 @@ fn section_header(
     summary: &str,
     expanded: bool,
     palette: Palette,
+    translucent: bool,
 ) -> egui::Response {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let height = (font.size + 22.0).max(40.0);
@@ -415,8 +451,14 @@ fn section_header(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_expanded(expanded);
     });
-    if response.has_focus() || response.hovered() || expanded {
-        ui.painter().rect_filled(rect.shrink(1.0), 4, palette.card);
+    let highlighted = response.has_focus() || response.hovered();
+    if highlighted || (expanded && !translucent) {
+        let fill = if translucent {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        } else {
+            palette.card
+        };
+        ui.painter().rect_filled(rect.shrink(1.0), 4, fill);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
