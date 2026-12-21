@@ -903,3 +903,21 @@ When a day has a token total without model attribution, the model-filtered view 
 The chart uses retained History. The newer live Today figure remains in Overview. Matched native captures are still open.
 
 Rust keeps the existing 370-day All window. When selected-series attribution is incomplete, Rust leaves that day unavailable while Javis sums the rows it has. Matched captures and a longer All window remain open.
+
+## Dashboard Trends toolbar
+
+Javis places the graph, metric, series filter, and date range in the chart card. The separate Windows Dashboard now uses the same order in both local and device Trends. The date range moves as a group when the row narrows.
+
+The Rust layout tests checked Light and Dark at 900, 600, and 425 logical points, including 20-point text at the narrowest size. The device replay checked the chart and ledger using a hosted Rust Hub and a connected Javis Hub. Changing the toolbar kept the selected device at 100 retained tokens, the selected tool at 60, the selected model at 70, and All devices at 650.
+
+I captured both apps in Light at 900 × 704 and 720 × 704 with the same 30-day fixture. Both charts showed 34.0K Claude Code tokens and 17.5K Codex tokens. At the wider size both toolbars fit on one row. At the narrower size both date groups moved together onto a second row.
+
+Rust keeps its calendar Week control in the date group. I selected it in the narrow window and checked that the chart and ledger updated. Chart colors, axis labels, ledger formatting, and the extra Rust caption controls still differ.
+
+![Javis Trends at 900 by 704 with the generated 30-day fixture](assets/windows-matched/dashboard-trends-toolbar-javis-wide.jpg)
+
+![Rust Trends at 900 by 704 with the same generated 30-day fixture](assets/windows-matched/dashboard-trends-toolbar-rust-wide.jpg)
+
+![Javis Trends at 720 by 704 with the date controls on a second row](assets/windows-matched/dashboard-trends-toolbar-javis-narrow.jpg)
+
+![Rust Trends at 720 by 704 with the date controls and Week on a second row](assets/windows-matched/dashboard-trends-toolbar-rust-narrow.jpg)

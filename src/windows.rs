@@ -1144,6 +1144,10 @@ enum BenchmarkEvent {
     ScopedTrends {
         evidence: dashboard_trends::scoped::Evidence,
     },
+    DashboardTrendsToolbar {
+        width: f32,
+        groups: [[f32; 4]; 5],
+    },
     ModelTrends {
         range: Period,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -4929,6 +4933,15 @@ fn menu_chevron(ui: &Ui, center: egui::Pos2) {
 }
 
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
+    data_card_frame(ui)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            content(ui)
+        })
+        .inner
+}
+
+fn data_card_frame(ui: &Ui) -> egui::Frame {
     let palette = Palette::workspace(ui);
     egui::Frame::new()
         .fill(palette.card)
@@ -4938,11 +4951,6 @@ fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
         ))
         .corner_radius(9)
         .inner_margin(13)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            content(ui)
-        })
-        .inner
 }
 
 fn home_summary(
