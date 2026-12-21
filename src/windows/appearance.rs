@@ -1,3 +1,4 @@
+use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
 use super::{detail_tokens, ordered_rows, profile_json};
 use crate::desktop_locale::{self, Language, Text};
@@ -7,6 +8,7 @@ use eframe::egui::{self, Color32, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::HWND;
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -334,6 +336,7 @@ impl ToolRows {
 }
 
 const DEFAULT_GLASS_OPACITY: u8 = 35;
+const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
 fn depth_id() -> egui::Id {
     egui::Id::unique("windows-glass-depth")
@@ -353,6 +356,7 @@ struct Profile {
     system_glass: bool,
     glass_opacity: u8,
     glass_depth: u8,
+    background_image_opacity: u8,
 }
 
 impl Default for Profile {
@@ -369,6 +373,7 @@ impl Default for Profile {
             system_glass: true,
             glass_opacity: DEFAULT_GLASS_OPACITY,
             glass_depth: 0,
+            background_image_opacity: DEFAULT_BACKGROUND_IMAGE_OPACITY,
         }
     }
 }
@@ -401,6 +406,7 @@ impl Profile {
         profile.glass_style = profile.glass_style.main_style();
         profile.glass_opacity = profile.glass_opacity.min(100);
         profile.glass_depth = profile.glass_depth.min(100);
+        profile.background_image_opacity = profile.background_image_opacity.min(100);
         Ok(profile)
     }
 
@@ -427,6 +433,7 @@ impl Profile {
 
 pub(super) struct Settings {
     path: PathBuf,
+    background_image: BackgroundImage,
     saved: Profile,
     draft: Profile,
     unreadable: bool,
@@ -445,11 +452,25 @@ impl Settings {
         saved.apply(ctx);
         Self {
             path,
+            background_image: BackgroundImage::new(root),
             saved,
             draft: saved,
             unreadable,
             message: None,
         }
+    }
+
+    pub(super) fn poll_background(&mut self, ctx: &Context) {
+        self.background_image.poll(ctx);
+    }
+
+    pub(super) fn paint_background(&self, ui: &Ui, rect: egui::Rect, palette: Palette) {
+        self.background_image.paint(
+            ui.painter(),
+            rect,
+            palette,
+            self.saved.background_image_opacity,
+        );
     }
 
     pub(super) fn background(&self) -> Background {
@@ -541,7 +562,7 @@ impl Settings {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
         let previous = self.draft;
         let language = desktop_locale::language(ui);
         ui.strong(if language == Language::English {
@@ -624,6 +645,22 @@ impl Settings {
                 self.draft.glass_depth = 0;
             }
         });
+        self.background_image.settings(ui, owner);
+        if self.background_image.active() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.draft.background_image_opacity, 0..=100)
+                        .text(language.text(Text::BackgroundImageOpacity))
+                        .suffix("%"),
+                );
+                if ui
+                    .button(language.text(Text::ResetBackgroundImageOpacity))
+                    .clicked()
+                {
+                    self.draft.background_image_opacity = DEFAULT_BACKGROUND_IMAGE_OPACITY;
+                }
+            });
+        }
         ui.checkbox(
             &mut self.draft.show_compact_token_total,
             "Show compact token total",
@@ -868,7 +905,9 @@ mod tests {
         .unwrap();
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| settings.ui(ui));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            settings.ui(ui, std::ptr::null_mut());
+        });
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 123);
         assert_eq!(settings.draft.zoom.0, 123);

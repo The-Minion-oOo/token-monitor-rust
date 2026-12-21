@@ -2,6 +2,7 @@ mod activity;
 mod activity_home;
 mod activity_stage;
 mod appearance;
+mod background_image;
 mod billing;
 mod billing_calendar;
 mod billing_history;
@@ -26,6 +27,7 @@ mod dashboard_work;
 mod detail_tokens;
 mod edge_dock;
 mod export;
+pub(crate) mod file_picker;
 mod home;
 mod http;
 mod hub_receiver;
@@ -4702,13 +4704,19 @@ impl eframe::App for TrayApp {
         if !self.visible {
             return;
         }
+        self.appearance.poll_background(ui.ctx());
         let palette = Palette::workspace(ui);
+        let background_rect = ui.available_rect_before_wrap();
         let previous_mode = self.chrome.window_mode();
         egui::Frame::new()
             .fill(self.chrome.background(palette))
             .inner_margin(egui::Margin::symmetric(15, 9))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
+                if self.chrome.window_background() != dashboard_backdrop::Background::Solid {
+                    self.appearance
+                        .paint_background(ui, background_rect, palette);
+                }
                 palette.workspace_style(ui, true);
                 if matches!(self.page, Page::Usage | Page::Tools | Page::Models) {
                     let order = self.home_settings.date_tabs();

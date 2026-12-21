@@ -1,6 +1,8 @@
 mod files;
 mod wizard;
 
+#[cfg(windows)]
+pub(crate) use files::read_local_file;
 pub(crate) use wizard::Wizard;
 
 use crate::{desktop_locale::Language, profile_json};

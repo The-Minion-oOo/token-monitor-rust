@@ -277,7 +277,8 @@ impl TrayApp {
                 }
             }
             Section::Appearance => {
-                self.appearance.ui(ui);
+                self.appearance
+                    .ui(ui, super::frame_window(frame).unwrap_or_default());
                 ui.separator();
                 self.currency.ui(ui);
             }
