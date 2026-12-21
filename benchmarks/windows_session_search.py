@@ -152,16 +152,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('electron', 'rust'))
     parser.add_argument('--rust-exe', type=Path, default=Path('target/release/token-monitor-rust.exe'))
+    parser.add_argument('--reference-install', type=Path)
+    parser.add_argument('--scanner-sha256', default=SCANNER_SHA)
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error('--runs must be positive')
 
-    install = Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
+    install = args.reference_install or Path(os.environ['LOCALAPPDATA']) / 'Programs/token-monitor'
     scanner, = (install / 'resources/app.asar.unpacked').rglob('tokscale.exe')
     scanner_sha = digest(scanner)
-    if scanner_sha != SCANNER_SHA:
+    if scanner_sha != args.scanner_sha256:
         raise RuntimeError('Installed Tokscale differs from the pinned Windows baseline')
     exe = install / 'Token Monitor.exe' if args.engine == 'electron' else args.rust_exe.resolve(strict=True)
     result = {'engine': args.engine, 'sessions': 2 * MATCHES_PER_TOOL, 'scannerSha256': scanner_sha,
