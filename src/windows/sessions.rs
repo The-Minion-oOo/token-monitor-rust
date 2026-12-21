@@ -855,7 +855,11 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
         ui.scope_builder(egui::UiBuilder::new().scope_id(back_id), |ui| {
             let name = format!("Back to Sessions · {title}");
             let response = ui
-                .add(egui::Button::new(format!("‹ {title}")).truncate())
+                .add(
+                    egui::Button::new(RichText::new(format!("‹ {title}")).monospace())
+                        .frame_when_inactive(false)
+                        .truncate(),
+                )
                 .on_hover_text(&name);
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_str()));
@@ -871,7 +875,7 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
     let sort_width = spaced_button_width(ui, label);
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
         if ui
-            .button(label)
+            .add(egui::Button::new(label).frame_when_inactive(false))
             .on_hover_text("Change prompt order")
             .clicked()
         {
@@ -889,7 +893,10 @@ fn session_detail_heading(ui: &mut Ui, title: &str, order: Option<&mut bool>) ->
             .allocate_ui_with_layout(
                 egui::vec2(title_width, ui.spacing().interact_size.y),
                 egui::Layout::left_to_right(egui::Align::Center),
-                back,
+                |ui| {
+                    ui.set_min_width(title_width);
+                    back(ui)
+                },
             )
             .inner;
         sort(ui, by_tokens);
@@ -1003,7 +1010,10 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
                 },
             );
             let copy = ui
-                .button(if copied { COPIED } else { COPY })
+                .add(
+                    egui::Button::new(if copied { COPIED } else { COPY })
+                        .frame_when_inactive(false),
+                )
                 .on_hover_text("Copy session ID");
             copy.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy session ID")
@@ -1443,6 +1453,10 @@ fn session_row(
     response.on_hover_text(name)
 }
 
+fn detail_row_height(ui: &Ui) -> f32 {
+    4.0 * ui.text_style_height(&egui::TextStyle::Small) + 10.0
+}
+
 fn show_turns(
     ui: &mut Ui,
     turns: &Turns,
@@ -1463,7 +1477,7 @@ fn show_turns(
     } else if mismatch {
         ui.label("Recorded turns do not add up to the session total.");
     }
-    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+    let height = detail_row_height(ui);
     let fallback = (turns.complete
         && turns.rows.len() == 1
         && turns.total == u128::from(session.total())
@@ -1491,6 +1505,7 @@ fn show_turns(
                 let width = ui.available_width();
                 ui.allocate_ui(egui::vec2(width, height), |ui| {
                     ui.set_min_height(height);
+                    ui.spacing_mut().item_spacing.y = ui.spacing().item_spacing.y.min(2.0);
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
@@ -1680,7 +1695,7 @@ fn show_turns(
                         });
                     });
                     let (area, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 6.0),
+                        egui::vec2(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
                     paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.accent);
@@ -1999,7 +2014,22 @@ mod tests {
                 assert!(!labels(&initial, "Newest"));
                 assert!(initial.platform_output.commands.is_empty());
                 let (ready, _) = frame(Vec::new(), true, None);
-                assert!(labels(&ready, "Newest") && labels(&ready, "Copy ID"));
+                assert!(labels(&ready, "Copy ID"));
+                let sort_right = ready
+                    .shapes
+                    .iter()
+                    .find_map(|draw| {
+                        let Shape::Text(text) = &draw.shape else {
+                            return None;
+                        };
+                        (text.galley.text() == "Newest")
+                            .then(|| text.galley.rect.right() + text.pos.x)
+                    })
+                    .expect("prompt sort label");
+                assert!(
+                    sort_right <= width && sort_right >= width - 25.0,
+                    "{sort_right} at width {width}"
+                );
                 let (back, back_clicked) = frame(vec![enter(true)], true, None);
                 assert!(back_clicked);
                 assert!(back.platform_output.commands.is_empty());
@@ -2078,7 +2108,7 @@ mod tests {
                 },
                 |ui| {
                     let salt = ("session-turns", session.tool.name(), &session.id);
-                    let height = 4.0 * ui.text_style_height(&egui::TextStyle::Small) + 15.0;
+                    let height = detail_row_height(ui);
                     pitch = height + ui.spacing().item_spacing.y;
                     id = Some(ui.make_persistent_id(IdSalt::new(salt)));
                     if seed {
