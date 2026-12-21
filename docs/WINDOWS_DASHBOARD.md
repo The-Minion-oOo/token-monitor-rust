@@ -1,6 +1,6 @@
 # Windows dashboard and project views
 
-Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open **Overview**. **Trends** shows tokens by tool or model for Week, 7, 30, 90, or 365 days, and All. All starts at the first recorded usage day within the last 370 calendar days. Use the searchable filter, switch between Bars and K-line, or open **Exact daily counts** below **Daily breakdown**. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Matched Trends captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-extended-history)
+Open **Home → Dashboard** or choose **Dashboard** from the tray menu to open **Overview**. **Trends** shows tokens by tool or model for Week, 7, 30, 90, or 365 days, and All. All starts at the first recorded usage day within the last 370 calendar days. Use the searchable filter, switch between Bars and K-line, or open **Exact daily counts** below **Daily breakdown**. Dots mark zero-token days, and crosses mark days whose usage is unavailable. [Matched Trends captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-toolbar)
 
 In the separate Dashboard’s **Settings**, use **Display mode** to choose Normal window, Floating above apps, or Desktop pinned. Desktop pinned keeps the Dashboard at its current position and size. The Dashboard saves this setting separately from the main window.
 
