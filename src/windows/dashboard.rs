@@ -11,8 +11,10 @@ use super::{
 };
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::compact_tokens;
+use crate::hub::history::dashboard::DerivedRange;
 use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
+use crate::session_history::SessionRange;
 use crate::usage::{
     ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
     dashboard_token_parts,
@@ -244,7 +246,7 @@ impl TrayApp {
         standalone: bool,
     ) -> OverviewFrame {
         let range = project_range(period);
-        let (usage, days, range_usage) = self.dashboard_range_usage(period);
+        let (usage, days, range_usage) = self.dashboard_range_usage(period, None);
         let today = usage.today;
         let totals = range_usage.totals.as_ref().map(|total| total.iter().sum());
         let model_report = details.model.filter(|report| {
@@ -343,11 +345,20 @@ impl TrayApp {
     pub(super) fn dashboard_device_accounting(
         &self,
         period: Period,
+        derived: Option<DerivedRange>,
     ) -> super::dashboard_window::DeviceUsage {
-        if !matches!(period, Period::Today | Period::Month | Period::AllTime) {
-            return super::dashboard_window::DeviceUsage::default();
+        let (usage, days, mut range) = self.dashboard_range_usage(period, derived);
+        if let Some(derived) = derived {
+            range.pricing = usage.gated_pricing(
+                usage
+                    .recent
+                    .and_then(|recent| dashboard_history_report(recent, derived)),
+                days.iter().cloned(),
+                range.totals,
+                self.usage_freshness(),
+                &self.retained_history_days,
+            );
         }
-        let (usage, days, range) = self.dashboard_range_usage(period);
         let totals = range.totals.map(|tokens| tokens.into_iter().sum());
         let parts = totals.map(|total| {
             self.dashboard_token_parts(usage, period, &days, total, self.usage_freshness())
@@ -363,6 +374,7 @@ impl TrayApp {
     fn dashboard_range_usage(
         &self,
         period: Period,
+        derived: Option<DerivedRange>,
     ) -> (UsageView<'_>, Vec<ChartDay>, super::RangeUsage<'_>) {
         let usage = UsageView::current(
             Local::now().date_naive(),
@@ -371,9 +383,21 @@ impl TrayApp {
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let (days, range) = match period {
-            Period::Today | Period::AllTime => (Vec::new(), usage.range(period, None)),
-            period => usage.selected_range(period),
+        let (days, range) = if let Some(derived) = derived {
+            let days: Vec<_> = super::chart_rows_between(
+                derived.bounds(usage.today),
+                usage.today,
+                usage.history,
+                usage.snapshot,
+            )
+            .collect();
+            let range = usage.range(period, super::range_totals(&days));
+            (days, range)
+        } else {
+            match period {
+                Period::Today | Period::AllTime => (Vec::new(), usage.range(period, None)),
+                period => usage.selected_range(period),
+            }
         };
         (usage, days, range)
     }
@@ -399,6 +423,18 @@ impl TrayApp {
             _ => range_token_parts(usage, days, freshness, &self.retained_history_days),
         };
         token_anatomy(total, known)
+    }
+}
+
+fn dashboard_history_report(
+    recent: &RecentModelReports,
+    derived: DerivedRange,
+) -> Option<&crate::usage::ModelReport> {
+    match derived {
+        DerivedRange::Yesterday => recent.range(SessionRange::Yesterday),
+        DerivedRange::Week => recent.dashboard_week.as_ref(),
+        DerivedRange::Last7 => recent.range(SessionRange::Last7Days),
+        DerivedRange::Last30 => recent.range(SessionRange::Last30Days),
     }
 }
 
@@ -1449,6 +1485,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scoped_dashboard_ranges_select_their_own_pricing_reports() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let report = |offset| crate::usage::ModelReport {
+            day: today + chrono::Days::new(offset),
+            tools: Default::default(),
+            models: Default::default(),
+        };
+        let mut recent = RecentModelReports {
+            today: report(0),
+            month: report(0),
+            overview: Default::default(),
+            ranges: vec![
+                (SessionRange::Yesterday, report(1)),
+                (SessionRange::ThisWeek, report(5)),
+                (SessionRange::Last7Days, report(3)),
+                (SessionRange::Last30Days, report(4)),
+            ],
+            dashboard_week: Some(report(2)),
+        };
+
+        for (range, offset) in [
+            (DerivedRange::Yesterday, 1),
+            (DerivedRange::Week, 2),
+            (DerivedRange::Last7, 3),
+            (DerivedRange::Last30, 4),
+        ] {
+            assert_eq!(
+                dashboard_history_report(&recent, range).unwrap().day,
+                report(offset).day
+            );
+        }
+
+        recent.dashboard_week = None;
+        assert!(dashboard_history_report(&recent, DerivedRange::Week).is_none());
+    }
+
+    #[test]
     fn range_ribbon_uses_retained_categories_only_with_matching_saved_totals() {
         use crate::usage::{ModelReport, OverviewDay, Snapshot, core_counts};
         use chrono::NaiveDate;
@@ -1495,6 +1568,7 @@ mod tests {
             ),
         ]);
         let recent = RecentModelReports {
+            dashboard_week: None,
             today: blank_report(),
             month: blank_report(),
             overview,
@@ -1568,6 +1642,7 @@ mod tests {
             models: BTreeMap::new(),
         };
         let mut recent = RecentModelReports {
+            dashboard_week: None,
             ranges: Vec::new(),
             today: model_report(),
             month: model_report(),
@@ -1741,6 +1816,7 @@ mod tests {
             );
         }
         let recent = RecentModelReports {
+            dashboard_week: None,
             ranges: Vec::new(),
             today: ModelReport {
                 tools: snapshot

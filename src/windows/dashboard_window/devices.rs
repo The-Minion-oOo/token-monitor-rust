@@ -1,4 +1,5 @@
 use super::{Period, Text, desktop_locale};
+use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
 use crate::usage::ByTool;
 use crate::windows::appearance::Palette;
@@ -253,6 +254,62 @@ impl State {
         !matches!(self.scope, Scope::Peer(_))
     }
 
+    pub(in crate::windows) fn uses_hosted_hub(&self) -> bool {
+        self.feed
+            .as_ref()
+            .is_some_and(|feed| feed.source == Source::Hosted)
+    }
+
+    pub(in crate::windows) fn retained_usage(
+        &self,
+        range: DerivedRange,
+        histories: &DeviceHistories,
+        local: Usage,
+        now: DateTime<Utc>,
+    ) -> Option<Usage> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        let mut total = match self.scope {
+            Scope::Local => return Some(local),
+            Scope::All if local.tokens.is_some() => local,
+            Scope::All => return None,
+            Scope::Peer(_) => Usage::default(),
+        };
+        for peer in feed.peers().filter(|peer| match &self.scope {
+            Scope::Peer(id) => id == &peer.id,
+            _ => true,
+        }) {
+            let rows = histories.device(&peer.id)?.derived(peer, range, now)?;
+            let (sources, reported) = (total.sources + 1, total.reported + 1);
+            total.tokens.get_or_insert(0);
+            for value in rows.values() {
+                total.add(Some(value));
+            }
+            total.sources = sources;
+            total.reported = reported;
+        }
+        Some(total)
+    }
+
+    pub(in crate::windows) fn next_history_day(
+        &self,
+        histories: &DeviceHistories,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        self.feed
+            .as_ref()?
+            .peers()
+            .filter(|peer| match &self.scope {
+                Scope::Peer(id) => id == &peer.id,
+                Scope::All => true,
+                Scope::Local => false,
+            })
+            .filter_map(|peer| histories.device(&peer.id)?.next_day_change(now))
+            .min()
+    }
+
     pub(in crate::windows) fn usage(
         &self,
         period: Period,
@@ -469,6 +526,59 @@ mod tests {
             ]), now()).into(),
             ready,
         }
+    }
+
+    #[test]
+    fn retained_all_keeps_idle_peer_and_rejects_unavailable_or_active_peers() {
+        let local = Usage::from_local(Some(10), Some((0.05, 10, 0)), Some([10, 0, 0, 0, 0]), None);
+        let active = json!({"deviceId":"peer-1", "hostname":"Active", "periodWindows":{"timeZone":"UTC", "today":{"key":"2026-12-16", "endsAt":"2026-12-17T00:00:00Z"}}, "historyAvailable":true, "history":{"daily":[{"date":"2026-12-15", "tokens":50, "cost":0.25}]}});
+        let aggregate_with = |peer: &serde_json::Value| {
+            let wire =
+                json!({"devices":[{"deviceId":"local-copy", "hostname":"Fixture"}, active, peer]});
+            let histories = DeviceHistories::read(&wire).unwrap();
+            let mut state = State::default();
+            state.sync(Some(Feed {
+                source: Source::Hosted,
+                local_id: Some("local-copy".into()),
+                published_at: Some(now()),
+                devices: Arc::from(DeviceSummary::read(&wire["devices"], now())),
+                ready: true,
+            }));
+            state.retained_usage(DerivedRange::Yesterday, &histories, local, now())
+        };
+        let idle = json!({"deviceId":"peer-2", "hostname":"Idle", "historyAvailable":true, "history":{"daily":[]}, "periods":{"today":{"totalTokens":0}, "month":{"totalTokens":0}, "allTime":{"totalTokens":0}}});
+        let all = aggregate_with(&idle).expect("verified idle peer contributes nothing");
+        assert_eq!(all.tokens, Some(60));
+        let (usd, tokens, unpriced) = all.price.expect("active peer price preserved");
+        assert!((usd - 0.30).abs() < 1e-9);
+        assert_eq!((tokens, unpriced), (60, 0));
+
+        assert!(!all.partial());
+
+        let mut disabled = idle.clone();
+        disabled["historyAvailable"] = json!(false);
+        assert!(aggregate_with(&disabled).is_none());
+
+        let mut positive = idle.clone();
+        positive["periods"]["today"]["totalTokens"] = json!(5);
+        positive["periodWindows"] = json!({"today":{"endsAt":"2026-12-16T00:00:00Z"}});
+        assert!(aggregate_with(&positive).is_none());
+
+        let mut retained_today = idle.clone();
+        retained_today["retainedToday"] = json!({"totalTokens":5});
+        assert!(aggregate_with(&retained_today).is_none());
+
+        let mut compact = idle.clone();
+        compact["history"]["dailyTotals"] = json!([{"date":"2026-12-15","tokens":5}]);
+        compact["history"]["summary"] = json!({"activeDaysComplete":false});
+        assert!(aggregate_with(&compact).is_none());
+
+        let mut missing_all_time = idle;
+        missing_all_time["periods"]
+            .as_object_mut()
+            .unwrap()
+            .remove("allTime");
+        assert!(aggregate_with(&missing_all_time).is_none());
     }
 
     #[test]

@@ -65,6 +65,7 @@ objc2-service-management = { version = "0.3", default-features = false, features
 rustix = { version = "1.1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+chrono-tz = "0.10"
 copilot-sdk = { version = "=2.0.12", default-features = false }
 notify = { version = "9", default-features = false }
 percent-encoding = "2"

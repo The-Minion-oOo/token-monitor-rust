@@ -50,6 +50,7 @@ pub(super) struct Device {
     limits_only: bool,
     usage_unknown: bool,
     ends_at: [Option<DateTime<Utc>>; 2],
+    time_zone: Option<String>,
     periods: [Option<Map<String, Value>>; 3],
     period_bytes: usize,
     history: HistoryUpdate,
@@ -101,6 +102,10 @@ impl Device {
             limits_only,
             usage_unknown: raw["allTimeTokensUnavailable"] == true,
             ends_at: std::array::from_fn(|idx| time(&raw["periodWindows"][PERIODS[idx]]["endsAt"])),
+            time_zone: raw["periodWindows"]["timeZone"]
+                .as_str()
+                .filter(|value| crate::hub_wire::valid_time_zone_name(value))
+                .map(str::to_owned),
             periods,
             period_bytes,
             history: HistoryUpdate::read(raw),
@@ -137,6 +142,7 @@ impl Device {
             self.fixed_stamp.clone_from(&previous.fixed_stamp);
             self.fixed_watermark = previous.fixed_watermark;
             self.ends_at = previous.ends_at;
+            self.time_zone.clone_from(&previous.time_zone);
             self.periods.clone_from(&previous.periods);
             self.period_bytes = previous.period_bytes;
             self.usage_unknown = previous.usage_unknown;
@@ -146,6 +152,7 @@ impl Device {
             }
         } else if self.limits_only {
             self.ends_at = [None; 2];
+            self.time_zone = None;
             self.periods = [None, None, None];
         }
         if !self.project_info.enabled() {
@@ -257,6 +264,9 @@ impl Device {
             if let Some(end) = end {
                 object["periodWindows"][PERIODS[index]]["endsAt"] = json!(end);
             }
+        }
+        if let Some(zone) = &self.time_zone {
+            object["periodWindows"]["timeZone"] = zone.as_str().into();
         }
         if let Some(day) = self.history_day {
             object["periodWindows"]["today"]["key"] = json!(day);
@@ -370,8 +380,21 @@ pub(crate) struct DeviceAccounting {
 
 #[cfg(windows)]
 impl DeviceAccounting {
-    fn read(row: &Value) -> Option<Self> {
+    pub(crate) fn read(row: &Value) -> Option<Self> {
         let tokens = count(field(row, "totalTokens", "total_tokens"))?;
+        Some(Self::read_fields(row, tokens, &row["clients"]))
+    }
+
+    pub(crate) fn read_day(row: &Value) -> Option<Self> {
+        let tokens = count(&row["tokens"])?;
+        let mut usage = Self::read_fields(row, tokens, &row["perClient"]);
+        if let Some(available) = row["tokenComponentsAvailable"].as_bool() {
+            usage.token_components = available;
+        }
+        Some(usage)
+    }
+
+    fn read_fields(row: &Value, tokens: u64, clients: &Value) -> Self {
         let usd = cost(field(row, "costUsd", "cost_usd")).or_else(|| cost(&row["cost"]));
         let component =
             |name, alias| count(field(row, name, alias)).filter(|&count| count <= tokens);
@@ -384,7 +407,7 @@ impl DeviceAccounting {
                     .into_iter()
                     .any(|value| value.is_some()),
         );
-        Some(Self {
+        Self {
             tokens,
             cost_usd: usd.and_then(serde_json::Number::from_f64),
             unpriced_tokens: component("unpricedTokens", "unpriced_tokens"),
@@ -393,18 +416,27 @@ impl DeviceAccounting {
             output,
             unclassified: component("unclassifiedTokens", "unclassified_tokens"),
             token_components,
-            clients: row["clients"].as_object().and_then(|clients| {
-                let counts =
-                    Tool::ALL.map(|tool| clients.get(tool.id()).and_then(count).unwrap_or(0));
+            clients: clients.as_object().and_then(|clients| {
+                let counts = Tool::ALL.map(|tool| {
+                    clients
+                        .get(tool.id())
+                        .and_then(|item| count(item).or_else(|| count(&item["tokens"])))
+                        .unwrap_or(0)
+                });
                 (counts.iter().copied().map(u128::from).sum::<u128>() <= u128::from(tokens))
                     .then(|| Box::new(counts))
             }),
-        })
+        }
     }
 }
 
 #[cfg(windows)]
 impl DeviceSummary {
+    pub(crate) fn raw_accounting(&self, period: &str) -> Option<&DeviceAccounting> {
+        let index = PERIODS.iter().position(|&key| key == period)?;
+        self.accounting[index].as_ref()
+    }
+
     pub(crate) fn accounting(&self, period: &str, now: DateTime<Utc>) -> Option<&DeviceAccounting> {
         let index = PERIODS.iter().position(|&key| key == period)?;
         if self.accounting_expired(index, now) {
@@ -783,6 +815,34 @@ pub(super) fn combined(
         if let Some(history) = source.history {
             device["history"] = history.clone();
         }
+        if source.reports_current {
+            if let Some(cutoff) = source.cutoff {
+                device["historyThrough"] = json!(cutoff);
+            }
+            if device["periods"]["today"].is_null()
+                && peer.history_day.is_some()
+                && let Some(today) = &peer.periods[0]
+            {
+                let allowed = [
+                    "totalTokens",
+                    "costUsd",
+                    "unpricedTokens",
+                    "cacheReadTokens",
+                    "cacheWriteTokens",
+                    "outputTokens",
+                    "unclassifiedTokens",
+                    "capabilities",
+                    "clients",
+                ];
+                device["retainedToday"] = Value::Object(
+                    today
+                        .iter()
+                        .filter(|(key, _)| allowed.contains(&key.as_str()))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                );
+            }
+        }
         sources.push(source);
         if let Some(devices) = merged.devices["devices"].as_array_mut() {
             devices.push(device);
@@ -795,7 +855,7 @@ pub(super) fn combined(
     }
     merged.history = history::aggregate(&sources, history_day);
     history::decorate_stats(&mut merged.stats, &merged.history);
-    history::decorate_device_revision(&mut merged.stats, &merged.devices["devices"]);
+    history::decorate_device_revision(&mut merged.stats, &mut merged.devices);
     merged
 }
 
@@ -884,6 +944,8 @@ mod tests {
             &json!({
                 "hostname":"Machine", "today":{"totalTokens":100,"clients":{"codex":100},
                   "sessions":{"codex:demo":{"title":"generated title"}}},
+                "periodWindows":{"timeZone":"UTC",
+                  "today":{"key":"2027-01-01","endsAt":"2027-01-02T00:00:00Z"}},
             }),
             now,
         );
@@ -899,6 +961,7 @@ mod tests {
             "a",
             &json!({
                 "limitsOnly":true, "today":{"totalTokens":700}, "secret":"generated secret",
+                "periodWindows":{"timeZone":"Europe/Paris"},
             }),
             now + TimeDelta::seconds(5),
         );
@@ -912,11 +975,18 @@ mod tests {
         assert_eq!(merged.stats["devices"][1]["hostname"], "Machine");
         assert!(merged.stats["periods"]["today"].get("sessions").is_none());
         assert!(merged.stats["devices"][0].get("secret").is_none());
+        assert_eq!(
+            merged.stats["devices"][0]["periodWindows"]["timeZone"],
+            "UTC"
+        );
 
         let next_day = now + TimeDelta::days(1);
         let mut after_midnight = Device::new("a", &json!({"limitsOnly": true}), next_day);
         after_midnight.carry_usage(Some(&one));
         assert!(after_midnight.active_period(0, next_day).is_none());
+        let day = after_midnight.wire(next_day);
+        assert_eq!(day["periodWindows"]["timeZone"], "UTC");
+        assert_eq!(day["periodWindows"]["today"]["key"], "2027-01-01");
     }
 
     #[test]

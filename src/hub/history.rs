@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use super::devices::{add_value, cost, count};
 
+#[cfg(windows)]
+pub(crate) mod dashboard;
+
 const NUMBERS: &[&str] = &[
     "tokens",
     "cacheReadTokens",
@@ -511,14 +514,20 @@ pub(crate) fn decorate_stats(stats: &mut Value, history: &Value) {
     });
 }
 
-pub(super) fn decorate_device_revision(stats: &mut Value, devices: &Value) {
+pub(crate) fn decorate_device_revision(stats: &mut Value, devices: &mut Value) {
     let mut hash = DefaultHasher::new();
-    for device in rows(devices) {
+    for device in rows(&devices["devices"]) {
         device["deviceId"].hash(&mut hash);
         device["historyAvailable"].hash(&mut hash);
         device["history"].hash(&mut hash);
+        device["historyThrough"].hash(&mut hash);
+        device["retainedToday"].hash(&mut hash);
+        device["periodWindows"]["today"].hash(&mut hash);
+        device["periodWindows"]["timeZone"].hash(&mut hash);
     }
-    stats["deviceHistoryRevision"] = format!("{:016x}", hash.finish()).into();
+    let revision = format!("{:016x}", hash.finish());
+    stats["deviceHistoryRevision"] = revision.as_str().into();
+    devices["deviceHistoryRevision"] = revision.into();
 }
 
 #[cfg(windows)]

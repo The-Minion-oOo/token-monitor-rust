@@ -352,6 +352,8 @@ pub struct RecentModelReports {
     pub month: ModelReport,
     pub(crate) overview: BTreeMap<NaiveDate, OverviewDay>,
     pub(crate) ranges: Vec<(SessionRange, ModelReport)>,
+    #[cfg(windows)]
+    pub(crate) dashboard_week: Option<ModelReport>,
 }
 
 impl RecentModelReports {
@@ -611,6 +613,13 @@ const EXTRA_MODEL_WINDOWS: [(&str, SessionRange); 4] = [
     ("last30", SessionRange::Last30Days),
 ];
 
+const DASHBOARD_WEEK_WINDOW: &str = "dashboardWeek";
+
+fn dashboard_week_bounds(today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    let days = u64::from(today.weekday().num_days_from_monday());
+    Some((today.checked_sub_days(chrono::Days::new(days))?, today))
+}
+
 struct RecentModelWindows {
     today: ScannerModelReport,
     month: ScannerModelReport,
@@ -661,27 +670,33 @@ fn parse_recent_models(
     let dates = graph.iter().flat_map(|graph| &graph.contributions);
     let overview = overview_days(graph.as_ref(), history::window_start(day), day);
     let first = month_start(day);
+    let matched_window = |window, bounds: Option<(NaiveDate, NaiveDate)>| {
+        let (first, last) = bounds?;
+        let graph_days = graph
+            .as_ref()?
+            .contributions
+            .iter()
+            .filter(|row| (first..=last).contains(&row.date));
+        if graph_days
+            .clone()
+            .any(|row| !overview.contains_key(&row.date))
+        {
+            return None;
+        }
+        read_matched_model_report(window, graph_days, day).ok()
+    };
     let ranges = EXTRA_MODEL_WINDOWS
         .into_iter()
         .filter_map(|(name, range)| {
             let window = windows.extra.remove(name)?;
-            let (first, last) = range.bounds(day)?;
-            let graph_days = graph
-                .as_ref()?
-                .contributions
-                .iter()
-                .filter(|row| (first..=last).contains(&row.date));
-            if graph_days
-                .clone()
-                .any(|row| !overview.contains_key(&row.date))
-            {
-                return None;
-            }
-            read_matched_model_report(window, graph_days, day)
-                .ok()
-                .map(|report| (range, report))
+            matched_window(window, range.bounds(day)).map(|report| (range, report))
         })
         .collect();
+    #[cfg(windows)]
+    let dashboard_week = windows
+        .extra
+        .remove(DASHBOARD_WEEK_WINDOW)
+        .and_then(|window| matched_window(window, dashboard_week_bounds(day)));
     Ok(RecentModelReports {
         overview,
         today: read_model_report(windows.today, dates.clone().filter(|d| d.date == day), day)?,
@@ -691,6 +706,8 @@ fn parse_recent_models(
             day,
         )?,
         ranges,
+        #[cfg(windows)]
+        dashboard_week,
     })
 }
 
@@ -1128,8 +1145,13 @@ fn scan_recent_models(
             .iter()
             .chain(EXTRA_MODEL_WINDOWS.iter().filter(|_| extra));
         let arguments = ranges
-            .filter_map(|&(name, range)| {
-                let (first, last) = range.bounds(calendar.day)?;
+            .map(|&(name, range)| (name, range.bounds(calendar.day)))
+            .chain(
+                (extra && cfg!(windows))
+                    .then(|| (DASHBOARD_WEEK_WINDOW, dashboard_week_bounds(calendar.day))),
+            )
+            .filter_map(|(name, bounds)| {
+                let (first, last) = bounds?;
                 (first <= last).then(|| format!("{name}:{first}:{last}"))
             })
             .flat_map(|window| ["--window".to_owned(), window]);
@@ -3133,6 +3155,48 @@ mod tests {
         let reports =
             parse_recent_models(windows, Some(&serde_json::to_vec(&graph).unwrap()), day).unwrap();
         assert!(reports.range(SessionRange::Yesterday).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dashboard_week_pricing_uses_monday_without_changing_the_sunday_report() {
+        let monday = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let sunday = monday.pred_opt().unwrap();
+        let (monday_report, mut graph) = sample_cost(0.25, json!({"kind":"estimated"}));
+        let monday_row = &mut graph["contributions"][0];
+        monday_row["date"] = json!(monday);
+        let mut sunday_row = monday_row.clone();
+        sunday_row["date"] = json!(sunday);
+        graph["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, sunday_row);
+        let mut home_week = monday_report.clone();
+        for field in ["input", "output", "cacheRead", "cacheWrite", "reasoning"] {
+            let tokens = &mut home_week["entries"][0][field];
+            *tokens = json!(tokens.as_u64().unwrap() * 2);
+        }
+        home_week["entries"][0]["cost"] = json!(0.5);
+        let batch = json!({"schemaVersion":1,"windows":{
+            "today":monday_report, "month":home_week, "week":home_week, "dashboardWeek":monday_report
+        }});
+        let reports = parse_recent_models(
+            decode_recent_model_windows(&serde_json::to_vec(&batch).unwrap()).unwrap(),
+            Some(&serde_json::to_vec(&graph).unwrap()),
+            monday,
+        )
+        .unwrap();
+        let dashboard = reports.dashboard_week.as_ref().unwrap();
+        let home = reports.range(SessionRange::ThisWeek).unwrap();
+        assert_eq!(dashboard_week_bounds(monday), Some((monday, monday)));
+        assert_eq!(
+            SessionRange::ThisWeek.bounds(monday),
+            Some((sunday, monday))
+        );
+        assert!(dashboard.matches_totals(monday, core_counts(11, 0)));
+        assert!(home.matches_totals(monday, core_counts(22, 0)));
+        assert_eq!(dashboard.pricing_totals(), (0.25, 0));
+        assert_eq!(home.pricing_totals(), (0.5, 0));
     }
 
     #[test]

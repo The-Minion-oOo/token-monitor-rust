@@ -1,6 +1,6 @@
 use crate::hub::DeviceSummary;
 pub(crate) use crate::hub::fixed_ranges::read::{NamedRange, SessionReport};
-use crate::hub::history::RangeHistory;
+use crate::hub::history::{RangeHistory, dashboard::DeviceHistories};
 use crate::hub::projects::ProjectReport;
 pub(crate) use crate::hub_endpoint::Endpoint;
 use crate::hub_endpoint::read_json;
@@ -77,6 +77,8 @@ pub struct Snapshot {
     pub devices: Arc<[DeviceSummary]>,
     pub(crate) published_at: Option<DateTime<Utc>>,
     pub history_revision: Arc<str>,
+    device_history_revision: Option<Arc<str>>,
+    device_calendar: u64,
     pub project_revision: u64,
     pub settings_revisions: [Option<u64>; 3],
     pub(crate) connection_epoch: u64,
@@ -84,6 +86,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn dashboard_history_key(&self) -> Option<DeviceHistoryKey> {
+        Some(DeviceHistoryKey {
+            revision: self.device_history_revision.clone()?,
+            epoch: self.connection_epoch,
+            calendar: self.device_calendar,
+        })
+    }
     pub(crate) fn session_request(
         &self,
         device: &str,
@@ -106,6 +115,13 @@ impl Snapshot {
 }
 
 pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DeviceHistoryKey {
+    revision: Arc<str>,
+    epoch: u64,
+    calendar: u64,
+}
+pub(crate) type DeviceHistoryReply = (DeviceHistoryKey, Result<Arc<DeviceHistories>, &'static str>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProjectRequest(pub u64, pub ProjectRange);
 pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static str>);
@@ -113,6 +129,7 @@ type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
 
 struct ReadWorkers {
     history: Worker<Arc<str>, HistoryReply>,
+    dashboard_history: Worker<DeviceHistoryKey, DeviceHistoryReply>,
     projects: Worker<ProjectRequest, ProjectReply>,
     session_requests: watch::Receiver<Option<SessionRequest>>,
     session_replies: results::Sender<SessionReply>,
@@ -129,6 +146,8 @@ pub struct Connection {
     results: results::Receiver<Result<(), &'static str>>,
     history_requests: mpsc::Sender<Arc<str>>,
     history_replies: results::Receiver<HistoryReply>,
+    dashboard_history_requests: mpsc::Sender<DeviceHistoryKey>,
+    dashboard_history_replies: results::Receiver<DeviceHistoryReply>,
     project_requests: mpsc::Sender<ProjectRequest>,
     project_replies: results::Receiver<ProjectReply>,
     session_requests: watch::Sender<Option<SessionRequest>>,
@@ -153,6 +172,8 @@ impl Connection {
         let (reply, results) = results::channel();
         let (history_requests, requested) = mpsc::channel(1);
         let (respond, history_replies) = results::channel();
+        let (dashboard_history_requests, dashboard_history_commands) = mpsc::channel(1);
+        let (dashboard_history_respond, dashboard_history_replies) = results::channel();
         let (project_requests, project_commands) = mpsc::channel(1);
         let (project_respond, project_replies) = results::channel();
         let (session_requests, session_commands) = watch::channel(None);
@@ -174,6 +195,7 @@ impl Connection {
                 runtime.block_on(async {
                     let reads = ReadWorkers {
                         history: (requested, respond),
+                        dashboard_history: (dashboard_history_commands, dashboard_history_respond),
                         projects: (project_commands, project_respond),
                         session_requests: session_commands,
                         session_replies: session_respond,
@@ -190,6 +212,8 @@ impl Connection {
             results,
             history_requests,
             history_replies,
+            dashboard_history_requests,
+            dashboard_history_replies,
             project_requests,
             project_replies,
             session_requests,
@@ -221,6 +245,14 @@ impl Connection {
 
     pub(crate) fn history_reply(&self) -> Option<HistoryReply> {
         self.history_replies.try_recv().ok()
+    }
+
+    pub(crate) fn fetch_dashboard_history(&self, key: DeviceHistoryKey) -> bool {
+        self.dashboard_history_requests.try_send(key).is_ok()
+    }
+
+    pub(crate) fn dashboard_history_reply(&self) -> Option<DeviceHistoryReply> {
+        self.dashboard_history_replies.try_recv().ok()
     }
 
     pub(crate) fn fetch_projects(&self, request: ProjectRequest) -> bool {
@@ -310,6 +342,10 @@ async fn run(
             let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
             (revision, result)
         }) => (),
+        _ = receive_reports(reads.dashboard_history, &wake, async |key: DeviceHistoryKey| {
+            let result = dashboard_history(&client, &settings, &key).await;
+            (key, result)
+        }) => (),
         _ = receive_reports(reads.projects, &wake, async |request: ProjectRequest| {
             let result = tokio::time::timeout(PROJECT_WAIT, projects::load(&client, &settings, request.1))
                 .await.unwrap_or(Err("The Hub project request timed out."));
@@ -375,6 +411,59 @@ async fn get_json<T: DeserializeOwned>(
         .and_then(reqwest::Response::error_for_status)
         .map_err(|_| unavailable)?;
     read_json(&mut response, limit).await
+}
+
+async fn dashboard_history(
+    client: &Client,
+    endpoint: &Endpoint,
+    key: &DeviceHistoryKey,
+) -> Result<Arc<DeviceHistories>, &'static str> {
+    let body: Value =
+        get_json(client, endpoint, endpoint.resource(&["devices"]), MAX_FRAME).await?;
+    const CHANGED: &str = "The Hub device history changed during the request.";
+    if device_calendar(&body["devices"]) != key.calendar {
+        return Err(CHANGED);
+    }
+    let observed = match body["deviceHistoryRevision"].as_str() {
+        Some(value) => value.to_owned(),
+        None => {
+            // Older Hubs expose the revision only in stats. Check it again after
+            // the inventory read rather than caching a response under a changed revision.
+            let stats: Stats =
+                get_json(client, endpoint, endpoint.resource(&["stats"]), MAX_FRAME).await?;
+            if device_calendar(&stats.devices) != key.calendar {
+                return Err(CHANGED);
+            }
+            stats.device_history_revision
+        }
+    };
+    if observed != key.revision.as_ref() {
+        return Err(CHANGED);
+    }
+    DeviceHistories::read(&body)
+        .map(Arc::new)
+        .ok_or("The Hub device history was invalid.")
+}
+
+fn device_calendar(devices: &Value) -> u64 {
+    let mut clocks: Vec<_> = devices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|device| {
+            let windows = &device["periodWindows"];
+            (
+                device["deviceId"].as_str(),
+                &windows["today"]["key"],
+                &windows["today"]["endsAt"],
+                &windows["timeZone"],
+            )
+        })
+        .collect();
+    clocks.sort_unstable_by_key(|clock| clock.0);
+    let mut hash = DefaultHasher::new();
+    clocks.hash(&mut hash);
+    hash.finish()
 }
 
 async fn connect(
@@ -483,6 +572,8 @@ struct Stats {
     updated_at: Value,
     #[serde(default)]
     history_revision: String,
+    #[serde(default)]
+    device_history_revision: String,
     #[serde(default)]
     history_preview: Value,
     #[serde(default)]
@@ -608,6 +699,7 @@ impl Events {
                 let settings_revisions = crate::hub::shared_settings::Kind::ALL
                     .map(|kind| report.stats.sync_settings_revisions[kind.key()].as_u64());
                 let devices = DeviceSummary::read(&report.stats.devices, Utc::now());
+                let device_calendar = device_calendar(&report.stats.devices);
                 let session_revisions = report.stats.session_revisions(&devices).into();
                 let history_revision = if report.stats.history_revision.is_empty() {
                     let mut hash = DefaultHasher::new();
@@ -630,6 +722,15 @@ impl Events {
                         .as_str()
                         .and_then(|at| at.parse().ok()),
                     history_revision: history_revision.into(),
+                    device_history_revision: (!report.stats.device_history_revision.is_empty()
+                        && report.stats.device_history_revision.len() <= 128
+                        && report
+                            .stats
+                            .device_history_revision
+                            .bytes()
+                            .all(|byte| byte.is_ascii_graphic()))
+                    .then(|| report.stats.device_history_revision.into()),
+                    device_calendar,
                     project_revision,
                     settings_revisions,
                     connection_epoch: 0,
@@ -666,6 +767,28 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn device_clock_key_changes_on_an_updated_producer_window() {
+        let first = serde_json::json!({
+            "deviceId": "a",
+            "periodWindows": {
+                "timeZone": "UTC",
+                "today": {"key": "2026-12-16", "endsAt": "2026-12-17T00:00:00Z"}
+            }
+        });
+        let second = serde_json::json!({"deviceId": "b"});
+        let devices = serde_json::json!([first.clone(), second.clone()]);
+        let reversed = serde_json::json!([second, first]);
+        assert_eq!(device_calendar(&devices), device_calendar(&reversed));
+
+        let mut updated = devices.clone();
+        updated[0]["periodWindows"]["today"]["key"] = "2026-12-17".into();
+        assert_ne!(device_calendar(&devices), device_calendar(&updated));
+        let mut updated = devices.clone();
+        updated[0]["periodWindows"]["timeZone"] = "America/Chicago".into();
+        assert_ne!(device_calendar(&devices), device_calendar(&updated));
+    }
 
     #[test]
     fn sends_credentials_only_to_the_explicit_hub_address() {

@@ -35,6 +35,12 @@ const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
 const MINIMUM_SIZE: [f32; 2] = [720.0, 520.0];
 const SAVE_DELAY: Duration = Duration::from_millis(350);
 
+struct HostedPublication {
+    next_refresh: Instant,
+    feed: DeviceFeed,
+    published: Option<Arc<crate::hub::Published>>,
+}
+
 pub(super) fn id() -> ViewportId {
     ViewportId::from_hash_of("separate-windows-dashboard")
 }
@@ -290,7 +296,8 @@ pub(super) struct Window {
     display_retry_until: Option<Instant>,
     background_native: dashboard_backdrop::Native,
     background_retry_until: Option<Instant>,
-    hosted_devices: Option<(Instant, DeviceFeed)>,
+    hosted_devices: Option<HostedPublication>,
+    hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
 }
 
 impl Window {
@@ -351,6 +358,7 @@ impl Window {
             background_native: dashboard_backdrop::Native::default(),
             background_retry_until: None,
             hosted_devices: None,
+            hosted_history: None,
         }
     }
 
@@ -394,6 +402,7 @@ impl Window {
                 .expect("Dashboard content")
                 .settings_popup = settings_popup::View::default();
             self.builder = None;
+            self.hosted_history = None;
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
@@ -970,12 +979,67 @@ impl Window {
     }
 
     pub(super) fn local_accounting_period(&self) -> Option<Period> {
-        self.overview_period().filter(|period| {
+        self.overview_period().filter(|_| {
             let content = self.content.lock().expect("Dashboard content");
-            !content.devices.scoped()
-                || content.devices.local_usage()
-                    && matches!(period, Period::Today | Period::Month | Period::AllTime)
+            !content.devices.scoped() || content.devices.local_usage()
         })
+    }
+
+    pub(super) fn dashboard_hosted_history(
+        &mut self,
+    ) -> Option<Arc<crate::hub::history::dashboard::DeviceHistories>> {
+        let published = self
+            .hosted_devices
+            .as_ref()
+            .and_then(|hosted| hosted.published.as_ref())?;
+        let revision = published.devices["deviceHistoryRevision"].as_str()?;
+        if self
+            .hosted_history
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != revision)
+        {
+            self.hosted_history =
+                crate::hub::history::dashboard::DeviceHistories::read(&published.devices)
+                    .map(|history| (revision.to_owned(), Arc::new(history)));
+        }
+        self.hosted_history
+            .as_ref()
+            .map(|(_, ready)| Arc::clone(ready))
+    }
+
+    fn hosted_feed(
+        &mut self,
+        now: Instant,
+        observed_at: chrono::DateTime<chrono::Utc>,
+        fetch: impl FnOnce() -> Option<Arc<crate::hub::Published>>,
+    ) -> DeviceFeed {
+        if let Some(hosted) = &self.hosted_devices
+            && now < hosted.next_refresh
+        {
+            return hosted.feed.clone();
+        }
+        let published = fetch();
+        let devices = published.as_ref().map_or_else(Vec::new, |published| {
+            crate::hub::DeviceSummary::read(&published.stats["devices"], observed_at)
+        });
+        if published.is_none() {
+            self.hosted_history = None;
+        }
+        let feed = DeviceFeed {
+            source: DeviceSource::Hosted,
+            local_id: Some(crate::hub::LOCAL_DEVICE_ID.into()),
+            devices: devices.into(),
+            published_at: published
+                .as_ref()
+                .and_then(|frame| frame.stats["updatedAt"].as_str()?.parse().ok()),
+            ready: true,
+        };
+        self.hosted_devices = Some(HostedPublication {
+            next_refresh: now + Duration::from_secs(1),
+            feed: feed.clone(),
+            published,
+        });
+        feed
     }
 
     pub(super) fn trend_query(&self) -> Option<dashboard_trends::Query> {
@@ -999,30 +1063,15 @@ impl Window {
         if !self.reading() {
             return;
         }
-        let now = Instant::now();
         let feed = if feed.is_some() || hosted.is_none() {
             self.hosted_devices = None;
             feed
         } else if let Some(hub) = hosted {
-            if self
-                .hosted_devices
-                .as_ref()
-                .is_none_or(|(next, _)| now >= *next)
-            {
-                let (devices, published_at) = hub.dashboard_device_publication();
-                self.hosted_devices = Some((
-                    now + Duration::from_secs(1),
-                    DeviceFeed {
-                        source: DeviceSource::Hosted,
-                        local_id: Some(crate::hub::LOCAL_DEVICE_ID.into()),
-                        devices: devices.into(),
-                        published_at,
-                        ready: true,
-                    },
-                ));
-            }
+            let feed = self.hosted_feed(Instant::now(), chrono::Utc::now(), || {
+                hub.dashboard_inventory()
+            });
             ctx.request_repaint_after(Duration::from_secs(1));
-            self.hosted_devices.as_ref().map(|(_, feed)| feed.clone())
+            Some(feed)
         } else {
             None
         };
@@ -1559,6 +1608,115 @@ mod tests {
         assert_eq!(reopened.preferences.display_mode, Mode::Desktop);
         assert_eq!(reopened.builder.as_ref().unwrap().resizable, Some(false));
         assert!(reopened.content.lock().unwrap().settings_error);
+    }
+
+    #[test]
+    fn hosted_publication_stays_paired_and_expires() {
+        use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+        use serde_json::json;
+
+        fn publication(live: u64, retained: u64, revision: &str) -> Arc<crate::hub::Published> {
+            let window = json!({
+                "timeZone": "UTC",
+                "today": {"key": "2026-12-16", "endsAt": "2026-12-17T00:00:00Z"}
+            });
+            Arc::new(crate::hub::Published {
+                stats: json!({"devices": [
+                    {"deviceId": "rust-desktop", "hostname": "Local", "periodWindows": window.clone(), "periods": {"today": {"totalTokens": 999}}},
+                    {"deviceId": "peer-1", "hostname": "Peer", "periodWindows": window, "periods": {"today": {"totalTokens": live}}}
+                ]}),
+                devices: json!({
+                    "deviceHistoryRevision": revision,
+                    "devices": [
+                        {"deviceId": "rust-desktop", "hostname": "Local", "historyAvailable": true, "periodWindows": window.clone(), "history": {"daily": [{"date": "2026-12-15", "tokens": 10}]}, "periods": {"today": {"totalTokens": 999}}},
+                        {"deviceId": "peer-1", "hostname": "Peer", "historyAvailable": true, "periodWindows": window, "history": {"daily": [{"date": "2026-12-15", "tokens": retained}]}, "periods": {"today": {"totalTokens": live}}}
+                    ]
+                }),
+                history: json!({}),
+                subscriptions: json!({}),
+            })
+        }
+
+        let peer_tokens = |feed: &DeviceFeed, at: DateTime<Utc>| {
+            feed.devices
+                .iter()
+                .find(|device| device.id == "peer-1")
+                .unwrap()
+                .accounting("today", at)
+                .unwrap()
+                .tokens
+        };
+        let retained_tokens = |window: &mut Window, feed: &DeviceFeed, at: DateTime<Utc>| {
+            let history = window.dashboard_hosted_history().expect("hosted history");
+            let peer = feed
+                .devices
+                .iter()
+                .find(|device| device.id == "peer-1")
+                .unwrap();
+            history
+                .device("peer-1")
+                .unwrap()
+                .derived(
+                    peer,
+                    crate::hub::history::dashboard::DerivedRange::Yesterday,
+                    at,
+                )
+                .unwrap()[&NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()]
+                .tokens
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut window = Window::load(
+            directory.path(),
+            directory.path(),
+            std::sync::mpsc::channel().0,
+            Arc::new(Mutex::new(Billing::open(directory.path()))),
+        );
+        let start = Instant::now();
+        let observed: DateTime<Utc> = "2026-12-16T12:00:00Z".parse().unwrap();
+        let first = publication(20, 50, "rev-1");
+        let second = publication(30, 70, "rev-2");
+
+        let feed = window.hosted_feed(start, observed, || Some(first));
+        assert_eq!(feed.source, DeviceSource::Hosted);
+        assert!(feed.ready);
+        assert_eq!(peer_tokens(&feed, observed), 20);
+        assert_eq!(retained_tokens(&mut window, &feed, observed), 50);
+        assert!(window.hosted_history.is_some());
+
+        let fetched = std::cell::Cell::new(false);
+        let just_before = start + Duration::from_millis(999);
+        let clock_ahead = observed + ChronoDuration::seconds(2);
+        let feed = window.hosted_feed(just_before, clock_ahead, || {
+            fetched.set(true);
+            Some(second.clone())
+        });
+        assert!(!fetched.get());
+        assert_eq!(peer_tokens(&feed, clock_ahead), 20);
+        assert_eq!(retained_tokens(&mut window, &feed, clock_ahead), 50);
+
+        let fetched = std::cell::Cell::new(false);
+        let boundary = start + Duration::from_secs(1);
+        let clock_behind = observed - ChronoDuration::seconds(2);
+        let feed = window.hosted_feed(boundary, clock_behind, || {
+            fetched.set(true);
+            Some(second)
+        });
+        assert!(fetched.get());
+        assert_eq!(peer_tokens(&feed, clock_behind), 30);
+        assert_eq!(retained_tokens(&mut window, &feed, clock_behind), 70);
+
+        let missing_at = boundary + Duration::from_secs(1);
+        let feed = window.hosted_feed(missing_at, clock_behind, || None);
+        assert_eq!(feed.source, DeviceSource::Hosted);
+        assert!(feed.ready);
+        assert!(feed.devices.is_empty());
+        assert_eq!(feed.local_id.as_deref(), Some("rust-desktop"));
+        assert!(
+            window.hosted_history.is_none(),
+            "missing-publication refresh clears cached history before the getter"
+        );
+        assert!(window.dashboard_hosted_history().is_none());
     }
 
     #[test]
