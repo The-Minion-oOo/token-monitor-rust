@@ -1151,3 +1151,16 @@ Dashboard followed the transparent main window with **Inherit from app** and sta
 | System | [Rust Appearance with Accent Blur restored](assets/windows-matched/glass-backdrop-rust-system.jpg) | [Javis Appearance with Accent Blur restored](assets/windows-matched/glass-backdrop-javis-system.jpg) |
 
 Rust uses a stronger tint in System mode. The Glass and Depth controls are still tracked under Windows Appearance.
+
+## Windows Glass tint
+
+I used the same 290 generated Today tokens in Rust and Javis v0.109.0. Both captures used Transparent, Light theme, a 760 × 760 window at 100% scaling, and the same generated background.
+
+At the default **35%**, the generated background remained visible through the window tint. At **100%**, the panel was opaque. I saved 100% in Rust Appearance and reopened the same profile. The slider and the opaque panel carried over.
+
+I also checked **System** with Acrylic and a 70% tint. The same value appeared in the main window and the separate Dashboard. The explicit Dashboard Solid choice stayed opaque. Tests cover Windows accessibility fallback and the saved range.
+
+| Tint | Rust | Javis |
+| --- | --- | --- |
+| 35% | ![Rust Glass tint at 35 percent](assets/windows-matched/glass-tint-rust-default.jpg) | [Javis Glass tint at 35 percent](assets/windows-matched/glass-tint-javis-default.jpg) |
+| 100% | [Rust Glass tint at 100 percent after reopening](assets/windows-matched/glass-tint-rust-full.jpg) | [Javis Glass tint at 100 percent](assets/windows-matched/glass-tint-javis-full.jpg) |
