@@ -408,6 +408,9 @@ impl SessionView {
             list = list.vertical_scroll_offset(0.0);
         }
         let now = Utc::now();
+        let report_activity = std::mem::take(&mut self.report_activity);
+        let mut activity = [0; 3];
+        let mut activity_tokens = 0_u128;
         list.show_rows(ui, layout.height(), self.matches.len(), |ui, visible| {
             for position in visible {
                 let i = self.matches[position];
@@ -433,6 +436,18 @@ impl SessionView {
                     currency,
                     (scope.0, scope.1, state),
                 );
+                if report_activity && ui.is_rect_visible(response.rect) {
+                    activity[match state {
+                        State::Idle => 0,
+                        State::Running => 1,
+                        State::Waiting => 2,
+                    }] += 1;
+                    if row.session.usage_available()
+                        && let Some((_, tokens)) = row.coverage(scope.0, scope.1)
+                    {
+                        activity_tokens += u128::from(tokens);
+                    }
+                }
                 if focus_position == Some(position) {
                     response.request_focus();
                 }
@@ -453,6 +468,15 @@ impl SessionView {
                 }
             }
         });
+        if report_activity {
+            let [idle, running, waiting] = activity;
+            super::emit_benchmark(super::BenchmarkEvent::SessionActivity {
+                idle,
+                running,
+                waiting,
+                tokens: activity_tokens,
+            });
+        }
         if focus.is_some() && focus_position.is_none() {
             self.search.focus = true;
             ui.ctx().request_repaint();

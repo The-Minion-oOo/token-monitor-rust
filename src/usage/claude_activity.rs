@@ -156,13 +156,22 @@ pub(super) fn read(
     observed_ms: i64,
     cancelled: impl Fn() -> bool,
 ) -> Option<BTreeMap<String, Lease>> {
-    if sessions.is_empty() {
+    if sessions.is_empty() || !is_local_directory(claude_home) {
         return None;
     }
     let directory = claude_home.join("sessions");
-    if !is_local_directory(&directory) {
-        return None;
+    match fs::symlink_metadata(&directory) {
+        Ok(info) if info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {
+        }
+        // A local CLI can create its registry after we have already read its transcript.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        _ => return None,
     }
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(_) => return None,
+    };
     let probes = [
         user_home.join("AppData/Local/Token Monitor/claude-probe"),
         std::env::temp_dir().join("token-monitor-claude-probe"),
@@ -170,11 +179,7 @@ pub(super) fn read(
     .map(|path| path.to_string_lossy().replace('/', "\\"));
     let mut verified = BTreeMap::<String, (i64, State)>::new();
     let mut records = 0;
-    for entry in fs::read_dir(directory)
-        .ok()?
-        .take(DIRECTORY_LIMIT)
-        .flatten()
-    {
+    for entry in entries.take(DIRECTORY_LIMIT).flatten() {
         if cancelled() {
             return Some(BTreeMap::new());
         }
@@ -254,6 +259,16 @@ mod tests {
     fn claimed_pid_must_have_the_same_start_time_and_still_be_running() {
         let root = tempfile::tempdir().unwrap();
         let registry = root.path().join("sessions");
+        assert!(
+            read(
+                root.path(),
+                root.path(),
+                &BTreeSet::from(["fixture"]),
+                Utc::now().timestamp_millis(),
+                || false,
+            )
+            .is_some_and(|records| records.is_empty())
+        );
         fs::create_dir(&registry).unwrap();
         let mut child = TestProcess(
             Command::new("powershell.exe")
@@ -302,6 +317,8 @@ mod tests {
         };
         write_record("waiting", "cli", start);
         assert_eq!(read_fixture(), Some(Lease::new(State::Waiting, observed)));
+        fs::write(&path, b"{").unwrap();
+        assert_eq!(read_fixture(), None);
         write_record("idle", "cli", start);
         assert_eq!(read_fixture(), Some(Lease::new(State::Idle, observed)));
         write_record("busy", "claude-desktop", start);
