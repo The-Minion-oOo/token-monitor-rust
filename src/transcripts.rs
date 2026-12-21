@@ -20,7 +20,7 @@ use std::os::windows::{
     fs::{MetadataExt, OpenOptionsExt},
     io::AsRawHandle,
 };
-use std::path::{Path, PathBuf};
+use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW,
@@ -216,7 +216,8 @@ impl ClaudeActivityCatalog {
                 return (&self.sources, false);
             }
             match path.canonicalize() {
-                Ok(root) => canonical_roots.push(root),
+                Ok(root) if same_windows_directory(&path, &root) => canonical_roots.push(root),
+                Ok(_) => readable = false,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => readable = false,
             }
@@ -237,7 +238,7 @@ impl ClaudeActivityCatalog {
 
         let validation_deadline = started + budget / 2;
         let stop_validation = || stopped() || Instant::now() >= validation_deadline;
-        let mut search_deadline = None;
+        let mut search_deadline = Some(validation_deadline);
         for _ in 0..self.keys.len() {
             if stop_validation() {
                 break;
@@ -253,7 +254,7 @@ impl ClaudeActivityCatalog {
             {
                 let (title, pending) =
                     self.titles
-                        .claude_title(transcript, &mut search_deadline, stop_validation);
+                        .claude_title(transcript, &mut search_deadline, &stopped);
                 if title.is_some() || !pending {
                     source.title = title;
                 }
@@ -263,6 +264,7 @@ impl ClaudeActivityCatalog {
         }
 
         let mut complete = false;
+        let mut search_deadline = Some(deadline);
         while !cancelled() {
             if self.sources.len() == self.keys.len() {
                 complete = true;
@@ -285,7 +287,7 @@ impl ClaudeActivityCatalog {
                     if transcript.refresh_stamp() && transcript.checked_path().is_ok() {
                         let (title, _) =
                             self.titles
-                                .claude_title(&transcript, &mut search_deadline, cancelled);
+                                .claude_title(&transcript, &mut search_deadline, &stopped);
                         self.sources.insert(
                             key.clone(),
                             SessionSource {
@@ -337,6 +339,32 @@ impl ClaudeActivityCatalog {
             .retain(|path, _| retained.contains(path.as_path()));
         (&self.sources, complete && readable)
     }
+}
+
+fn same_windows_directory(expected: &Path, actual: &Path) -> bool {
+    fn disk_and_parts(path: &Path) -> Option<(u8, Components<'_>)> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let mut parts = path.components();
+        let Component::Prefix(prefix) = parts.next()? else {
+            return None;
+        };
+        let (Prefix::Disk(disk) | Prefix::VerbatimDisk(disk)) = prefix.kind() else {
+            return None;
+        };
+        Some((disk.to_ascii_uppercase(), parts))
+    }
+
+    let (Some((expected_disk, expected)), Some((actual_disk, actual))) =
+        (disk_and_parts(expected), disk_and_parts(actual))
+    else {
+        return false;
+    };
+    expected_disk == actual_disk
+        && expected
+            .map(|part| part.as_os_str().to_ascii_lowercase())
+            .eq(actual.map(|part| part.as_os_str().to_ascii_lowercase()))
 }
 
 impl TitleCache {
@@ -1406,6 +1434,44 @@ fn finish_turns(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configured_registry_root_must_match_the_normalized_windows_directory() {
+        let expected = Path::new(r"C:\Example\Projects");
+        assert!(same_windows_directory(
+            expected,
+            Path::new(r"\\?\c:\example\Projects")
+        ));
+        assert!(!same_windows_directory(
+            expected,
+            Path::new(r"\\?\C:\Example\Other")
+        ));
+        assert!(!same_windows_directory(
+            expected,
+            Path::new(r"\\server\share\Projects")
+        ));
+    }
+
+    #[test]
+    fn paused_title_scan_resumes_at_the_first_unprocessed_line() {
+        let data = b"prefix\nsaved title\n";
+        let paused = for_reader(&data[..], 0, || false, |line| line != b"saved title\n").unwrap();
+        assert_eq!(paused.next, 7);
+        assert!(!paused.done);
+        let mut title = None;
+        let completed = for_reader(
+            &data[paused.next as usize..],
+            paused.next,
+            || false,
+            |line| {
+                title = Some(line.to_vec());
+                true
+            },
+        )
+        .unwrap();
+        assert!(completed.done);
+        assert_eq!(title.as_deref(), Some(b"saved title\n".as_slice()));
+    }
 
     #[test]
     fn claude_activity_finds_an_exact_prompt_only_transcript() {
