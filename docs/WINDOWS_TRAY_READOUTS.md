@@ -60,6 +60,8 @@ The Windows tray can switch between **Floating Above Apps** and **Normal Window*
 
 The menu choices and checkmarks match those two modes in Javis v0.109.0. The Windows tests rebuild the native menu and check the saved selection after reopening. Tray Popover, Desktop Pinned, and direct keyboard delivery from the Windows taskbar remain open.
 
+Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without its taskbar entry. The setting waits for the notification tray before applying. [Matched Windows settings](WINDOWS_MATCHED_PARITY.md#windows-taskbar-visibility)
+
 ## Earlier comparison with Javis
 
 I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)

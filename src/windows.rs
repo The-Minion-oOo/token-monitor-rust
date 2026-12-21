@@ -2430,10 +2430,11 @@ impl TrayApp {
             if let Some(limits) = self.limits(self.page) {
                 limits.close();
             }
-        } else if !self.visible
-            && let Some(limits) = self.limits(self.page)
-        {
-            limits.refresh(ctx);
+        } else if !self.visible {
+            self.chrome.refresh_taskbar_on_show();
+            if let Some(limits) = self.limits(self.page) {
+                limits.refresh(ctx);
+            }
         }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -3845,7 +3846,7 @@ impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
-        self.chrome.sync(ctx, frame);
+        self.chrome.sync(ctx, frame, &self.tray);
         self.currency.poll(ctx);
         if let Some(result) = self.export.poll()
             && self.benchmark
