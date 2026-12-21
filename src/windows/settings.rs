@@ -85,7 +85,8 @@ impl Navigation {
 
 impl TrayApp {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        self.workspace_navigation(ui, self.settings.return_to);
+        let return_to = self.workspace_views.return_view(self.settings.return_to);
+        self.workspace_navigation(ui, return_to);
         if self.page != Page::Settings {
             return;
         }
@@ -99,7 +100,7 @@ impl TrayApp {
         let translucent = self.chrome.window_background() != Background::Solid;
         let previous = self.settings.section;
         let scroll_to = self.settings.scroll_to.take();
-        let count = format!("{} visible", self.home_settings.sections().count());
+        let count = format!("{} views shown", self.workspace_views.visible().count());
         let sections = [
             (
                 Section::General,
@@ -267,6 +268,8 @@ impl TrayApp {
                 self.shortcuts.ui(ui);
             }
             Section::Main => {
+                self.workspace_views.ui(ui);
+                ui.separator();
                 let had_limits = self.home_settings.show_limits();
                 if let Some(range) = self.home_settings.ui(ui) {
                     self.period = self.home_settings.visible_range(range);
