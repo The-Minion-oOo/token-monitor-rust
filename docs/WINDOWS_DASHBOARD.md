@@ -32,7 +32,7 @@ Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see w
 
 [Earlier window capture](assets/windows-projects.jpg)
 
-[Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation) · [Matched Trends](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
+[Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation) · [Matched Project rows](WINDOWS_MATCHED_PARITY.md#windows-project-row-layout) · [Matched Trends](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
 
 ## Compare with Javis
 

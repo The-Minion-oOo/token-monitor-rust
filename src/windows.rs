@@ -32,6 +32,7 @@ mod hub_receiver;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
+mod project_rows;
 use crate::{atomic_file, profile_json};
 mod proxy;
 mod sessions;
@@ -1695,12 +1696,12 @@ impl ProjectView {
         if changed {
             list = list.vertical_scroll_offset(0.0);
         }
-        let height = (ui.text_style_height(&egui::TextStyle::Button) + 12.0).max(31.0);
+        let height = project_rows::row_height(ui);
         let peak = report
             .rows
             .first()
             .map_or(1, |project| project.tokens.total().max(1));
-        list.show_rows(ui, height + 10.0, self.matches.len(), |ui, visible| {
+        list.show_rows(ui, height, self.matches.len(), |ui, visible| {
             for position in visible {
                 let index = self.matches[position];
                 let project = &report.rows[index];
@@ -1715,76 +1716,12 @@ impl ProjectView {
                     || std::borrow::Cow::Borrowed(project.name.as_str()),
                     |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
                 );
-                let tokens = project.tokens.total();
                 let estimate = Self::cost_text(project, currency, language);
-                let width = ui.available_width();
-                let mode = detail_tokens::Mode::read(ui);
-                let button = egui::Button::new(RichText::new(title.as_ref()).monospace())
-                    .frame_when_inactive(selected)
-                    .selected(selected)
-                    .truncate();
-                let row = if mode.enabled() {
-                    let count = mode.count(tokens, language);
-                    let count_text = RichText::new(&count).monospace();
-                    let count_width = egui::WidgetText::from(count_text.clone())
-                        .into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Extend),
-                            width,
-                            egui::TextStyle::Body,
-                        )
-                        .size()
-                        .x;
-                    ui.horizontal(|ui| {
-                        let button_width =
-                            (ui.available_width() - count_width - ui.spacing().item_spacing.x)
-                                .max(0.0);
-                        let row = ui.add_sized(
-                            [button_width, height],
-                            button.right_text(RichText::new(&estimate).monospace()),
-                        );
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .scope_id(egui::Id::unique(("project-result-count", &project.key))),
-                            |ui| {
-                                mode.label(ui, count_text, || format_tokens(tokens));
-                            },
-                        );
-                        row
-                    })
-                    .inner
-                } else {
-                    ui.add_sized(
-                        [width, height],
-                        button.right_text(
-                            RichText::new(format!("{} · {estimate}", format_tokens(tokens)))
-                                .monospace(),
-                        ),
-                    )
-                };
+                let row = project_rows::show(ui, project, &title, &estimate, selected, peak);
                 if row.clicked() {
                     self.selected = (!selected).then(|| (self.range, project.key.clone()));
                 }
                 row.on_hover_text(path.unwrap_or(&project.name));
-                let tint = project
-                    .tools
-                    .iter()
-                    .max_by_key(|(_, usage)| usage.total())
-                    .map_or(palette.accent, |(tool, _)| palette.tool_color(*tool));
-                let (track, _) =
-                    ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(track, 3.0, palette.secondary.gamma_multiply(0.22));
-                if tokens > 0 {
-                    let fill = egui::Rect::from_min_size(
-                        track.min,
-                        egui::vec2(
-                            track.width() * (tokens as f64 / peak as f64) as f32,
-                            track.height(),
-                        ),
-                    );
-                    ui.painter().rect_filled(fill, 3.0, tint);
-                }
             }
         });
         std::mem::take(&mut self.dirty).then_some((report.rows.len(), totals))
