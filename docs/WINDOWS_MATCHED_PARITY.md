@@ -984,3 +984,14 @@ Rust shows the breakdown below the row and remembers the Tools or Models selecti
 | --- | --- | --- |
 | Light, 900 × 700 | [Models](assets/windows-matched/projects-details-rust-light-wide.jpg) | [Models](assets/windows-matched/projects-details-javis-light-wide.jpg) |
 | Dark, 340 × 550 | [Models](assets/windows-matched/projects-details-rust-dark-compact.jpg) | [Models](assets/windows-matched/projects-details-javis-dark-compact.jpg) |
+
+## Windows Sessions search and sort controls
+
+I opened Total in both apps with the same generated Codex and Claude Code sessions. Both showed 630 tokens. Newest put the 290-token Inventory slot review first. Most tokens moved the 340-token Warehouse count audit first. Searching for `wa` kept the Warehouse result and the 630-token period total.
+
+Rust puts search and sort beside the period cost. I cleared the query with Escape and pressed Escape again to close the field. Windows focus returned to the Search sessions button. The captures show where the apps still differ in date placement, row spacing, secondary text, and Dark appearance.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Light, 900 × 700, Most tokens | [Search result](assets/windows-matched/sessions-toolbar-rust-light-wide.jpg) | [Search result](assets/windows-matched/sessions-toolbar-javis-light-wide.jpg) |
+| Dark, 340 × 390, Newest | [Search result](assets/windows-matched/sessions-toolbar-rust-dark-compact.jpg) | [Search result](assets/windows-matched/sessions-toolbar-javis-dark-compact.jpg) |
