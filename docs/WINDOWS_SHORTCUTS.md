@@ -6,6 +6,8 @@ Use Ctrl or Alt, with optional Shift, and a letter, number, Space, Tab, Enter, o
 
 In **Settings → General**, **Register launch at sign-in** adds the current copy to the Run entries for your Windows account. Windows **Settings → Apps → Startup** controls whether the entry is allowed to run. The app uses the same tray startup path when launched from the registered command. If you move the portable folder, open the new copy and register it there. [Windows sign-in entries](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
 
+![Current Window section with the saved shortcut in a test profile.](assets/windows-matched/window-shortcut-rust.jpg)
+
 [Earlier General layout](assets/windows-settings-general.jpg)
 
 [Original test capture](assets/windows-shortcuts.jpg)
