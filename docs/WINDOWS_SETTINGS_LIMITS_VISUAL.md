@@ -20,7 +20,7 @@ Use **Glass** to set the tint for System and Transparent. Dashboard follows the 
 
 Use **Depth** to strengthen dividers and control edges. It shares the saved divider setting with Dashboard and keeps the Glass tint separate. [Matched Windows Depth captures](WINDOWS_MATCHED_PARITY.md#windows-glass-depth)
 
-Choose a PNG or JPEG under **Background image**. The app keeps a copy in its profile. **Image opacity** stays separate from Glass. **Remove image** clears the profile copy. [Matched background image captures](WINDOWS_MATCHED_PARITY.md#windows-background-image)
+Choose a PNG or JPEG under **Background image**. The app keeps a copy in its profile. **Image opacity** stays separate from Glass. **Remove image** clears the profile copy. [Matched background image captures](WINDOWS_MATCHED_PARITY.md#windows-background-image) · [Native picker and fallback checks](WINDOWS_MATCHED_PARITY.md#native-windows-background-image-checks)
 
 In **Settings → Main → View switcher**, drag a shown view or use the arrow keys on its reorder handle. Select a view to show or hide it. [Matched Main view controls](WINDOWS_MATCHED_PARITY.md#windows-main-view-switcher)
 
