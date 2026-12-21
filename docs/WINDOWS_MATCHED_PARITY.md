@@ -1188,3 +1188,16 @@ I preloaded the PNG in each isolated profile and reopened both apps. The saved i
 | Reopened without the image | [Rust Appearance without the test image](assets/windows-matched/background-image-rust-baseline.jpg) | [Javis Appearance without the test image](assets/windows-matched/background-image-javis-baseline.jpg) |
 
 The Rust Appearance panel covers the image behind its controls. More of the image shows through the Javis panel. The library tests cover importing a local image, failed replacement, JPEG rotation, and file removal. Selecting and removing an image through the native controls and checking the opaque Windows fallback still need a desktop pass.
+
+## Windows Settings panel tint
+
+I compared Rust and Javis v0.109.0 in 760 × 760 windows at 100% scaling. Both used the same 290 Today tokens, synthetic background image, 28% image opacity, and 70% Transparent glass.
+
+The background now shows through the collapsed rows and the expanded Appearance section. Rust uses one tint behind each section, at 35% when collapsed and 55% when expanded. Tab focused Appearance and Space opened it while focus stayed on the heading.
+
+| Theme | Rust | Javis |
+| --- | --- | --- |
+| Light | ![Rust Appearance with a light Settings tint](assets/windows-matched/settings-panel-tint-rust-light.jpg) | [Javis Appearance in Light](assets/windows-matched/settings-panel-tint-javis-light.jpg) |
+| Dark | [Rust Appearance in Dark](assets/windows-matched/settings-panel-tint-rust-dark.jpg) | [Javis Appearance in Dark](assets/windows-matched/settings-panel-tint-javis-dark.jpg) |
+
+The backdrop test covers the effective solid surface, where Rust keeps the opaque Settings fill. The native captures used Transparent glass in both apps.
