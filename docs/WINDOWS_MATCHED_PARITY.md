@@ -1201,3 +1201,14 @@ The background now shows through the collapsed rows and the expanded Appearance 
 | Dark | [Rust Appearance in Dark](assets/windows-matched/settings-panel-tint-rust-dark.jpg) | [Javis Appearance in Dark](assets/windows-matched/settings-panel-tint-javis-dark.jpg) |
 
 The backdrop test covers the effective solid surface, where Rust keeps the opaque Settings fill. The native captures used Transparent glass in both apps.
+
+## Windows Main currency
+
+I opened Settings → Main in Rust and Javis v0.109.0 with the same priced fixture, 400 Today tokens, and a manual EUR rate of 0.80. Both editors are below the usage-range controls.
+
+I changed the fixture rate to 0.90 EUR per USD, returned to Home, and reopened both profiles. Home showed 400 tokens and €2.70 from the same generated $3.00 USD cost. Main showed EUR with the saved rate after reopening.
+
+| Reopened with the saved manual rate | Window capture |
+| --- | --- |
+| Rust | ![Rust Main with a saved EUR rate of 0.90](assets/windows-matched/main-currency-rust.jpg) |
+| Javis v0.109.0 | [Javis Main with a saved EUR rate of 0.90](assets/windows-matched/main-currency-javis.jpg) |

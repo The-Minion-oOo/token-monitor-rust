@@ -273,6 +273,8 @@ impl TrayApp {
                 }
                 ui.separator();
                 self.home_settings.date_tab_settings(ui, &mut self.period);
+                ui.separator();
+                self.currency.ui(ui);
                 if had_limits != self.home_settings.show_limits() {
                     self.sync_quota_sources();
                 }
@@ -314,8 +316,6 @@ impl TrayApp {
             Section::Appearance => {
                 self.appearance
                     .ui(ui, super::frame_window(frame).unwrap_or_default());
-                ui.separator();
-                self.currency.ui(ui);
             }
             Section::Collection => {
                 ui.horizontal(|ui| {

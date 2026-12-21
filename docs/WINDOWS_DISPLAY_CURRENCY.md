@@ -1,8 +1,10 @@
 # Display currency on Windows
 
-Open **Settings → Appearance**, scroll to **Display currency**, choose a currency, and click **Save currency**. Enter a manual rate in units of that currency per US dollar. Clear the field and save to go back to automatic rates. Home uses that currency for estimated costs and model costs wherever estimates are available. Saved usage and the Android Hub still use USD.
+Open **Settings → Main**, scroll to **Display currency**, choose a currency, and click **Save currency**. Enter a manual rate in units of that currency per US dollar. Clear the field and save to go back to automatic rates. Home uses that currency for estimated costs and model costs wherever estimates are available. Saved usage and the Android Hub still use USD.
 
-![Display currency in Appearance with a manual EUR rate.](assets/windows-settings-currency.jpg)
+![Display currency in Main with a manual EUR rate.](assets/windows-matched/main-currency-rust.jpg)
+
+[Earlier Appearance capture](assets/windows-settings-currency.jpg)
 
 [Original test capture](assets/windows-display-currency.jpg)
 
