@@ -314,6 +314,7 @@ struct Profile {
     text_size: TextSize,
     zoom: Zoom,
     tool_rows: ToolRows,
+    show_compact_token_total: bool,
     detail_tokens_use_compact_units: bool,
     compact_token_units: detail_tokens::Units,
 }
@@ -384,6 +385,13 @@ impl Settings {
             unreadable,
             message: None,
         }
+    }
+
+    pub(super) fn compact_token_total(&self, tokens: u128, language: Language) -> Option<String> {
+        if !self.saved.show_compact_token_total {
+            return None;
+        }
+        detail_tokens::compact_amount(tokens as f64, self.saved.compact_token_units, language)
     }
 
     pub(super) fn tool_rows(&self) -> ToolRows {
@@ -494,6 +502,10 @@ impl Settings {
         ui.add_space(10.0);
         ui.separator();
         ui.checkbox(
+            &mut self.draft.show_compact_token_total,
+            "Show compact token total",
+        );
+        ui.checkbox(
             &mut self.draft.detail_tokens_use_compact_units,
             "Compact detail tokens",
         );
@@ -554,6 +566,45 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn compact_total_saves_independently_and_uses_the_selected_unit_threshold() {
+        let root = tempfile::tempdir().unwrap();
+        profile_json::write(
+            &root.path().join("appearance.json"),
+            &serde_json::json!({ "detailTokensUseCompactUnits": true }),
+        )
+        .unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        assert_eq!(
+            settings.compact_token_total(12_340, Language::English),
+            None
+        );
+        settings.draft.show_compact_token_total = true;
+        settings.draft.detail_tokens_use_compact_units = false;
+        settings.draft.compact_token_units = detail_tokens::Units::Localized;
+        settings.save(&ctx).unwrap();
+        let reopened = Settings::open(root.path(), &ctx);
+        assert!(!reopened.saved.detail_tokens_use_compact_units);
+        assert_eq!(reopened.compact_token_total(999, Language::English), None);
+        assert_eq!(
+            reopened.compact_token_total(9_999, Language::Japanese),
+            None
+        );
+        assert_eq!(
+            reopened
+                .compact_token_total(12_340, Language::English)
+                .as_deref(),
+            Some("12.3K"),
+        );
+        assert_eq!(
+            reopened
+                .compact_token_total(12_340, Language::Japanese)
+                .as_deref(),
+            Some("1.23万"),
+        );
+    }
 
     #[test]
     fn opening_appearance_preserves_an_imported_zoom_between_slider_steps() {

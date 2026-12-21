@@ -3686,15 +3686,11 @@ impl TrayApp {
                 .monospace()
                 .color(palette.secondary),
         );
-        let amount = usage.totals.map_or_else(
-            || "—".to_owned(),
-            |totals| language.count(totals.into_iter().sum::<u128>()),
-        );
-        ui.label(
-            RichText::new(amount)
-                .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
-                .strong(),
-        );
+        let total = usage.totals.map(|totals| totals.into_iter().sum::<u128>());
+        let exact = total.map_or_else(|| "—".to_owned(), |tokens| language.count(tokens));
+        let compact =
+            total.and_then(|tokens| self.appearance.compact_token_total(tokens, language));
+        show_token_figure(ui, exact, compact.as_deref(), palette.secondary);
         if let Some(report) = usage.pricing {
             let currency = self.currency.display();
             let (price, unpriced) = estimated_cost(report, currency, language);
@@ -4905,6 +4901,40 @@ impl eframe::App for TrayApp {
     }
 }
 
+fn show_token_figure(ui: &mut Ui, exact: String, compact: Option<&str>, secondary: egui::Color32) {
+    let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
+    let exact = RichText::new(exact).size(size).strong();
+    let Some(compact) = compact else {
+        ui.label(exact);
+        return;
+    };
+    let compact = RichText::new(format!("≈ {compact}")).color(secondary);
+    let width = |text: &RichText| {
+        egui::WidgetText::from(text.clone())
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+            .size()
+            .x
+    };
+    if width(&exact) + width(&compact) + ui.spacing().item_spacing.x <= ui.available_width() {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), size),
+            egui::Layout::left_to_right(egui::Align::Max),
+            |ui| {
+                ui.label(exact);
+                ui.label(compact);
+            },
+        );
+    } else {
+        ui.label(exact);
+        ui.label(compact);
+    }
+}
+
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
     let handle = frame.window_handle().ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
@@ -5674,6 +5704,49 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_total_keeps_the_exact_figure_visible_in_narrow_and_wide_windows() {
+        const EXACT: &str = "12,345,678";
+        const APPROX: &str = "≈ 12.3M";
+        for width in [212.5, 900.0] {
+            let ctx = Context::default();
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 230.0));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    show_token_figure(ui, EXACT.to_owned(), Some("12.3M"), egui::Color32::GRAY);
+                },
+            );
+            output.textures_delta.clear();
+            let rect = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|draw| {
+                        let egui::epaint::Shape::Text(text) = &draw.shape else {
+                            return None;
+                        };
+                        (text.galley.text() == label)
+                            .then(|| text.galley.rect.translate(text.pos.to_vec2()))
+                    })
+                    .expect("token figure")
+            };
+            let exact = rect(EXACT);
+            let compact = rect(APPROX);
+            assert!(bounds.contains_rect(exact) && bounds.contains_rect(compact));
+            assert!(!exact.intersects(compact));
+            if width > 300.0 {
+                assert!(compact.left() > exact.right());
+            }
+        }
+    }
 
     #[test]
     fn models_view_ranks_tokens_and_costs_and_searches_display_aliases() {
