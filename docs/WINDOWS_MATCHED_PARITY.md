@@ -1020,3 +1020,14 @@ Rust shows Waiting below the model. Javis uses a colored indicator beside the se
 | Rust | Javis v0.109.0 |
 | --- | --- |
 | [Waiting window](assets/windows-matched/claude-registry-rust-wide.jpg) | [Waiting window](assets/windows-matched/claude-registry-javis-wide.jpg) |
+
+## Claude Code activity before usage
+
+I opened Home and Sessions on Day in both apps at 900 × 700 in Light mode. The same generated Claude Code session accounted for 290 tokens. A second local test process reported Waiting before it had any usage. Both apps added one temporary row and kept the recorded total at 290 tokens. Rust shows a dash for the unmeasured row, and Javis shows zero. [Replay](../benchmarks/windows_claude_process_activity.py)
+
+The temporary row stayed Waiting through a 32-second renewal check. Both apps removed it when its state changed to Idle and again when the running process exited. When the same session produced its first 65-token reply, both apps replaced the temporary row with one recorded row and showed 355 tokens. The recorded session remained after the process exited.
+
+| View | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Home | [Temporary row](assets/windows-matched/claude-before-usage-rust-home.jpg) | [Temporary row](assets/windows-matched/claude-before-usage-javis-home.jpg) |
+| Sessions | [Temporary row](assets/windows-matched/claude-before-usage-rust-sessions.jpg) | [Temporary row](assets/windows-matched/claude-before-usage-javis-sessions.jpg) |

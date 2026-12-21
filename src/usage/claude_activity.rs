@@ -1,8 +1,8 @@
 use chrono::NaiveDateTime;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
@@ -53,6 +53,11 @@ struct Record {
     tempo: Option<String>,
     entrypoint: Option<String>,
     cwd: Option<String>,
+}
+
+pub(super) struct Registry {
+    pub(super) leases: BTreeMap<String, Lease>,
+    pub(super) complete: bool,
 }
 
 impl Record {
@@ -120,56 +125,56 @@ fn recorded_start_ms(value: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
-fn is_local_directory(path: &Path) -> bool {
+fn local_directory(path: &Path) -> Option<bool> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     const DRIVE_RAMDISK: u32 = 6;
     let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
+        return None;
     };
     let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return false;
+        return None;
     };
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-        return false;
+        return None;
     }
     let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
     if !matches!(
         unsafe { GetDriveTypeW(root.as_ptr()) },
         DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK
     ) {
-        return false;
+        return None;
     }
 
     let parents: Vec<_> = path.ancestors().filter(|dir| dir.is_absolute()).collect();
-    parents.into_iter().rev().all(|dir| {
-        fs::symlink_metadata(dir).is_ok_and(|info| {
-            info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-        })
-    })
+    for dir in parents.into_iter().rev() {
+        match fs::symlink_metadata(dir) {
+            Ok(info)
+                if info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+            _ => return None,
+        }
+    }
+    Some(true)
 }
 
 pub(super) fn read(
     claude_home: &Path,
     user_home: &Path,
-    sessions: &BTreeSet<&str>,
     observed_ms: i64,
     cancelled: impl Fn() -> bool,
-) -> Option<BTreeMap<String, Lease>> {
-    if sessions.is_empty() || !is_local_directory(claude_home) {
-        return None;
-    }
+) -> Option<Registry> {
     let directory = claude_home.join("sessions");
-    match fs::symlink_metadata(&directory) {
-        Ok(info) if info.is_dir() && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {
-        }
-        // A local CLI can create its registry after we have already read its transcript.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
-        _ => return None,
+    let empty = || Registry {
+        leases: BTreeMap::new(),
+        complete: true,
+    };
+    if !local_directory(&directory)? {
+        return Some(empty());
     }
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(empty()),
         Err(_) => return None,
     };
     let probes = [
@@ -179,10 +184,16 @@ pub(super) fn read(
     .map(|path| path.to_string_lossy().replace('/', "\\"));
     let mut verified = BTreeMap::<String, (i64, State)>::new();
     let mut records = 0;
-    for entry in entries.take(DIRECTORY_LIMIT).flatten() {
-        if cancelled() {
-            return Some(BTreeMap::new());
+    let mut complete = true;
+    for (position, entry) in entries.enumerate() {
+        if position == DIRECTORY_LIMIT || cancelled() {
+            complete = false;
+            break;
         }
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
@@ -196,6 +207,7 @@ pub(super) fn read(
             continue;
         }
         if records == RECORD_LIMIT {
+            complete = false;
             break;
         }
         records += 1;
@@ -204,9 +216,10 @@ pub(super) fn read(
         };
         if record.pid != pid
             || record.pid_domain != "win32"
-            || !sessions.contains(record.session_id.as_str())
             || matches!(record.session_id.as_str(), "" | "." | "..")
-            || record.session_id.contains(['/', '\\', '\0'])
+            || record.session_id.len() > 256
+            || record.session_id.contains(['/', '\\', ':'])
+            || record.session_id.chars().any(char::is_control)
             || record.cwd.as_deref().is_some_and(|cwd| {
                 let cwd = cwd.replace('/', "\\");
                 probes.iter().any(|path| cwd.eq_ignore_ascii_case(path))
@@ -229,12 +242,13 @@ pub(super) fn read(
             verified.insert(record.session_id, (actual, state));
         }
     }
-    Some(
-        verified
+    Some(Registry {
+        leases: verified
             .into_iter()
             .map(|(id, (_, state))| (id, Lease::new(state, observed_ms)))
             .collect(),
-    )
+        complete,
+    })
 }
 
 #[cfg(test)]
@@ -263,11 +277,10 @@ mod tests {
             read(
                 root.path(),
                 root.path(),
-                &BTreeSet::from(["fixture"]),
                 Utc::now().timestamp_millis(),
                 || false,
             )
-            .is_some_and(|records| records.is_empty())
+            .is_some_and(|registry| registry.complete && registry.leases.is_empty())
         );
         fs::create_dir(&registry).unwrap();
         let mut child = TestProcess(
@@ -304,16 +317,11 @@ mod tests {
         };
         let observed = Utc::now().timestamp_millis();
         let read_fixture = || {
-            read(
-                root.path(),
-                root.path(),
-                &BTreeSet::from(["fixture"]),
-                observed,
-                || false,
-            )
-            .unwrap()
-            .get("fixture")
-            .copied()
+            read(root.path(), root.path(), observed, || false)
+                .unwrap()
+                .leases
+                .get("fixture")
+                .copied()
         };
         write_record("waiting", "cli", start);
         assert_eq!(read_fixture(), Some(Lease::new(State::Waiting, observed)));
@@ -334,7 +342,7 @@ mod tests {
     #[test]
     fn a_remote_registry_is_outside_the_windows_process_scope() {
         let path = Path::new(r"\\wsl.localhost\fixture\claude");
-        assert!(read(path, path, &BTreeSet::from(["fixture"]), 1, || false).is_none());
+        assert!(read(path, path, 1, || false).is_none());
     }
 
     #[test]
@@ -355,9 +363,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let readings = read(&alias, temp.path(), &BTreeSet::from(["fixture"]), 1, || {
-            false
-        });
+        let readings = read(&alias, temp.path(), 1, || false);
         fs::remove_dir(alias).unwrap();
         assert!(readings.is_none());
     }
