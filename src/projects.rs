@@ -1,6 +1,7 @@
 use crate::session_history::SessionRange;
 use crate::usage::{ByTool, SessionCost, Tokens, Tool};
 use chrono::NaiveDate;
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,9 +105,47 @@ impl Project {
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectHeadline {
+    pub tokens: u128,
+    pub cost_usd: Option<f64>,
+    pub unpriced_tokens: u128,
+}
+
 pub struct ProjectReport {
     pub day: NaiveDate,
     pub range: ProjectRange,
     pub rows: Vec<Project>,
     pub totals: ByTool<u128>,
+    pub(crate) headline: ProjectHeadline,
+}
+
+impl ProjectReport {
+    pub(crate) fn new(
+        day: NaiveDate,
+        range: ProjectRange,
+        rows: Vec<Project>,
+        totals: ByTool<u128>,
+    ) -> Self {
+        let (cost_usd, unpriced_tokens) =
+            rows.iter().fold((0.0, 0), |(cost, unpriced), project| {
+                (
+                    cost + project.cost.usd,
+                    unpriced + u128::from(project.cost.unpriced),
+                )
+            });
+        let headline = ProjectHeadline {
+            tokens: totals.iter().sum(),
+            cost_usd: cost_usd.is_finite().then_some(cost_usd),
+            unpriced_tokens,
+        };
+        Self {
+            day,
+            range,
+            rows,
+            totals,
+            headline,
+        }
+    }
 }

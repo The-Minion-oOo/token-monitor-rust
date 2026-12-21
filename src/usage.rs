@@ -1000,12 +1000,7 @@ fn read_projects(
     }
     let mut rows: Vec<_> = projects.into_values().collect();
     rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
-    Ok(ProjectReport {
-        day,
-        range,
-        rows,
-        totals,
-    })
+    Ok(ProjectReport::new(day, range, rows, totals))
 }
 
 fn scan_projects(
@@ -3526,6 +3521,9 @@ mod tests {
         .unwrap();
         assert_eq!(report.rows.len(), 3);
         assert_eq!(report.totals, crate::usage::core_counts(72, 123));
+        assert_eq!(report.headline.tokens, 195);
+        assert!((report.headline.cost_usd.unwrap() - 1.13).abs() < 1e-12);
+        assert_eq!(report.headline.unpriced_tokens, 82);
         let first = &report.rows[0];
         assert_eq!(first.key.as_deref(), Some("C:/one/work"));
         assert_eq!(first.tokens.total(), 80);
@@ -3560,6 +3558,33 @@ mod tests {
         );
         let sunday = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
         assert_eq!(ProjectRange::Week.bounds(day), Some((sunday, day)));
+    }
+
+    #[test]
+    fn project_headline_includes_priced_unassigned_and_distinguishes_explicit_free_usage() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let data = br#"{
+          "groupBy":"client,workspace,session,model",
+          "entries":[
+            {"client":"lmstudio","model":"local","workspaceKey":"fixture","input":11,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0},
+            {"client":"lmstudio","model":"local","workspaceKey":"fixture","input":7,"output":0,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","model":"example","workspaceKey":"fixture","input":17,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0},
+            {"client":"claude","model":"example","workspaceKey":null,"input":13,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.13}
+          ]
+        }"#;
+        let report = read_projects(
+            &serde_json::from_slice(data).unwrap(),
+            day,
+            ProjectRange::Today,
+        )
+        .unwrap();
+
+        assert_eq!(report.headline.tokens, 48);
+        assert_eq!(report.headline.unpriced_tokens, 24);
+        assert_eq!(report.headline.cost_usd, Some(0.13));
+        let unassigned = report.rows.iter().find(|row| row.key.is_none()).unwrap();
+        assert_eq!(unassigned.cost.usd, 0.13);
+        assert_eq!(unassigned.cost.unpriced, 0);
     }
 
     #[test]

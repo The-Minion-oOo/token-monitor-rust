@@ -55,7 +55,7 @@ use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels, token_total}
 use crate::history::{History, SessionDay, SessionDayError};
 use crate::hub::{self, Hub, HubSettings};
 use crate::live_rate;
-use crate::projects::{ProjectRange, ProjectReport};
+use crate::projects::{ProjectHeadline, ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionPeriod, SessionRange};
 use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
@@ -1169,6 +1169,7 @@ enum BenchmarkEvent {
         codex: u128,
         claude: u128,
         estimates: Vec<(u64, f64, u64)>,
+        headline: ProjectHeadline,
     },
     ToolUsage {
         period: Period,
@@ -1642,7 +1643,7 @@ impl ProjectView {
         today: NaiveDate,
         aliases: &Aliases,
         currency: currency::Display,
-    ) -> Option<(usize, ByTool<u128>)> {
+    ) -> Option<&ProjectReport> {
         if let Some(error) = self.error {
             ui.label(error);
         } else if self.loading {
@@ -1657,12 +1658,21 @@ impl ProjectView {
             if self.error.is_some() {
                 ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
             }
-            token_total(
-                ui,
-                report.totals.iter().sum(),
-                palette.text,
-                palette.secondary,
+            let headline = report.headline;
+            let language = desktop_locale::language(ui);
+            token_total(ui, headline.tokens, palette.text, palette.secondary);
+            let cost = headline.cost_usd.map_or_else(
+                || language.text(Text::CostUnavailable).to_owned(),
+                |usd| {
+                    currency.localized_cost(
+                        language,
+                        usd,
+                        headline.tokens,
+                        headline.unpriced_tokens,
+                    )
+                },
             );
+            show_cost_metric(ui, (&cost, headline.unpriced_tokens, currency));
         }
         let changed = self.search_controls(ui);
         self.reset_scroll |= changed;
@@ -1670,7 +1680,6 @@ impl ProjectView {
             .report
             .as_ref()
             .filter(|report| report.range == self.range && report.day == today)?;
-        let totals = report.totals;
         let language = desktop_locale::language(ui);
         let selected_index = self.selected_index(report);
         if self.reset_scroll || self.dirty {
@@ -1803,7 +1812,7 @@ impl ProjectView {
                 row.on_hover_text(path.unwrap_or(&project.name));
             }
         });
-        std::mem::take(&mut self.dirty).then_some((report.rows.len(), totals))
+        std::mem::take(&mut self.dirty).then_some(report)
     }
 }
 
@@ -2567,22 +2576,21 @@ impl TrayApp {
         }
 
         self.sync_detail_visibility(ui.ctx());
-        if let Some((groups, [codex, claude, ..])) = self.project_view.results_ui(
+        if let Some(report) = self.project_view.results_ui(
             ui,
             Local::now().date_naive(),
             &self.model_settings.aliases,
             self.currency.display(),
         ) && self.benchmark
         {
+            let [codex, claude, ..] = report.totals;
             emit_benchmark(BenchmarkEvent::Projects {
-                groups,
+                groups: report.rows.len(),
                 codex,
                 claude,
-                estimates: self
-                    .project_view
-                    .report
+                estimates: report
+                    .rows
                     .iter()
-                    .flat_map(|report| &report.rows)
                     .map(|project| {
                         (
                             project.tokens.total(),
@@ -2591,6 +2599,7 @@ impl TrayApp {
                         )
                     })
                     .collect(),
+                headline: report.headline,
             });
         }
     }
@@ -5572,15 +5581,15 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let range = ProjectRange::Month;
         let report = |range, paths: [&str; 2]| {
-            Box::new(ProjectReport {
+            Box::new(ProjectReport::new(
                 day,
                 range,
-                rows: paths
+                paths
                     .into_iter()
                     .map(|path| Project::new(Some(path.into()), "demo".into()))
                     .collect(),
-                totals: [0; Tool::ALL.len()],
-            })
+                [0; Tool::ALL.len()],
+            ))
         };
         let mut view = ProjectView {
             range,
@@ -5798,6 +5807,78 @@ mod tests {
     }
 
     #[test]
+    fn projects_headline_preserves_pricing_coverage_while_filtering() {
+        use crate::projects::Project;
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let render = |view: &mut ProjectView| {
+            let ctx = Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                view.results_ui(ui, today, &Aliases::default(), currency);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|draw| match draw.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for (cost, unpriced, expected) in [
+            (1.25, 0, "$1.25 USD"),
+            (1.25, 40, "$1.25 USD"),
+            (0.0, 40, "$0.00 USD"),
+            (0.0, 100, "No pricing available"),
+        ] {
+            let mut row = Project::new(Some("sample".into()), "sample".into());
+            row.tokens.input = 100;
+            row.cost = crate::usage::SessionCost {
+                usd: cost,
+                unpriced,
+            };
+            let mut view = ProjectView {
+                search: SearchField {
+                    query: "different".into(),
+                    open: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            view.update(Ok(Box::new(ProjectReport::new(
+                today,
+                ProjectRange::Month,
+                vec![row],
+                crate::usage::core_counts(100, 0),
+            ))));
+            let labels = render(&mut view);
+            assert!(labels.iter().any(|label| label == "100"));
+            assert!(labels.iter().any(|label| label == expected));
+            assert!(labels.iter().any(|label| label == "No matching projects."));
+            if unpriced > 0 {
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label == &format!("{unpriced} unpriced tokens"))
+                );
+            } else {
+                assert!(!labels.iter().any(|label| label.contains("unpriced tokens")));
+            }
+
+            view.range = ProjectRange::Last7;
+            let waiting = render(&mut view);
+            assert!(
+                !waiting
+                    .iter()
+                    .any(|label| label == expected || label == "100")
+            );
+        }
+    }
+
+    #[test]
     fn projects_caption_exposes_the_range_at_compact_and_wide_sizes() {
         for theme in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
             for width in [212.5, 340.0, 900.0] {
@@ -5868,14 +5949,14 @@ mod tests {
         let currency = currency::Settings::open(root.path()).display();
         let names = ["Alpha workspace", "Beta workspace"];
         let report = |range| {
-            Box::new(ProjectReport {
-                day: today,
+            Box::new(ProjectReport::new(
+                today,
                 range,
-                rows: names
+                names
                     .map(|name| crate::projects::Project::new(Some(name.into()), name.into()))
                     .into(),
-                totals: crate::scanner_report::empty_tool_counts(),
-            })
+                crate::scanner_report::empty_tool_counts(),
+            ))
         };
         let mut view = ProjectView::default();
         view.update(Ok(report(ProjectRange::Month)));
@@ -5962,12 +6043,12 @@ mod tests {
         frame(&mut view, vec![key(egui::Key::Tab, true)]);
         let launcher = ctx.memory(|memory| memory.focused()).unwrap();
         assert!(!view.search.open);
-        view.update(Ok(Box::new(ProjectReport {
-            day: today,
-            range: ProjectRange::Month,
-            totals: crate::scanner_report::empty_tool_counts(),
-            rows: vec![],
-        })));
+        view.update(Ok(Box::new(ProjectReport::new(
+            today,
+            ProjectRange::Month,
+            Vec::new(),
+            crate::scanner_report::empty_tool_counts(),
+        ))));
         frame(&mut view, vec![key(egui::Key::Tab, false)]);
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(launcher));
         frame(&mut view, vec![key(egui::Key::Enter, true)]);
