@@ -66,6 +66,7 @@ pub(crate) struct DeviceHistory {
     cutoff: Option<NaiveDate>,
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
+    incomplete_daily: bool,
 }
 
 impl DeviceHistory {
@@ -74,16 +75,33 @@ impl DeviceHistory {
             return None;
         }
         let history = &row["history"];
-        let days = match history["daily"].as_array() {
-            Some(rows) => read_days(rows)?,
-            None if history["summary"]["activeDaysComplete"] == true => {
-                read_days(history["dailyTotals"].as_array()?)?
-            }
-            None => return None,
+        let omitted = history["dailyTotalsOmitted"].as_u64().unwrap_or(0);
+        let compact = history["dailyTotals"]
+            .as_array()
+            .filter(|_| history["summary"]["activeDaysComplete"] == true && omitted == 0);
+        let days = match (history["daily"].as_array(), compact) {
+            (Some(rows), _) => read_days(rows)?,
+            (None, Some(_)) => BTreeMap::new(),
+            (None, None) => return None,
         };
-        let days = if history["summary"]["activeDaysComplete"] == true
-            && let Some(totals) = history["dailyTotals"].as_array()
-        {
+        let incomplete_daily = compact.is_none()
+            && (omitted > 0
+                || history["summary"]["activeDays"]
+                    .as_u64()
+                    .is_some_and(|count| count > days.len() as u64)
+                || history["dailyTotals"].as_array().is_some_and(|totals| {
+                    totals.iter().any(|row| {
+                        row["date"]
+                            .as_str()
+                            .and_then(parse_date)
+                            .is_none_or(|day| !days.contains_key(&day))
+                    })
+                })
+                || (days.is_empty()
+                    && history["monthly"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())));
+        let days = if let Some(totals) = compact {
             let compact = read_days(totals)?;
             // Compact totals can cover dates outside the detailed window. Retain
             // the detail on matching totals and keep larger compact totals intact.
@@ -130,9 +148,8 @@ impl DeviceHistory {
                 .and_then(|zone| zone.parse().ok()),
             cutoff: row["historyThrough"].as_str().and_then(parse_date),
             retained_activity,
-            snapshot_today: DeviceAccounting::read(&row["retainedToday"])
-                .or_else(|| DeviceAccounting::read(&row["periods"]["today"]))
-                .or_else(|| DeviceAccounting::read(&row["today"])),
+            incomplete_daily,
+            snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
         })
     }
 
@@ -200,26 +217,30 @@ impl DeviceHistory {
                 .then(BTreeMap::new);
         };
         let (first, through) = range.bounds(today)?;
-        let live = device.observation_day.zip(device.accounting("today", now));
-        let snapshot = self.snapshot_day.zip(self.snapshot_today.as_ref());
-        let latest = live.or(snapshot).filter(|(day, _)| *day <= today);
+        // The paired roster can update Today without publishing new History.
+        // Keep its value on the observed date when that period expires.
+        let live = device.observation_day.zip(device.raw_accounting("today"));
+        let retained = self.snapshot_day.zip(self.snapshot_today.as_ref());
+        let today_row = live.or(retained).filter(|(day, _)| *day <= today);
         let mut selected = self
             .days
             .range(first..=through)
             .map(|(&day, usage)| (day, usage))
             .collect::<BTreeMap<_, _>>();
-        for (day, usage) in [snapshot, live].into_iter().flatten() {
-            if (first..=through).contains(&day)
-                && selected
-                    .get(&day)
-                    .is_none_or(|saved| usage.tokens >= saved.tokens)
-            {
-                selected.insert(day, usage);
-            }
+        if let Some((day, usage)) = today_row
+            && (first..=through).contains(&day)
+            && selected
+                .get(&day)
+                .is_none_or(|saved| usage.tokens >= saved.tokens)
+        {
+            selected.insert(day, usage);
+        }
+        if self.incomplete_daily && selected.len() != (through - first).num_days() as usize + 1 {
+            return None;
         }
         if let Some(cutoff) = self.cutoff
             && through > cutoff
-            && latest.is_none_or(|(day, _)| day != through || cutoff.succ_opt() != Some(day))
+            && today_row.is_none_or(|(day, _)| day != through || cutoff.succ_opt() != Some(day))
         {
             return None;
         }
@@ -354,6 +375,61 @@ mod tests {
         })).unwrap();
         assert_eq!(history.today(now), None);
         assert_eq!(history.next_day_change(now), None);
+    }
+
+    #[test]
+    fn known_omissions_do_not_turn_missing_days_into_zero_usage() {
+        let now = "2026-03-09T12:00:00Z".parse().unwrap();
+        let mut row = json!({
+            "deviceId": "peer",
+            "historyAvailable": true,
+            "historyThrough": "2026-03-08",
+            "periodWindows": {"timeZone":"UTC", "today":{"key":"2026-03-09","endsAt":"2026-03-10T00:00:00Z"}},
+            "periods":{"today":{"totalTokens":0},"allTime":{"totalTokens":100}},
+            "history":{"daily":[],"monthly":[{"month":"2026-03","tokens":100}]}
+        });
+        let peer = &DeviceSummary::read(&json!([row]), now)[0];
+        let monthly_only = DeviceHistory::read(&row).unwrap();
+        assert!(
+            monthly_only
+                .derived(peer, DerivedRange::Yesterday, now)
+                .is_none()
+        );
+
+        row["history"]["daily"] = json!([{"date":"2026-03-08","tokens":20}]);
+        row["history"]["dailyTotalsOmitted"] = json!(1);
+        let incomplete = DeviceHistory::read(&row).unwrap();
+        let yesterday = incomplete
+            .derived(peer, DerivedRange::Yesterday, now)
+            .unwrap();
+        assert_eq!(yesterday[&parse_date("2026-03-08").unwrap()].tokens, 20);
+        assert!(incomplete.derived(peer, DerivedRange::Last7, now).is_none());
+    }
+
+    #[test]
+    fn paired_today_corrections_survive_midnight_on_the_observed_date() {
+        let mut row = json!({
+            "deviceId":"peer",
+            "historyAvailable":true,
+            "historyThrough":"2026-03-07",
+            "periodWindows":{"timeZone":"UTC","today":{"key":"2026-03-08","endsAt":"2026-03-09T00:00:00Z"}},
+            "periods":{"today":{"totalTokens":100}},
+            "history":{"daily":[{"date":"2026-03-08","tokens":40}]}
+        });
+        let history = DeviceHistory::read(&row).unwrap();
+        let day = parse_date("2026-03-08").unwrap();
+        for tokens in [60, 150] {
+            row["periods"]["today"]["totalTokens"] = json!(tokens);
+            for (clock, range) in [
+                ("2026-03-08T23:59:00Z", DerivedRange::Last7),
+                ("2026-03-09T00:01:00Z", DerivedRange::Yesterday),
+            ] {
+                let now = clock.parse().unwrap();
+                let roster = DeviceSummary::read(&json!([row]), now);
+                let result = history.derived(&roster[0], range, now).unwrap();
+                assert_eq!(result[&day].tokens, tokens);
+            }
+        }
     }
 
     #[test]
