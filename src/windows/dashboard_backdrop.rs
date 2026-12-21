@@ -26,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemPar
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Background {
     Solid,
+    Transparent,
     Acrylic,
     Mica,
     MicaAlt,
@@ -50,8 +51,16 @@ impl Background {
 
     pub(super) fn main_style(self) -> Self {
         match self {
-            Self::Inherit | Self::Solid => Self::Acrylic,
+            Self::Inherit | Self::Solid | Self::Transparent => Self::Acrylic,
             style => style,
+        }
+    }
+
+    pub(super) fn dashboard_choice(self) -> Self {
+        if self == Self::Transparent {
+            Self::Inherit
+        } else {
+            self
         }
     }
 
@@ -59,6 +68,7 @@ impl Background {
         match self {
             Self::Inherit => Text::DashboardBackgroundInherit,
             Self::Solid => Text::DashboardBackgroundSolid,
+            Self::Transparent => Text::GlassBackdropTransparent,
             Self::Acrylic => Text::DashboardBackgroundAcrylic,
             Self::Mica => Text::DashboardBackgroundMica,
             Self::MicaAlt => Text::DashboardBackgroundMicaAlt,
@@ -81,6 +91,7 @@ impl Background {
         };
         match selected {
             Self::Inherit | Self::Solid => Surface::Solid,
+            Self::Transparent => Surface::Transparent,
             Self::Mica if system_backdrop_available => Surface::Mica,
             Self::MicaAlt if system_backdrop_available => Surface::MicaAlt,
             Self::Acrylic | Self::Mica | Self::MicaAlt => Surface::Acrylic,
@@ -93,6 +104,7 @@ impl Background {
 #[serde(rename_all = "kebab-case")]
 enum Surface {
     Solid,
+    Transparent,
     Acrylic,
     Mica,
     MicaAlt,
@@ -102,7 +114,7 @@ enum Surface {
 impl Surface {
     fn dwm_type(self) -> i32 {
         match self {
-            Self::Solid | Self::Accent => DWMSBT_NONE,
+            Self::Solid | Self::Transparent | Self::Accent => DWMSBT_NONE,
             Self::Acrylic => DWMSBT_TRANSIENTWINDOW,
             Self::Mica => DWMSBT_MAINWINDOW,
             Self::MicaAlt => DWMSBT_TABBEDWINDOW,
@@ -123,10 +135,19 @@ impl Presentation {
     pub(super) fn applied_background(self) -> Background {
         match self.effective {
             Surface::Solid => Background::Solid,
+            Surface::Transparent => Background::Transparent,
             Surface::Acrylic => Background::Acrylic,
             Surface::Mica => Background::Mica,
             Surface::MicaAlt => Background::MicaAlt,
             Surface::Accent => Background::Accent,
+        }
+    }
+
+    pub(super) fn main_alpha(self) -> u8 {
+        match self.effective {
+            Surface::Solid => 255,
+            Surface::Transparent => self.alpha(),
+            _ => 221,
         }
     }
 
@@ -257,17 +278,23 @@ impl Native {
         } else {
             target
         };
-        if target != Surface::Solid {
-            if show_system_backdrop(window, target) {
-                return Some(target);
-            }
-            if matches!(target, Surface::Mica | Surface::MicaAlt)
-                && show_system_backdrop(window, Surface::Acrylic)
-            {
-                return Some(Surface::Acrylic);
-            }
+        if matches!(target, Surface::Solid | Surface::Transparent) {
+            return self.remove_system_material(window).then_some(target);
         }
-        (self.clear_system_backdrop(window) && extend_frame(window, 0)).then_some(Surface::Solid)
+        if show_system_backdrop(window, target) {
+            return Some(target);
+        }
+        if matches!(target, Surface::Mica | Surface::MicaAlt)
+            && show_system_backdrop(window, Surface::Acrylic)
+        {
+            return Some(Surface::Acrylic);
+        }
+        self.remove_system_material(window)
+            .then_some(Surface::Solid)
+    }
+
+    fn remove_system_material(&self, window: HWND) -> bool {
+        self.clear_system_backdrop(window) && extend_frame(window, 0)
     }
 
     fn clear_system_backdrop(&self, window: HWND) -> bool {
@@ -442,6 +469,70 @@ fn system_transparency() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_mode_inherits_the_tint_and_respects_windows_accessibility() {
+        assert_eq!(
+            Background::Transparent.dashboard_choice(),
+            Background::Inherit
+        );
+        for (selected, inherited, allowed, expected) in [
+            (
+                Background::Transparent,
+                Background::Solid,
+                true,
+                Surface::Transparent,
+            ),
+            (
+                Background::Inherit,
+                Background::Transparent,
+                true,
+                Surface::Transparent,
+            ),
+            (
+                Background::Solid,
+                Background::Transparent,
+                true,
+                Surface::Solid,
+            ),
+            (
+                Background::Mica,
+                Background::Transparent,
+                true,
+                Surface::Mica,
+            ),
+            (
+                Background::Transparent,
+                Background::Solid,
+                false,
+                Surface::Solid,
+            ),
+            (
+                Background::Inherit,
+                Background::Transparent,
+                false,
+                Surface::Solid,
+            ),
+        ] {
+            let effective = selected.effective(inherited, true, allowed);
+            assert_eq!(effective, expected);
+            let presentation = Presentation {
+                requested: selected,
+                effective,
+                dwm_type: Some(effective.dwm_type()),
+                system_backdrop_available: true,
+                translucent: effective != Surface::Solid,
+            };
+            if effective == Surface::Transparent {
+                assert_eq!(presentation.main_alpha(), 89);
+                assert_eq!(presentation.alpha(), 89);
+                assert_eq!(presentation.dwm_type, Some(DWMSBT_NONE));
+            } else if effective == Surface::Solid {
+                assert_eq!(presentation.main_alpha(), 255);
+                assert_eq!(presentation.alpha(), 255);
+            }
+        }
+    }
 
     #[test]
     fn requested_background_respects_the_main_window_and_windows_preferences() {

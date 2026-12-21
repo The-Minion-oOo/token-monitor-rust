@@ -319,6 +319,7 @@ struct Profile {
     detail_tokens_use_compact_units: bool,
     compact_token_units: detail_tokens::Units,
     glass_style: Background,
+    system_glass: bool,
 }
 
 impl Default for Profile {
@@ -332,6 +333,7 @@ impl Default for Profile {
             detail_tokens_use_compact_units: false,
             compact_token_units: detail_tokens::Units::default(),
             glass_style: Background::Acrylic,
+            system_glass: true,
         }
     }
 }
@@ -405,8 +407,12 @@ impl Settings {
         }
     }
 
-    pub(super) fn glass_style(&self) -> Background {
-        self.saved.glass_style
+    pub(super) fn background(&self) -> Background {
+        if self.saved.system_glass {
+            self.saved.glass_style
+        } else {
+            Background::Transparent
+        }
     }
 
     pub(super) fn compact_token_total(&self, tokens: u128, language: Language) -> Option<String> {
@@ -523,17 +529,32 @@ impl Settings {
         });
         ui.add_space(10.0);
         ui.separator();
-        egui::ComboBox::from_label(language.text(Text::WindowsGlassStyle))
-            .selected_text(language.text(self.draft.glass_style.label()))
-            .show_ui(ui, |ui| {
-                for style in Background::MAIN_STYLES {
-                    ui.selectable_value(
-                        &mut self.draft.glass_style,
-                        style,
-                        language.text(style.label()),
-                    );
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(language.text(Text::GlassBackdrop));
+            ui.selectable_value(
+                &mut self.draft.system_glass,
+                true,
+                language.text(Text::GlassBackdropSystem),
+            );
+            ui.selectable_value(
+                &mut self.draft.system_glass,
+                false,
+                language.text(Text::GlassBackdropTransparent),
+            );
+        });
+        if self.draft.system_glass {
+            egui::ComboBox::from_label(language.text(Text::WindowsGlassStyle))
+                .selected_text(language.text(self.draft.glass_style.label()))
+                .show_ui(ui, |ui| {
+                    for style in Background::MAIN_STYLES {
+                        ui.selectable_value(
+                            &mut self.draft.glass_style,
+                            style,
+                            language.text(style.label()),
+                        );
+                    }
+                });
+        }
         ui.checkbox(
             &mut self.draft.show_compact_token_total,
             "Show compact token total",
@@ -601,33 +622,56 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn transparent_backdrop_survives_restart_and_restores_the_saved_glass_style() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        profile_json::write(&path, &serde_json::json!({ "glassStyle": "accent" })).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        assert_eq!(settings.background(), Background::Accent);
+        settings.draft.system_glass = false;
+        assert_eq!(settings.background(), Background::Accent);
+        settings.save(&ctx).unwrap();
+
+        let mut restarted = Settings::open(root.path(), &ctx);
+        assert_eq!(restarted.background(), Background::Transparent);
+        assert_eq!(restarted.saved.glass_style, Background::Accent);
+        restarted.draft.system_glass = true;
+        restarted.save(&ctx).unwrap();
+        assert_eq!(
+            Settings::open(root.path(), &ctx).background(),
+            Background::Accent
+        );
+    }
+
+    #[test]
     fn main_glass_style_defaults_to_acrylic_and_takes_effect_only_after_save() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
         profile_json::write(&path, &serde_json::json!({ "theme": "light" })).unwrap();
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
-        assert_eq!(settings.glass_style(), Background::Acrylic);
+        assert_eq!(settings.background(), Background::Acrylic);
         settings.draft.glass_style = Background::MicaAlt;
-        assert_eq!(settings.glass_style(), Background::Acrylic);
+        assert_eq!(settings.background(), Background::Acrylic);
         settings.save(&ctx).unwrap();
 
         let mut reopened = Settings::open(root.path(), &ctx);
-        assert_eq!(reopened.glass_style(), Background::MicaAlt);
+        assert_eq!(reopened.background(), Background::MicaAlt);
         assert_eq!(reopened.saved.theme, ThemeChoice::Light);
         let failed_save = tempfile::tempdir().unwrap();
         reopened.path = failed_save.path().to_owned();
         reopened.draft.glass_style = Background::Accent;
         assert!(reopened.save(&ctx).is_err());
-        assert_eq!(reopened.glass_style(), Background::MicaAlt);
+        assert_eq!(reopened.background(), Background::MicaAlt);
         assert_eq!(
-            Settings::open(root.path(), &ctx).glass_style(),
+            Settings::open(root.path(), &ctx).background(),
             Background::MicaAlt
         );
 
         profile_json::write(&path, &serde_json::json!({ "glassStyle": "unknown" })).unwrap();
         assert_eq!(
-            Settings::open(root.path(), &ctx).glass_style(),
+            Settings::open(root.path(), &ctx).background(),
             Background::Acrylic
         );
     }

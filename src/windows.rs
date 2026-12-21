@@ -3849,7 +3849,7 @@ impl eframe::App for TrayApp {
         self.dashboard_window.save_if_due(ctx);
         if let Some(presentation) =
             self.chrome
-                .sync(ctx, frame, &self.tray, self.appearance.glass_style())
+                .sync(ctx, frame, &self.tray, self.appearance.background())
             && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::MainWindowBackground {

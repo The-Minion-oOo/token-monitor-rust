@@ -1136,3 +1136,18 @@ I saved Mica Alt in Rust Appearance and restarted the same profile. Home reporte
 | --- | --- | --- |
 | Appearance | ![Rust Appearance with Mica Alt saved](assets/windows-matched/glass-style-rust-settings.jpg) | [Javis Appearance with Mica Alt selected](assets/windows-matched/glass-style-javis-settings.jpg) |
 | Home | [Rust Home after restarting with Mica Alt](assets/windows-matched/glass-style-rust-home.jpg) | [Javis Home with Mica Alt](assets/windows-matched/glass-style-javis-home.jpg) |
+
+## Windows Glass Backdrop setting
+
+I used the same 290 generated Today tokens in Rust and Javis v0.109.0. Both captures used Light theme, a 760 × 760 window at 100% scaling, and a generated background behind the app.
+
+I switched Rust from Accent Blur to **Transparent** and restarted the same profile. The window kept its 35% tint without the native backdrop. Switching back to **System** restored Accent Blur. Javis kept Accent Blur as its saved style when switching between both modes.
+
+Dashboard followed the transparent main window with **Inherit from app** and stayed opaque when set to **Solid**. Tests cover the opaque fallback when Windows disables transparency.
+
+| Mode | Rust | Javis |
+| --- | --- | --- |
+| Transparent | ![Rust Appearance after restarting with Transparent](assets/windows-matched/glass-backdrop-rust-transparent.jpg) | [Javis Appearance with Transparent](assets/windows-matched/glass-backdrop-javis-transparent.jpg) |
+| System | [Rust Appearance with Accent Blur restored](assets/windows-matched/glass-backdrop-rust-system.jpg) | [Javis Appearance with Accent Blur restored](assets/windows-matched/glass-backdrop-javis-system.jpg) |
+
+Rust uses a stronger tint in System mode. The Glass and Depth controls are still tracked under Windows Appearance.
