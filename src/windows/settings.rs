@@ -298,7 +298,7 @@ impl TrayApp {
                 });
             }
             Section::Main => {
-                self.workspace_views.ui(ui);
+                self.workspace_views.ui(ui, &mut self.model_settings);
                 ui.separator();
                 let had_limits = self.home_settings.show_limits();
                 if let Some(range) = self.home_settings.ui(ui) {

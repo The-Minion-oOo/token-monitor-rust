@@ -1,4 +1,4 @@
-use super::Page;
+use super::{Page, model_settings};
 use crate::desktop_locale::{self, Text};
 use crate::profile_json;
 use eframe::egui::{self, Key, Modifiers, Ui};
@@ -160,7 +160,7 @@ impl Settings {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, models: &mut model_settings::Settings) {
         ui.heading("View switcher");
         let shown: Vec<_> = self.saved.shown().collect();
         let layout = if ui.available_width() >= 460.0 {
@@ -171,7 +171,7 @@ impl Settings {
         let edit = ui
             .with_layout(layout, |ui| {
                 let moved = ui.vertical(|ui| self.list(ui, &shown)).inner;
-                let control = ui.vertical(|ui| self.inspector(ui, &shown)).inner;
+                let control = ui.vertical(|ui| self.inspector(ui, &shown, models)).inner;
                 moved.or(control)
             })
             .inner;
@@ -272,7 +272,12 @@ impl Settings {
         moved
     }
 
-    fn inspector(&self, ui: &mut Ui, shown: &[Page]) -> Option<Edit> {
+    fn inspector(
+        &self,
+        ui: &mut Ui,
+        shown: &[Page],
+        models: &mut model_settings::Settings,
+    ) -> Option<Edit> {
         let view = self.selected;
         let mut visible = shown.contains(&view);
         ui.label(egui::RichText::new(desktop_locale::text(ui, label(view))).strong());
@@ -287,6 +292,11 @@ impl Settings {
         }
         if visible && shown.len() == 1 {
             ui.small("Keep one view in the switcher.");
+        }
+        if view == Page::Models {
+            ui.separator();
+            models.ranking_ui(ui);
+            ui.separator();
         }
         ui.add_enabled(
             !self.saved.order.iter().copied().eq(default_order()),
@@ -358,6 +368,54 @@ mod tests {
     }
 
     #[test]
+    fn hidden_models_inspector_updates_the_existing_ranking_preference() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(dir.path());
+        settings.selected = Page::Models;
+        settings.save(Edit::Show(Page::Models, false));
+        let mut models = model_settings::Settings::open(dir.path(), dir.path());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| settings.ui(ui, &mut models),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let tree = frame(Vec::new()).platform_output.accesskit_update.unwrap();
+        let cost = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Cost"))
+            .unwrap()
+            .0;
+        frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: cost,
+            data: None,
+        })]);
+        assert!(models.ranks_by_cost());
+        assert!(model_settings::Settings::open(dir.path(), dir.path()).ranks_by_cost());
+        models.toggle_ranking();
+        assert!(!models.ranks_by_cost());
+        assert!(!model_settings::Settings::open(dir.path(), dir.path()).ranks_by_cost());
+    }
+
+    #[test]
     fn keyboard_reorder_keeps_focus_across_consecutive_moves() {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
@@ -365,7 +423,8 @@ mod tests {
         let mut settings = Settings::open(dir.path());
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let frame = |settings: &mut Settings, events| {
+        let mut models = model_settings::Settings::open(dir.path(), dir.path());
+        let mut frame = |settings: &mut Settings, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     events,
@@ -375,7 +434,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| settings.ui(ui),
+                |ui| settings.ui(ui, &mut models),
             );
             output.textures_delta.clear();
             output

@@ -1,5 +1,6 @@
 use super::appearance::muted;
 use super::profile_json::{read, write};
+use crate::desktop_locale::{self, Text};
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
 use crate::transcripts::Turn;
 use crate::usage::{ModelReport, OTHER_MODELS, shared_model_label};
@@ -293,13 +294,42 @@ impl Settings {
     }
 
     pub(super) fn toggle_ranking(&mut self) {
-        let rank_by_cost = !self.rank_by_cost;
+        self.set_ranking(!self.rank_by_cost);
+    }
+
+    fn set_ranking(&mut self, rank_by_cost: bool) {
+        if rank_by_cost == self.rank_by_cost && self.ranking_error.is_none() {
+            return;
+        }
         if write(&self.ranking_path, &rank_by_cost).is_err() {
             self.ranking_error = Some("Could not save the model ranking.");
             return;
         }
         self.rank_by_cost = rank_by_cost;
         self.ranking_error = None;
+    }
+
+    pub(super) fn ranking_ui(&mut self, ui: &mut Ui) {
+        let language = desktop_locale::language(ui);
+        ui.label(language.text(Text::ModelRanking));
+        ui.horizontal_wrapped(|ui| {
+            for (by_cost, label) in [(false, Text::RankTokens), (true, Text::RankCost)] {
+                if ui
+                    .radio(self.rank_by_cost == by_cost, language.text(label))
+                    .clicked()
+                {
+                    self.set_ranking(by_cost);
+                }
+            }
+            if (self.rank_by_cost || self.ranking_error.is_some())
+                && ui.button(language.text(Text::ResetModelRanking)).clicked()
+            {
+                self.set_ranking(false);
+            }
+        });
+        if let Some(error) = self.ranking_error() {
+            ui.small(error);
+        }
     }
 
     pub(super) fn prepare_reply_prices(&mut self) {
@@ -597,6 +627,42 @@ mod tests {
         settings.toggle_ranking();
         assert_eq!(settings.ranking_error(), None);
         assert!(Settings::open(temp.path(), temp.path()).ranks_by_cost());
+    }
+
+    #[test]
+    fn resetting_a_broken_ranking_preference_repairs_the_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("model-ranking.json");
+        fs::write(&path, "invalid").unwrap();
+        let mut settings = Settings::open(temp.path(), temp.path());
+        assert!(!settings.ranks_by_cost());
+        assert!(settings.ranking_error().is_some());
+
+        settings.set_ranking(false);
+
+        assert_eq!(settings.ranking_error(), None);
+        assert!(!read::<bool>(&path).unwrap());
+    }
+
+    #[test]
+    fn failed_reset_preserves_cost_until_it_can_be_saved() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("model-ranking.json");
+        write(&path, &true).unwrap();
+        let mut settings = Settings::open(temp.path(), temp.path());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        settings.set_ranking(false);
+
+        assert!(settings.ranks_by_cost());
+        assert!(settings.ranking_error().is_some());
+        fs::remove_dir(&path).unwrap();
+        settings.set_ranking(false);
+
+        assert!(!settings.ranks_by_cost());
+        assert_eq!(settings.ranking_error(), None);
+        assert!(!read::<bool>(&path).unwrap());
     }
 
     #[test]
