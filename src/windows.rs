@@ -35,6 +35,7 @@ mod ordered_rows;
 mod project_rows;
 use crate::{atomic_file, profile_json};
 mod proxy;
+mod search_field;
 mod sessions;
 mod settings;
 mod shortcuts;
@@ -71,6 +72,7 @@ use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use model_chart::ModelChart;
 use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use search_field::SearchField;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -1509,8 +1511,10 @@ enum TrendBreakdown {
 #[derive(Default)]
 struct ProjectView {
     range: ProjectRange,
+    middle_range: ProjectRange,
     report: Option<Arc<ProjectReport>>,
-    search: String,
+    search: SearchField,
+    reset_scroll: bool,
     matches: Vec<usize>,
     selected: Option<(ProjectRange, Option<String>)>,
     loading: bool,
@@ -1518,7 +1522,79 @@ struct ProjectView {
     error: Option<&'static str>,
 }
 
+impl From<ProjectRange> for Period {
+    fn from(range: ProjectRange) -> Self {
+        match range {
+            ProjectRange::Today => Self::Today,
+            ProjectRange::Yesterday => Self::Yesterday,
+            ProjectRange::Week => Self::Week,
+            ProjectRange::Last7 => Self::Last7,
+            ProjectRange::Month => Self::Month,
+            ProjectRange::Last30 => Self::Last30,
+            ProjectRange::AllTime => Self::AllTime,
+        }
+    }
+}
+
+impl From<Period> for ProjectRange {
+    fn from(period: Period) -> Self {
+        match period {
+            Period::Today => Self::Today,
+            Period::Yesterday => Self::Yesterday,
+            Period::Week => Self::Week,
+            Period::Last7 => Self::Last7,
+            Period::Month => Self::Month,
+            Period::Last30 => Self::Last30,
+            Period::AllTime => Self::AllTime,
+        }
+    }
+}
+
 impl ProjectView {
+    fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
+        let mut selected = Period::from(self.range);
+        let remembered = Period::from(self.middle_range);
+        let middle = usage_middle(selected, remembered);
+        let language = desktop_locale::language(ui);
+        let width = [
+            (Period::Today, DATE_TAB_WIDTH),
+            (middle, MIDDLE_DATE_TAB_WIDTH),
+            (Period::AllTime, DATE_TAB_WIDTH),
+        ]
+        .into_iter()
+        .map(|(period, minimum)| date_tab_width(ui, period, language, minimum))
+        .sum::<f32>()
+            + 10.0;
+        let scope = ui.scope_id().with("projects-date-controls");
+        chrome.projects_header(ui, width, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                usage_dates(ui, &mut selected, remembered);
+            });
+        });
+        self.range = selected.into();
+        if Period::MIDDLE.contains(&selected) {
+            self.middle_range = self.range;
+        }
+    }
+
+    fn search_controls(&mut self, ui: &mut Ui) -> bool {
+        let scope = ui.scope_id().with("projects-search-controls");
+        ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+            let (button, toggle_changed) = ui
+                .horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.search.button(ui, "Search projects")
+                    })
+                    .inner
+                })
+                .inner;
+            self.search
+                .input(ui, button, "Search projects", "project-search-input")
+                || toggle_changed
+        })
+        .inner
+    }
+
     fn load(&mut self) {
         self.loading = true;
         self.error = None;
@@ -1572,30 +1648,33 @@ impl ProjectView {
         } else if self.loading {
             ui.label("Reading project usage…");
         }
+        let palette = Palette::workspace(ui);
+        if let Some(report) = self
+            .report
+            .as_ref()
+            .filter(|report| report.range == self.range && report.day == today)
+        {
+            if self.error.is_some() {
+                ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
+            }
+            token_total(
+                ui,
+                report.totals.iter().sum(),
+                palette.text,
+                palette.secondary,
+            );
+        }
+        let changed = self.search_controls(ui);
+        self.reset_scroll |= changed;
         let report = self
             .report
             .as_ref()
             .filter(|report| report.range == self.range && report.day == today)?;
-        if self.error.is_some() {
-            ui.label(RichText::new("Showing the last project results.").color(muted(ui)));
-        }
-        let palette = Palette::workspace(ui);
-        let language = desktop_locale::language(ui);
         let totals = report.totals;
-        token_total(ui, totals.iter().sum(), palette.text, palette.secondary);
-        let search_label = ui.label("Search projects");
-        let changed = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Find a project")
-                    .desired_width(f32::INFINITY)
-                    .char_limit(256),
-            )
-            .labelled_by(search_label.id)
-            .changed();
+        let language = desktop_locale::language(ui);
         let selected_index = self.selected_index(report);
-        if changed || self.dirty {
-            let query = self.search.to_lowercase();
+        if self.reset_scroll || self.dirty {
+            let query = self.search.query.to_lowercase();
             self.matches = report
                 .rows
                 .iter()
@@ -1615,7 +1694,7 @@ impl ProjectView {
             ui.label("No project usage in this date range.");
         } else if self.matches.is_empty() {
             ui.label("No matching projects.");
-        } else if !self.search.trim().is_empty() {
+        } else if !self.search.query.trim().is_empty() {
             ui.small(format!(
                 "{} of {} project groups",
                 format_tokens(self.matches.len()),
@@ -1693,7 +1772,7 @@ impl ProjectView {
         let mut list = egui::ScrollArea::vertical()
             .id_salt("project-results")
             .auto_shrink([false, false]);
-        if changed {
+        if std::mem::take(&mut self.reset_scroll) {
             list = list.vertical_scroll_offset(0.0);
         }
         let height = project_rows::row_height(ui);
@@ -1731,19 +1810,17 @@ impl ProjectView {
 #[derive(Default)]
 struct SessionView {
     index: Option<SessionIndex>,
-    query: String,
+    search: SearchField,
     tool: Option<Tool>,
     range: SessionRange,
     matches: Vec<usize>,
     selected: Option<usize>,
     by_tokens: bool,
-    search_open: bool,
     period: Option<(NaiveDate, SessionRange, SessionPeriod)>,
     max_tokens: u64,
     filtered_day: Option<NaiveDate>,
     loading: bool,
     error: Option<&'static str>,
-    focus_search: bool,
     focus_details: bool,
     focus_result: Option<(Tool, String)>,
     reset_scroll: bool,
@@ -1775,7 +1852,7 @@ impl SessionView {
                         .position(|row| row.session.tool == tool && row.session.id == id);
                     self.home_target_missing = self.selected.is_none();
                     self.focus_details = self.selected.is_some();
-                    self.focus_search = self.selected.is_none();
+                    self.search.focus = self.selected.is_none();
                     self.prompts.open_on_load = self.selected.is_some();
                 }
                 self.index = Some(index);
@@ -1787,9 +1864,9 @@ impl SessionView {
 
     fn open_from_home(&mut self, target: Option<(Tool, String)>) {
         self.selected = None;
-        self.query.clear();
-        self.search_open = false;
-        self.focus_search = false;
+        self.search.query.clear();
+        self.search.open = false;
+        self.search.focus = false;
         self.tool = None;
         self.range = SessionRange::AllDates;
         self.filtered_day = None;
@@ -2488,18 +2565,7 @@ impl TrayApp {
         if self.page != Page::Projects {
             return;
         }
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (range, label) in ProjectRange::ALL
-                    .into_iter()
-                    .zip(["DAY", "7D", "MONTH", "30D", "TOTAL"])
-                    .rev()
-                {
-                    ui.selectable_value(&mut self.project_view.range, range, label)
-                        .on_hover_text(range.label());
-                }
-            });
-        });
+
         self.sync_detail_visibility(ui.ctx());
         if let Some((groups, [codex, claude, ..])) = self.project_view.results_ui(
             ui,
@@ -3968,11 +4034,11 @@ impl eframe::App for TrayApp {
                     self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
-                    self.session_view.query = query;
+                    self.session_view.search.query = query;
                     self.session_view.range = SessionRange::AllDates;
                     self.session_view.tool = None;
                     self.session_view.selected = None;
-                    self.session_view.focus_search = true;
+                    self.session_view.search.focus = true;
                     self.session_view.filtered_day = None;
                     self.session_view.reset_scroll = true;
                 }
@@ -3980,7 +4046,7 @@ impl eframe::App for TrayApp {
                     self.hub_receiver.local_sessions();
                     self.set_page(Page::Sessions, ctx);
                     self.set_visible(ctx, true);
-                    self.session_view.query = query;
+                    self.session_view.search.query = query;
                     self.session_view.range = SessionRange::AllDates;
                     self.session_view.tool = None;
                     self.session_view.filtered_day = None;
@@ -4426,6 +4492,9 @@ impl eframe::App for TrayApp {
                         }
                     }
                     ui.add_space(16.0);
+                } else if self.page == Page::Projects {
+                    self.project_view.date_header(ui, &mut self.chrome);
+                    ui.add_space(16.0);
                 } else if self.page == Page::CodexLimits {
                     self.chrome
                         .home_header(ui, |ui| home_dates(ui, &mut self.period));
@@ -4647,9 +4716,12 @@ fn date_tab_text(period: Period, language: Language) -> RichText {
         .small()
 }
 
+const DATE_TAB_WIDTH: f32 = 42.0;
+const MIDDLE_DATE_TAB_WIDTH: f32 = 58.0;
+
 fn date_tab(period: Period, selected: Period, language: Language) -> egui::Button<'static> {
     egui::Button::selectable(period == selected, date_tab_text(period, language))
-        .min_size(egui::vec2(42.0, 22.0))
+        .min_size(egui::vec2(DATE_TAB_WIDTH, 22.0))
 }
 
 fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
@@ -4668,23 +4740,24 @@ fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+fn date_tab_width(ui: &Ui, period: Period, language: Language, minimum: f32) -> f32 {
+    let text = egui::WidgetText::from(date_tab_text(period, language)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    (text.size().x + ui.spacing().button_padding.x * 2.0).max(minimum)
+}
+
 fn custom_date_tabs_width(ui: &Ui, order: &[Period]) -> f32 {
     let language = desktop_locale::language(ui);
-    let padding = ui.spacing().button_padding.x * 2.0;
-    let tab_widths: f32 = order
+    order
         .iter()
-        .map(|&period| {
-            let title = egui::WidgetText::from(date_tab_text(period, language));
-            let galley = title.into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Button,
-            );
-            (galley.size().x + padding).max(42.0)
-        })
-        .sum();
-    tab_widths + 2.0 * order.len() as f32 + 4.0
+        .map(|&period| date_tab_width(ui, period, language, DATE_TAB_WIDTH))
+        .sum::<f32>()
+        + 2.0 * order.len() as f32
+        + 4.0
 }
 
 fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
@@ -4706,14 +4779,18 @@ fn custom_date_tabs(ui: &mut Ui, selected: &mut Period, order: &[Period]) {
     });
 }
 
+fn usage_middle(selected: Period, remembered: Period) -> Period {
+    if Period::MIDDLE.contains(&selected) {
+        selected
+    } else {
+        remembered
+    }
+}
+
 fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option<Period> {
     use egui::{Key, Modifiers, Popup, SetOpenCommand};
     let language = desktop_locale::language(ui);
-    let middle = if Period::MIDDLE.contains(selected) {
-        *selected
-    } else {
-        remembered
-    };
+    let middle = usage_middle(*selected, remembered);
     date_bar(ui, |ui| {
         let day = ui
             .add(date_tab(Period::Today, *selected, language))
@@ -4724,7 +4801,10 @@ fn usage_dates(ui: &mut Ui, selected: &mut Period, remembered: Period) -> Option
         }
         let active = *selected == middle;
         let response = ui
-            .add(date_tab(middle, *selected, language).min_size(egui::vec2(58.0, 22.0)))
+            .add(
+                date_tab(middle, *selected, language)
+                    .min_size(egui::vec2(MIDDLE_DATE_TAB_WIDTH, 22.0)),
+            )
             .on_hover_text(language.text(middle.title()));
         if response.clicked() {
             response.request_focus();
@@ -5542,12 +5622,15 @@ mod tests {
         };
         let mut view = SessionView {
             tool: Some(Tool::Claude),
-            query: "another session".into(),
+            search: SearchField {
+                query: "another session".into(),
+                ..Default::default()
+            },
             range: SessionRange::Today,
             ..SessionView::default()
         };
         view.open_from_home(Some((Tool::Codex, "fixture".into())));
-        assert!(view.query.is_empty() && view.tool.is_none());
+        assert!(view.search.query.is_empty() && view.tool.is_none());
         assert!(view.range == SessionRange::AllDates);
         view.update(Ok(SessionIndex::new(
             vec![
@@ -5712,6 +5795,184 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn projects_caption_exposes_the_range_at_compact_and_wide_sizes() {
+        for theme in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
+            for width in [212.5, 340.0, 900.0] {
+                let ctx = Context::default();
+                ctx.set_theme(theme);
+                let mut chrome = chrome::Chrome::default();
+                let mut view = ProjectView {
+                    range: ProjectRange::Last7,
+                    ..Default::default()
+                };
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 550.0));
+                let frame = |view: &mut ProjectView, chrome: &mut chrome::Chrome| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(viewport),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            for font in ui.style_mut().text_styles.values_mut() {
+                                font.size *= 1.2;
+                            }
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(15, 9))
+                                .show(ui, |ui| view.date_header(ui, chrome));
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output
+                };
+                frame(&mut view, &mut chrome);
+                assert_eq!(view.middle_range, ProjectRange::Last7);
+                view.range = ProjectRange::Today;
+                let output = frame(&mut view, &mut chrome);
+                for label in ["DAY", "7D", "TOTAL"] {
+                    let rect = output
+                        .shapes
+                        .iter()
+                        .find_map(|draw| {
+                            let egui::epaint::Shape::Text(text) = &draw.shape else {
+                                return None;
+                            };
+                            let rect = text.galley.rect.translate(text.pos.to_vec2());
+                            (text.galley.text() == label
+                                && viewport.intersect(draw.clip_rect).contains_rect(rect))
+                            .then_some(rect)
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{label} clipped in {theme:?} at {width} points")
+                        });
+                    assert_eq!(
+                        rect.center().y < 34.0,
+                        width >= 340.0,
+                        "{label} at {rect:?} in {theme:?} at {width} points"
+                    );
+                }
+                assert_eq!(view.range, ProjectRange::Today);
+                assert_eq!(view.middle_range, ProjectRange::Last7);
+            }
+        }
+    }
+
+    #[test]
+    fn projects_search_updates_when_the_new_range_arrives() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let names = ["Alpha workspace", "Beta workspace"];
+        let report = |range| {
+            Box::new(ProjectReport {
+                day: today,
+                range,
+                rows: names
+                    .map(|name| crate::projects::Project::new(Some(name.into()), name.into()))
+                    .into(),
+                totals: crate::scanner_report::empty_tool_counts(),
+            })
+        };
+        let mut view = ProjectView::default();
+        view.update(Ok(report(ProjectRange::Month)));
+        let frame = |view: &mut ProjectView, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 550.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.results_ui(ui, today, &Aliases::default(), currency);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut view, vec![]);
+        assert_eq!(view.matches, [0, 1]);
+        assert!(!view.search.open);
+
+        view.range = ProjectRange::Last7;
+        view.load();
+        view.search.focus = true;
+        frame(&mut view, vec![]);
+        assert!(view.search.open);
+        frame(&mut view, vec![egui::Event::Text("beta".into())]);
+        assert_eq!(view.search.query, "beta");
+        assert!(view.reset_scroll);
+        view.update(Ok(report(ProjectRange::Last7)));
+        frame(&mut view, vec![]);
+        assert_eq!(view.matches, [1]);
+        assert!(!view.reset_scroll);
+
+        frame(
+            &mut view,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(view.search.open && view.search.query.is_empty());
+        assert_eq!(view.matches, [0, 1]);
+    }
+
+    #[test]
+    fn project_search_launcher_keeps_focus_when_results_load() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let ctx = Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let mut view = ProjectView::default();
+        view.load();
+        let frame = |view: &mut ProjectView, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 550.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.results_ui(ui, today, &Aliases::default(), currency);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(&mut view, vec![]);
+        frame(&mut view, vec![key(egui::Key::Tab, true)]);
+        let launcher = ctx.memory(|memory| memory.focused()).unwrap();
+        assert!(!view.search.open);
+        view.update(Ok(Box::new(ProjectReport {
+            day: today,
+            range: ProjectRange::Month,
+            totals: crate::scanner_report::empty_tool_counts(),
+            rows: vec![],
+        })));
+        frame(&mut view, vec![key(egui::Key::Tab, false)]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(launcher));
+        frame(&mut view, vec![key(egui::Key::Enter, true)]);
+        assert!(view.search.open);
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(launcher));
     }
 
     #[test]

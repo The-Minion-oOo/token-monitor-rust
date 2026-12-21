@@ -943,3 +943,17 @@ I typed h in Rust Projects, saw one matching row, tabbed to it, and opened its 1
 ![Rust Projects rows in Dark at 340 by 550](assets/windows-matched/projects-rows-rust-dark-compact.jpg)
 
 ![Javis Projects rows in Dark at the same size](assets/windows-matched/projects-rows-javis-dark-compact.jpg)
+
+## Windows Projects date and search controls
+
+I compared both apps in Light at 900 × 700 and Dark at 340 × 550 using the same generated history. The headers show Day, Month, and Total on the right. Both apps reported 525 on Day, 735 on Month, and 945 on Total. The wide captures show Total and the compact captures show Month.
+
+In compact Rust Projects, selecting Month again opened the five middle ranges. Opening Search projects focused its input. Entering h, opening Settings, and returning kept the query and the 735-token Month total. Typing ha narrowed the list to the 175-token half-size project. The Project summary, search affordance, caption, and footer still differ.
+
+![Rust Projects Total in Light at 900 by 700](assets/windows-matched/projects-controls-rust-light-wide.jpg)
+
+![Javis Projects Total in Light at the same size](assets/windows-matched/projects-controls-javis-light-wide.jpg)
+
+![Rust Projects Month in Dark at 340 by 550](assets/windows-matched/projects-controls-rust-dark-compact.jpg)
+
+![Javis Projects Month in Dark at the same size](assets/windows-matched/projects-controls-javis-dark-compact.jpg)

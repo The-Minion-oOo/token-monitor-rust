@@ -23,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const CONTROLS_WIDTH: f32 = 142.0;
 const CAPTION_HEIGHT: f32 = 34.0;
+const CAPTION_MARK_WIDTH: f32 = 16.0;
+const CAPTION_CONTROL_WIDTH: f32 = 24.0;
 const HOME_DATES_WIDTH: f32 = 158.0;
 const HOME_HEADER_INLINE_WIDTH: f32 = 313.0;
 
@@ -196,7 +198,7 @@ impl Chrome {
         let right = ui.ctx().viewport_rect().right();
         let start = ui
             .horizontal(|ui| {
-                mark(ui, 16.0);
+                mark(ui, CAPTION_MARK_WIDTH);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.window_buttons(ui, true);
                     ui.allocate_ui_with_layout(
@@ -227,7 +229,32 @@ impl Chrome {
         date_width: f32,
         dates: impl FnOnce(&mut Ui),
     ) {
-        if ui.available_width() < HOME_HEADER_INLINE_WIDTH + date_width - HOME_DATES_WIDTH {
+        let inline_width = HOME_HEADER_INLINE_WIDTH + date_width - HOME_DATES_WIDTH;
+        self.header_with_date_rail(ui, date_width, inline_width, dates);
+    }
+
+    pub(super) fn projects_header(
+        &mut self,
+        ui: &mut Ui,
+        date_width: f32,
+        dates: impl FnOnce(&mut Ui),
+    ) {
+        ui.scope(|ui| {
+            let spacing = &mut ui.spacing_mut().item_spacing.x;
+            *spacing = spacing.min(6.0);
+            let caption_width = CAPTION_MARK_WIDTH + 4.0 * CAPTION_CONTROL_WIDTH + 5.0 * *spacing;
+            self.header_with_date_rail(ui, date_width, date_width + caption_width, dates);
+        });
+    }
+
+    fn header_with_date_rail(
+        &mut self,
+        ui: &mut Ui,
+        date_width: f32,
+        inline_width: f32,
+        dates: impl FnOnce(&mut Ui),
+    ) {
+        if ui.available_width() < inline_width {
             self.header(ui);
             let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
             ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
@@ -245,7 +272,7 @@ impl Chrome {
         ));
         let left = ui
             .horizontal(|ui| {
-                mark(ui, 16.0);
+                mark(ui, CAPTION_MARK_WIDTH);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(date_width, 28.0),
@@ -353,7 +380,8 @@ fn control(
     selected: bool,
     visible: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(CAPTION_CONTROL_WIDTH, 24.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
     if !visible && !response.hovered() && !response.has_focus() {
         return response;
