@@ -867,3 +867,20 @@ The Rust picker lists the supplied peer names and exact counts. Javis displays d
 The Windows captures used Day, Dark, the same 2,350-token fixture, and 1120 × 760 windows at 100% scaling.
 
 [Javis device picker](assets/windows-matched/dashboard-device-picker-javis.jpg) · [Rust device picker](assets/windows-matched/dashboard-device-picker-rust.jpg)
+
+## Dashboard device history
+
+I used the same generated retained days and live Today row for a selected device in both apps. Rust used a hosted Rust Hub, a connected Rust Hub, and a connected Javis Hub. The Javis comparison used the pinned Dashboard date-range code.
+
+| Range | Javis tokens | Rust tokens | Cost in both |
+| --- | ---: | ---: | ---: |
+| Yesterday | 80 | 80 | $0.25 |
+| Week | 100 | 100 | $0.25 |
+| Last 7 Days | 280 | 280 | $1.00 |
+| Last 30 Days | 305 | 305 | $1.25 |
+
+Switching to a second peer with History disabled left the period unavailable. The Rust tests covered a retained day overlapping live Today, a producer's midnight and daylight-saving change, and a producer clock change without a new History revision.
+
+The hosted All devices replay kept 290 Yesterday tokens and the same price (USD 0.25135) with a verified idle peer. All 290 tokens had prices. Disabling History for that peer made the derived total unavailable.
+
+Device-scoped Trends remains open.
