@@ -22,6 +22,8 @@ Use **Depth** to strengthen dividers and control edges. It shares the saved divi
 
 Choose a PNG or JPEG under **Background image**. The app keeps a copy in its profile. **Image opacity** stays separate from Glass. **Remove image** clears the profile copy. [Matched background image captures](WINDOWS_MATCHED_PARITY.md#windows-background-image)
 
+In **Settings → Main → View switcher**, drag a shown view or use the arrow keys on its reorder handle. Select a view to show or hide it. [Matched Main view controls](WINDOWS_MATCHED_PARITY.md#windows-main-view-switcher)
+
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
 ![Earlier Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
