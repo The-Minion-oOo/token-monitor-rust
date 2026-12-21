@@ -1042,3 +1042,25 @@ Both Home windows showed the saved title and 290 recorded tokens. Rust also show
 | --- | --- | --- |
 | Empty detail | [Window capture](assets/windows-matched/claude-before-reply-rust-detail.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-detail.jpg) |
 | Home with the saved title | [Window capture](assets/windows-matched/claude-before-reply-rust-home.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-home.jpg) |
+
+## Windows session reply token and price layout
+
+Both Windows apps opened the same generated Claude Code prompt on Today in Light and Dark at 340 × 550 and 900 × 700 with 100% scaling. Both showed 130 and 160 tokens, with the same input, output, and cache counts. The two replies had the same $0.001612 session estimate before formatting.
+
+| Reply | Input | Output | Cache read | Cache write | Rust estimate | Javis display |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 75 | 35 | 12 | 8 | $0.000912 | $0.0007 |
+| 2 | 55 | 25 | 80 | 0 | $0.000700 | $0.0009 |
+
+Rust applies the configured rate for each category. Javis divides the supplied session estimate by each reply's share of tokens and displays four decimal places. The fixture used $4 input, $16 output, $1 cache read, and $5 cache write per million tokens. [Javis session pricing](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/sessionDetail.js)
+
+Rust places the total and price along the right edge. When the breakdown and price need more room, Rust places the breakdown on its own line. Rust shows the model and reply time. Javis uses tighter spacing and wraps the long tool list in the compact window.
+
+For the live check, a third generated reply added 65 tokens. Both apps reported 355 tokens and returned the same three reply records. In Rust, the expanded prompt stayed open and Back kept keyboard focus. Enter returned focus to the session row.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Compact Light | [Rust](assets/windows-matched/session-reply-rust-compact-light.jpg) | [Javis](assets/windows-matched/session-reply-javis-compact-light.jpg) |
+| Compact Dark | [Rust](assets/windows-matched/session-reply-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-reply-javis-compact-dark.jpg) |
+| Wide Light | [Rust](assets/windows-matched/session-reply-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-reply-javis-wide-light.jpg) |
+| Wide Dark | [Rust](assets/windows-matched/session-reply-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-reply-javis-wide-dark.jpg) |

@@ -1771,13 +1771,10 @@ fn reply_ui(
     let mode = detail_tokens::Mode::read(ui);
     let language = desktop_locale::language(ui);
     ui.indent("reply", |ui| {
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let left = egui::Layout::left_to_right(egui::Align::Center);
         ui.horizontal(|ui| {
-            let label = turn
-                .operation
-                .map(|operation| operation.label().to_owned())
-                .unwrap_or_else(|| format!("AI Reply #{number}"));
-            ui.label(RichText::new(label).monospace());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(right, |ui| {
                 if turn.unavailable {
                     ui.label("Tokens unavailable");
                 } else {
@@ -1788,31 +1785,77 @@ fn reply_ui(
                         || format_tokens(total),
                     );
                 }
+                ui.with_layout(left, |ui| {
+                    let label = turn
+                        .operation
+                        .map(|operation| operation.label().to_owned())
+                        .unwrap_or_else(|| format!("AI Reply #{number}"));
+                    ui.add(egui::Label::new(RichText::new(label).monospace()).truncate());
+                });
             });
         });
-        if !turn.unavailable {
-            let counts = reply_counts(turn, |tokens| mode.count(tokens, language));
-            let exact = reply_counts(turn, format_tokens);
-            let note = format!(
-                "{exact}\nCache read {} · cache write {}\n{}",
-                format_tokens(turn.cache_read),
-                format_tokens(turn.cache_write),
-                if turn.reasoning_separate {
-                    "Reasoning is counted separately from output."
-                } else {
-                    "Reasoning is included in output when recorded."
+        let counts_id = ui.scope_id().with("reply-token-categories");
+        let counts =
+            (!turn.unavailable).then(|| reply_counts(turn, |tokens| mode.count(tokens, language)));
+        let show_counts = |ui: &mut Ui, counts: &str| {
+            ui.scope_builder(
+                egui::UiBuilder::new().scope_id(counts_id).layout(left),
+                |ui| {
+                    let exact = reply_counts(turn, format_tokens);
+                    let note = format!(
+                        "{exact}\nCache read {} · cache write {}\n{}",
+                        format_tokens(turn.cache_read),
+                        format_tokens(turn.cache_write),
+                        if turn.reasoning_separate {
+                            "Reasoning is counted separately from output."
+                        } else {
+                            "Reasoning is included in output when recorded."
+                        },
+                    );
+                    let label =
+                        egui::Label::new(RichText::new(counts).small().color(palette.secondary))
+                            .truncate();
+                    let label = if mode.enabled() {
+                        label.selectable(false).sense(egui::Sense::click())
+                    } else {
+                        label
+                    };
+                    let response = ui.add(label);
+                    mode.decorate(ui, response, || exact).on_hover_text(note);
                 },
             );
-            let label =
-                egui::Label::new(RichText::new(counts).small().color(palette.secondary)).truncate();
-            let label = if mode.enabled() {
-                label.selectable(false).sense(egui::Sense::click())
-            } else {
-                label
-            };
-            let response = ui.add(label);
-            mode.decorate(ui, response, || exact).on_hover_text(note);
+        };
+        let move_counts =
+            counts
+                .as_deref()
+                .zip(price.as_ref())
+                .is_some_and(|(counts, (price, _))| {
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let measure = |text: &str| {
+                        ui.painter()
+                            .layout_no_wrap(text.to_owned(), font.clone(), palette.secondary)
+                            .size()
+                            .x
+                    };
+                    measure(counts) + measure(price) + ui.spacing().item_spacing.x
+                        > ui.available_width()
+                });
+        if counts.is_some() || price.is_some() {
+            ui.horizontal(|ui| {
+                ui.with_layout(right, |ui| {
+                    if let Some((price, origin)) = &price {
+                        detail_price_label(ui, price, palette).on_hover_text(*origin);
+                    }
+                    if let Some(counts) = counts.as_deref().filter(|_| !move_counts) {
+                        show_counts(ui, counts);
+                    }
+                });
+            });
         }
+        if let Some(counts) = counts.as_deref().filter(|_| move_counts) {
+            show_counts(ui, counts);
+        }
+
         let metadata = turn
             .model
             .as_deref()
@@ -1822,35 +1865,28 @@ fn reply_ui(
                 .format("%Y-%m-%d %H:%M")
                 .to_string()
         });
-        let metadata = metadata
+        let mut metadata = metadata
             .into_iter()
             .chain(time)
             .collect::<Vec<_>>()
             .join(" · ");
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((price, origin)) = price {
-                    detail_price_label(ui, &price, palette).on_hover_text(origin);
-                }
-                if !metadata.is_empty() {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&metadata).small().color(palette.secondary),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&metadata);
-                    });
-                }
-            });
-        });
-        if !turn.tools.is_empty() {
-            let tools = turn.tools.join(", ");
-            ui.add(
-                egui::Label::new(RichText::new(&tools).small().color(palette.secondary)).truncate(),
-            )
-            .on_hover_text(&tools);
+        let tools = turn.tools.join(", ");
+        let draw_note = |ui: &mut Ui, note: &str| {
+            if !note.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(note).small().color(palette.secondary))
+                        .truncate(),
+                )
+                .on_hover_text(note);
+            }
+        };
+        if move_counts && !metadata.is_empty() && !tools.is_empty() {
+            metadata.push_str(" · ");
+            metadata.push_str(&tools);
+            draw_note(ui, &metadata);
+        } else {
+            draw_note(ui, &metadata);
+            draw_note(ui, &tools);
         }
     });
 }
@@ -2733,50 +2769,221 @@ mod tests {
     }
 
     #[test]
-    fn unpriced_reply_label_fits_compact_and_wide_in_both_themes() {
+    fn reply_tokens_and_prices_share_a_visible_right_edge_in_both_themes() {
         let fixture = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(fixture.path()).display();
         let mut turn = crate::transcripts::Turn::default();
         turn.input = 100;
         turn.model = Some("generated-unpriced-model".into());
-        let expected = "— (100 unpriced tokens)";
-        let label = detail_price_text(currency, None, turn.total()).unwrap();
-        for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
-            for width in [340.0, 900.0] {
-                let ctx = egui::Context::default();
-                ctx.set_theme(theme);
-                let viewport =
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(viewport),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        let palette = Palette::workspace(ui);
-                        reply_ui(
-                            ui,
-                            &turn,
-                            1,
-                            Some((label.clone(), "A rate was unavailable for this reply.")),
-                            palette,
-                            &Aliases::default(),
+        turn.tools = vec!["Read".into(), "Search".into(), "Review inventory".into()];
+        let mut detailed = crate::transcripts::Turn::default();
+        detailed.input = 12_345_678;
+        detailed.output = 234_567;
+        detailed.cache_read = 555_555;
+        detailed.reasoning = 2_931;
+        let priced = detail_price_text(currency, Some(0.0016), 0).unwrap();
+        let long =
+            "999,999,999.999999 USD for recorded turns and 999,999 unpriced tokens ".repeat(8);
+        for turn in [&turn, &detailed] {
+            let unpriced = detail_price_text(currency, None, turn.total()).unwrap();
+            let mixed = detail_price_text(currency, Some(12345.678901), 987_654_321).unwrap();
+            let expected_total = format_tokens(turn.total());
+            let expected_counts = reply_counts(turn, format_tokens);
+            for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+                for width in [340.0, 900.0] {
+                    for price in [
+                        Some(unpriced.as_str()),
+                        Some(priced.as_str()),
+                        Some(mixed.as_str()),
+                        Some(long.as_str()),
+                        None,
+                    ] {
+                        let ctx = egui::Context::default();
+                        ctx.set_theme(theme);
+                        let viewport =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.0));
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(viewport),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let palette = Palette::workspace(ui);
+                                reply_ui(
+                                    ui,
+                                    turn,
+                                    1,
+                                    price.map(|price| (price.to_owned(), "Generated reply price")),
+                                    palette,
+                                    &Aliases::default(),
+                                );
+                            },
                         );
-                    },
-                );
-                output.textures_delta.clear();
-                assert!(
-                    output.shapes.iter().any(|draw| {
-                        matches!(&draw.shape, egui::epaint::Shape::Text(text)
-                        if text.galley.text() == expected
-                            && viewport.intersect(draw.clip_rect).contains_rect(
-                                text.galley.rect.translate(text.pos.to_vec2())
-                            ))
-                    }),
-                    "{theme:?} at {width} points"
-                );
+                        output.textures_delta.clear();
+                        let find = |value: &str| {
+                            output.shapes.iter().find_map(|draw| {
+                                let egui::epaint::Shape::Text(text) = &draw.shape else {
+                                    return None;
+                                };
+                                (text.galley.text() == value).then(|| {
+                                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                                    let clip = viewport.intersect(draw.clip_rect);
+                                    assert!(
+                                        clip.expand(0.5).contains_rect(rect),
+                                        "{theme:?} at {width}, {value:?}: {rect:?} outside {clip:?}"
+                                    );
+                                    (rect, text.galley.elided)
+                                })
+                            })
+                        };
+                        let (total, _) = find(&expected_total).unwrap();
+                        let (counts, counts_elided) = find(&expected_counts).unwrap();
+                        assert!(!counts_elided, "{theme:?} at {width}, {expected_counts:?}");
+                        let (title, _) = find("AI Reply #1").unwrap();
+                        assert!(title.right() < total.left());
+                        if let Some(price) = price {
+                            let (cost, elided) = find(price).unwrap();
+                            assert_eq!(elided, price == long, "{theme:?} at {width}, {price:?}");
+                            assert!((total.right() - cost.right()).abs() <= 1.0);
+                            assert!(total.bottom() <= cost.top());
+                            assert!(counts.right() < cost.left() || counts.top() >= cost.bottom());
+                            if elided {
+                                assert!(counts.top() >= cost.bottom());
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn wrapped_reply_keeps_counts_focus_and_leaves_room_for_the_next_reply() {
+        use crate::transcripts::{PromptGroup, Turn};
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
+        let root = tempfile::tempdir().unwrap();
+        let settings = ModelSettings::open(root.path(), root.path());
+        let currency = currency::Settings::open(root.path()).display();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let mut first = Turn::default();
+        first.input = 12_345_678;
+        first.output = 234_567;
+        first.cache_read = 555_555;
+        first.reasoning = 2931;
+        first.time = chrono::DateTime::from_timestamp(1_700_000_000, 0);
+        first.model = Some("fixture-model".into());
+        first.reported_cost = Some(12345.6789);
+        first.tools = vec!["Read".into(), "Compare inventory".into()];
+        let counts = reply_counts(&first, format_tokens);
+        let price = detail_price_text(currency, first.reported_cost, 0).unwrap();
+        let mut second = Turn::default();
+        second.input = 13;
+        let turns = Turns {
+            canonical_session_id: None,
+            total: first.total() + second.total(),
+            rows: vec![first, second],
+            groups: vec![PromptGroup {
+                title: Some("Generated prompt".into()),
+                replies: 0..2,
+                reply_count: 2,
+                started_at: None,
+            }],
+            complete: true,
+        };
+        let session = Session {
+            tool: Tool::Claude,
+            id: "generated-reply-session".into(),
+            last_active_ms: None,
+            tokens: Tokens {
+                input: turns.total.try_into().unwrap(),
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let mut groups = PromptRows::default();
+        groups.prepare(&turns, (SessionRange::AllDates, day), false);
+        groups.toggle(0, &turns);
+        let mut frame = |width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    show_turns(ui, &turns, &session, &settings, currency, &mut groups);
+                },
+            );
+            detail_tokens::finish_frame(&ctx);
+            output.textures_delta.clear();
+            output
+        };
+        let wide = frame(900.0, vec![]);
+        let tree = wide.platform_output.accesskit_update.unwrap();
+        let (counts_id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(counts.as_str()))
+            .expect("token breakdown button");
+        let focus = egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: *counts_id,
+            data: None,
+        });
+        let wide_focused = frame(900.0, vec![focus]);
+        assert_eq!(
+            wide_focused.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
+        let narrow = frame(235.0, vec![]);
+        assert_eq!(
+            narrow.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(235.0, vec![enter]);
+        let exact = frame(235.0, vec![]);
+        let position = |matches: &dyn Fn(&str) -> bool| {
+            exact.shapes.iter().find_map(|draw| {
+                let egui::epaint::Shape::Text(text) = &draw.shape else {
+                    return None;
+                };
+                matches(text.galley.text()).then(|| text.galley.rect.translate(text.pos.to_vec2()))
+            })
+        };
+        let cost = position(&|text| text == price).expect("first reply price");
+        let count = position(&|text| text == counts).expect("first reply exact counts");
+        let metadata =
+            position(&|text| text.contains("Compare inventory")).expect("first reply tools");
+        let next = position(&|text| text == "AI Reply #2").expect("second reply header");
+        assert!(cost.bottom() <= count.top());
+        assert!(count.bottom() <= metadata.top());
+        assert!(metadata.bottom() <= next.top());
+        assert_eq!(
+            exact.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
     }
 
     #[test]
