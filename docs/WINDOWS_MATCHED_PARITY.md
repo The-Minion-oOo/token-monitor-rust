@@ -1212,3 +1212,16 @@ I changed the fixture rate to 0.90 EUR per USD, returned to Home, and reopened b
 | --- | --- |
 | Rust | ![Rust Main with a saved EUR rate of 0.90](assets/windows-matched/main-currency-rust.jpg) |
 | Javis v0.109.0 | [Javis Main with a saved EUR rate of 0.90](assets/windows-matched/main-currency-javis.jpg) |
+
+## Windows view switcher
+
+I compared Settings → Main in Rust and Javis v0.109.0 in 760 × 760 windows at 100% scaling. Both used the same synthetic backdrop and showed 290 Today tokens.
+
+I moved Tools ahead of Home with Arrow Up on the Rust reorder grip and by dragging in Javis. After hiding Home and leaving Settings, both apps showed Tools. Both reopened on Tools with Home hidden. Showing Home again restored its position after Tools.
+
+| Reopened with Home hidden | Window capture |
+| --- | --- |
+| Rust | ![Rust Main settings with Tools first and Home hidden](assets/windows-matched/main-view-switcher-rust.jpg) |
+| Javis v0.109.0 | [Javis Main settings with Tools first and Home hidden](assets/windows-matched/main-view-switcher-javis.jpg) |
+
+Rust profiles without view preferences start with the existing 13 switcher entries shown. Javis defaults to hiding Status. Rust tests cover the last-view guard, a failed save, stable keyboard focus across two moves, and the positions of hidden views.

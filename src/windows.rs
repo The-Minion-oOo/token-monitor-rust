@@ -49,6 +49,7 @@ mod tool_limits;
 mod tools_usage;
 mod top_ups;
 mod tray;
+mod workspace_views;
 
 use crate::android_sync::AndroidSync;
 use crate::desktop_import;
@@ -1496,8 +1497,10 @@ fn sum_day_counts(mut counts: impl Iterator<Item = Option<ByTool<u64>>>) -> Opti
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 enum Page {
+    #[serde(rename = "home")]
     Usage,
     Tools,
     Models,
@@ -1511,6 +1514,7 @@ enum Page {
     Subscriptions,
     TopUps,
     Dashboard,
+    #[serde(other)]
     Settings,
 }
 
@@ -2141,6 +2145,7 @@ struct TrayApp {
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
+    workspace_views: workspace_views::Settings,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
     session_view: SessionView,
@@ -2254,7 +2259,7 @@ impl TrayApp {
             collector.set_tray_quota(true);
         }
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
-        Ok(Self {
+        let mut app = Self {
             tray,
             edge_dock,
             bubble,
@@ -2286,6 +2291,7 @@ impl TrayApp {
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
+            workspace_views: workspace_views::Settings::open(&state_root),
             billing: Arc::clone(&billing),
             page: Page::Usage,
             session_view: SessionView::default(),
@@ -2344,7 +2350,9 @@ impl TrayApp {
             reported_history: None,
             reported_currency: None,
             reported_appearance: None,
-        })
+        };
+        app.set_page(app.workspace_views.first(), &ctx);
+        Ok(app)
     }
 
     fn limits(&mut self, page: Page) -> Option<&mut codex_limits::Limits> {
@@ -3518,30 +3526,18 @@ impl TrayApp {
                     };
                     let (switcher, _) =
                         egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                            for (label, page) in [
-                                (Text::Home, Page::Usage),
-                                (Text::Tools, Page::Tools),
-                                (Text::Models, Page::Models),
-                                (Text::Dashboard, Page::Dashboard),
-                                (Text::Projects, Page::Projects),
-                                (Text::Sessions, Page::Sessions),
-                                (Text::CodexLimits, Page::CodexLimits),
-                                (Text::ClaudeLimits, Page::ClaudeLimits),
-                                (Text::ToolQuotas, Page::ToolLimits),
-                                (Text::Status, Page::ProviderStatus),
-                                (Text::Plugins, Page::Plugins),
-                                (Text::Subscriptions, Page::Subscriptions),
-                                (Text::TopUps, Page::TopUps),
-                            ] {
-                                if page != current
-                                    && ui.button(desktop_locale::text(ui, label)).clicked()
-                                {
-                                    if page == Page::Dashboard {
-                                        self.dashboard_tab = DashboardTab::Overview;
-                                    }
-                                    self.set_page(page, ui.ctx());
-                                    ui.close();
+                            let selected =
+                                self.workspace_views.visible().find_map(|(page, label)| {
+                                    (page != current
+                                        && ui.button(desktop_locale::text(ui, label)).clicked())
+                                    .then_some(page)
+                                });
+                            if let Some(page) = selected {
+                                if page == Page::Dashboard {
+                                    self.dashboard_tab = DashboardTab::Overview;
                                 }
+                                self.set_page(page, ui.ctx());
+                                ui.close();
                             }
                             if ui
                                 .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
