@@ -155,6 +155,11 @@ impl Chrome {
         if let Some(error) = self.window_error {
             ui.small(error);
         }
+    }
+
+    pub(super) fn taskbar_settings(&mut self, ui: &mut Ui) {
+        ui.separator();
+        ui.small("Window & taskbar");
         let mut hidden = self.hide_taskbar;
         if ui.checkbox(&mut hidden, "Hide taskbar icon").changed() {
             self.save_taskbar_visibility(hidden);
