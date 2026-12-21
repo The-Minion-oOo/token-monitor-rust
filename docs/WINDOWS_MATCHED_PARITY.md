@@ -957,3 +957,17 @@ In compact Rust Projects, selecting Month again opened the five middle ranges. O
 ![Rust Projects Month in Dark at 340 by 550](assets/windows-matched/projects-controls-rust-dark-compact.jpg)
 
 ![Javis Projects Month in Dark at the same size](assets/windows-matched/projects-controls-javis-dark-compact.jpg)
+
+## Windows project period estimate
+
+I replayed 3,160 generated sessions with the same custom prices. Today matched Javis at 28,000 tokens, $0.2304 USD, and zero unpriced tokens. The Rust replay also checked Last 7 days, Month, and Last 30 days. Scanner fixtures cover explicit free LM Studio usage, missing prices, and priced Unassigned usage.
+
+I compared the same 525-token Projects Day in Light at 900 × 700 and Dark at 340 × 550. Rust displayed $0.00418 USD and Javis displayed $0.0042 at its usual precision. Filtering Rust to the 175-token half-size project left the period headline at 525 tokens and $0.00418 USD.
+
+![Rust Projects estimate in Light at 900 by 700](assets/windows-matched/projects-headline-rust-light-wide.jpg)
+
+![Javis Projects estimate in Light at the same size](assets/windows-matched/projects-headline-javis-light-wide.jpg)
+
+![Rust Projects estimate in Dark at 340 by 550](assets/windows-matched/projects-headline-rust-dark-compact.jpg)
+
+![Javis Projects estimate in Dark at the same size](assets/windows-matched/projects-headline-javis-dark-compact.jpg)
