@@ -1164,3 +1164,14 @@ I also checked **System** with Acrylic and a 70% tint. The same value appeared i
 | --- | --- | --- |
 | 35% | ![Rust Glass tint at 35 percent](assets/windows-matched/glass-tint-rust-default.jpg) | [Javis Glass tint at 35 percent](assets/windows-matched/glass-tint-javis-default.jpg) |
 | 100% | [Rust Glass tint at 100 percent after reopening](assets/windows-matched/glass-tint-rust-full.jpg) | [Javis Glass tint at 100 percent](assets/windows-matched/glass-tint-javis-full.jpg) |
+
+## Windows Depth
+
+I compared Depth **0** and **100** in Rust and Javis v0.109.0. Both apps used the same 290 generated Today tokens, a 760 × 760 Light window at 100% scaling, the generated background, and a **70% Glass tint**.
+
+Depth 100 makes dividers and the main-window control outlines stronger. I saved 100 in Rust and reopened the same profile. The setting carried over, and Glass stayed at 70%. A workspace style test checks Dashboard dividers take the same Depth and verifies that text, selection outlines, and Glass are independent.
+
+| Depth | Rust | Javis |
+| --- | --- | --- |
+| 0 | [Rust Appearance at Depth 0](assets/windows-matched/glass-depth-rust-default.jpg) | [Javis Appearance at Depth 0](assets/windows-matched/glass-depth-javis-default.jpg) |
+| 100 | ![Rust Appearance at Depth 100 after reopening](assets/windows-matched/glass-depth-rust-full.jpg) | [Javis Appearance at Depth 100](assets/windows-matched/glass-depth-javis-full.jpg) |
