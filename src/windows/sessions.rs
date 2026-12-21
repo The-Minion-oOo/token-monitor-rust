@@ -2858,6 +2858,135 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_reply_keeps_counts_focus_and_leaves_room_for_the_next_reply() {
+        use crate::transcripts::{PromptGroup, Turn};
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        detail_tokens::configure(&ctx, true, detail_tokens::Units::Western);
+        let root = tempfile::tempdir().unwrap();
+        let settings = ModelSettings::open(root.path(), root.path());
+        let currency = currency::Settings::open(root.path()).display();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let mut first = Turn::default();
+        first.input = 12_345_678;
+        first.output = 234_567;
+        first.cache_read = 555_555;
+        first.reasoning = 2931;
+        first.time = chrono::DateTime::from_timestamp(1_700_000_000, 0);
+        first.model = Some("fixture-model".into());
+        first.reported_cost = Some(12345.6789);
+        first.tools = vec!["Read".into(), "Compare inventory".into()];
+        let counts = reply_counts(&first, format_tokens);
+        let price = detail_price_text(currency, first.reported_cost, 0).unwrap();
+        let mut second = Turn::default();
+        second.input = 13;
+        let turns = Turns {
+            canonical_session_id: None,
+            total: first.total() + second.total(),
+            rows: vec![first, second],
+            groups: vec![PromptGroup {
+                title: Some("Generated prompt".into()),
+                replies: 0..2,
+                reply_count: 2,
+                started_at: None,
+            }],
+            complete: true,
+        };
+        let session = Session {
+            tool: Tool::Claude,
+            id: "generated-reply-session".into(),
+            last_active_ms: None,
+            tokens: Tokens {
+                input: turns.total.try_into().unwrap(),
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let mut groups = PromptRows::default();
+        groups.prepare(&turns, (SessionRange::AllDates, day), false);
+        groups.toggle(0, &turns);
+        let mut frame = |width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= 1.2;
+                    }
+                    show_turns(ui, &turns, &session, &settings, currency, &mut groups);
+                },
+            );
+            detail_tokens::finish_frame(&ctx);
+            output.textures_delta.clear();
+            output
+        };
+        let wide = frame(900.0, vec![]);
+        let tree = wide.platform_output.accesskit_update.unwrap();
+        let (counts_id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(counts.as_str()))
+            .expect("token breakdown button");
+        let focus = egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: *counts_id,
+            data: None,
+        });
+        let wide_focused = frame(900.0, vec![focus]);
+        assert_eq!(
+            wide_focused.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
+        let narrow = frame(235.0, vec![]);
+        assert_eq!(
+            narrow.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(235.0, vec![enter]);
+        let exact = frame(235.0, vec![]);
+        let position = |matches: &dyn Fn(&str) -> bool| {
+            exact.shapes.iter().find_map(|draw| {
+                let egui::epaint::Shape::Text(text) = &draw.shape else {
+                    return None;
+                };
+                matches(text.galley.text()).then(|| text.galley.rect.translate(text.pos.to_vec2()))
+            })
+        };
+        let cost = position(&|text| text == price).expect("first reply price");
+        let count = position(&|text| text == counts).expect("first reply exact counts");
+        let metadata =
+            position(&|text| text.contains("Compare inventory")).expect("first reply tools");
+        let next = position(&|text| text == "AI Reply #2").expect("second reply header");
+        assert!(cost.bottom() <= count.top());
+        assert!(count.bottom() <= metadata.top());
+        assert!(metadata.bottom() <= next.top());
+        assert_eq!(
+            exact.platform_output.accesskit_update.unwrap().focus,
+            *counts_id
+        );
+    }
+
+    #[test]
     fn search_and_sort_stay_named_and_available_when_price_wraps() {
         use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
 
