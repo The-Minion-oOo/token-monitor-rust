@@ -277,11 +277,16 @@ impl State {
         if !histories.matches(&feed.devices) {
             return None;
         }
+        let first = today.checked_sub_days(Days::new(369))?;
+        let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
         match &self.scope {
-            Scope::Peer(id) => Some(RetainedTrends {
-                days: Arc::clone(histories.device(id)?.trend_days()?),
-                partial: false,
-            }),
+            Scope::Peer(id) => {
+                let (days, partial) = histories.device(id)?.trends_in(first, last)?;
+                Some(RetainedTrends {
+                    days: Arc::clone(days),
+                    partial,
+                })
+            }
             Scope::Local => None,
             Scope::All => {
                 let peers: Vec<_> = feed
@@ -289,23 +294,25 @@ impl State {
                     .map(|peer| {
                         histories
                             .device(&peer.id)
-                            .and_then(|history| history.trend_days().map(Arc::as_ref))
+                            .and_then(|history| history.trends_in(first, last))
                     })
                     .collect();
-                let first = today.checked_sub_days(Days::new(369))?;
-                let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
                 let mut days = TrendDays::new();
-                for source in local
-                    .into_iter()
-                    .chain(peers.iter().filter_map(|source| *source))
-                {
+                for source in local.into_iter().chain(
+                    peers
+                        .iter()
+                        .filter_map(|source| source.map(|(days, _)| days.as_ref())),
+                ) {
                     for (&day, usage) in source.range(first..=last) {
                         days.entry(day).or_default().add(usage);
                     }
                 }
                 Some(RetainedTrends {
                     days: Arc::new(days),
-                    partial: local.is_none() || peers.iter().any(Option::is_none),
+                    partial: local.is_none()
+                        || peers
+                            .iter()
+                            .any(|peer| peer.is_none_or(|(_, partial)| partial)),
                 })
             }
         }

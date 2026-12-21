@@ -64,6 +64,7 @@ impl DeviceHistories {
 pub(crate) struct DeviceHistory {
     overview: Option<OverviewDays>,
     trends: Option<Arc<trends::TrendDays>>,
+    missing_detail: Vec<NaiveDate>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
     zone: Option<chrono_tz::Tz>,
@@ -103,10 +104,25 @@ impl DeviceHistory {
         ]
         .iter()
         .any(|value| value.as_u64().is_some_and(|count| count > 0));
+        let missing_detail = history["dailyTotals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let date = parse_date(row["date"].as_str()?)?;
+                let compact = trends::TrendAmount::read(row)?;
+                let detailed = trends.as_ref().and_then(|days| days.get(&date));
+                let missing = detailed.map_or(compact.tokens > 0 || compact.usd > 0.0, |day| {
+                    compact.tokens > day.total.tokens
+                });
+                missing.then_some(date)
+            })
+            .collect();
         let clock = &row["periodWindows"];
         Some(Self {
             overview,
             trends,
+            missing_detail,
             snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
             ends_at: clock["today"]["endsAt"]
                 .as_str()
@@ -120,10 +136,20 @@ impl DeviceHistory {
         })
     }
 
-    pub(crate) fn trend_days(&self) -> Option<&Arc<trends::TrendDays>> {
-        self.trends
+    pub(crate) fn trends_in(
+        &self,
+        first: NaiveDate,
+        last: NaiveDate,
+    ) -> Option<(&Arc<trends::TrendDays>, bool)> {
+        let days = self
+            .trends
             .as_ref()
-            .filter(|days| !days.is_empty() || !self.retained_activity)
+            .filter(|days| !days.is_empty() || !self.retained_activity)?;
+        let partial = self
+            .missing_detail
+            .iter()
+            .any(|day| (first..=last).contains(day));
+        Some((days, partial))
     }
 
     fn overview_days(history: &Value) -> Option<OverviewDays> {
@@ -418,15 +444,24 @@ mod tests {
             "historyAvailable": true,
             "history": {"daily": []}
         });
+        let yesterday = parse_date("2026-12-15").unwrap();
+        let today = parse_date("2026-12-16").unwrap();
+        let idle = DeviceHistory::read(&row).unwrap();
+        let (days, partial) = idle.trends_in(yesterday, today).unwrap();
+        assert!(days.is_empty() && !partial);
+        row["history"]["dailyTotals"] = json!([{"date": today, "tokens": 5}]);
         assert!(
             DeviceHistory::read(&row)
                 .unwrap()
-                .trend_days()
-                .unwrap()
-                .is_empty()
+                .trends_in(yesterday, today)
+                .is_none()
         );
-        row["history"]["dailyTotals"] = json!([{"date": "2026-12-15", "tokens": 5}]);
-        assert!(DeviceHistory::read(&row).unwrap().trend_days().is_none());
+
+        row["history"]["daily"] = json!([{"date": yesterday, "tokens": 10}]);
+        let mixed = DeviceHistory::read(&row).unwrap();
+        let (days, partial) = mixed.trends_in(yesterday, today).unwrap();
+        assert!(partial && days.contains_key(&yesterday));
+        assert!(!mixed.trends_in(yesterday, yesterday).unwrap().1);
     }
 
     #[test]

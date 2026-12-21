@@ -21,7 +21,7 @@ pub(crate) struct TrendAmount {
 }
 
 impl TrendAmount {
-    fn read(row: &Value) -> Option<Self> {
+    pub(super) fn read(row: &Value) -> Option<Self> {
         let tokens = count(&row["tokens"])?;
         let usd = cost(&row["cost"]);
         let unpriced = usd.map_or(tokens, |_| count(&row["unpricedTokens"]).unwrap_or(0));
