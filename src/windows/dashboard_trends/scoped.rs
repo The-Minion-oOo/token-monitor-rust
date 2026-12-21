@@ -127,13 +127,15 @@ fn project<'a>(
     query: Query,
     picks: &BTreeSet<&str>,
 ) -> Vec<Point<'a>> {
-    let Some((&oldest, _)) = report.days.first_key_value() else {
+    let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
+    let mut available = report.days.range(..=last);
+    let Some((&oldest, _)) = available.next() else {
         return Vec::new();
     };
-    let end = report
-        .days
-        .last_key_value()
-        .map_or(today, |(&last, _)| last.max(today));
+    let end = available
+        .next_back()
+        .map_or(oldest, |(&last, _)| last)
+        .max(today);
     let offset = match query.extended {
         Some(ExtendedRange::All) => 369,
         Some(range) => range.days() - 1,
@@ -385,6 +387,29 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_future_history_does_not_move_the_current_device_range() {
+        let today = "2026-12-16".parse().unwrap();
+        let tomorrow = "2026-12-17".parse().unwrap();
+        let future = "2099-01-01".parse().unwrap();
+        let report = RetainedTrends {
+            days: Arc::new(BTreeMap::from([
+                (today, TrendDay::default()),
+                (tomorrow, TrendDay::default()),
+                (future, TrendDay::default()),
+            ])),
+            partial: false,
+        };
+        let points = project(&report, today, Query::default(), &BTreeSet::new());
+        assert_eq!(points.last().unwrap().date, tomorrow);
+        assert!(
+            points
+                .iter()
+                .any(|point| point.date == today && point.recorded)
+        );
+        assert!(!points.iter().any(|point| point.date == future));
+    }
 
     #[test]
     fn tool_projection_preserves_colliding_labels_and_all_tool_segments() {

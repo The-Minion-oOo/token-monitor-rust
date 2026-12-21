@@ -63,7 +63,7 @@ impl DeviceHistories {
 #[derive(Debug)]
 pub(crate) struct DeviceHistory {
     overview: Option<OverviewDays>,
-    pub(crate) trends: Option<Arc<trends::TrendDays>>,
+    trends: Option<Arc<trends::TrendDays>>,
     snapshot_day: Option<NaiveDate>,
     ends_at: Option<DateTime<Utc>>,
     zone: Option<chrono_tz::Tz>,
@@ -118,6 +118,12 @@ impl DeviceHistory {
             retained_activity,
             snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
         })
+    }
+
+    pub(crate) fn trend_days(&self) -> Option<&Arc<trends::TrendDays>> {
+        self.trends
+            .as_ref()
+            .filter(|days| !days.is_empty() || !self.retained_activity)
     }
 
     fn overview_days(history: &Value) -> Option<OverviewDays> {
@@ -404,6 +410,23 @@ mod tests {
                 .tokens,
             100
         );
+    }
+
+    #[test]
+    fn compact_only_usage_is_not_empty_detailed_history() {
+        let mut row = json!({
+            "historyAvailable": true,
+            "history": {"daily": []}
+        });
+        assert!(
+            DeviceHistory::read(&row)
+                .unwrap()
+                .trend_days()
+                .unwrap()
+                .is_empty()
+        );
+        row["history"]["dailyTotals"] = json!([{"date": "2026-12-15", "tokens": 5}]);
+        assert!(DeviceHistory::read(&row).unwrap().trend_days().is_none());
     }
 
     #[test]

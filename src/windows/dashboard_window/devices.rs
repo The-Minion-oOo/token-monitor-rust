@@ -279,7 +279,7 @@ impl State {
         }
         match &self.scope {
             Scope::Peer(id) => Some(RetainedTrends {
-                days: Arc::clone(histories.device(id)?.trends.as_ref()?),
+                days: Arc::clone(histories.device(id)?.trend_days()?),
                 partial: false,
             }),
             Scope::Local => None,
@@ -289,16 +289,17 @@ impl State {
                     .map(|peer| {
                         histories
                             .device(&peer.id)
-                            .and_then(|history| history.trends.as_deref())
+                            .and_then(|history| history.trend_days().map(Arc::as_ref))
                     })
                     .collect();
                 let first = today.checked_sub_days(Days::new(369))?;
+                let last = crate::hub::history::dashboard::trends::latest_producer_date(today);
                 let mut days = TrendDays::new();
                 for source in local
                     .into_iter()
                     .chain(peers.iter().filter_map(|source| *source))
                 {
-                    for (&day, usage) in source.range(first..) {
+                    for (&day, usage) in source.range(first..=last) {
                         days.entry(day).or_default().add(usage);
                     }
                 }

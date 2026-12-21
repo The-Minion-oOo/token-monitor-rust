@@ -1,10 +1,17 @@
 use crate::hub::devices::{cost, count};
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(crate) type TrendDays = BTreeMap<NaiveDate, TrendDay>;
 pub(crate) type TrendSeries = BTreeMap<String, TrendAmount>;
+
+pub(crate) fn latest_producer_date(local_day: NaiveDate) -> NaiveDate {
+    // At most 26 hours separate civil time zones, so a peer can be two dates ahead.
+    local_day
+        .checked_add_days(Days::new(2))
+        .unwrap_or(local_day)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TrendAmount {
@@ -108,7 +115,12 @@ pub(crate) fn validate_series(total: TrendAmount, series: &mut TrendSeries) {
         .values()
         .map(|amount| amount.tokens - amount.unpriced)
         .sum::<u128>();
-    if usd > total.usd + 1e-9 || priced > total.tokens - total.unpriced {
+    let priced_total = total.tokens - total.unpriced;
+    let tolerance = (total.usd.abs() * 1e-12).max(1e-9);
+    if usd > total.usd + tolerance
+        || priced > priced_total
+        || (priced == priced_total && priced > 0 && total.usd - usd > tolerance)
+    {
         for amount in series.values_mut() {
             amount.usd = 0.0;
             amount.unpriced = amount.tokens;
@@ -178,12 +190,19 @@ mod tests {
     fn contradictory_series_prices_do_not_become_complete_when_filtered() {
         let day = TrendDay::read(&json!({
             "tokens": 100, "cost": 1.0,
-            "perClient": {"codex": {"tokens": 100, "cost": 1.0}},
+            "perClient": {"codex": {"tokens": 100, "cost": 0.5}},
             "perModel": {"fixture-model": {"tokens": 100, "cost": 2.0}}
         }))
         .unwrap();
         assert_eq!(day.total.usd, 1.0);
-        assert_eq!(day.tools["codex"].usd, 1.0);
+        assert_eq!(
+            day.tools["codex"],
+            TrendAmount {
+                tokens: 100,
+                usd: 0.0,
+                unpriced: 100
+            }
+        );
         assert_eq!(
             day.models["fixture-model"],
             TrendAmount {
