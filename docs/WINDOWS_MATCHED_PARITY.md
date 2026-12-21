@@ -1079,3 +1079,18 @@ A third generated reply brought both apps to 355 tokens. Rust showed the new rep
 | Compact Dark | [Rust](assets/windows-matched/session-spacing-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-spacing-javis-compact-dark.jpg) |
 | Wide Light | [Rust](assets/windows-matched/session-spacing-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-spacing-javis-wide-light.jpg) |
 | Wide Dark | [Rust](assets/windows-matched/session-spacing-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-spacing-javis-wide-dark.jpg) |
+
+## Windows session totals disclosure
+
+Both Windows apps opened the same generated Claude Code conversation on Today in Light and Dark at 340 × 550 and 900 × 700 at 100% scaling. Both showed 130- and 160-token replies for a total of 290 tokens.
+
+Rust puts the selected date range and the all-dates breakdown under **This device · Session totals**, above the prompt list. Javis shows the device label there. In Rust, Tab focused the disclosure, and Enter showed the 290 recorded tokens for Today and the all-dates categories. A third reply brought both apps to 355 tokens. The open Rust summary updated and kept keyboard focus. Enter closed it again.
+
+The date-range test verified a measured zero, mixed available and unavailable replies, a reply outside the selected day, and a day with no recorded replies. The partial-usage note stays visible when the summary is closed.
+
+| Window | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Compact Light | [Rust](assets/windows-matched/session-summary-rust-compact-light.jpg) | [Javis](assets/windows-matched/session-summary-javis-compact-light.jpg) |
+| Compact Dark | [Rust](assets/windows-matched/session-summary-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-compact-dark.jpg) |
+| Wide Light | [Rust](assets/windows-matched/session-summary-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-light.jpg) |
+| Wide Dark | [Rust](assets/windows-matched/session-summary-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-dark.jpg) |

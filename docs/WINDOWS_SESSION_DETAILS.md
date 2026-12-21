@@ -6,6 +6,8 @@ A live Claude Code row can open its local transcript before the first recorded r
 
 Each reply keeps its token total and price on the right. Narrow replies move the token breakdown to a separate line. [Matched reply captures](WINDOWS_MATCHED_PARITY.md#windows-session-reply-token-and-price-layout) · [Current Windows detail layout](WINDOWS_MATCHED_PARITY.md#windows-session-detail-spacing)
 
+Open **This device · Session totals** for the selected date range and the all-dates token categories. Partial and missing usage messages stay visible above the replies. [Matched captures](WINDOWS_MATCHED_PARITY.md#windows-session-totals-disclosure)
+
 ![Archived Codex session showing its prompt groups and the expanded first reply.](assets/windows-final-codex-replies.jpg)
 
 [Earlier window capture](assets/windows-session-details.jpg)
