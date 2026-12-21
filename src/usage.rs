@@ -3561,6 +3561,33 @@ mod tests {
     }
 
     #[test]
+    fn project_headline_includes_priced_unassigned_and_distinguishes_explicit_free_usage() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let data = br#"{
+          "groupBy":"client,workspace,session,model",
+          "entries":[
+            {"client":"lmstudio","model":"local","workspaceKey":"fixture","input":11,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0},
+            {"client":"lmstudio","model":"local","workspaceKey":"fixture","input":7,"output":0,"cacheRead":0,"cacheWrite":0},
+            {"client":"codex","model":"example","workspaceKey":"fixture","input":17,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0},
+            {"client":"claude","model":"example","workspaceKey":null,"input":13,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.13}
+          ]
+        }"#;
+        let report = read_projects(
+            &serde_json::from_slice(data).unwrap(),
+            day,
+            ProjectRange::Today,
+        )
+        .unwrap();
+
+        assert_eq!(report.headline.tokens, 48);
+        assert_eq!(report.headline.unpriced_tokens, 24);
+        assert_eq!(report.headline.cost_usd, Some(0.13));
+        let unassigned = report.rows.iter().find(|row| row.key.is_none()).unwrap();
+        assert_eq!(unassigned.cost.usd, 0.13);
+        assert_eq!(unassigned.cost.unpriced, 0);
+    }
+
+    #[test]
     fn grouped_costs_distinguish_free_local_usage_and_missing_prices() {
         let mut cost = SessionCost::default();
         cost.record(Tool::LmStudio, Some(0.0), 4);
