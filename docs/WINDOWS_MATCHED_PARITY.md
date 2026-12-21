@@ -1008,3 +1008,15 @@ Javis also shows a generation rate on the archived session and a context meter o
 | --- | --- | --- |
 | Light, 900 × 700, unfiltered | [Sessions rows](assets/windows-matched/sessions-rows-rust-light-wide.jpg) | [Sessions rows](assets/windows-matched/sessions-rows-javis-light-wide.jpg) |
 | Dark, 340 × 390, filtered | [Sessions rows](assets/windows-matched/sessions-rows-rust-dark-compact.jpg) | [Sessions rows](assets/windows-matched/sessions-rows-javis-dark-compact.jpg) |
+
+## Late Claude Code process registry
+
+I opened Day in both apps at 900 × 700 with Light selected and the same generated 290-token Claude Code session. The Windows process registry was absent when Sessions opened. The replay created a Waiting record after the transcript was already visible and checked renewal for 32 seconds. [Replay](../benchmarks/windows_claude_process_activity.py)
+
+Both apps showed Running from the transcript, switched to Waiting when the record appeared, and then showed Idle when the valid record changed. A record with a different creation time returned the row to Running. Restoring the process identity brought back Waiting. Exiting the test process returned to Running even with its record still on disk. The generated transcript and token total stayed the same throughout.
+
+Rust shows Waiting below the model. Javis uses a colored indicator beside the session title and renders its own window material.
+
+| Rust | Javis v0.109.0 |
+| --- | --- |
+| [Waiting window](assets/windows-matched/claude-registry-rust-wide.jpg) | [Waiting window](assets/windows-matched/claude-registry-javis-wide.jpg) |
