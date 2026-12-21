@@ -789,8 +789,8 @@ impl SessionView {
         if let Some(id) = session_detail_id(row.session.tool, &row.session.id, canonical) {
             session_id_line(ui, &id, palette);
         }
-        ui.small(RichText::new("This device").color(palette.secondary));
         if row.is_retained() {
+            ui.small(RichText::new("This device").color(palette.secondary));
             if let Some((day, tokens)) = row.coverage(scope.0, scope.1) {
                 if let Some(day) = day {
                     ui.small(day.to_string());
@@ -802,37 +802,36 @@ impl SessionView {
             ui.small("Cost, token categories, and replies are unavailable for retained usage.");
             return;
         }
-        ui.separator();
-        egui::CollapsingHeader::new("Session totals across all dates")
-            .id_salt(("session-totals", row.session.tool.name(), &row.session.id))
-            .show(ui, |ui| session_usage(ui, &row.session, &models.aliases));
+        let (tokens, measured, unavailable) = if let Some(Ok(turns)) = turns {
+            self.prompts.prepare(turns, scope, self.prompts_by_tokens);
+            self.prompts.groups.iter().fold(
+                (0, false, false),
+                |(total, measured, unavailable), group| {
+                    (
+                        total + group.tokens,
+                        measured || group.measured,
+                        unavailable || group.unavailable,
+                    )
+                },
+            )
+        } else {
+            (0, false, false)
+        };
+        session_totals_summary(
+            ui,
+            &row.session,
+            &models.aliases,
+            palette,
+            measured.then_some((tokens, unavailable)),
+        );
         match turns {
             Some(Ok(turns)) => {
-                self.prompts.prepare(turns, scope, self.prompts_by_tokens);
                 if self.prompts.groups.is_empty() && !turns.rows.is_empty() {
                     ui.small("No recorded replies in this date range.");
-                } else if !self.prompts.groups.is_empty() {
-                    let (tokens, measured, unavailable) = self.prompts.groups.iter().fold(
-                        (0, false, false),
-                        |(total, measured, unavailable), group| {
-                            (
-                                total + group.tokens,
-                                measured || group.measured,
-                                unavailable || group.unavailable,
-                            )
-                        },
-                    );
-                    if measured {
-                        let partial = if unavailable { " · Partial usage" } else { "" };
-                        detail_tokens::range_total(
-                            ui,
-                            tokens,
-                            &format!("recorded tokens in this range{partial}"),
-                            true,
-                        );
-                    } else {
-                        ui.small("Tokens unavailable in this date range.");
-                    }
+                } else if !self.prompts.groups.is_empty() && !measured {
+                    ui.small("Tokens unavailable in this date range.");
+                } else if unavailable {
+                    ui.small("Partial usage in this date range.");
                 }
                 show_turns(ui, turns, &row.session, models, currency, &mut self.prompts);
             }
@@ -1046,6 +1045,33 @@ fn cost_text(
             format!("{amount} partial")
         }
     })
+}
+
+fn session_totals_summary(
+    ui: &mut Ui,
+    session: &Session,
+    aliases: &Aliases,
+    palette: Palette,
+    scoped: Option<(u128, bool)>,
+) {
+    let label = RichText::new("This device · Session totals")
+        .small()
+        .color(palette.secondary);
+    egui::CollapsingHeader::new(label)
+        .id_salt(("session-totals", session.tool.name(), &session.id))
+        .show(ui, |ui| {
+            if let Some((tokens, partial)) = scoped {
+                let caption = if partial {
+                    "recorded tokens in this range · Partial usage"
+                } else {
+                    "recorded tokens in this range"
+                };
+                detail_tokens::range_total(ui, tokens, caption, true);
+                ui.separator();
+            }
+            ui.small("All dates");
+            session_usage(ui, session, aliases);
+        });
 }
 
 fn session_usage(ui: &mut Ui, session: &Session, aliases: &Aliases) {
@@ -2077,6 +2103,136 @@ mod tests {
                 assert!(confirmation.platform_output.commands.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn session_summary_keeps_range_totals_and_visible_partial_usage() {
+        use crate::session_history::SessionIndex;
+        use crate::transcripts::{ClaudeActivityCatalog, PromptGroup};
+        use chrono::{TimeZone, Utc};
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+
+        let root = tempfile::tempdir().unwrap();
+        let projects = root.path().canonicalize().unwrap();
+        let id = "12345678-abcd-4abc-8234-000000000001".to_owned();
+        std::fs::write(projects.join(format!("{id}.jsonl")), "").unwrap();
+        let mut catalog = ClaudeActivityCatalog::default();
+        let (sources, _) = catalog.scan(
+            [projects].into_iter(),
+            vec![(Tool::Claude, id.clone())],
+            || false,
+            std::time::Duration::from_secs(2),
+        );
+        let session = Session {
+            tool: Tool::Claude,
+            id,
+            last_active_ms: None,
+            tokens: Tokens {
+                input: 290,
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let index = SessionIndex::new(vec![session], sources.clone());
+        let models = ModelSettings::open(root.path(), root.path());
+        let currency = currency::Settings::open(root.path()).display();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let stamp = |day: NaiveDate| {
+            Local
+                .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut yesterday = Turn::default();
+        yesterday.input = 290;
+        yesterday.time = Some(stamp(today.pred_opt().unwrap()));
+        let mut zero = Turn::default();
+        zero.time = Some(stamp(today));
+        let mut unavailable = Turn::default();
+        unavailable.time = zero.time;
+        unavailable.unavailable = true;
+        let mut view = SessionView {
+            turn_source: index.rows[0].transcript.clone(),
+            index: Some(index),
+            selected: Some(0),
+            turns: Some(Ok(Turns {
+                canonical_session_id: None,
+                rows: vec![yesterday, zero, unavailable],
+                groups: vec![PromptGroup {
+                    title: Some("Generated prompt".into()),
+                    replies: 0..3,
+                    reply_count: 3,
+                    started_at: None,
+                }],
+                complete: true,
+                total: 290,
+            })),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut frame = |range, day, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 550.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| view.detail(ui, 0, &models, currency, (range, day)),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let shows = |frame: &egui::FullOutput, label| {
+            frame.shapes.iter().any(|draw| {
+                matches!(&draw.shape, egui::epaint::Shape::Text(text) if text.galley.text() == label)
+            })
+        };
+        let first = frame(SessionRange::Today, today, vec![]);
+        let zero_caption = "0 recorded tokens in this range · Partial usage";
+        assert!(!shows(&first, zero_caption));
+        assert!(shows(&first, "Partial usage in this date range."));
+        let tree = first.platform_output.accesskit_update.unwrap();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("This device · Session totals"))
+            .expect("summary control");
+        let focus = egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: *id,
+            data: None,
+        });
+        let focused = frame(SessionRange::Today, today, vec![focus]);
+        assert_eq!(focused.platform_output.accesskit_update.unwrap().focus, *id);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(SessionRange::Today, today, vec![enter]);
+        let opened = frame(SessionRange::Today, today, vec![]);
+        assert!(shows(&opened, zero_caption));
+        assert!(shows(&opened, "All dates"));
+        assert!(shows(&opened, "Input"));
+        assert!(shows(&opened, "Partial usage in this date range."));
+        let previous = frame(SessionRange::Yesterday, today, vec![]);
+        assert!(shows(&previous, "290 recorded tokens in this range"));
+        assert!(!shows(&previous, "Partial usage in this date range."));
+        let empty = frame(SessionRange::Today, today.succ_opt().unwrap(), vec![]);
+        assert!(shows(&empty, "No recorded replies in this date range."));
+        assert!(!shows(&empty, "290 recorded tokens in this range"));
     }
 
     #[test]
