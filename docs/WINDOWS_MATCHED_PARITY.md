@@ -539,6 +539,8 @@ The Dashboard can keep its own date buttons or follow the buttons saved in Home.
 
 Both builds carried a selected date through a reorder, used the saved default when available, fell back to the first remaining button, kept the last independent button enabled, and restored the saved set after restart. The fixture also checked date buttons on Overview, Trends, and Subscriptions. Native matched screenshots remain on the visual checklist.
 
+[Changing the default middle tab from Main](#windows-main-middle-date-tab)
+
 ## Separate Windows Dashboard Limits
 
 The Dashboard uses the current Codex readings from local rollout logs. Its Limits card stays visible in a narrow window and its two settings are saved independently of Home. The card shows a pace marker when a live rolling window has a valid reset time.
@@ -1283,3 +1285,13 @@ I replayed the same generated logs through the isolated Javis v0.109.0 renderer.
 [Rust Models ranked by cost](assets/windows-matched/ranking-models-rust.jpg) · [Rust unpriced Models in token order](assets/windows-matched/ranking-unpriced-rust.jpg)
 
 The paired native Javis capture remains open. [Issue #452](https://github.com/The-Minion-oOo/token-monitor-rust/issues/452)
+
+## Windows Main middle date tab
+
+I chose **Yesterday** in **Settings → Main → Default middle date tab** while Today was active. Today stayed selected. I opened Yesterday from the widget, returned to Settings, and chose **Last 7 Days**. Home returned to the active 7D tab with 290 generated tokens. The startup usage range stayed Today.
+
+The isolated Javis v0.109.0 renderer kept Today active and switched the active middle range in the same cases. Both Dashboards showed Today, Last 7 Days, and All Time in follow mode, with 290 tokens for Last 7 Days. Turning follow mode off restored Today and Yesterday. Both profiles kept those choices after restarting.
+
+![Rust Main with Today as the startup range and Last 7 Days as the middle tab](assets/windows-matched/main-middle-rust.jpg)
+
+The Rust layout tests cover hiding a selected range and resetting the custom order. The Rust capture uses Light at 760 × 760 and 100% scaling. [Rust Home after returning from Settings](assets/windows-matched/main-middle-home-rust.jpg) · [PR #455](https://github.com/The-Minion-oOo/token-monitor-rust/pull/455)
