@@ -1237,3 +1237,17 @@ I moved Tools ahead of Home with Arrow Up on the Rust reorder grip and by draggi
 | Javis v0.109.0 | [Javis Main settings with Tools first and Home hidden](assets/windows-matched/main-view-switcher-javis.jpg) |
 
 Rust profiles without view preferences start with the existing 13 switcher entries shown. Javis defaults to hiding Status. Rust tests cover the last-view guard, a failed save, stable keyboard focus across two moves, and the positions of hidden views.
+
+
+## Windows General and Window shortcuts
+
+I compared Rust and Javis v0.109.0 in 760 × 760 windows at 100% scaling with Light appearance and the same 290 Today tokens. Both place language, sign-in, and Discord Rich Presence in General and the global shortcut in Window. Rust General shows the build version and project links. The Rust fixture disables sign-in changes during the replay.
+
+Both profiles reopened in Portuguese (Brazil). I restored English afterward. In Rust, leaving Window canceled recording and kept the saved **Ctrl+Alt+Shift+F9**. The same shortcut hid the focused window and brought it back from the fixture window. Javis displayed the same saved chord. The earlier Windows shortcut comparison records the Javis hide and reveal check. [Earlier shortcut results](WINDOWS_SHORTCUTS.md#compare-with-javis)
+
+| Settings | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| General | ![Rust General with language, integrations and build version](assets/windows-matched/general-rust.jpg) | [Javis General](assets/windows-matched/general-javis.jpg) |
+| Window shortcut | [Rust Window showing the saved shortcut](assets/windows-matched/window-shortcut-rust.jpg) | [Javis Window showing the same shortcut](assets/windows-matched/window-shortcut-javis.jpg) |
+
+Javis app updates, advanced configuration, and support diagnostics remain under the General maintenance comparison. The real Discord client check is tracked in [issue #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194).

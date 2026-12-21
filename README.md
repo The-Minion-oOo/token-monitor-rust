@@ -46,7 +46,7 @@ In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each
 
 On Windows, macOS, and Linux, turn on **Provider status** in Settings to check public status pages. Choose which providers to show and use **Check now** or set a refresh interval. Scheduled checks run while the Status page is open.
 
-In **Settings → Discord**, enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
+In the current Windows build, open **Settings → General → Integrations**. Preview 5, macOS, and Linux use **Settings → Discord**. Enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
 
 ## Build the Linux app
 

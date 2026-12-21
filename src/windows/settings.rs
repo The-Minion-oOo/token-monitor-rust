@@ -14,7 +14,6 @@ enum Section {
     Collection,
     Limits,
     Status,
-    Discord,
     Plugins,
     Subscriptions,
     Sync,
@@ -50,10 +49,6 @@ impl Default for Navigation {
 }
 
 impl Navigation {
-    pub(super) fn is_general(&self) -> bool {
-        self.section == Some(Section::General)
-    }
-
     pub(super) fn is_plugins(&self) -> bool {
         self.section == Some(Section::Plugins)
     }
@@ -105,13 +100,13 @@ impl TrayApp {
             (
                 Section::General,
                 language.text(Text::General),
-                "Shortcuts and sign-in",
+                concat!("v", env!("CARGO_PKG_VERSION")),
             ),
             (Section::Main, language.text(Text::Main), count.as_str()),
             (
                 Section::Window,
                 language.text(Text::Window),
-                "Tray and overlays",
+                "Shortcuts and overlays",
             ),
             (
                 Section::Appearance,
@@ -148,7 +143,6 @@ impl TrayApp {
                 language.text(Text::Status),
                 "Providers and refresh",
             ),
-            (Section::Discord, "Discord", "Rich Presence"),
             (
                 Section::Import,
                 "Import",
@@ -188,11 +182,7 @@ impl TrayApp {
                             if header.clicked() {
                                 self.settings.section = (!expanded).then_some(section);
                                 self.settings.scroll_to = self.settings.section;
-                                if self.settings.is_general() {
-                                    self.startup.refresh();
-                                } else {
-                                    self.shortcuts.stop_recording();
-                                }
+                                self.sync_settings_navigation();
                                 if self.settings.section != Some(Section::Sync)
                                     && let Some(settings) = &mut self.android_sync
                                 {
@@ -243,6 +233,15 @@ impl TrayApp {
         }
     }
 
+    pub(super) fn sync_settings_navigation(&mut self) {
+        if self.page == Page::Settings && self.settings.section == Some(Section::General) {
+            self.startup.refresh();
+        }
+        if self.page != Page::Settings || self.settings.section != Some(Section::Window) {
+            self.shortcuts.stop_recording();
+        }
+    }
+
     fn settings_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, section: Section) {
         match section {
             Section::Import => self.import.ui(ui, |profile| {
@@ -250,10 +249,6 @@ impl TrayApp {
             }),
             Section::Status => self.provider_status.settings(ui),
             Section::Plugins => self.plugins.settings(ui),
-            Section::Discord => {
-                let today = self.discord_today();
-                self.discord.settings(ui, today);
-            }
             Section::General => {
                 if self.language.ui(ui)
                     && let Some(status) = self.language.evidence()
@@ -265,7 +260,24 @@ impl TrayApp {
                 ui.separator();
                 self.startup.ui(ui);
                 ui.separator();
-                self.shortcuts.ui(ui);
+                let language = desktop_locale::language(ui);
+                ui.heading(language.text(Text::Integrations));
+                ui.strong("Discord Rich Presence");
+                let today = self.discord_today();
+                self.discord.settings(ui, today);
+                ui.separator();
+                ui.heading(language.text(Text::About));
+                ui.label(concat!("Token Monitor Rust v", env!("CARGO_PKG_VERSION")));
+                ui.horizontal_wrapped(|ui| {
+                    ui.hyperlink_to(
+                        "GitHub",
+                        "https://github.com/The-Minion-oOo/token-monitor-rust",
+                    );
+                    ui.hyperlink_to(
+                        language.text(Text::ReportIssue),
+                        "https://github.com/The-Minion-oOo/token-monitor-rust/issues/new/choose",
+                    );
+                });
             }
             Section::Main => {
                 self.workspace_views.ui(ui);
@@ -285,6 +297,8 @@ impl TrayApp {
             }
             Section::Window => {
                 self.chrome.window_settings(ui);
+                ui.separator();
+                self.shortcuts.ui(ui);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     for (section, label) in [
