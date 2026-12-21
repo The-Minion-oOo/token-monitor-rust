@@ -490,7 +490,7 @@ impl Window {
                 .inner_margin(egui::Margin::symmetric(15, 9))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    palette.workspace_style(ui);
+                    palette.workspace_style(ui, false);
                     refresh =
                         header::draw(ui, &mut content, &mut pane, &mut period, &send, benchmark);
                     if content.settings_error {

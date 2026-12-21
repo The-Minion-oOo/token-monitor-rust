@@ -198,13 +198,38 @@ impl Palette {
         palette
     }
 
-    pub(super) fn workspace_style(self, ui: &mut Ui) {
+    pub(super) fn workspace_style(self, ui: &mut Ui, controls_follow_depth: bool) {
+        let depth = ui
+            .ctx()
+            .data(|data| data.get_temp::<u8>(depth_id()))
+            .unwrap_or(0);
+        let amount = f32::from(depth) / 100.0;
+        let (line, overlay) = if ui.visuals().dark_mode {
+            (rgb(232, 238, 244), Color32::WHITE)
+        } else {
+            (rgb(24, 28, 36), rgb(15, 18, 24))
+        };
+        let tint = |color: Color32, opacity: f32| {
+            let [red, green, blue, _] = color.to_array();
+            Color32::from_rgba_unmultiplied(red, green, blue, (opacity * 255.0).round() as u8)
+        };
+        let divider = tint(line, 0.10 + amount * 0.09);
+        let control = if controls_follow_depth {
+            tint(overlay, 0.03 + amount * 0.045)
+        } else {
+            self.card
+        };
         let visuals = &mut ui.style_mut().visuals;
         visuals.override_text_color = Some(self.text);
         visuals.selection.bg_fill = self.selection;
         visuals.selection.stroke.color = self.text;
-        visuals.widgets.inactive.bg_fill = self.card;
-        visuals.widgets.inactive.weak_bg_fill = self.card;
+        visuals.widgets.noninteractive.bg_stroke.color = divider;
+        if controls_follow_depth {
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, divider);
+            visuals.widgets.hovered.bg_stroke.color = tint(line, 0.18 + amount * 0.14);
+        }
+        visuals.widgets.inactive.bg_fill = control;
+        visuals.widgets.inactive.weak_bg_fill = control;
         visuals.widgets.hovered.weak_bg_fill = self.selection;
     }
 
@@ -310,6 +335,10 @@ impl ToolRows {
 
 const DEFAULT_GLASS_OPACITY: u8 = 35;
 
+fn depth_id() -> egui::Id {
+    egui::Id::unique("windows-glass-depth")
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Profile {
@@ -323,6 +352,7 @@ struct Profile {
     glass_style: Background,
     system_glass: bool,
     glass_opacity: u8,
+    glass_depth: u8,
 }
 
 impl Default for Profile {
@@ -338,6 +368,7 @@ impl Default for Profile {
             glass_style: Background::Acrylic,
             system_glass: true,
             glass_opacity: DEFAULT_GLASS_OPACITY,
+            glass_depth: 0,
         }
     }
 }
@@ -369,6 +400,7 @@ impl Profile {
         profile.zoom = Zoom::bounded(profile.zoom.0);
         profile.glass_style = profile.glass_style.main_style();
         profile.glass_opacity = profile.glass_opacity.min(100);
+        profile.glass_depth = profile.glass_depth.min(100);
         Ok(profile)
     }
 
@@ -376,6 +408,14 @@ impl Profile {
         ctx.set_theme(self.theme.preference());
         self.text_size.apply(ctx);
         ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
+        let depth_changed = ctx.data_mut(|data| {
+            let previous = data.get_temp::<u8>(depth_id()).unwrap_or(0);
+            data.insert_temp(depth_id(), self.glass_depth);
+            previous != self.glass_depth
+        });
+        if depth_changed {
+            ctx.request_repaint_of(super::dashboard_window::id());
+        }
         detail_tokens::configure(
             ctx,
             self.detail_tokens_use_compact_units,
@@ -574,6 +614,16 @@ impl Settings {
                 self.draft.glass_opacity = DEFAULT_GLASS_OPACITY;
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Slider::new(&mut self.draft.glass_depth, 0..=100)
+                    .text(language.text(Text::GlassDepth))
+                    .suffix("%"),
+            );
+            if ui.button(language.text(Text::ResetGlassDepth)).clicked() {
+                self.draft.glass_depth = 0;
+            }
+        });
         ui.checkbox(
             &mut self.draft.show_compact_token_total,
             "Show compact token total",
@@ -639,6 +689,57 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn glass_depth_restores_the_workspace_style_without_changing_tint() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        profile_json::write(&path, &serde_json::json!({ "glassOpacity": 70 })).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let sample = |ctx: &Context, controls_follow_depth| {
+            let mut values = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let palette = Palette::workspace(ui);
+                let prior_outline = ui.visuals().widgets.inactive.bg_stroke;
+                palette.workspace_style(ui, controls_follow_depth);
+                let visuals = ui.visuals();
+                if controls_follow_depth {
+                    assert_eq!(visuals.widgets.inactive.bg_stroke.width, 1.0);
+                    assert_eq!(
+                        visuals.widgets.inactive.bg_stroke.color,
+                        visuals.widgets.noninteractive.bg_stroke.color
+                    );
+                } else {
+                    assert_eq!(visuals.widgets.inactive.bg_stroke, prior_outline);
+                }
+                assert_eq!(visuals.override_text_color, Some(palette.text));
+                assert_eq!(visuals.selection.stroke.color, palette.text);
+                values = Some((
+                    visuals.widgets.noninteractive.bg_stroke.color.a(),
+                    visuals.widgets.hovered.bg_stroke.color.a(),
+                    visuals.widgets.inactive.weak_bg_fill.a(),
+                ));
+            });
+            output.textures_delta.clear();
+            values.unwrap()
+        };
+        assert_eq!(sample(&ctx, true), (26, 46, 8));
+        let dashboard_before = sample(&ctx, false);
+        settings.draft.glass_depth = 100;
+        assert_eq!(sample(&ctx, true), (26, 46, 8));
+        settings.save(&ctx).unwrap();
+        assert_eq!(sample(&ctx, true), (48, 82, 19));
+        assert_eq!(
+            sample(&ctx, false),
+            (48, dashboard_before.1, dashboard_before.2)
+        );
+
+        let restarted = Context::default();
+        let settings = Settings::open(root.path(), &restarted);
+        assert_eq!(settings.glass_tint_alpha(), 179);
+        assert_eq!(sample(&restarted, true), (48, 82, 19));
+    }
 
     #[test]
     fn glass_tint_keeps_a_saved_value_across_modes_and_restart() {
