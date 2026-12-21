@@ -921,3 +921,11 @@ Rust keeps its calendar Week control in the date group. I selected it in the nar
 ![Javis Trends at 720 by 704 with the date controls on a second row](assets/windows-matched/dashboard-trends-toolbar-javis-narrow.jpg)
 
 ![Rust Trends at 720 by 704 with the date controls and Week on a second row](assets/windows-matched/dashboard-trends-toolbar-rust-narrow.jpg)
+
+## Windows Dashboard caption controls
+
+I compared both Dashboard windows in Light at 900 × 704 using the same generated 490-token Today fixture. Rust now shows one set of caption controls. Double-clicking the title bar maximized the Dashboard to 2560 × 1392 and restored it to 900 × 704. Dragging its right edge resized it to 840 × 704. Alt+F4 closed the Dashboard while Home stayed open.
+
+![Rust Dashboard with one caption at 900 by 704](assets/windows-matched/dashboard-caption-rust.jpg)
+
+![Javis Dashboard caption at the same size](assets/windows-matched/dashboard-caption-javis.jpg)

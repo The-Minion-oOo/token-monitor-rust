@@ -22,7 +22,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 [Home activity and daily trend](docs/assets/windows-home-activity/rust-home-activity-wide.jpg) · [Matched Windows captures and remaining visual gaps](docs/WINDOWS_MATCHED_PARITY.md)
 
-[Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md)
+[Trends, projects, and activity screenshots](docs/WINDOWS_VISUAL_PASS.md) · [Separate Dashboard Trends](docs/WINDOWS_MATCHED_PARITY.md#dashboard-trends-toolbar)
 
 [Desktop workflow parity and remaining checks](docs/DESKTOP_PARITY.md)
 
