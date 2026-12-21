@@ -1094,3 +1094,14 @@ The date-range test verified a measured zero, mixed available and unavailable re
 | Compact Dark | [Rust](assets/windows-matched/session-summary-rust-compact-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-compact-dark.jpg) |
 | Wide Light | [Rust](assets/windows-matched/session-summary-rust-wide-light.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-light.jpg) |
 | Wide Dark | [Rust](assets/windows-matched/session-summary-rust-wide-dark.jpg) | [Javis](assets/windows-matched/session-summary-javis-wide-dark.jpg) |
+
+## Windows taskbar visibility
+
+Both apps offer **Hide taskbar icon** in the Tray section. The Windows captures use the same generated profile, Light theme, and 760 × 760 window at 100% scaling.
+
+Both settings started off, retained the enabled value after restarting, and retained the disabled value after another restart. Rust reopened Home through the scripted action used by the tray menu and displayed the same 290 tokens. Rust keeps the main taskbar entry available when the tray icon cannot be registered. The native taskbar button and the tray click itself are still open for verification.
+
+| Setting | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Off | [Rust](assets/windows-matched/taskbar-visibility-rust-shown.jpg) | [Javis](assets/windows-matched/taskbar-visibility-javis-shown.jpg) |
+| On after restart | [Rust](assets/windows-matched/taskbar-visibility-rust-hidden.jpg) | [Javis](assets/windows-matched/taskbar-visibility-javis-hidden.jpg) |
