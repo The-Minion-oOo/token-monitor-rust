@@ -194,25 +194,12 @@ impl Settings {
                 .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
                     ui.horizontal(|ui| {
                         let name = desktop_locale::text(ui, label(view));
-                        let handle = ui
-                            .add(
-                                egui::Button::new("↕")
-                                    .frame(false)
-                                    .sense(egui::Sense::click_and_drag()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::Grab)
+                        let handle = super::ordered_rows::grip(ui, &format!("Reorder {name}"))
                             .on_hover_text("Drag or use the arrow keys to reorder");
                         handle.dnd_set_drag_payload(view);
                         if handle.clicked() {
                             handle.request_focus();
                         }
-                        handle.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                true,
-                                format!("Reorder {name}"),
-                            )
-                        });
                         if handle.has_focus() {
                             ui.memory_mut(|memory| {
                                 memory.set_focus_lock_filter(
@@ -223,12 +210,6 @@ impl Settings {
                                     },
                                 );
                             });
-                            ui.painter().rect_stroke(
-                                handle.rect.expand(2.0),
-                                3,
-                                ui.visuals().selection.stroke,
-                                egui::StrokeKind::Inside,
-                            );
                             let last = shown.len() - 1;
                             let target = ui.input_mut(|input| {
                                 [

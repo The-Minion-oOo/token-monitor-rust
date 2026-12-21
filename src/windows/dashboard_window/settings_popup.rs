@@ -354,7 +354,7 @@ impl WindowContent {
                             let description = language
                                 .text(Text::DashboardProviderOrderMove)
                                 .replace("{name}", provider.label());
-                            let handle = provider_grip(ui, &description);
+                            let handle = crate::windows::ordered_rows::grip(ui, &description);
                             if handle.has_focus() {
                                 ui.memory_mut(|memory| {
                                     memory.set_focus_lock_filter(
@@ -439,28 +439,6 @@ fn drop_changes_order(index: usize, y: f32, [first, last]: [egui::Rect; 2]) -> b
     } else {
         y < boundary
     }
-}
-
-fn provider_grip(ui: &mut Ui, description: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 28.0), Sense::click_and_drag());
-    let visual = ui.style().interact(&response);
-    if response.has_focus() {
-        ui.painter()
-            .rect_stroke(rect, 5, visual.fg_stroke, egui::StrokeKind::Inside);
-    }
-    for x in [-2.0, 2.0] {
-        for y in [-4.0, 0.0, 4.0] {
-            ui.painter().circle_filled(
-                rect.center() + egui::vec2(x, y),
-                1.0,
-                visual.fg_stroke.color,
-            );
-        }
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), description)
-    });
-    response.on_hover_cursor(egui::CursorIcon::Grab)
 }
 
 fn group_heading(ui: &mut Ui, text: Text) {

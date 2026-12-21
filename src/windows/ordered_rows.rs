@@ -1,4 +1,26 @@
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Response, Sense, Ui};
+
+pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 28.0), Sense::click_and_drag());
+    let visual = ui.style().interact(&response);
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, 5, visual.fg_stroke, egui::StrokeKind::Inside);
+    }
+    for x in [-2.0, 2.0] {
+        for y in [-4.0, 0.0, 4.0] {
+            ui.painter().circle_filled(
+                rect.center() + egui::vec2(x, y),
+                1.0,
+                visual.fg_stroke.color,
+            );
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), description)
+    });
+    response.on_hover_cursor(egui::CursorIcon::Grab)
+}
 
 pub(super) fn edit<const N: usize>(
     ui: &mut Ui,
