@@ -1309,6 +1309,31 @@ impl<'a> UsageView<'a> {
         }
     }
 
+    fn gated_pricing(
+        self,
+        report: Option<&'a ModelReport>,
+        days: impl IntoIterator<Item = ChartDay>,
+        totals: Option<ByTool<u128>>,
+        fresh: export::Freshness,
+        retained_days: &[NaiveDate],
+    ) -> Option<&'a ModelReport> {
+        let report = report?;
+        let recent = self.recent?;
+        (fresh.snapshot
+            && fresh.history
+            && fresh.recent
+            && totals.is_some_and(|totals| report.matches_totals(self.today, totals))
+            && days.into_iter().all(|day| {
+                !retained_days.contains(&day.date)
+                    && match (recent.overview.get(&day.date), day.tokens) {
+                        (Some(row), Some(tokens)) => row.tokens == tokens,
+                        (None, Some(tokens)) => tokens.iter().all(|&count| count == 0),
+                        (_, None) => false,
+                    }
+            }))
+        .then_some(report)
+    }
+
     fn detail_for_period(
         self,
         period: Period,
@@ -1319,25 +1344,13 @@ impl<'a> UsageView<'a> {
         let Some(range) = period.recent_detail_range() else {
             return usage;
         };
-        if fresh.snapshot
-            && fresh.history
-            && fresh.recent
-            && let Some(recent) = self.recent
-            && let Some(report) = recent.range(range)
-            && usage
-                .totals
-                .is_some_and(|totals| report.matches_totals(self.today, totals))
-            && chart_rows(period, self.today, self.history, self.snapshot).all(|day| {
-                !retained_days.contains(&day.date)
-                    && match (recent.overview.get(&day.date), day.tokens) {
-                        (Some(row), Some(tokens)) => row.tokens == tokens,
-                        (None, Some(tokens)) => tokens.iter().all(|&count| count == 0),
-                        (_, None) => false,
-                    }
-            })
-        {
-            usage.pricing = Some(report);
-        }
+        usage.pricing = self.gated_pricing(
+            self.recent.and_then(|recent| recent.range(range)),
+            chart_rows(period, self.today, self.history, self.snapshot),
+            usage.totals,
+            fresh,
+            retained_days,
+        );
         usage
     }
 
@@ -1413,8 +1426,16 @@ fn chart_rows<'a>(
     history: Option<&'a History>,
     snapshot: Option<&'a Snapshot>,
 ) -> impl Iterator<Item = ChartDay> + 'a {
-    period
-        .dates(today)
+    chart_rows_between(period.dates(today), today, history, snapshot)
+}
+
+fn chart_rows_between<'a>(
+    dates: Option<(NaiveDate, NaiveDate)>,
+    today: NaiveDate,
+    history: Option<&'a History>,
+    snapshot: Option<&'a Snapshot>,
+) -> impl Iterator<Item = ChartDay> + 'a {
+    dates
         .into_iter()
         .flat_map(|(first, last)| first.iter_days().take_while(move |&day| day <= last))
         .map(move |date| {
@@ -2568,16 +2589,48 @@ impl TrayApp {
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
+                let derived = match period {
+                    Period::Yesterday => Some(hub::history::dashboard::DerivedRange::Yesterday),
+                    Period::Week => Some(hub::history::dashboard::DerivedRange::Week),
+                    Period::Last7 => Some(hub::history::dashboard::DerivedRange::Last7),
+                    Period::Last30 => Some(hub::history::dashboard::DerivedRange::Last30),
+                    _ => None,
+                };
+                let external = self
+                    .hub_receiver
+                    .dashboard_history(derived.is_some() && !scope.uses_hosted_hub(), ctx);
                 let local = if scope.local_usage() {
-                    self.dashboard_device_accounting(period)
+                    self.dashboard_device_accounting(period, derived)
                 } else {
                     dashboard_window::DeviceUsage::default()
+                };
+                let usage = if let Some(range) = derived {
+                    let history = if scope.uses_hosted_hub() {
+                        self.dashboard_window.dashboard_hosted_history()
+                    } else {
+                        external
+                    };
+                    history
+                        .as_deref()
+                        .and_then(|history| {
+                            let now = Utc::now();
+                            if let Some(wait) = scope
+                                .next_history_day(history, now)
+                                .and_then(|end| (end - now).to_std().ok())
+                            {
+                                ctx.request_repaint_after(wait);
+                            }
+                            scope.retained_usage(range, history, local, now)
+                        })
+                        .unwrap_or_default()
+                } else {
+                    scope.usage(period, local, Utc::now())
                 };
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
                     period,
-                    scope.usage(period, local, Utc::now()),
+                    usage,
                     self.currency.display(),
                     self.benchmark,
                 );
@@ -5923,6 +5976,7 @@ mod tests {
             ..empty()
         };
         let recent = RecentModelReports {
+            dashboard_week: None,
             today: empty(),
             month: empty(),
             overview: [(previous, 110), (yesterday, 220)]

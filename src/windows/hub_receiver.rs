@@ -82,6 +82,7 @@ pub(super) struct Receiver {
     remote_removal: Option<String>,
     hosted_removal: Option<String>,
     history: HistoryView,
+    dashboard_history: DashboardHistory,
     projects: ProjectsView,
     sessions: SessionsView,
     shared: SharedSettingsView,
@@ -90,6 +91,15 @@ pub(super) struct Receiver {
     outbound: Option<(u64, u64, bool)>,
     outbound_connection: uuid::Uuid,
     own_hub: Option<SocketAddr>,
+}
+
+#[derive(Default)]
+struct DashboardHistory {
+    source: Option<uuid::Uuid>,
+    key: Option<crate::hub_client::DeviceHistoryKey>,
+    requested: bool,
+    ready: Option<Arc<crate::hub::history::dashboard::DeviceHistories>>,
+    retry: Option<std::time::Instant>,
 }
 
 impl Receiver {
@@ -111,6 +121,7 @@ impl Receiver {
             remote_removal: None,
             hosted_removal: None,
             history: HistoryView::default(),
+            dashboard_history: DashboardHistory::default(),
             projects: ProjectsView::default(),
             sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
@@ -309,6 +320,61 @@ impl Receiver {
             published_at: snapshot.published_at,
             ready: self.state.status == Status::Connected,
         })
+    }
+
+    pub(super) fn dashboard_history(
+        &mut self,
+        needed: bool,
+        ctx: &Context,
+    ) -> Option<Arc<crate::hub::history::dashboard::DeviceHistories>> {
+        let cache = &mut self.dashboard_history;
+        let request = self
+            .connection
+            .as_ref()
+            .zip(self.state.snapshot.as_ref())
+            .filter(|_| needed && self.state.status == Status::Connected);
+        let Some((connection, snapshot, key)) = request.and_then(|(connection, snapshot)| {
+            Some((connection, snapshot, snapshot.dashboard_history_key()?))
+        }) else {
+            *cache = DashboardHistory::default();
+            return None;
+        };
+        if cache.source != Some(self.outbound_connection) || cache.key.as_ref() != Some(&key) {
+            *cache = DashboardHistory {
+                source: Some(self.outbound_connection),
+                key: Some(key.clone()),
+                ..DashboardHistory::default()
+            };
+        }
+        let now = std::time::Instant::now();
+        while let Some((reported, reply)) = connection.dashboard_history_reply() {
+            if reported != key || !cache.requested {
+                continue;
+            }
+            cache.requested = false;
+            cache.ready = reply
+                .ok()
+                .filter(|history| history.matches(&snapshot.devices));
+            if cache.ready.is_none() {
+                cache.retry = Some(now + std::time::Duration::from_secs(2));
+            }
+        }
+        if cache.ready.is_none() && !cache.requested {
+            if cache.retry.is_none_or(|retry| now >= retry) {
+                cache.requested = connection.fetch_dashboard_history(key);
+            }
+            if !cache.requested {
+                ctx.request_repaint_after(cache.retry.map_or(
+                    std::time::Duration::from_secs(1),
+                    |retry| {
+                        retry
+                            .saturating_duration_since(now)
+                            .max(std::time::Duration::from_millis(100))
+                    },
+                ));
+            }
+        }
+        cache.ready.clone()
     }
 
     fn share_usage(&mut self, enabled: bool) {
@@ -564,6 +630,9 @@ impl Receiver {
         if let (Some(id), Some(owner)) = (self.active, lost_title_owner) {
             self.title_sharing
                 .owner_changed(&mut self.profiles, id, &owner);
+        }
+        if self.state.status != Status::Connected {
+            self.dashboard_history = DashboardHistory::default();
         }
         let title_profile = (self.state.status == Status::Connected && !self.sending_to_own_hub())
             .then_some(self.active)

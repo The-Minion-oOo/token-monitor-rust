@@ -222,9 +222,11 @@ pub fn snapshot(
     crate::hub::history::decorate_stats(&mut stats, &history);
     crate::hub::history::keep_local_preview_attribution(&mut stats, &history);
     device["history"] = history.clone();
+    let mut devices = json!({"devices": [device]});
+    crate::hub::history::decorate_device_revision(&mut stats, &mut devices);
     Published {
         stats,
-        devices: json!({ "devices": [device] }),
+        devices,
         history,
         subscriptions: json!({ "ok": true, "version": 1, "updatedAt": "", "subscriptions": [] }),
     }
@@ -345,7 +347,22 @@ fn local_report(
 
 pub(crate) fn period_windows(date: NaiveDate) -> Value {
     let [today, month] = usage_window_ends(date);
-    json!({"today": {"key": date, "endsAt": today}, "month": {"endsAt": month}})
+    let mut windows = json!({"today": {"key": date, "endsAt": today}, "month": {"endsAt": month}});
+    if let Some(zone) = iana_time_zone::get_timezone()
+        .ok()
+        .filter(|zone| valid_time_zone_name(zone))
+    {
+        windows["timeZone"] = zone.into();
+    }
+    windows
+}
+
+pub(crate) fn valid_time_zone_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'+' | b'-'))
 }
 
 pub(crate) fn usage_window_ends(date: NaiveDate) -> [Option<DateTime<Utc>>; 2] {
@@ -663,6 +680,8 @@ mod tests {
         };
         let observed = "2027-01-01T15:00:00Z".parse().unwrap();
         let stale = RecentModelReports {
+            #[cfg(windows)]
+            dashboard_week: None,
             ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(previous_day, "old-model", 50, 9.0),
@@ -677,6 +696,8 @@ mod tests {
         assert_eq!(fallback.history["daily"][0]["tokens"], 900);
 
         let mut recent = RecentModelReports {
+            #[cfg(windows)]
+            dashboard_week: None,
             ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(day, "new-model", 50, 0.5),

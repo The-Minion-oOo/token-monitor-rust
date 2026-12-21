@@ -474,22 +474,14 @@ impl Hub {
         })
     }
 
-    pub(crate) fn dashboard_device_publication(
-        &self,
-    ) -> (Vec<DeviceSummary>, Option<DateTime<Utc>>) {
-        // Keep the roster through local midnight until the Hub publishes again.
-        // The Dashboard checks each producer's period window independently.
-        let frame = self.latest.borrow().frame.clone();
-        frame.map_or_else(
-            || (Vec::new(), None),
-            |frame| {
-                let stats = &frame.published.stats;
-                (
-                    DeviceSummary::read(&stats["devices"], Utc::now()),
-                    devices::time(&stats["updatedAt"]),
-                )
-            },
-        )
+    pub(crate) fn dashboard_inventory(&self) -> Option<Arc<Published>> {
+        // Keep the last publication through local midnight. The Dashboard
+        // checks each producer's accounting window independently.
+        self.latest
+            .borrow()
+            .frame
+            .as_ref()
+            .map(|frame| Arc::clone(&frame.published))
     }
 
     pub(crate) fn remove_device(&self, id: &str) {
