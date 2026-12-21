@@ -33,6 +33,7 @@ mod model_chart;
 mod model_settings;
 mod ordered_rows;
 mod project_rows;
+mod project_shares;
 use crate::{atomic_file, profile_json};
 mod proxy;
 mod search_field;
@@ -1518,6 +1519,10 @@ struct ProjectView {
     reset_scroll: bool,
     matches: Vec<usize>,
     selected: Option<(ProjectRange, Option<String>)>,
+    selected_row: Option<usize>,
+    pending_project_focus: Option<Option<String>>,
+    focused_project: Option<(egui::Id, Option<String>)>,
+    breakdown: project_shares::Preference,
     loading: bool,
     dirty: bool,
     error: Option<&'static str>,
@@ -1552,6 +1557,24 @@ impl From<Period> for ProjectRange {
 }
 
 impl ProjectView {
+    fn open(state_root: &std::path::Path) -> Self {
+        Self {
+            breakdown: project_shares::Preference::open(state_root),
+            ..Default::default()
+        }
+    }
+
+    fn show_breakdown(&self, today: NaiveDate) -> bool {
+        self.report
+            .as_ref()
+            .filter(|report| report.day == today && report.range == self.range)
+            .and_then(|report| {
+                self.selected_index(report)
+                    .and_then(|index| report.rows.get(index))
+            })
+            .is_some_and(|project| project.matches(&self.search.query.to_lowercase()))
+    }
+
     fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
         let mut selected = Period::from(self.range);
         let remembered = Period::from(self.middle_range);
@@ -1615,7 +1638,16 @@ impl ProjectView {
         self.selected
             .as_ref()
             .filter(|(range, _)| *range == report.range)
-            .and_then(|(_, key)| report.rows.iter().position(|project| project.key == *key))
+            .and_then(|(_, key)| {
+                self.selected_row
+                    .filter(|&index| {
+                        report
+                            .rows
+                            .get(index)
+                            .is_some_and(|project| &project.key == key)
+                    })
+                    .or_else(|| report.rows.iter().position(|project| &project.key == key))
+            })
     }
 
     fn cost_text(
@@ -1682,6 +1714,7 @@ impl ProjectView {
             .filter(|report| report.range == self.range && report.day == today)?;
         let language = desktop_locale::language(ui);
         let selected_index = self.selected_index(report);
+        self.selected_row = selected_index;
         if self.reset_scroll || self.dirty {
             let query = self.search.query.to_lowercase();
             self.matches = report
@@ -1697,6 +1730,7 @@ impl ProjectView {
                 && selected_index.is_none_or(|index| !self.matches.contains(&index))
             {
                 self.selected = None;
+                ui.ctx().request_repaint();
             }
         }
         if report.rows.is_empty() {
@@ -1710,106 +1744,210 @@ impl ProjectView {
                 format_tokens(report.rows.len())
             ));
         }
-        if let Some(project) = selected_index
-            .filter(|_| self.selected.is_some())
-            .and_then(|index| report.rows.get(index))
-        {
-            egui::Frame::new()
-                .fill(Palette::workspace(ui).card)
-                .inner_margin(10)
-                .corner_radius(8)
-                .show(ui, |ui| {
-                    if ui.small_button("Close details").clicked() {
-                        self.selected = None;
-                    }
-                    ui.label(RichText::new(&project.name).strong());
-                    egui::ScrollArea::vertical()
-                        .id_salt("project-details")
-                        .max_height(170.0)
-                        .show(ui, |ui| {
-                            if let Some(key) = &project.key
-                                && key != &project.name
-                            {
-                                ui.small(key);
-                            }
-                            let sessions = project.session_count();
-                            let label = if sessions == 1 { "session" } else { "sessions" };
-                            let mode = detail_tokens::Mode::read(ui);
-                            let tokens = project.tokens.total();
-                            let summary = format!(
-                                "· {} {label} · {}",
-                                format_tokens(sessions),
-                                Self::cost_text(project, currency, language),
-                            );
-                            if mode.enabled() {
-                                ui.horizontal_wrapped(|ui| {
-                                    let count = mode.count(tokens, language);
-                                    mode.label(
-                                        ui,
-                                        RichText::new(format!("{count} tokens")),
-                                        || format_tokens(tokens),
-                                    );
-                                    ui.label(summary);
-                                });
-                            } else {
-                                ui.label(format!("{} tokens {summary}", format_tokens(tokens)));
-                            }
-                            for (tool, tokens) in &project.tools {
-                                ui.horizontal(|ui| {
-                                    ui.strong(tool.name());
-                                    let tokens = tokens.total();
-                                    let count = mode.count(tokens, language);
-                                    mode.label(
-                                        ui,
-                                        RichText::new(format!("{count} tokens")),
-                                        || format_tokens(tokens),
-                                    );
-                                });
-                                let mut visible_models = BTreeMap::<&str, u64>::new();
-                                for (model, tokens) in &project.models[tool] {
-                                    *visible_models
-                                        .entry(model_label(aliases, model))
-                                        .or_default() += tokens.total();
-                                }
-                                for (model, tokens) in visible_models {
-                                    detail_tokens::metric(ui, model, tokens);
-                                }
-                            }
-                        });
-                });
-        }
+        let scroll_salt = "project-results";
         let mut list = egui::ScrollArea::vertical()
-            .id_salt("project-results")
+            .id_salt(scroll_salt)
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.reset_scroll) {
+            self.pending_project_focus = None;
             list = list.vertical_scroll_offset(0.0);
+        } else if self.dirty
+            && let Some((id, key)) = &self.focused_project
+            && ui.memory(|memory| memory.has_focus(*id))
+        {
+            self.pending_project_focus = Some(key.clone());
         }
         let height = project_rows::row_height(ui);
+        let step = height + ui.spacing().item_spacing.y;
+        let detail_step = project_rows::detail_step(ui);
         let peak = report
             .rows
             .first()
             .map_or(1, |project| project.tokens.total().max(1));
-        list.show_rows(ui, height, self.matches.len(), |ui, visible| {
-            for position in visible {
-                let index = self.matches[position];
+        let mode = self.breakdown.mode;
+        let expanded = selected_index
+            .filter(|_| self.selected.is_some())
+            .and_then(|index| {
+                let position = self.matches.binary_search(&index).ok()?;
                 let project = &report.rows[index];
-                let selected = self.selected.is_some() && Some(index) == selected_index;
-                let path = project.key.as_deref().filter(|key| *key != project.name);
-                let parent = path
-                    .map(std::path::Path::new)
-                    .and_then(std::path::Path::parent)
-                    .and_then(std::path::Path::file_name)
-                    .map(|name| name.to_string_lossy());
-                let title = parent.map_or_else(
-                    || std::borrow::Cow::Borrowed(project.name.as_str()),
-                    |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
-                );
-                let estimate = Self::cost_text(project, currency, language);
-                let row = project_rows::show(ui, project, &title, &estimate, selected, peak);
-                if row.clicked() {
-                    self.selected = (!selected).then(|| (self.range, project.key.clone()));
+                Some((position, project, mode.shares(project, aliases, palette)))
+            });
+        let viewport = project_rows::Viewport::new(
+            step,
+            detail_step,
+            self.matches.len(),
+            expanded
+                .as_ref()
+                .map(|(position, _, shares)| (*position, shares.len().max(1))),
+        );
+        if let Some(key) = &self.pending_project_focus {
+            if let Some(position) = self
+                .matches
+                .iter()
+                .position(|&index| &report.rows[index].key == key)
+            {
+                let id = ui.make_persistent_id(egui::IdSalt::new(scroll_salt));
+                let offset = egui::scroll_area::State::load(ui.ctx(), id)
+                    .map_or(0.0, |state| state.clamped_offset().y);
+                let top = viewport.row_top(position);
+                let room = (ui.available_height() - height).max(0.0);
+                let visible_offset = offset.clamp((top - room).max(0.0), top);
+                if visible_offset != offset {
+                    list = list.vertical_scroll_offset(visible_offset);
                 }
-                row.on_hover_text(path.unwrap_or(&project.name));
+            } else {
+                self.pending_project_focus = None;
+            }
+        }
+        list.show_viewport(ui, |ui, visible| {
+            ui.set_height(viewport.height());
+            let origin = ui.max_rect().min;
+            let width = ui.available_width();
+            let scope = ui.scope_id();
+            let visible_y = visible.top()..visible.bottom();
+            let row_rect = |position| {
+                egui::Rect::from_min_size(
+                    origin + egui::vec2(0.0, viewport.row_top(position)),
+                    egui::vec2(width, height),
+                )
+            };
+            let summaries = viewport.visible_rows(visible_y.clone());
+            let row_in_view =
+                |position| visible_y.contains(&(viewport.row_top(position) + height * 0.5));
+
+            let mut focus_after_layout = None;
+            let mut draw_summaries = |ui: &mut Ui, positions: std::ops::Range<usize>| {
+                for position in positions {
+                    let index = self.matches[position];
+                    let project = &report.rows[index];
+                    let selected = expanded
+                        .as_ref()
+                        .is_some_and(|(open, _, _)| *open == position);
+                    let path = project.key.as_deref().filter(|key| *key != project.name);
+                    let parent = path
+                        .map(std::path::Path::new)
+                        .and_then(std::path::Path::parent)
+                        .and_then(std::path::Path::file_name)
+                        .map(|name| name.to_string_lossy());
+                    let title = parent.map_or_else(
+                        || std::borrow::Cow::Borrowed(project.name.as_str()),
+                        |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
+                    );
+                    let estimate = Self::cost_text(project, currency, language);
+                    let generated;
+                    let shares = if let Some((open, _, shares)) = &expanded
+                        && *open == position
+                    {
+                        shares
+                    } else {
+                        generated = mode.shares(project, aliases, palette);
+                        &generated
+                    };
+                    let rect = row_rect(position);
+                    let mut row_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .scope_id(scope.with(("project", &project.key)))
+                            .max_rect(rect),
+                    );
+                    row_ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                    let row = project_rows::show(
+                        &mut row_ui,
+                        project,
+                        &title,
+                        &estimate,
+                        selected,
+                        peak,
+                        shares,
+                    );
+                    if row.clicked() {
+                        row.request_focus();
+                        self.selected = (!selected).then(|| (self.range, project.key.clone()));
+                        self.selected_row = (!selected).then_some(index);
+                        if expanded
+                            .as_ref()
+                            .is_some_and(|(open, _, _)| *open < position)
+                        {
+                            focus_after_layout = Some(project.key.clone());
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    if self.pending_project_focus.as_ref() == Some(&project.key)
+                        && row_in_view(position)
+                    {
+                        row.request_focus();
+                        self.pending_project_focus = None;
+                    }
+                    if row.has_focus() {
+                        if self
+                            .focused_project
+                            .as_ref()
+                            .is_none_or(|(id, _)| *id != row.id)
+                        {
+                            self.focused_project = Some((row.id, project.key.clone()));
+                        }
+                        let (down, up) = ui.input_mut(|input| {
+                            use egui::{Key, Modifiers};
+                            (
+                                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                            )
+                        });
+                        if down || up {
+                            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                        }
+                        if down != up
+                            && let Some(destination) =
+                                position.checked_add_signed(if down { 1 } else { -1 })
+                            && let Some(&destination_index) = self.matches.get(destination)
+                        {
+                            self.pending_project_focus =
+                                Some(report.rows[destination_index].key.clone());
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    row.on_hover_text(path.unwrap_or(&project.name));
+                }
+            };
+            let split = expanded.as_ref().map_or(summaries.end, |(position, _, _)| {
+                (position + 1).clamp(summaries.start, summaries.end)
+            });
+            draw_summaries(ui, summaries.start..split);
+
+            if let Some((position, project, shares)) = &expanded {
+                for index in viewport.visible_details(visible_y.clone()) {
+                    let share = shares.get(index);
+                    let rect = egui::Rect::from_min_size(
+                        origin + egui::vec2(0.0, viewport.detail_row_top(*position, index)),
+                        egui::vec2(width, detail_step),
+                    );
+                    let mut detail = ui.new_child(
+                        egui::UiBuilder::new()
+                            .scope_id(scope.with((
+                                "project-share",
+                                &project.key,
+                                mode,
+                                share.map(|s| s.source),
+                            )))
+                            .max_rect(rect),
+                    );
+                    detail.set_clip_rect(ui.clip_rect().intersect(rect));
+                    if let Some(share) = share {
+                        project_rows::show_share(&mut detail, share, project.tokens.total());
+                    } else {
+                        detail.small("No usage breakdown available");
+                    }
+                }
+            }
+            if let Some((position, _, _)) = &expanded {
+                project_rows::draw_rule(
+                    ui,
+                    egui::Rangef::new(origin.x, origin.x + width),
+                    origin.y + viewport.detail_bottom(*position),
+                );
+            }
+            draw_summaries(ui, split..summaries.end);
+            if focus_after_layout.is_some() {
+                self.pending_project_focus = focus_after_layout;
             }
         });
         std::mem::take(&mut self.dirty).then_some(report)
@@ -2116,7 +2254,7 @@ impl TrayApp {
             model_trends: None,
             model_trends_error: None,
             activity_view: ActivityView::default(),
-            project_view: ProjectView::default(),
+            project_view: ProjectView::open(&state_root),
             detail_view: None,
             detail_revision: 0,
             hub_observed_at: None,
@@ -3264,7 +3402,11 @@ impl TrayApp {
         let usage_period = self.period;
         let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
         let codex_limits = current == Page::CodexLimits;
-        let compact = !is_settings && (show_usage_actions || local_sessions || codex_limits);
+        let projects = current == Page::Projects && !is_settings;
+        let project_breakdown =
+            projects && self.project_view.show_breakdown(Local::now().date_naive());
+        let compact =
+            !is_settings && (show_usage_actions || local_sessions || codex_limits || projects);
         egui::Panel::bottom("workspace-navigation")
             .resizable(false)
             .show_separator_line(!(local_sessions || codex_limits) || is_settings)
@@ -3274,6 +3416,18 @@ impl TrayApp {
                     .inner_margin(egui::Margin::symmetric(0, 6)),
             )
             .show(ui, |ui| {
+                let share_picker_width = if project_breakdown {
+                    project_shares::picker_width(ui)
+                } else {
+                    0.0
+                };
+                let stacked_project_breakdown = project_breakdown
+                    && !project_shares::fits_workspace_footer(ui, share_picker_width);
+                if stacked_project_breakdown {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.project_view.breakdown.show(ui, share_picker_width);
+                    });
+                }
                 if local_sessions && !is_settings {
                     self.session_view.tool_filters(ui, palette);
                 } else if !codex_limits || is_settings {
@@ -3397,6 +3551,9 @@ impl TrayApp {
                                     if is_settings { current } else { Page::Settings },
                                     ui.ctx(),
                                 );
+                            }
+                            if project_breakdown && !stacked_project_breakdown {
+                                self.project_view.breakdown.show(ui, share_picker_width);
                             }
                             return;
                         }
@@ -5601,16 +5758,24 @@ mod tests {
             ["fixture/east/demo", "fixture/west/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(1));
+        assert!(view.show_breakdown(day));
+        assert!(!view.show_breakdown(day.succ_opt().unwrap()));
         view.update(Ok(report(
             ProjectRange::Today,
             ["fixture/east/demo", "fixture/west/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), None);
+        assert!(!view.show_breakdown(day));
         view.update(Ok(report(
             range,
             ["fixture/west/demo", "fixture/east/demo"],
         )));
         assert_eq!(view.selected_index(view.report.as_ref().unwrap()), Some(0));
+        assert!(view.show_breakdown(day));
+        view.search.query = "east".into();
+        assert!(!view.show_breakdown(day));
+        view.search.query = "WEST".into();
+        assert!(view.show_breakdown(day));
     }
     use crate::history::DailyTotal;
     use crate::usage::{Session, Tokens};
@@ -5804,6 +5969,234 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn project_arrow_focus_moves_one_row_past_the_viewport() {
+        use crate::projects::Project;
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let ctx = Context::default();
+        let projects = (1..=30)
+            .map(|number| {
+                let mut project = Project::new(
+                    Some(format!("workspace-{number}")),
+                    format!("Project {number:02}"),
+                );
+                project
+                    .add(
+                        Tool::Codex,
+                        "sample-model".into(),
+                        None,
+                        crate::usage::Tokens {
+                            input: 100,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                project
+            })
+            .collect();
+        let mut view = ProjectView::default();
+        view.update(Ok(Box::new(ProjectReport::new(
+            today,
+            ProjectRange::Month,
+            projects,
+            crate::usage::core_counts(3_000, 0),
+        ))));
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 225.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.results_ui(ui, today, &Aliases::default(), currency);
+                },
+            );
+            output.textures_delta.clear();
+            let selected = view.selected.as_ref().and_then(|(_, key)| key.clone());
+            (output, selected)
+        };
+        let (output, _) = frame(vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "Project 01" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("first project row visible");
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), pointer(true)]);
+        assert_eq!(
+            frame(vec![pointer(false)]).1.as_deref(),
+            Some("workspace-1")
+        );
+
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for _ in 0..5 {
+            frame(vec![key(Key::ArrowDown, true)]);
+            frame(vec![key(Key::ArrowDown, false)]);
+            frame(vec![]);
+        }
+        assert_eq!(
+            frame(vec![key(Key::Space, true)]).1.as_deref(),
+            Some("workspace-6")
+        );
+        frame(vec![key(Key::Space, false)]);
+        frame(vec![key(Key::ArrowUp, true)]);
+        frame(vec![key(Key::ArrowUp, false)]);
+        frame(vec![]);
+        assert_eq!(
+            frame(vec![key(Key::Enter, true)]).1.as_deref(),
+            Some("workspace-5")
+        );
+    }
+
+    #[test]
+    fn project_focus_survives_collapsing_an_above_viewport_breakdown_and_refresh() {
+        use crate::projects::Project;
+        use egui::{Event, Modifiers, PointerButton};
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let ctx = Context::default();
+        let report = |after_refresh| {
+            let mut projects: Vec<_> = (0..30)
+                .map(|n| Project::new(Some(format!("workspace-{n}")), format!("Project {n}")))
+                .collect();
+            for n in 0..24 {
+                projects[0]
+                    .add(
+                        Tool::Codex,
+                        format!("model-{n}"),
+                        None,
+                        Tokens {
+                            input: 10,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            if after_refresh {
+                projects.rotate_left(2);
+            }
+            Box::new(ProjectReport::new(
+                today,
+                ProjectRange::Month,
+                projects,
+                crate::usage::core_counts(240, 0),
+            ))
+        };
+        let mut view = ProjectView {
+            selected: Some((ProjectRange::Month, Some("workspace-0".into()))),
+            ..Default::default()
+        };
+        view.breakdown.mode = project_shares::Mode::Models;
+        view.update(Ok(report(false)));
+        let run = |view: &mut ProjectView, events| {
+            let mut layout = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let step = project_rows::row_height(ui) + ui.spacing().item_spacing.y;
+                    let viewport = project_rows::Viewport::new(
+                        step,
+                        project_rows::detail_step(ui),
+                        30,
+                        Some((0, 24)),
+                    );
+                    layout = Some(viewport.row_top(1));
+                    view.results_ui(ui, today, &Aliases::default(), currency);
+                },
+            );
+            output.textures_delta.clear();
+            (output, layout.unwrap())
+        };
+        let project_center = |output: egui::FullOutput| {
+            output.shapes.iter().find_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "Project 1" => {
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    draw.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+        };
+        let (_, offset) = run(&mut view, vec![]);
+        let wheel = |phase, amount| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, amount),
+            phase,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        };
+        run(
+            &mut view,
+            vec![
+                Event::PointerMoved(egui::pos2(120.0, 240.0)),
+                wheel(egui::TouchPhase::Start, 0.0),
+                wheel(egui::TouchPhase::Move, 10.0 - offset),
+            ],
+        );
+        let pos = project_center(run(&mut view, vec![wheel(egui::TouchPhase::End, 0.0)]).0)
+            .expect("the second project should be visible below the expanded breakdown");
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut view, vec![Event::PointerMoved(pos), pointer(true)]);
+        run(&mut view, vec![pointer(false)]);
+        assert_eq!(
+            view.selected.as_ref().and_then(|(_, key)| key.as_deref()),
+            Some("workspace-1")
+        );
+        let focused = ctx.memory(|memory| memory.focused()).unwrap();
+        run(&mut view, vec![]);
+        assert!(
+            project_center(run(&mut view, vec![]).0).is_some(),
+            "project hidden after switching, pending={:?}",
+            view.pending_project_focus
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(focused)));
+
+        view.update(Ok(report(true)));
+        run(&mut view, vec![]);
+        assert!(
+            project_center(run(&mut view, vec![]).0).is_some(),
+            "project hidden after refresh, pending={:?}",
+            view.pending_project_focus
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(focused)));
     }
 
     #[test]

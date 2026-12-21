@@ -1,5 +1,5 @@
-use super::{appearance::Palette, detail_tokens};
-use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project, usage::Tool};
+use super::{appearance::Palette, detail_tokens, project_shares::Share};
+use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::ops::Range;
 
@@ -21,6 +21,7 @@ pub(super) fn show(
     estimate: &str,
     selected: bool,
     peak: u64,
+    shares: &[Share<'_>],
 ) -> Response {
     let height = heading_height(ui);
     let palette = Palette::workspace(ui);
@@ -87,12 +88,22 @@ pub(super) fn show(
     }
     let row = name.response;
     row.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::Role::Button,
+        egui::WidgetInfo::labeled(
+            egui::Role::DisclosureTriangle,
             ui.is_enabled(),
-            selected,
-            format!("{title}, {} tokens, {estimate}", format_tokens(tokens)),
+            format!(
+                "{title}, {} tokens, {estimate}, {} sessions",
+                format_tokens(tokens),
+                project.session_count()
+            ),
         )
+    });
+
+    ui.ctx().accesskit_node_builder(row.id, |node| {
+        if let Some(key) = project.key.as_deref().filter(|key| *key != title) {
+            node.set_description(key);
+        }
+        node.set_expanded(selected);
     });
 
     let metrics_rect = Rect::from_min_max(egui::pos2(metrics_left, head.top() + 2.0), head.max);
@@ -117,60 +128,48 @@ pub(super) fn show(
         .add(egui::Label::new(cost).truncate().selectable(false))
         .on_hover_text(estimate);
 
-    draw_bar(ui, track, project, peak, palette);
-    let y = track.bottom() + 8.0;
-    ui.painter().hline(
-        track.x_range(),
-        y,
-        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.13)),
-    );
+    draw_bar(ui, track, shares, peak.max(tokens), palette);
+    if !selected {
+        draw_rule(ui, track.x_range(), track.bottom() + 8.0);
+    }
     ui.add_space(ROW_FOOTER);
     row | pointer
 }
 
-fn tool_spans(project: &Project, peak: u64) -> Vec<(Option<Tool>, Range<f32>)> {
-    let total = project.tokens.total();
-    let peak = peak.max(total).max(1);
-    let mut tools: Vec<_> = project
-        .tools
-        .iter()
-        .map(|(&tool, tokens)| (Some(tool), tokens.total()))
-        .collect();
-    let attributed = tools
-        .iter()
-        .map(|(_, tokens)| *tokens)
-        .fold(0, u64::saturating_add);
-    tools.push((None, total.saturating_sub(attributed)));
-    tools.sort_unstable_by(|(left_tool, left), (right_tool, right)| {
-        right.cmp(left).then_with(|| left_tool.cmp(right_tool))
-    });
+pub(super) fn draw_rule(ui: &Ui, width: egui::Rangef, y: f32) {
+    ui.painter().hline(
+        width,
+        y,
+        egui::Stroke::new(1.0, Palette::workspace(ui).secondary.gamma_multiply(0.13)),
+    );
+}
 
-    let at = |count| (count as f64 / peak as f64) as f32;
-    let mut offset = 0_u64;
-    tools
-        .into_iter()
-        .filter_map(|(tool, tokens)| {
-            let end = offset.saturating_add(tokens).min(total);
-            let span = (end > offset).then(|| (tool, at(offset)..at(end)));
-            offset = end;
+fn share_spans(shares: &[Share<'_>], peak: u64) -> Vec<(Color32, Range<f32>)> {
+    let peak = peak.max(1);
+    let at = |amount| (amount as f64 / peak as f64) as f32;
+    let mut start = 0;
+    shares
+        .iter()
+        .map(|share| {
+            let end = start + share.tokens;
+            let span = (share.color, at(start)..at(end));
+            start = end;
             span
         })
         .collect()
 }
 
-fn draw_bar(ui: &Ui, track: Rect, project: &Project, peak: u64, palette: Palette) {
+fn draw_bar(ui: &Ui, track: Rect, shares: &[Share<'_>], peak: u64, palette: Palette) {
     let painter = ui.painter();
     painter.rect_filled(track, 3.0, palette.secondary.gamma_multiply(0.22));
-    let spans = tool_spans(project, peak);
+    let spans = share_spans(shares, peak);
     let Some((_, last)) = spans.last() else {
         return;
     };
     let x = |fraction| track.left() + track.width() * fraction;
     let fill_width = track.width() * last.end;
-    let color =
-        |tool: Option<Tool>| tool.map_or(palette.secondary, |tool| palette.tool_color(tool));
 
-    for (index, (tool, span)) in spans.iter().enumerate() {
+    for (index, (color, span)) in spans.iter().enumerate() {
         let left = x(span.start);
         let right = x(span.end);
         let radius = ((right - left) * 0.5).min(3.0) as u8;
@@ -188,13 +187,13 @@ fn draw_bar(ui: &Ui, track: Rect, project: &Project, peak: u64, palette: Palette
                 ne: end,
                 se: end,
             },
-            color(*tool),
+            *color,
         );
     }
 
     let mut blends = egui::Mesh::default();
     for pair in spans.windows(2) {
-        let [(left_tool, left), (right_tool, right)] = pair else {
+        let [(left_color, left), (right_color, right)] = pair else {
             continue;
         };
         let center = x(left.end);
@@ -204,14 +203,7 @@ fn draw_bar(ui: &Ui, track: Rect, project: &Project, peak: u64, palette: Palette
         let start = (center - blend).max(track.left() + 3.0);
         let end = (center + blend).min(track.left() + fill_width - 3.0);
         if end > start {
-            blend_quad(
-                &mut blends,
-                start,
-                end,
-                track,
-                color(*left_tool),
-                color(*right_tool),
-            );
+            blend_quad(&mut blends, start, end, track, *left_color, *right_color);
         }
     }
     if !blends.is_empty() {
@@ -236,10 +228,153 @@ fn blend_quad(
     mesh.add_triangle(first, first + 2, first + 3);
 }
 
+pub(super) fn detail_step(ui: &Ui) -> f32 {
+    ui.text_style_height(&TextStyle::Small) + 10.0
+}
+
+pub(super) struct Viewport {
+    row_step: f32,
+    detail_step: f32,
+    len: usize,
+    expansion: Option<(usize, usize)>,
+}
+
+impl Viewport {
+    pub(super) fn new(
+        row_step: f32,
+        detail_step: f32,
+        len: usize,
+        expansion: Option<(usize, usize)>,
+    ) -> Self {
+        Self {
+            row_step,
+            detail_step,
+            len,
+            expansion,
+        }
+    }
+
+    fn detail_top(&self, row: usize) -> f32 {
+        (row + 1) as f32 * self.row_step - ROW_FOOTER
+    }
+
+    fn inserted_height(&self) -> f32 {
+        self.expansion
+            .map_or(0.0, |(_, len)| len as f32 * self.detail_step)
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.len as f32 * self.row_step + self.inserted_height()
+    }
+
+    pub(super) fn row_top(&self, index: usize) -> f32 {
+        let extra = self
+            .expansion
+            .filter(|(after, _)| index > *after)
+            .map_or(0.0, |_| self.inserted_height());
+        index as f32 * self.row_step + extra
+    }
+
+    pub(super) fn visible_rows(&self, y: Range<f32>) -> Range<usize> {
+        let row_space = |point: f32| {
+            let extra = self.expansion.map_or(0.0, |(after, _)| {
+                (point - self.detail_top(after)).clamp(0.0, self.inserted_height())
+            });
+            (point - extra) / self.row_step
+        };
+        let start = (row_space(y.start).floor() as usize).saturating_sub(1);
+        let end = ((row_space(y.end).ceil() as usize).saturating_add(1)).min(self.len);
+        start.min(end)..end
+    }
+
+    pub(super) fn visible_details(&self, y: Range<f32>) -> Range<usize> {
+        let Some((after, len)) = self.expansion else {
+            return 0..0;
+        };
+        let top = self.detail_top(after);
+        let row = |point: f32| (point - top) / self.detail_step;
+        let start = (row(y.start).floor() as usize).min(len);
+        let end = (row(y.end).ceil() as usize).min(len);
+        start.min(end)..end
+    }
+
+    pub(super) fn detail_bottom(&self, parent: usize) -> f32 {
+        self.detail_top(parent) + self.inserted_height() + 6.0
+    }
+
+    pub(super) fn detail_row_top(&self, parent: usize, index: usize) -> f32 {
+        self.detail_top(parent) + index as f32 * self.detail_step
+    }
+}
+
+pub(super) fn show_share(ui: &mut Ui, share: &Share<'_>, total: u64) {
+    let source = share.source.unwrap_or(share.label);
+    let language = desktop_locale::language(ui);
+    let mode = detail_tokens::Mode::read(ui);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let count = mode.count(share.tokens, language);
+        mode.label(ui, RichText::new(count).monospace().small(), || {
+            format_tokens(share.tokens)
+        });
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(15.0);
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.0, share.color);
+            let denominator = u128::from(total.max(1));
+            let percent = (u128::from(share.tokens) * 100 + denominator / 2) / denominator;
+            let percent = RichText::new(format!("{}%", language.count(percent)))
+                .monospace()
+                .small();
+            let name = RichText::new(share.label).monospace().small();
+            let width = |text: RichText| {
+                egui::WidgetText::from(text)
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        TextStyle::Small,
+                    )
+                    .size()
+                    .x
+            };
+            let name_width = width(name.clone()).min(
+                (ui.available_width() - width(percent.clone()) - ui.spacing().item_spacing.x)
+                    .max(0.0),
+            );
+            let (_, bounds) = ui.allocate_space(egui::vec2(
+                name_width,
+                ui.text_style_height(&TextStyle::Small),
+            ));
+            let mut name_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("share-label")
+                    .max_rect(bounds),
+            );
+            name_ui.set_clip_rect(ui.clip_rect().intersect(bounds));
+            let mut label = egui::Label::new(name).truncate();
+            if share.label != source {
+                label = label.sense(egui::Sense::focusable_noninteractive());
+            }
+            let response = name_ui.add(label);
+            if share.label != source {
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        ui.is_enabled(),
+                        format!("{} ({source})", share.label),
+                    )
+                });
+            }
+            response.on_hover_text(source);
+            ui.small(percent);
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::Tokens;
+    use crate::usage::{Tokens, Tool};
 
     #[test]
     fn project_focus_id_is_independent_of_visible_rows() {
@@ -250,9 +385,9 @@ mod tests {
             let mut id = None;
             let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                 if leading_row {
-                    show(ui, &other, &other.name, "$0.00", false, 1);
+                    show(ui, &other, &other.name, "$0.00", false, 1, &[]);
                 }
-                id = Some(show(ui, &target, &target.name, "$0.00", false, 1).id);
+                id = Some(show(ui, &target, &target.name, "$0.00", false, 1, &[]).id);
             });
             output.textures_delta.clear();
             id.unwrap()
@@ -278,7 +413,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let row = show(ui, &project, &project.name, "$0.12", false, 1_400);
+                    let row = show(ui, &project, &project.name, "$0.12", false, 1_400, &[]);
                     let points = [
                         row.rect.right_top() + egui::vec2(-6.0, 8.0),
                         row.rect.right_top()
@@ -319,7 +454,29 @@ mod tests {
     }
 
     #[test]
-    fn scales_project_tools_against_the_largest_row() {
+    fn viewport_skips_large_hidden_project_and_share_lists() {
+        let viewport = Viewport::new(60.0, 25.0, 10_000, Some((200, 1_000)));
+        assert_eq!(viewport.row_top(200), 12_000.0);
+        assert_eq!(viewport.detail_row_top(200, 0), 12_047.0);
+        assert_eq!(viewport.row_top(201), 37_060.0);
+        assert_eq!(viewport.height(), 625_000.0);
+        let before = 1_000.0..1_500.0;
+        assert!(viewport.visible_rows(before.clone()).len() < 12);
+        assert!(viewport.visible_details(before).is_empty());
+        let middle = 25_000.0..25_500.0;
+        assert!(viewport.visible_rows(middle.clone()).len() < 4);
+        assert_eq!(viewport.visible_details(middle).len(), 21);
+        let after = 40_000.0..40_500.0;
+        assert!(viewport.visible_rows(after.clone()).start > 201);
+        assert!(viewport.visible_rows(after.clone()).len() < 12);
+        assert!(viewport.visible_details(after).is_empty());
+    }
+
+    #[test]
+    fn scales_both_breakdowns_against_the_largest_row() {
+        use crate::windows::project_shares::Mode;
+        let palette = Palette::for_dark(false);
+        let aliases = Default::default();
         let mut mixed = Project::new(None, "Mixed".into());
         mixed
             .add(
@@ -344,15 +501,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            tool_spans(&mixed, 350),
+            share_spans(&Mode::Tools.shares(&mixed, &aliases, palette), 350),
             [
-                (Some(Tool::Claude), 0.0..0.6),
-                (Some(Tool::Codex), 0.6..1.0)
+                (palette.tool_color(Tool::Claude), 0.0..0.6),
+                (palette.tool_color(Tool::Codex), 0.6..1.0)
             ]
         );
 
         let mut half = Project::new(None, "Half".into());
-        assert!(tool_spans(&half, 350).is_empty());
+        assert!(share_spans(&Mode::Tools.shares(&half, &aliases, palette), 350).is_empty());
         half.add(
             Tool::Codex,
             "codex".into(),
@@ -364,9 +521,14 @@ mod tests {
         )
         .unwrap();
         half.tokens.input = 175;
-        assert_eq!(
-            tool_spans(&half, 350),
-            [(Some(Tool::Codex), 0.0..0.4), (None, 0.4..0.5)]
-        );
+        for mode in [Mode::Tools, Mode::Models] {
+            assert_eq!(
+                share_spans(&mode.shares(&half, &aliases, palette), 350),
+                [
+                    (palette.tool_color(Tool::Codex), 0.0..0.4),
+                    (palette.secondary, 0.4..0.5)
+                ]
+            );
+        }
     }
 }
