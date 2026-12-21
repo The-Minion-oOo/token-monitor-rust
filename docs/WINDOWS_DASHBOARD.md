@@ -8,7 +8,7 @@ In the separate Dashboard’s **Settings**, use **Display mode** to choose Norma
 
 Choose **Cost** to see verified daily estimates for the selected range. If a retained day has no source pricing, its token count stays in the ledger and the cost chart leaves a gap. A priced subtotal appears in the ledger when part of the day's usage has prices. [Matched daily cost captures](WINDOWS_MATCHED_PARITY.md#dashboard-trends-daily-cost)
 
-Choose **Projects** in the view selector at the bottom of the window to see usage from the logs currently available to Tokscale. Search by project name or workspace path and choose Day, 7D, Month, 30D, or Total. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
+Choose **Projects** in the view selector at the bottom of the window to see usage from the logs currently available to Tokscale. Choose Day or Total in the header. Click the selected middle range again to choose This Month, Yesterday, This Week, Last 7 Days, or Last 30 Days. Use **Search projects** to open the search field and filter by project name or workspace path. Open a row to see its session count and tool and model breakdowns. Workspaces with the same name stay separate, and usage without a workspace appears under **Unassigned**.
 
 Trends can include totals retained after a source log disappears. Project attribution uses the available logs, so the two views can show different totals for the same dates.
 
@@ -32,7 +32,7 @@ Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see w
 
 [Earlier window capture](assets/windows-projects.jpg)
 
-[Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation) · [Matched Project rows](WINDOWS_MATCHED_PARITY.md#windows-project-row-layout) · [Matched Trends](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
+[Current Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation) · [Matched Project rows](WINDOWS_MATCHED_PARITY.md#windows-project-row-layout) · [Projects date and search captures](WINDOWS_MATCHED_PARITY.md#windows-project-date-and-search-controls) · [Matched Trends](WINDOWS_MATCHED_PARITY.md#dashboard-trends-token-charts) · [Original trend and project comparison](assets/windows-dashboard-projects.svg)
 
 ## Compare with Javis
 
