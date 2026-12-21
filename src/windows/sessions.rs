@@ -468,7 +468,8 @@ impl SessionView {
         if !self.claude_processes.is_empty() && self.tool.is_none_or(|tool| tool == Tool::Claude) {
             let lowercase = query.to_lowercase();
             for (id, process, state) in self.pending_claude(scope.1, now_ms) {
-                let title = home::session_rows::claude_process_title(id);
+                let title =
+                    home::session_rows::claude_process_title(id, process.source.title.as_deref());
                 if lowercase.is_empty() || {
                     let visible_id = if is_conversation_uuid(id) { id } else { "" };
                     let searchable = format!("{title} {visible_id} {}", scope.1).to_lowercase();
@@ -696,8 +697,8 @@ impl SessionView {
         };
         let title = self
             .live_claude_detail(now_ms)
-            .and_then(|process| process.source.title.clone())
-            .unwrap_or_else(|| home::session_rows::claude_process_title(id));
+            .and_then(|process| process.source.title.as_deref());
+        let title = home::session_rows::claude_process_title(id, title);
         let back = session_detail_heading(ui, &title, None);
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
@@ -2568,10 +2569,9 @@ mod tests {
         let index =
             |sessions| crate::session_history::SessionIndex::new(sessions, Default::default());
         view.update(Ok(index(vec![])));
-        view.set_claude_processes(BTreeMap::from([(
-            ID.to_owned(),
-            ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
-        )]));
+        let mut live = ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis());
+        live.source.title = Some("Inventory aisle review".to_owned());
+        view.set_claude_processes(BTreeMap::from([(ID.to_owned(), live.clone())]));
         let frame = |view: &mut SessionView, events| {
             let mut count = None;
             let mut output = ctx.run_ui(
@@ -2602,6 +2602,7 @@ mod tests {
         let (count, pending) = draw(&mut view);
         assert_eq!(count, Some(1));
         let pending_id = find(&pending, "Waiting · Tokens unavailable").unwrap();
+        assert_eq!(find(&pending, "Inventory aisle review"), Some(pending_id));
         assert_eq!(view.period.as_ref().unwrap().2.total.tokens, 0);
         assert!(view.index.as_ref().unwrap().rows.is_empty());
         let (_, focused) = frame(
@@ -2616,10 +2617,7 @@ mod tests {
         assert_eq!(focused.focus, pending_id);
 
         let mut processes = BTreeMap::from([
-            (
-                ID.to_owned(),
-                ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
-            ),
+            (ID.to_owned(), live),
             (
                 HIDDEN_ID.to_owned(),
                 ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
@@ -2673,6 +2671,9 @@ mod tests {
 
         view.search.query = "only-this-unmatched-query".into();
         assert_eq!(draw(&mut view).0, Some(0));
+        view.search.query = "inventory aisle".into();
+        view.invalidate_results();
+        assert_eq!(draw(&mut view).0, Some(1));
         view.search.query = "990e64b1".into();
         view.invalidate_results();
         assert_eq!(draw(&mut view).0, Some(1));
