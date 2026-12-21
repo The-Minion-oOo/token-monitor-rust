@@ -459,6 +459,7 @@ impl TrayApp {
 fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
     use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
 
+    const TAB_HEIGHT: f32 = 52.0;
     let language = desktop_locale::language(ui);
     let tabs = WindowSection::TABS;
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -490,8 +491,13 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
     let base = ui.make_persistent_id("window-surface");
     let tab_id = |section| base.with(section);
     let mut focus = None;
+    let bounds = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(available, TAB_HEIGHT),
+    );
     ui.scope_builder(
         UiBuilder::new()
+            .max_rect(bounds)
             .layout(Layout::left_to_right(Align::Center).with_main_wrap(true))
             .accessibility_role(Role::TabList),
         |ui| {
@@ -499,7 +505,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
                 let label = language.text(key);
                 let id = tab_id(section);
                 let active = selected == section;
-                let (_, rect) = ui.allocate_space(egui::vec2(width, 52.0));
+                let (_, rect) = ui.allocate_space(egui::vec2(width, TAB_HEIGHT));
                 let sense = if active {
                     egui::Sense::click()
                 } else {
@@ -776,5 +782,46 @@ mod tests {
         assert_eq!(selected, WindowSection::Tray);
         let _ = frame(&mut selected, vec![click(node("Main Window"))]);
         assert_eq!(selected, WindowSection::Main);
+    }
+
+    #[test]
+    fn window_tabs_use_the_top_row_and_wrap_at_compact_width() {
+        for width in [760.0, 340.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 640.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    window_tabs(ui, WindowSection::Main);
+                },
+            );
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let top = |label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == egui::Role::Tab && node.label() == Some(label))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap()
+                    .y0
+            };
+            let main = top("Main Window");
+            assert!(main < 24.0, "Main tab at {main} for width {width}");
+            assert_eq!(top("Edge Dock"), main);
+            let tray = top("Tray");
+            if width == 760.0 {
+                assert_eq!(tray, main);
+            } else {
+                assert!((52.0..64.0).contains(&(tray - main)));
+            }
+        }
     }
 }
