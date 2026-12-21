@@ -929,3 +929,17 @@ I compared both Dashboard windows in Light at 900 × 704 using the same generate
 ![Rust Dashboard with one caption at 900 by 704](assets/windows-matched/dashboard-caption-rust.jpg)
 
 ![Javis Dashboard caption at the same size](assets/windows-matched/dashboard-caption-javis.jpg)
+
+## Windows project row layout
+
+I compared Today in Light at 900 × 700 and Dark at 340 × 550. Both apps showed 525 tokens across the same three projects, with rows of 210, 175, and 140 tokens. The folder and name sit on the left. Counts appear above cost on the right, and each bar is scaled to the largest project. Rust shows No pricing available for the Codex row whose pricing is unknown.
+
+I typed h in Rust Projects, saw one matching row, tabbed to it, and opened its 175-token details with Enter. The Rust test fixture also checks a 60/40 two-tool split and a half-length bar. Date controls, summary styling, and the footer still differ.
+
+![Rust Projects rows in Light at 900 by 700](assets/windows-matched/projects-rows-rust-light-wide.jpg)
+
+![Javis Projects rows in Light at the same size](assets/windows-matched/projects-rows-javis-light-wide.jpg)
+
+![Rust Projects rows in Dark at 340 by 550](assets/windows-matched/projects-rows-rust-dark-compact.jpg)
+
+![Javis Projects rows in Dark at the same size](assets/windows-matched/projects-rows-javis-dark-compact.jpg)
