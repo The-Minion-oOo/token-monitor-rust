@@ -3847,10 +3847,13 @@ impl eframe::App for TrayApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
-        if let Some(presentation) =
-            self.chrome
-                .sync(ctx, frame, &self.tray, self.appearance.background())
-            && self.benchmark
+        if let Some(presentation) = self.chrome.sync(
+            ctx,
+            frame,
+            &self.tray,
+            self.appearance.background(),
+            self.appearance.glass_tint_alpha(),
+        ) && self.benchmark
         {
             emit_benchmark(BenchmarkEvent::MainWindowBackground {
                 presentation,
@@ -4517,6 +4520,7 @@ impl eframe::App for TrayApp {
             ctx,
             frame_window(frame),
             self.chrome.window_background(),
+            self.appearance.glass_tint_alpha(),
             self.benchmark,
         );
         let visible_status = self.visible

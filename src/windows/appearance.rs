@@ -308,6 +308,8 @@ impl ToolRows {
     }
 }
 
+const DEFAULT_GLASS_OPACITY: u8 = 35;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Profile {
@@ -320,6 +322,7 @@ struct Profile {
     compact_token_units: detail_tokens::Units,
     glass_style: Background,
     system_glass: bool,
+    glass_opacity: u8,
 }
 
 impl Default for Profile {
@@ -334,6 +337,7 @@ impl Default for Profile {
             compact_token_units: detail_tokens::Units::default(),
             glass_style: Background::Acrylic,
             system_glass: true,
+            glass_opacity: DEFAULT_GLASS_OPACITY,
         }
     }
 }
@@ -364,6 +368,7 @@ impl Profile {
         }
         profile.zoom = Zoom::bounded(profile.zoom.0);
         profile.glass_style = profile.glass_style.main_style();
+        profile.glass_opacity = profile.glass_opacity.min(100);
         Ok(profile)
     }
 
@@ -413,6 +418,10 @@ impl Settings {
         } else {
             Background::Transparent
         }
+    }
+
+    pub(super) fn glass_tint_alpha(&self) -> u8 {
+        ((u16::from(self.saved.glass_opacity) * 255 + 50) / 100) as u8
     }
 
     pub(super) fn compact_token_total(&self, tokens: u128, language: Language) -> Option<String> {
@@ -555,6 +564,16 @@ impl Settings {
                     }
                 });
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Slider::new(&mut self.draft.glass_opacity, 0..=100)
+                    .text(language.text(Text::GlassTint))
+                    .suffix("%"),
+            );
+            if ui.button(language.text(Text::ResetGlassTint)).clicked() {
+                self.draft.glass_opacity = DEFAULT_GLASS_OPACITY;
+            }
+        });
         ui.checkbox(
             &mut self.draft.show_compact_token_total,
             "Show compact token total",
@@ -620,6 +639,29 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn glass_tint_keeps_a_saved_value_across_modes_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        profile_json::write(&path, &serde_json::json!({ "glassStyle": "mica" })).unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        assert_eq!(settings.glass_tint_alpha(), 89);
+        settings.draft.glass_opacity = 70;
+        assert_eq!(settings.glass_tint_alpha(), 89);
+        settings.save(&ctx).unwrap();
+        let mut reopened = Settings::open(root.path(), &ctx);
+        assert_eq!(reopened.glass_tint_alpha(), 179);
+        reopened.draft.system_glass = false;
+        reopened.save(&ctx).unwrap();
+        let transparent = Settings::open(root.path(), &ctx);
+        assert_eq!(transparent.background(), Background::Transparent);
+        assert_eq!(transparent.glass_tint_alpha(), 179);
+
+        profile_json::write(&path, &serde_json::json!({ "glassOpacity": 155 })).unwrap();
+        assert_eq!(Settings::open(root.path(), &ctx).glass_tint_alpha(), 255);
+    }
 
     #[test]
     fn transparent_backdrop_survives_restart_and_restores_the_saved_glass_style() {

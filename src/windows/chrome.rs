@@ -190,6 +190,7 @@ impl Chrome {
         frame: &eframe::Frame,
         tray: &super::tray::Surface,
         glass_style: Background,
+        tint_alpha: u8,
     ) -> Option<Presentation> {
         let window = super::frame_window(frame)?;
         let dark = ctx.theme() == egui::Theme::Dark;
@@ -203,9 +204,13 @@ impl Chrome {
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         }
         self.sync_taskbar(ctx, frame, window, tray);
-        let backdrop =
-            self.native_backdrop
-                .sync_window(window, glass_style, Background::Solid, dark);
+        let backdrop = self.native_backdrop.sync_window(
+            window,
+            glass_style,
+            Background::Solid,
+            dark,
+            tint_alpha,
+        );
         if backdrop.is_some() {
             self.backdrop_retry_at = None;
         } else if new_window || self.backdrop.is_some() {
@@ -281,7 +286,7 @@ impl Chrome {
     }
 
     pub(super) fn background_alpha(&self) -> u8 {
-        self.backdrop.map_or(255, Presentation::main_alpha)
+        self.backdrop.map_or(255, Presentation::alpha)
     }
 
     pub(super) fn window_background(&self) -> Background {

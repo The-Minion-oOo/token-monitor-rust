@@ -1370,15 +1370,20 @@ impl Window {
         ctx: &Context,
         root: Option<HWND>,
         inherited: dashboard_backdrop::Background,
+        tint_alpha: u8,
         benchmark: bool,
     ) {
         let Some(root) = root.filter(|_| self.native_viewport && !self.minimized) else {
             return;
         };
         let dark = ctx.theme() == egui::Theme::Dark;
-        let presentation =
-            self.background_native
-                .sync(root, self.preferences.background, inherited, dark);
+        let presentation = self.background_native.sync(
+            root,
+            self.preferences.background,
+            inherited,
+            dark,
+            tint_alpha,
+        );
         if let Some(wait) = self.background_native.policy_wait() {
             ctx.request_repaint_after(wait);
         }

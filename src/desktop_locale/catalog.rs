@@ -130,6 +130,8 @@ catalog! {
     DashboardActivityTitle => ["Token Activity", "權杖活動", "令牌活动", "토큰 활동", "トークンのアクティビティ", "Atividade de tokens", "Actividad de tokens"],
     DashboardActivity2d => ["2D", "2D", "2D", "2D", "2D", "2D", "2D"],
     DashboardDisplayMode => ["Display mode", "顯示模式", "显示模式", "표시 모드", "表示モード", "Modo de exibição", "Modo de visualización"],
+    GlassTint => ["Glass", "透明度", "透明度", "투명도", "透明度", "Opacidade", "Opacidad"],
+    ResetGlassTint => ["Reset Glass", "重設透明度", "重置透明度", "투명도 초기화", "透明度をリセット", "Redefinir opacidade", "Restablecer opacidad"],
     GlassBackdrop => ["Glass Backdrop", "背景", "背景", "배경", "背景", "Fundo de vidro", "Fondo de cristal"],
     GlassBackdropSystem => ["System", "系統", "系统", "시스템", "システム", "Sistema", "Sistema"],
     GlassBackdropTransparent => ["Transparent", "透明", "透明", "투명", "透明", "Transparente", "Transparente"],
