@@ -1786,14 +1786,10 @@ impl ProjectView {
                 .iter()
                 .position(|&index| &report.rows[index].key == key)
             {
-                let id = ui.make_persistent_id(egui::IdSalt::new(scroll_salt));
-                let offset = egui::scroll_area::State::load(ui.ctx(), id)
-                    .map_or(0.0, |state| state.clamped_offset().y);
-                let top = viewport.row_top(position);
-                let room = (ui.available_height() - height).max(0.0);
-                let visible_offset = offset.clamp((top - room).max(0.0), top);
-                if visible_offset != offset {
-                    list = list.vertical_scroll_offset(visible_offset);
+                if let Some(offset) =
+                    scroll_offset_for_row(ui, scroll_salt, viewport.row_top(position), height)
+                {
+                    list = list.vertical_scroll_offset(offset);
                 }
             } else {
                 self.pending_project_focus = None;
@@ -1954,6 +1950,15 @@ impl ProjectView {
     }
 }
 
+fn scroll_offset_for_row(ui: &Ui, salt: &str, top: f32, height: f32) -> Option<f32> {
+    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let offset =
+        egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
+    let room = (ui.available_height() - height).max(0.0);
+    let visible = offset.clamp((top - room).max(0.0), top);
+    (visible != offset).then_some(visible)
+}
+
 #[derive(Default)]
 struct SessionView {
     index: Option<SessionIndex>,
@@ -1970,6 +1975,7 @@ struct SessionView {
     error: Option<&'static str>,
     focus_details: bool,
     focus_result: Option<(Tool, String)>,
+    focused_result: Option<(egui::Id, Tool, String)>,
     reset_scroll: bool,
     select_first: bool,
     home_target: Option<(Tool, String)>,
@@ -2020,6 +2026,7 @@ impl SessionView {
         self.reset_scroll = true;
         self.select_first = false;
         self.focus_result = None;
+        self.focused_result = None;
         self.prompts = sessions::PromptRows::default();
         self.turns = None;
         self.home_target = target;
@@ -2035,6 +2042,8 @@ impl SessionView {
         self.filtered_day = None;
         self.period = None;
         self.error = None;
+        self.focus_result = None;
+        self.focused_result = None;
         self.prompts = sessions::PromptRows::default();
         self.turns = None;
     }

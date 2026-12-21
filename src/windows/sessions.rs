@@ -1,7 +1,10 @@
 use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
-use super::{Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates};
+use super::{
+    Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates,
+    scroll_offset_for_row,
+};
 use crate::desktop_locale;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
@@ -292,6 +295,13 @@ impl SessionView {
         let scope = (self.range, today);
         let changed = self.filtered_day != Some(today);
         if changed {
+            if !self.reset_scroll
+                && self.selected.is_none()
+                && let Some((id, tool, session)) = &self.focused_result
+                && ui.memory(|memory| memory.has_focus(*id))
+            {
+                self.focus_result = Some((*tool, session.clone()));
+            }
             self.matches = index.search(
                 &self.search.query,
                 self.tool,
@@ -374,14 +384,29 @@ impl SessionView {
             };
             ui.small(RichText::new(label).color(palette.secondary));
         }
+        let salt = "session-results";
         let mut list = egui::ScrollArea::vertical()
-            .id_salt("session-results")
+            .id_salt(salt)
             .auto_shrink([false, false]);
-        if std::mem::take(&mut self.reset_scroll) {
+        let reset_scroll = std::mem::take(&mut self.reset_scroll);
+        let layout = SessionRowLayout::new(ui);
+        let focus = self.focus_result.take();
+        let focus_position = focus.as_ref().and_then(|(tool, id)| {
+            self.matches.iter().position(|&i| {
+                let session = &index.rows[i].session;
+                session.tool == *tool && session.id == *id
+            })
+        });
+        if let Some(position) = focus_position {
+            let pitch = layout.height() + ui.spacing().item_spacing.y;
+            if let Some(offset) =
+                scroll_offset_for_row(ui, salt, position as f32 * pitch, layout.height())
+            {
+                list = list.vertical_scroll_offset(offset);
+            }
+        } else if reset_scroll {
             list = list.vertical_scroll_offset(0.0);
         }
-        let layout = SessionRowLayout::new(ui);
-        let mut focus_result = self.focus_result.take();
         let now = Utc::now();
         list.show_rows(ui, layout.height(), self.matches.len(), |ui, visible| {
             for position in visible {
@@ -408,12 +433,17 @@ impl SessionView {
                     currency,
                     (scope.0, scope.1, state),
                 );
-                if focus_result
-                    .as_ref()
-                    .is_some_and(|(tool, id)| row.session.tool == *tool && row.session.id == *id)
-                {
+                if focus_position == Some(position) {
                     response.request_focus();
-                    focus_result = None;
+                }
+                if response.has_focus()
+                    && self
+                        .focused_result
+                        .as_ref()
+                        .is_none_or(|(id, _, _)| *id != response.id)
+                {
+                    self.focused_result =
+                        Some((response.id, row.session.tool, row.session.id.clone()));
                 }
                 if response.clicked() {
                     self.selected = Some(i);
@@ -423,7 +453,7 @@ impl SessionView {
                 }
             }
         });
-        if focus_result.is_some() {
+        if focus.is_some() && focus_position.is_none() {
             self.search.focus = true;
             ui.ctx().request_repaint();
         }
@@ -1006,13 +1036,13 @@ fn session_row(
     if let Some(metrics) = metadata.filter(|_| line.elided) {
         let metrics = text(&metrics, &layout.detail, activity_width, palette.secondary);
         let metrics_x = right - metrics.size().x;
-        let activity = text(
-            &activity,
-            &layout.detail,
-            metrics_x - left - 6.0,
-            palette.secondary,
-        );
-        draw_detail(activity, left, activity_top);
+        let room = metrics_x - left - 6.0;
+        if room > 0.0 {
+            let activity = text(&activity, &layout.detail, room, palette.secondary);
+            if activity.size().x <= room {
+                draw_detail(activity, left, activity_top);
+            }
+        }
         draw_detail(metrics, metrics_x, activity_top);
     } else {
         draw_detail(line, left, activity_top);
@@ -1912,6 +1942,76 @@ mod tests {
     }
 
     #[test]
+    fn wide_activity_metrics_do_not_overlap_on_a_narrow_row() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let now = Local::now();
+        let session = Session {
+            tool: Tool::Claude,
+            id: "generated-metrics".into(),
+            last_active_ms: Some(now.timestamp_millis()),
+            tokens: Tokens {
+                input: 290,
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: Some(u64::MAX),
+        };
+        let index = crate::session_history::SessionIndex::new(vec![session], Default::default());
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(165.0, 390.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                for font in ui.style_mut().text_styles.values_mut() {
+                    font.size *= 2.0;
+                }
+                session_row(
+                    ui,
+                    &index.rows[0],
+                    &SessionRowLayout::new(ui),
+                    290,
+                    &Aliases::default(),
+                    currency,
+                    (SessionRange::AllDates, now.date_naive(), State::Waiting),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let lines: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|paint| match &paint.shape {
+                egui::epaint::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        let metric = lines
+            .iter()
+            .find(|text| text.galley.text().contains("calls"))
+            .unwrap();
+        let metric_rect = metric.galley.rect.translate(metric.pos.to_vec2());
+        for other in lines.iter().filter(|text| {
+            !std::ptr::eq(**text, *metric) && (text.pos.y - metric.pos.y).abs() < 0.5
+        }) {
+            let span = other.galley.rect.translate(other.pos.to_vec2());
+            assert!(
+                span.right() < metric_rect.left(),
+                "activity overlaps {}",
+                metric.galley.text()
+            );
+        }
+    }
+
+    #[test]
     fn focused_session_keeps_its_id_when_the_list_reorders() {
         use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
 
@@ -1934,15 +2034,14 @@ mod tests {
             native_total: None,
             recorded_calls: Some(1),
         };
-        let index = crate::session_history::SessionIndex::new(
-            vec![
-                fixture(Tool::Codex, "shared-id", 340),
-                fixture(Tool::Claude, "shared-id", 290),
-                fixture(Tool::Codex, "refresh-id", 400),
-                fixture(Tool::Reasonix, "unknown-id", 1_000),
-            ],
-            Default::default(),
-        );
+        let mut sessions = vec![
+            fixture(Tool::Codex, "shared-id", 340),
+            fixture(Tool::Claude, "shared-id", 290),
+            fixture(Tool::Codex, "refresh-id", 400),
+            fixture(Tool::Reasonix, "unknown-id", 1_000),
+        ];
+        sessions.extend((0..24).map(|n| fixture(Tool::Codex, &format!("extra-{n}"), 100)));
+        let index = crate::session_history::SessionIndex::new(sessions, Default::default());
         let find = |tool, id: &str| {
             index
                 .rows
@@ -1954,12 +2053,16 @@ mod tests {
         let claude = find(Tool::Claude, "shared-id");
         let inserted = find(Tool::Codex, "refresh-id");
         let unknown = find(Tool::Reasonix, "unknown-id");
+        let extra: Vec<_> = (0..24)
+            .map(|n| find(Tool::Codex, &format!("extra-{n}")))
+            .collect();
         let mut view = SessionView {
             index: Some(index),
             matches: vec![codex, claude],
             max_tokens: 340,
             ..Default::default()
         };
+        let models = ModelSettings::open(dir.path(), dir.path());
         let frame = |view: &mut SessionView, width, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1974,13 +2077,12 @@ mod tests {
                     for font in ui.style_mut().text_styles.values_mut() {
                         font.size *= 1.2;
                     }
-                    view.list(
-                        ui,
-                        &Aliases::default(),
-                        currency,
-                        (SessionRange::AllDates, day),
-                        &[],
-                    );
+                    let scope = (SessionRange::AllDates, day);
+                    if let Some(position) = view.selected {
+                        view.detail(ui, position, &models, currency, scope);
+                    } else {
+                        view.list(ui, &models.aliases, currency, scope, &[]);
+                    }
                 },
             );
             output.textures_delta.clear();
@@ -2032,9 +2134,31 @@ mod tests {
         frame(&mut view, 212.5, vec![action(codex_id, Action::Click)]);
         assert_eq!(view.selected, Some(codex));
 
-        view.selected = None;
+        view.matches = extra;
+        view.matches.extend([inserted, claude, codex, unknown]);
+        frame(
+            &mut view,
+            212.5,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(view.selected.is_none());
+        assert_eq!(
+            view.focus_result,
+            Some((Tool::Codex, "shared-id".to_owned()))
+        );
+        let restored = frame(&mut view, 212.5, vec![]);
+        assert_eq!(restored.focus, codex_id);
+        let (id, bounds) = row_button(&restored, "Codex", "340 tokens");
+        assert_eq!(id, codex_id);
+        assert!(bounds.y0 >= 0.0 && bounds.y1 <= 360.0, "{bounds:?}");
+
         view.range = SessionRange::AllDates;
-        let models = ModelSettings::open(dir.path(), dir.path());
         let mut unknown_color = egui::Color32::TRANSPARENT;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             unknown_color = Palette::workspace(ui).tool_color(Tool::Reasonix);
