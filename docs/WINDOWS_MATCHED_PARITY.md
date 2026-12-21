@@ -1187,7 +1187,21 @@ I preloaded the PNG in each isolated profile and reopened both apps. The saved i
 | Saved image after reopen | ![Rust Appearance with the saved test image](assets/windows-matched/background-image-rust-active.jpg) | [Javis Appearance with the saved test image](assets/windows-matched/background-image-javis-active.jpg) |
 | Reopened without the image | [Rust Appearance without the test image](assets/windows-matched/background-image-rust-baseline.jpg) | [Javis Appearance without the test image](assets/windows-matched/background-image-javis-baseline.jpg) |
 
-The Rust Appearance panel covers the image behind its controls. More of the image shows through the Javis panel. The library tests cover importing a local image, failed replacement, JPEG rotation, and file removal. Selecting and removing an image through the native controls and checking the opaque Windows fallback still need a desktop pass.
+The Rust Appearance panel covers the image behind its controls. More of the image shows through the Javis panel. The library tests cover importing a local image, failed replacement, JPEG rotation, and file removal. [Native Windows background image checks](#native-windows-background-image-checks) cover the later pass.
+
+### Native Windows background image checks
+
+I chose the generated PNG from the Windows file picker in Rust. The image was visible at 28% after reopening. I moved the temporary profile copy aside while the window was open, then selected **Remove image**. The image cleared, **No image selected** appeared, and the app reopened without the image. The original PNG was unchanged. The library test covers deleting the profile copy.
+
+For the fallback check, both apps started with the same saved PNG, 290 Today tokens, 28% image opacity, and 70% Transparent glass. Both windows were 760 × 760 at 100% scaling in Light. With the Windows transparency preference temporarily set to disabled in the registry, Rust showed an opaque surface and kept the image selection and opacity in Appearance. The running Javis v0.109.0 capture was unchanged during the registry check. I restored the previous Windows setting after each capture.
+
+| State | Window capture |
+| --- | --- |
+| Rust reopened after choosing the image | ![Rust Appearance with an image selected through the picker](assets/windows-matched/background-picker-rust-reopened.jpg) |
+| Rust after Remove image | [Rust Appearance with no image selected](assets/windows-matched/background-picker-rust-cleared.jpg) |
+| Transparency disabled during the check | [Rust opaque fallback](assets/windows-matched/background-picker-rust-opaque.jpg) · [Javis during the same preference check](assets/windows-matched/background-picker-javis-opaque-check.jpg) |
+
+Choosing and removing the image through the Javis picker remains open. [Issue #437](https://github.com/The-Minion-oOo/token-monitor-rust/issues/437)
 
 ## Windows Settings panel tint
 
