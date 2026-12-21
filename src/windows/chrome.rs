@@ -241,7 +241,10 @@ impl Chrome {
             return;
         };
         let now = Instant::now();
-        if self.next_taskbar_check.is_some_and(|next| now < next) {
+        if let Some(next) = self.next_taskbar_check
+            && now < next
+        {
+            ctx.request_repaint_after(next - now);
             return;
         }
         let hidden = self.hide_taskbar && tray.is_registered();
