@@ -115,7 +115,7 @@ def exercise(app, root, sample, hold=False):
 
 
 def exercise_before_usage(app, root, sample, hold, first_reply):
-    def wait(phase, rows, tokens, unmeasured, waiting=None):
+    def wait(phase, rows, tokens, unmeasured, pending_state=None):
         current = None
 
         def matches():
@@ -123,8 +123,10 @@ def exercise_before_usage(app, root, sample, hold, first_reply):
             current = sample()
             if current and (sum(current[state] for state in STATES), current['tokens'], current['unmeasured']) == (
                 rows, tokens, unmeasured,
-            ) and (waiting is None or current['waiting'] == waiting):
-                return {field: current[field] for field in (*STATES, 'tokens', 'unmeasured')}
+            ) and (pending_state is None or current[f'unmeasured_{pending_state}'] == unmeasured):
+                return {field: current[field] for field in (
+                    *STATES, 'tokens', 'unmeasured', 'unmeasured_running', 'unmeasured_waiting',
+                )}
             time.sleep(0.25)
             return None
 
@@ -133,44 +135,44 @@ def exercise_before_usage(app, root, sample, hold, first_reply):
         except TimeoutError as error:
             raise RuntimeError(
                 f'{phase}: wanted {rows} rows, {tokens} tokens, {unmeasured} unmeasured, '
-                f'{waiting} waiting; last sample {current}'
+                f'pending state {pending_state}; last sample {current}'
             ) from error
 
     transcript_dir = root / 'home/.claude/projects/fixture-workspace'
     original = digest(transcript_dir / f'{CLAUDE_ID}.jsonl')
     new_transcript = transcript_dir / f'{NEW_ID}.jsonl'
-    phases = {'recordedBaseline': wait('recorded baseline', 1, TOKENS, 0, 0)}
+    phases = {'recordedBaseline': wait('recorded baseline', 1, TOKENS, 0)}
     child = test_process()
     try:
         started = psutil.Process(child.pid).create_time()
         process_record(root, child, started, 'waiting', NEW_ID)
-        phases['beforeUsage'] = wait('process before usage', 2, TOKENS, 1, 1)
+        phases['beforeUsage'] = wait('process before usage', 2, TOKENS, 1, 'waiting')
         assert not new_transcript.exists()
         def waiting_state():
             current = sample()
-            return (current['unmeasured'], current['waiting'], current['tokens']) if current else None
+            return (current['unmeasured'], current['unmeasured_waiting'], current['tokens']) if current else None
 
         verify_renewal(waiting_state, (1, 1, TOKENS))
         phases['renewedAfterSeconds'] = RENEWAL_SECONDS
         hold_capture(root, phases, hold)
         process_record(root, child, started, 'idle', NEW_ID)
-        phases['idleRemoved'] = wait('idle removes the unmeasured row', 1, TOKENS, 0, 0)
+        phases['idleRemoved'] = wait('idle removes the unmeasured row', 1, TOKENS, 0)
         process_record(root, child, started, 'busy', NEW_ID)
-        phases['runningBeforeUsage'] = wait('running before usage', 2, TOKENS, 1, 0)
+        phases['runningBeforeUsage'] = wait('running before usage', 2, TOKENS, 1, 'running')
         child.terminate()
         child.wait(timeout=10)
-        phases['unmeasuredAfterExit'] = wait('exit removes the unmeasured row', 1, TOKENS, 0, 0)
+        phases['unmeasuredAfterExit'] = wait('exit removes the unmeasured row', 1, TOKENS, 0)
         child = test_process()
         started = psutil.Process(child.pid).create_time()
         process_record(root, child, started, 'busy', NEW_ID)
-        wait('same identity starts again', 2, TOKENS, 1, 0)
+        wait('same identity starts again', 2, TOKENS, 1, 'running')
         first_reply.update(sessionId=NEW_ID, timestamp=iso(datetime.now().astimezone()))
         first_reply['message']['stop_reason'] = 'tool_use'
         json_lines(new_transcript, [
             {'type': 'custom-title', 'customTitle': 'First generated reply', 'sessionId': NEW_ID},
             first_reply,
         ])
-        phases['firstUsage'] = wait('recorded row replaces unmeasured row', 2, TOKENS + FIRST_TOKENS, 0, 0)
+        phases['firstUsage'] = wait('recorded row replaces unmeasured row', 2, TOKENS + FIRST_TOKENS, 0)
         child.terminate()
         child.wait(timeout=10)
         phases['recordedAfterExit'] = wait('recorded usage remains after process exit', 2, TOKENS + FIRST_TOKENS, 0)
@@ -239,15 +241,20 @@ def javis(app, root, port, hold, first_reply):
         def sample():
             if first_reply is not None:
                 return window.evaluate("""(() => {
-                    const totals = {idle: 0, running: 0, waiting: 0, tokens: 0, unmeasured: 0};
+                    const totals = {idle: 0, running: 0, waiting: 0, tokens: 0,
+                                    unmeasured: 0, unmeasured_running: 0, unmeasured_waiting: 0};
                     for (const row of document.querySelectorAll('#breakdown > .row')) {
                         if (!row.querySelector('.row-title')) continue;
                         const mark = row.querySelector('.row-live');
                         const state = mark?.classList.contains('is-waiting') ? 'waiting'
                             : mark?.classList.contains('is-active') ? 'running' : 'idle';
                         totals[state] += 1;
-                        if (row.dataset.tokenDataUnavailable === 'true') totals.unmeasured += 1;
-                        else totals.tokens += Number(row.querySelector('.row-value').textContent.replaceAll(',', ''));
+                        if (row.dataset.tokenDataUnavailable === 'true') {
+                            totals.unmeasured += 1;
+                            if (state !== 'idle') totals[`unmeasured_${state}`] += 1;
+                        } else {
+                            totals.tokens += Number(row.querySelector('.row-value').textContent.replaceAll(',', ''));
+                        }
                     }
                     return totals;
                 })()""")

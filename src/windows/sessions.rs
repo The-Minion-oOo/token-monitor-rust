@@ -57,10 +57,7 @@ impl SessionView {
         today: NaiveDate,
         now_ms: i64,
     ) -> impl Iterator<Item = (&str, &ClaudeProcessSession, State)> {
-        let has_today = matches!(
-            self.range,
-            SessionRange::Today | SessionRange::ThisMonth | SessionRange::AllDates
-        );
+        let has_today = self.range != SessionRange::Yesterday;
         self.claude_processes
             .iter()
             .filter_map(move |(id, process)| {
@@ -529,7 +526,22 @@ impl SessionView {
             .auto_shrink([false, false]);
         let reset_scroll = std::mem::take(&mut self.reset_scroll);
         let layout = SessionRowLayout::new(ui);
-        let focus = self.focus_result.take();
+        let order = pending.iter().map(|(position, id, ..)| (*position, id));
+        let layout_changed = !order.clone().eq(self
+            .pending_layout
+            .iter()
+            .map(|(position, id)| (*position, id)));
+        let mut focus = self.focus_result.take();
+        if layout_changed {
+            self.pending_layout = order.map(|(position, id)| (position, id.clone())).collect();
+            if focus.is_none()
+                && !reset_scroll
+                && let Some((id, tool, session)) = &self.focused_result
+                && ui.memory(|memory| memory.has_focus(*id))
+            {
+                focus = Some((*tool, session.clone()));
+            }
+        }
         let focus_position = focus.as_ref().and_then(|(tool, id)| {
             if *tool == Tool::Claude
                 && let Some((position, ..)) =
@@ -562,7 +574,7 @@ impl SessionView {
         let report_activity = std::mem::take(&mut self.report_activity);
         let mut activity = [0; 3];
         let mut activity_tokens = 0_u128;
-        let mut unmeasured = 0;
+        let mut unmeasured = [0; 3];
         list.show_rows(ui, layout.height(), count, |ui, visible| {
             for position in visible {
                 let before = pending.partition_point(|(at, ..)| *at < position);
@@ -571,8 +583,9 @@ impl SessionView {
                 {
                     let response = claude_process_row(ui, &layout, id, title, *state);
                     if report_activity && ui.is_rect_visible(response.rect) {
-                        activity[state_index(*state)] += 1;
-                        unmeasured += 1;
+                        let bucket = state_index(*state);
+                        activity[bucket] += 1;
+                        unmeasured[bucket] += 1;
                     }
                     if focus_position == Some(position) {
                         response.request_focus();
@@ -652,12 +665,15 @@ impl SessionView {
         });
         if report_activity {
             let [idle, running, waiting] = activity;
+            let [_, unmeasured_running, unmeasured_waiting] = unmeasured;
             super::emit_benchmark(super::BenchmarkEvent::SessionActivity {
                 idle,
                 running,
                 waiting,
                 tokens: activity_tokens,
-                unmeasured,
+                unmeasured: unmeasured.iter().sum(),
+                unmeasured_running,
+                unmeasured_waiting,
             });
         }
         if focus.is_some() && focus_position.is_none() {
@@ -2505,7 +2521,7 @@ mod tests {
 
     #[test]
     fn pre_usage_activity_stays_out_of_totals_and_yields_to_the_recorded_row() {
-        use egui::accesskit::{Role, TreeUpdate};
+        use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
 
         const ID: &str = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
         const HIDDEN_ID: &str = "0000-hidden-registry-key";
@@ -2527,14 +2543,25 @@ mod tests {
             ID.to_owned(),
             ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
         )]));
-        let draw = |view: &mut SessionView| {
+        let frame = |view: &mut SessionView, events| {
             let mut count = None;
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                count = view.results_ui(ui, day, &models, currency, &[]);
-            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 390.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    count = view.results_ui(ui, day, &models, currency, &[]);
+                },
+            );
             output.textures_delta.clear();
             (count, output.platform_output.accesskit_update.unwrap())
         };
+        let draw = |view: &mut SessionView| frame(view, vec![]);
         let find = |tree: &TreeUpdate, phrase: &str| {
             tree.nodes.iter().find_map(|(id, node)| {
                 (node.role() == Role::Button
@@ -2548,8 +2575,18 @@ mod tests {
         let pending_id = find(&pending, "Waiting · Tokens unavailable").unwrap();
         assert_eq!(view.period.as_ref().unwrap().2.total.tokens, 0);
         assert!(view.index.as_ref().unwrap().rows.is_empty());
+        let (_, focused) = frame(
+            &mut view,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node: pending_id,
+                data: None,
+            })],
+        );
+        assert_eq!(focused.focus, pending_id);
 
-        view.set_claude_processes(BTreeMap::from([
+        let mut processes = BTreeMap::from([
             (
                 ID.to_owned(),
                 ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
@@ -2558,15 +2595,44 @@ mod tests {
                 HIDDEN_ID.to_owned(),
                 ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
             ),
-        ]));
-        view.focus_result = Some((Tool::Claude, ID.to_owned()));
+        ]);
+        processes.extend((0..13).map(|num| {
+            (
+                format!("0000-generated-{num}"),
+                ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
+            )
+        }));
+        view.set_claude_processes(processes);
         let (count, with_hidden_id) = draw(&mut view);
-        assert_eq!(count, Some(2));
+        assert_eq!(count, Some(15));
         assert_eq!(with_hidden_id.focus, pending_id);
         assert!(find(&with_hidden_id, HIDDEN_ID).is_none());
         view.search.query = HIDDEN_ID.into();
         view.invalidate_results();
         assert_eq!(draw(&mut view).0, Some(0));
+
+        for range in [
+            SessionRange::Today,
+            SessionRange::Yesterday,
+            SessionRange::ThisWeek,
+            SessionRange::Last7Days,
+            SessionRange::ThisMonth,
+            SessionRange::Last30Days,
+            SessionRange::AllDates,
+        ] {
+            view.range = range;
+            let expected = if range == SessionRange::Yesterday {
+                0
+            } else {
+                15
+            };
+            assert_eq!(
+                view.pending_claude(day, now.timestamp_millis()).count(),
+                expected,
+                "{}",
+                range.label()
+            );
+        }
 
         view.range = SessionRange::Yesterday;
         view.invalidate_results();

@@ -1128,6 +1128,8 @@ enum BenchmarkEvent {
         waiting: usize,
         tokens: u128,
         unmeasured: usize,
+        unmeasured_running: usize,
+        unmeasured_waiting: usize,
     },
     Turns {
         rows: Vec<Turn>,
@@ -1990,6 +1992,7 @@ struct SessionView {
     claude_processes: BTreeMap<String, ClaudeProcessSession>,
     claude_positions: BTreeMap<String, usize>,
     presented_count: Option<usize>,
+    pending_layout: Vec<(usize, String)>,
     selected_claude_process: Option<String>,
     reset_scroll: bool,
     select_first: bool,
@@ -2034,6 +2037,7 @@ impl SessionView {
     fn open_from_home(&mut self, target: Option<(Tool, String)>) {
         self.selected = None;
         self.selected_claude_process = None;
+        self.pending_layout.clear();
         self.search.query.clear();
         self.search.open = false;
         self.search.focus = false;
@@ -2057,6 +2061,7 @@ impl SessionView {
         self.claude_processes.clear();
         self.claude_positions.clear();
         self.presented_count = None;
+        self.pending_layout.clear();
         self.matches.clear();
         self.selected = None;
         self.selected_claude_process = None;
