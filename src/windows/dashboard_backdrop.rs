@@ -45,6 +45,16 @@ impl Background {
         Self::Accent,
     ];
 
+    pub(super) const MAIN_STYLES: [Self; 4] =
+        [Self::Acrylic, Self::Accent, Self::Mica, Self::MicaAlt];
+
+    pub(super) fn main_style(self) -> Self {
+        match self {
+            Self::Inherit | Self::Solid => Self::Acrylic,
+            style => style,
+        }
+    }
+
     pub(super) fn label(self) -> Text {
         match self {
             Self::Inherit => Text::DashboardBackgroundInherit,
@@ -60,17 +70,16 @@ impl Background {
         matches!(self, Self::Mica | Self::MicaAlt)
     }
 
-    fn effective(
-        self,
-        inherited_glass: bool,
-        system_backdrop_available: bool,
-        allowed: bool,
-    ) -> Surface {
+    fn effective(self, inherited: Self, system_backdrop_available: bool, allowed: bool) -> Surface {
         if !allowed {
             return Surface::Solid;
         }
-        match self {
-            Self::Inherit if inherited_glass => Surface::Acrylic,
+        let selected = if self == Self::Inherit {
+            inherited
+        } else {
+            self
+        };
+        match selected {
             Self::Inherit | Self::Solid => Surface::Solid,
             Self::Mica if system_backdrop_available => Surface::Mica,
             Self::MicaAlt if system_backdrop_available => Surface::MicaAlt,
@@ -111,6 +120,16 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
+    pub(super) fn applied_background(self) -> Background {
+        match self.effective {
+            Surface::Solid => Background::Solid,
+            Surface::Acrylic => Background::Acrylic,
+            Surface::Mica => Background::Mica,
+            Surface::MicaAlt => Background::MicaAlt,
+            Surface::Accent => Background::Accent,
+        }
+    }
+
     pub(super) fn alpha(self) -> u8 {
         if self.translucent { 89 } else { 255 }
     }
@@ -133,17 +152,35 @@ impl Native {
             .map(|next| next.saturating_duration_since(Instant::now()))
     }
 
+    pub(super) fn retry_at(&self) -> Option<Instant> {
+        self.retry_after
+    }
+
     pub(super) fn sync(
         &mut self,
         root: HWND,
         requested: Background,
-        inherited_glass: bool,
+        inherited: Background,
         dark: bool,
     ) -> Option<Presentation> {
         let window = self
             .window
             .filter(|&window| dashboard_display_mode::is_dashboard(window))
             .or_else(|| dashboard_display_mode::find(root))?;
+        self.sync_window(window, requested, inherited, dark)
+    }
+
+    pub(super) fn refresh_policy(&mut self) {
+        self.next_policy_read = None;
+    }
+
+    pub(super) fn sync_window(
+        &mut self,
+        window: HWND,
+        requested: Background,
+        inherited: Background,
+        dark: bool,
+    ) -> Option<Presentation> {
         if self.window != Some(window) {
             *self = Self {
                 window: Some(window),
@@ -157,7 +194,7 @@ impl Native {
             self.next_policy_read = Some(now + Duration::from_secs(2));
         }
         let target = requested.effective(
-            inherited_glass,
+            inherited,
             self.system_backdrop_available,
             self.transparency_allowed,
         );
@@ -409,24 +446,28 @@ mod tests {
     #[test]
     fn requested_background_respects_the_main_window_and_windows_preferences() {
         assert_eq!(
-            Background::Inherit.effective(false, true, true),
+            Background::Inherit.effective(Background::Solid, true, true),
             Surface::Solid
         );
         assert_eq!(
-            Background::Inherit.effective(true, true, true),
-            Surface::Acrylic
+            Background::Inherit.effective(Background::Mica, true, true),
+            Surface::Mica
         );
         assert_eq!(
-            Background::MicaAlt.effective(false, true, true),
+            Background::MicaAlt.effective(Background::Solid, true, true),
             Surface::MicaAlt
         );
         assert_eq!(
-            Background::Mica.effective(false, false, true),
+            Background::Inherit.effective(Background::Mica, false, true),
             Surface::Acrylic
         );
         assert_eq!(
-            Background::Accent.effective(true, true, false),
+            Background::Accent.effective(Background::Acrylic, true, false),
             Surface::Solid
+        );
+        assert_eq!(
+            Background::Inherit.effective(Background::Accent, true, true),
+            Surface::Accent
         );
         assert_eq!(
             serde_json::from_str::<Background>(r#""unsupported""#).unwrap(),

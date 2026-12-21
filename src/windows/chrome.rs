@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::dashboard_backdrop::{Background, Native as NativeBackdrop, Presentation};
 use crate::desktop_locale::{self, Text};
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand, WindowLevel};
@@ -7,19 +8,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, IsZoomed, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-    WM_NCDESTROY, WM_NCHITTEST, WS_THICKFRAME,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, WM_NCDESTROY, WM_NCHITTEST, WS_THICKFRAME,
 };
 use winit::platform::windows::WindowExtWindows;
 
@@ -76,8 +74,9 @@ impl WindowMode {
 #[derive(Default)]
 pub(super) struct Chrome {
     window: Option<HWND>,
-    dark: Option<bool>,
-    glass: bool,
+    native_backdrop: NativeBackdrop,
+    backdrop: Option<Presentation>,
+    backdrop_retry_at: Option<Instant>,
     window_mode: WindowMode,
     window_path: PathBuf,
     window_error: Option<&'static str>,
@@ -190,41 +189,50 @@ impl Chrome {
         ctx: &Context,
         frame: &eframe::Frame,
         tray: &super::tray::Surface,
-    ) {
-        let Some(window) = super::frame_window(frame) else {
-            return;
-        };
+        glass_style: Background,
+    ) -> Option<Presentation> {
+        let window = super::frame_window(frame)?;
         let dark = ctx.theme() == egui::Theme::Dark;
-        if self.window != Some(window) {
+        let new_window = self.window != Some(window);
+        if new_window {
             self.window = Some(window);
             self.applied_hide_taskbar = false;
             self.next_taskbar_check = None;
-            self.dark = None;
             self.caption = CaptionPixels::default();
             install_frame(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-            self.glass = attribute(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW)
-                && unsafe {
-                    DwmExtendFrameIntoClientArea(
-                        window,
-                        &MARGINS {
-                            cxLeftWidth: -1,
-                            cxRightWidth: -1,
-                            cyTopHeight: -1,
-                            cyBottomHeight: -1,
-                        },
-                    ) >= 0
-                };
-        }
-        if self.dark != Some(dark) {
-            attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
-            self.dark = Some(dark);
         }
         self.sync_taskbar(ctx, frame, window, tray);
+        let backdrop =
+            self.native_backdrop
+                .sync_window(window, glass_style, Background::Solid, dark);
+        if backdrop.is_some() {
+            self.backdrop_retry_at = None;
+        } else if new_window || self.backdrop.is_some() {
+            self.backdrop_retry_at = self.native_backdrop.retry_at();
+        }
+        if unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 } {
+            if let Some(wait) = self.native_backdrop.policy_wait() {
+                ctx.request_repaint_after(wait);
+            }
+            let now = Instant::now();
+            if let Some(retry_at) = self.backdrop_retry_at.filter(|&retry_at| now < retry_at) {
+                ctx.request_repaint_after(retry_at - now);
+            } else {
+                self.backdrop_retry_at = None;
+            }
+        }
+        if self.backdrop == backdrop {
+            return None;
+        }
+        self.backdrop = backdrop;
+        ctx.request_repaint();
+        backdrop
     }
 
-    pub(super) fn refresh_taskbar_on_show(&mut self) {
+    pub(super) fn refresh_native_on_show(&mut self) {
         self.next_taskbar_check = None;
+        self.native_backdrop.refresh_policy();
     }
 
     fn sync_taskbar(
@@ -269,11 +277,20 @@ impl Chrome {
     }
 
     pub(super) fn background(&self, palette: Palette) -> Color32 {
-        palette.panel_fill(if self.glass { 221 } else { 255 })
+        palette.panel_fill(self.background_alpha())
     }
 
-    pub(super) fn has_glass(&self) -> bool {
-        self.glass
+    pub(super) fn background_alpha(&self) -> u8 {
+        if self.backdrop.is_some_and(|backdrop| backdrop.translucent) {
+            221
+        } else {
+            255
+        }
+    }
+
+    pub(super) fn window_background(&self) -> Background {
+        self.backdrop
+            .map_or(Background::Solid, Presentation::applied_background)
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui) {
