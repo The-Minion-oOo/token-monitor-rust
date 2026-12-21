@@ -1031,3 +1031,14 @@ The temporary row stayed Waiting through a 32-second renewal check. Both apps re
 | --- | --- | --- |
 | Home | [Temporary row](assets/windows-matched/claude-before-usage-rust-home.jpg) | [Temporary row](assets/windows-matched/claude-before-usage-javis-home.jpg) |
 | Sessions | [Temporary row](assets/windows-matched/claude-before-usage-rust-sessions.jpg) | [Temporary row](assets/windows-matched/claude-before-usage-javis-sessions.jpg) |
+
+## Claude Code transcripts before usage
+
+I opened the same generated Waiting session in both apps at 900 × 700 in Light mode with Day selected. Both showed that the local transcript was missing. I then added a matching transcript with the title **Inventory aisle review**, one generated prompt, and no recorded replies. [Replay](../benchmarks/windows_claude_process_activity.py)
+
+Both Home windows showed the saved title and 290 recorded tokens. Rust also showed that title in Sessions and updated the open detail to **No recorded replies yet**. Javis showed its empty detail after reopening the row. When the first recorded reply arrived, both apps showed 355 tokens and kept the recorded session after the test process exited.
+
+| View | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Empty detail | [Window capture](assets/windows-matched/claude-before-reply-rust-detail.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-detail.jpg) |
+| Home with the saved title | [Window capture](assets/windows-matched/claude-before-reply-rust-home.jpg) | [Window capture](assets/windows-matched/claude-before-reply-javis-home.jpg) |

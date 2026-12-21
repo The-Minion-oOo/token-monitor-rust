@@ -125,7 +125,7 @@ fn recorded_start_ms(value: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
-fn local_directory(path: &Path) -> Option<bool> {
+pub(super) fn local_directory(path: &Path) -> Option<bool> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     const DRIVE_RAMDISK: u32 = 6;

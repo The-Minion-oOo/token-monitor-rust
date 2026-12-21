@@ -468,7 +468,8 @@ impl SessionView {
         if !self.claude_processes.is_empty() && self.tool.is_none_or(|tool| tool == Tool::Claude) {
             let lowercase = query.to_lowercase();
             for (id, process, state) in self.pending_claude(scope.1, now_ms) {
-                let title = home::session_rows::claude_process_title(id);
+                let title =
+                    home::session_rows::claude_process_title(id, process.source.title.as_deref());
                 if lowercase.is_empty() || {
                     let visible_id = if is_conversation_uuid(id) { id } else { "" };
                     let searchable = format!("{title} {visible_id} {}", scope.1).to_lowercase();
@@ -683,11 +684,21 @@ impl SessionView {
         count
     }
 
+    pub(super) fn live_claude_detail(&self, now_ms: i64) -> Option<&ClaudeProcessSession> {
+        let process = self
+            .claude_processes
+            .get(self.selected_claude_process.as_ref()?)?;
+        matches!(process.state(now_ms), Some(State::Running | State::Waiting)).then_some(process)
+    }
+
     fn claude_process_detail(&mut self, ui: &mut Ui, now_ms: i64) {
         let Some(id) = &self.selected_claude_process else {
             return;
         };
-        let title = home::session_rows::claude_process_title(id);
+        let title = self
+            .live_claude_detail(now_ms)
+            .and_then(|process| process.source.title.as_deref());
+        let title = home::session_rows::claude_process_title(id, title);
         let back = session_detail_heading(ui, &title, None);
         if std::mem::take(&mut self.focus_details) {
             back.request_focus();
@@ -704,7 +715,8 @@ impl SessionView {
             session_id_line(ui, id, Palette::workspace(ui));
         }
         ui.small("This device");
-        if let Some(process) = self.claude_processes.get(id)
+        let process = self.live_claude_detail(now_ms);
+        if let Some(process) = process
             && let Some(expiry) = process.expires_after(now_ms)
         {
             ui.ctx().request_repaint_after(expiry);
@@ -713,6 +725,24 @@ impl SessionView {
             }
         }
         ui.label("Tokens unavailable until usage is recorded.");
+        let source = process.and_then(|process| process.source.transcript.as_ref());
+        let status = match (source, self.turns.as_ref()) {
+            (None, _) if process.is_some_and(|process| !process.source_search_complete) => {
+                "Looking for the local session transcript…"
+            }
+            (None, _) => "No local session transcript found.",
+            (source, _) if source != self.turn_source.as_ref() => {
+                "Reading the local session transcript…"
+            }
+            (_, None) => "Reading the local session transcript…",
+            (_, Some(Err(message))) => message,
+            (_, Some(Ok(turns))) if !turns.complete => {
+                "The local session transcript is incomplete."
+            }
+            (_, Some(Ok(turns))) if turns.rows.is_empty() => "No recorded replies yet.",
+            (_, Some(Ok(_))) => "Waiting for recorded usage to refresh.",
+        };
+        ui.small(status);
     }
 
     fn detail(
@@ -2539,10 +2569,9 @@ mod tests {
         let index =
             |sessions| crate::session_history::SessionIndex::new(sessions, Default::default());
         view.update(Ok(index(vec![])));
-        view.set_claude_processes(BTreeMap::from([(
-            ID.to_owned(),
-            ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
-        )]));
+        let mut live = ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis());
+        live.source.title = Some("Inventory aisle review".to_owned());
+        view.set_claude_processes(BTreeMap::from([(ID.to_owned(), live.clone())]));
         let frame = |view: &mut SessionView, events| {
             let mut count = None;
             let mut output = ctx.run_ui(
@@ -2573,6 +2602,7 @@ mod tests {
         let (count, pending) = draw(&mut view);
         assert_eq!(count, Some(1));
         let pending_id = find(&pending, "Waiting · Tokens unavailable").unwrap();
+        assert_eq!(find(&pending, "Inventory aisle review"), Some(pending_id));
         assert_eq!(view.period.as_ref().unwrap().2.total.tokens, 0);
         assert!(view.index.as_ref().unwrap().rows.is_empty());
         let (_, focused) = frame(
@@ -2587,10 +2617,7 @@ mod tests {
         assert_eq!(focused.focus, pending_id);
 
         let mut processes = BTreeMap::from([
-            (
-                ID.to_owned(),
-                ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
-            ),
+            (ID.to_owned(), live),
             (
                 HIDDEN_ID.to_owned(),
                 ClaudeProcessSession::fixture(State::Waiting, now.timestamp_millis()),
@@ -2644,6 +2671,9 @@ mod tests {
 
         view.search.query = "only-this-unmatched-query".into();
         assert_eq!(draw(&mut view).0, Some(0));
+        view.search.query = "inventory aisle".into();
+        view.invalidate_results();
+        assert_eq!(draw(&mut view).0, Some(1));
         view.search.query = "990e64b1".into();
         view.invalidate_results();
         assert_eq!(draw(&mut view).0, Some(1));

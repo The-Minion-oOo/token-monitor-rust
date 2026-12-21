@@ -2083,6 +2083,12 @@ impl SessionView {
         let source = if active {
             self.selected
                 .and_then(|position| self.index.as_ref()?.rows.get(position)?.transcript.clone())
+                .or_else(|| {
+                    self.live_claude_detail(Utc::now().timestamp_millis())?
+                        .source
+                        .transcript
+                        .clone()
+                })
         } else {
             None
         };
@@ -2722,7 +2728,7 @@ impl TrayApp {
         }
         if self.session_view.in_details() {
             self.period_total(ui, self.session_view.selected_period());
-            if self.session_view.turns.is_some() {
+            if self.session_view.selected.is_some() && self.session_view.turns.is_some() {
                 self.model_settings.prepare_reply_prices();
             }
         }

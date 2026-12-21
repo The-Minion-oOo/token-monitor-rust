@@ -13,11 +13,18 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::windows::{
+    ffi::OsStrExt,
+    fs::{MetadataExt, OpenOptionsExt},
+    io::AsRawHandle,
+};
+use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::time::{Duration, Instant, SystemTime};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW,
+};
 
 const REPARSE_POINT: u32 = 0x400;
 const FILE_LIMIT: u64 = 128 * 1024 * 1024;
@@ -41,6 +48,7 @@ pub struct Transcript {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Backing {
     Jsonl,
+    LiveClaudeJsonl,
     Dsh,
     Reasonix,
     OpenCode(DatabaseRevision),
@@ -69,8 +77,41 @@ impl Transcript {
         Ok(path)
     }
 
+    fn refresh_stamp(&mut self) -> bool {
+        let Ok(metadata) = fs::symlink_metadata(&self.path) else {
+            return false;
+        };
+        if !metadata.is_file() || !ordinary(&metadata) || metadata.len() > FILE_LIMIT {
+            return false;
+        }
+        self.modified = metadata.modified().ok();
+        self.len = metadata.len();
+        true
+    }
+
     fn open(&self) -> io::Result<File> {
-        open_local(&self.checked_path()?)
+        let path = self.checked_path()?;
+        let file = open_local(&path)?;
+        if !matches!(self.backing, Backing::LiveClaudeJsonl) {
+            return Ok(file);
+        }
+        let expected: Vec<_> = path.as_os_str().encode_wide().collect();
+        let mut actual = vec![0; expected.len() + 1];
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                actual.as_mut_ptr(),
+                actual.len() as u32,
+                0,
+            )
+        };
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if actual.get(..length as usize) != Some(expected.as_slice()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
     }
 
     pub(crate) fn home_activity(
@@ -85,14 +126,18 @@ impl Transcript {
 }
 
 fn open_local(path: &Path) -> io::Result<File> {
-    let meta = fs::symlink_metadata(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || !ordinary(&meta) || meta.len() > FILE_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    File::open(path)
+    Ok(file)
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionSource {
     pub title: Option<String>,
     pub transcript: Option<Transcript>,
@@ -125,6 +170,201 @@ struct CodexTitles {
     next: u64,
     done: bool,
     names: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+pub(crate) struct ClaudeActivityCatalog {
+    titles: TitleCache,
+    sources: Sources,
+    keys: Vec<(Tool, String)>,
+    roots: Vec<PathBuf>,
+    validation_cursor: usize,
+    walk: ClaudeActivityWalk,
+}
+
+#[derive(Default)]
+struct ClaudeActivityWalk {
+    next_root: usize,
+    entries: Option<(PathBuf, ReadDir)>,
+    directory: Option<(PathBuf, PathBuf, usize)>,
+    incomplete: bool,
+}
+
+impl ClaudeActivityCatalog {
+    pub(crate) fn scan(
+        &mut self,
+        roots: impl Iterator<Item = PathBuf>,
+        mut keys: Vec<(Tool, String)>,
+        stopped: impl Fn() -> bool,
+        budget: Duration,
+    ) -> (&Sources, bool) {
+        keys.retain(|(tool, id)| *tool == Tool::Claude && is_conversation_uuid(id));
+        keys.sort_unstable();
+        keys.dedup();
+        if keys.is_empty() {
+            *self = Self::default();
+            return (&self.sources, true);
+        }
+
+        let started = Instant::now();
+        let deadline = started + budget;
+        let cancelled = || stopped() || Instant::now() >= deadline;
+        let mut canonical_roots = Vec::new();
+        let mut readable = true;
+        for path in roots {
+            if cancelled() {
+                return (&self.sources, false);
+            }
+            match path.canonicalize() {
+                Ok(root) if same_windows_directory(&path, &root) => canonical_roots.push(root),
+                Ok(_) => readable = false,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => readable = false,
+            }
+        }
+        if self.keys != keys || self.roots != canonical_roots {
+            self.keys = keys;
+            self.roots = canonical_roots;
+            self.walk = ClaudeActivityWalk::default();
+            self.validation_cursor = 0;
+            self.sources.retain(|key, source| {
+                self.keys.binary_search(key).is_ok()
+                    && source
+                        .transcript
+                        .as_ref()
+                        .is_some_and(|transcript| self.roots.contains(&transcript.root))
+            });
+        }
+
+        let validation_deadline = started + budget / 2;
+        let stop_validation = || stopped() || Instant::now() >= validation_deadline;
+        let mut search_deadline = Some(validation_deadline);
+        for _ in 0..self.keys.len() {
+            if stop_validation() {
+                break;
+            }
+            let key = &self.keys[self.validation_cursor];
+            self.validation_cursor = (self.validation_cursor + 1) % self.keys.len();
+            let Some(source) = self.sources.get_mut(key) else {
+                continue;
+            };
+            if let Some(transcript) = source.transcript.as_mut()
+                && transcript.refresh_stamp()
+                && transcript.checked_path().is_ok()
+            {
+                let (title, pending) =
+                    self.titles
+                        .claude_title(transcript, &mut search_deadline, &stopped);
+                if title.is_some() || !pending {
+                    source.title = title;
+                }
+            } else {
+                self.sources.remove(key);
+            }
+        }
+
+        let mut complete = false;
+        let mut search_deadline = Some(deadline);
+        while !cancelled() {
+            if self.sources.len() == self.keys.len() {
+                complete = true;
+                break;
+            }
+            if let Some((root, dir, cursor)) = &mut self.walk.directory {
+                if let Some(key) = self.keys.get(*cursor) {
+                    *cursor += 1;
+                    if self.sources.contains_key(key) {
+                        continue;
+                    }
+                    let mut transcript = Transcript {
+                        tool: Tool::Claude,
+                        path: dir.join(format!("{}.jsonl", key.1)),
+                        root: root.clone(),
+                        modified: None,
+                        len: 0,
+                        backing: Backing::LiveClaudeJsonl,
+                    };
+                    if transcript.refresh_stamp() && transcript.checked_path().is_ok() {
+                        let (title, _) =
+                            self.titles
+                                .claude_title(&transcript, &mut search_deadline, &stopped);
+                        self.sources.insert(
+                            key.clone(),
+                            SessionSource {
+                                title,
+                                transcript: Some(transcript),
+                            },
+                        );
+                    }
+                    continue;
+                }
+                self.walk.directory = None;
+            }
+            if let Some((root, entries)) = &mut self.walk.entries {
+                match entries.next() {
+                    Some(Ok(entry)) => match entry.metadata() {
+                        Ok(info) if info.is_dir() && ordinary(&info) => {
+                            self.walk.directory = Some((root.clone(), entry.path(), 0));
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => self.walk.incomplete = true,
+                    },
+                    Some(Err(_)) => self.walk.incomplete = true,
+                    None => self.walk.entries = None,
+                }
+                continue;
+            }
+            let Some(root) = self.roots.get(self.walk.next_root) else {
+                complete = !self.walk.incomplete;
+                self.walk = ClaudeActivityWalk::default();
+                break;
+            };
+            self.walk.next_root += 1;
+            self.walk.directory = Some((root.clone(), root.clone(), 0));
+            match fs::read_dir(root) {
+                Ok(entries) => self.walk.entries = Some((root.clone(), entries)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => self.walk.incomplete = true,
+            }
+        }
+        let retained: BTreeSet<_> = self
+            .sources
+            .values()
+            .filter_map(|source| source.transcript.as_ref())
+            .map(|source| source.path.as_path())
+            .collect();
+        self.titles
+            .claude
+            .retain(|path, _| retained.contains(path.as_path()));
+        (&self.sources, complete && readable)
+    }
+}
+
+fn same_windows_directory(expected: &Path, actual: &Path) -> bool {
+    fn disk_and_parts(path: &Path) -> Option<(u8, Components<'_>)> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let mut parts = path.components();
+        let Component::Prefix(prefix) = parts.next()? else {
+            return None;
+        };
+        let (Prefix::Disk(disk) | Prefix::VerbatimDisk(disk)) = prefix.kind() else {
+            return None;
+        };
+        Some((disk.to_ascii_uppercase(), parts))
+    }
+
+    let (Some((expected_disk, expected)), Some((actual_disk, actual))) =
+        (disk_and_parts(expected), disk_and_parts(actual))
+    else {
+        return false;
+    };
+    expected_disk == actual_disk
+        && expected
+            .map(|part| part.as_os_str().to_ascii_lowercase())
+            .eq(actual.map(|part| part.as_os_str().to_ascii_lowercase()))
 }
 
 impl TitleCache {
@@ -1102,7 +1342,7 @@ pub fn read_turns(
         Backing::BuddyExtension { trace, .. } => {
             return buddy_extension::read_turns(source, trace, cancelled);
         }
-        Backing::Jsonl => (),
+        Backing::Jsonl | Backing::LiveClaudeJsonl => (),
     }
     let file = source
         .open()
@@ -1194,6 +1434,125 @@ fn finish_turns(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configured_registry_root_must_match_the_normalized_windows_directory() {
+        let expected = Path::new(r"C:\Example\Projects");
+        assert!(same_windows_directory(
+            expected,
+            Path::new(r"\\?\c:\example\Projects")
+        ));
+        assert!(!same_windows_directory(
+            expected,
+            Path::new(r"\\?\C:\Example\Other")
+        ));
+        assert!(!same_windows_directory(
+            expected,
+            Path::new(r"\\server\share\Projects")
+        ));
+    }
+
+    #[test]
+    fn paused_title_scan_resumes_at_the_first_unprocessed_line() {
+        let data = b"prefix\nsaved title\n";
+        let paused = for_reader(&data[..], 0, || false, |line| line != b"saved title\n").unwrap();
+        assert_eq!(paused.next, 7);
+        assert!(!paused.done);
+        let mut title = None;
+        let completed = for_reader(
+            &data[paused.next as usize..],
+            paused.next,
+            || false,
+            |line| {
+                title = Some(line.to_vec());
+                true
+            },
+        )
+        .unwrap();
+        assert!(completed.done);
+        assert_eq!(title.as_deref(), Some(b"saved title\n".as_slice()));
+    }
+
+    #[test]
+    fn claude_activity_finds_an_exact_prompt_only_transcript() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap().join("projects");
+        let project = root.join("z-fixture");
+        let nested = project.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        for index in 0..260 {
+            fs::write(root.join(format!("a-{index:03}.jsonl")), "").unwrap();
+            fs::create_dir(root.join(format!("project-{index:03}"))).unwrap();
+        }
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10".to_owned();
+        let other = "e7d1b16e-64ec-436c-b08e-285eb11d7e2c".to_owned();
+        let text = concat!(
+            r#"{"type":"ai-title","aiTitle":"Generated name"}"#,
+            "\n",
+            r#"{"type":"custom-title","customTitle":"Inventory aisle review"}"#,
+            "\n",
+            r#"{"type":"user","timestamp":"2026-12-16T15:00:00Z","message":{"content":[{"type":"text","text":"List the open aisles."}]}}"#,
+            "\n",
+        );
+        fs::write(project.join(format!("{id}.jsonl")), text).unwrap();
+        fs::write(nested.join(format!("{other}.jsonl")), text).unwrap();
+        let unrelated = (Tool::Claude, "unrelated-local-note".to_owned());
+        fs::write(root.join(format!("{}.jsonl", unrelated.1)), text).unwrap();
+        let mut cache = ClaudeActivityCatalog::default();
+        let key = (Tool::Claude, id);
+        let other = (Tool::Claude, other);
+        let mut keys = vec![key.clone(), other.clone(), unrelated.clone()];
+        keys.sort_unstable();
+        let mut finished = false;
+        for pass in 0..64 {
+            let steps = std::cell::Cell::new(0);
+            let (_, complete) = cache.scan(
+                [root.clone()].into_iter(),
+                keys.clone(),
+                || {
+                    steps.set(steps.get() + 1);
+                    steps.get() > 64
+                },
+                Duration::from_secs(2),
+            );
+            if complete {
+                assert!(
+                    pass > 0,
+                    "the first partial scan must leave work for a later poll"
+                );
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        let sources = &cache.sources;
+        let source = &sources[&key];
+        assert_eq!(source.title.as_deref(), Some("Inventory aisle review"));
+        let turns = read_turns(source.transcript.as_ref().unwrap(), || false).unwrap();
+        assert!(turns.complete);
+        assert!(turns.rows.is_empty());
+        assert_eq!(turns.total, 0);
+        assert!(!sources.contains_key(&other));
+        assert!(!sources.contains_key(&unrelated));
+
+        let (sources, complete) = cache.scan(
+            [root.clone()].into_iter(),
+            keys.clone(),
+            || false,
+            Duration::ZERO,
+        );
+        assert!(!complete);
+        assert_eq!(
+            sources[&key].title.as_deref(),
+            Some("Inventory aisle review")
+        );
+
+        fs::remove_file(project.join(format!("{}.jsonl", key.1))).unwrap();
+        let (sources, complete) =
+            cache.scan([root].into_iter(), keys, || false, Duration::from_secs(2));
+        assert!(complete);
+        assert!(!sources.contains_key(&key));
+    }
 
     #[test]
     fn prompt_boundaries_skip_tool_results_and_repeated_reply_records() {

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
 use crate::session_activity::State;
-use crate::transcripts::{Sources, TitleCache};
+use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
 use chrono::{DateTime, NaiveDate, Utc};
 
 const RECENT_ROWS: usize = 5;
@@ -23,6 +23,8 @@ type Key = (Tool, String);
 pub(crate) struct ClaudeProcessSession {
     pub(crate) since_ms: i64,
     lease: claude_activity::Lease,
+    pub(crate) source: SessionSource,
+    pub(crate) source_search_complete: bool,
 }
 
 impl ClaudeProcessSession {
@@ -31,6 +33,8 @@ impl ClaudeProcessSession {
         Self {
             since_ms: now_ms,
             lease: claude_activity::Lease::new(state, now_ms),
+            source: SessionSource::default(),
+            source_search_complete: false,
         }
     }
 
@@ -126,6 +130,7 @@ pub(super) struct HomeSessions {
     previous_tokens: BTreeMap<Key, u128>,
     previous_recent: Vec<HomeSession>,
     titles: TitleCache,
+    claude_titles: ClaudeActivityCatalog,
     sources: Sources,
     lookup_keys: BTreeSet<Key>,
     next_lookup: Option<Instant>,
@@ -199,7 +204,7 @@ impl HomeSessions {
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
         let now_ms = now.timestamp_millis();
-        let claude = self.read_claude(config, now_ms, &cancelled);
+        let mut claude = self.read_claude(config, now_ms, &cancelled);
         let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms);
         let keys: BTreeSet<_> = rows
             .iter()
@@ -265,6 +270,31 @@ impl HomeSessions {
                     row.state = transcript.home_activity(now).unwrap_or(State::Idle);
                 }
             }
+        }
+        let roots = config
+            .default_roots()
+            .into_iter()
+            .filter_map(|(tool, path)| {
+                (tool == Tool::Claude && claude_activity::local_directory(&path) == Some(true))
+                    .then_some(path)
+            });
+        let active_keys = claude
+            .iter()
+            .filter(|(_, process)| {
+                matches!(process.state(now_ms), Some(State::Running | State::Waiting))
+            })
+            .map(|(id, _)| (Tool::Claude, id.clone()))
+            .filter(|key| !today_keys.contains(key))
+            .collect();
+        let (sources, complete) =
+            self.claude_titles
+                .scan(roots, active_keys, &cancelled, LEASE_BUDGET);
+        for (id, process) in &mut claude {
+            process.source = sources
+                .get(&(Tool::Claude, id.clone()))
+                .cloned()
+                .unwrap_or_default();
+            process.source_search_complete = complete;
         }
         if cancelled() {
             return None;
@@ -337,7 +367,15 @@ impl HomeSessions {
                         reading.lease.state != State::Idle && lease.state != State::Idle
                     })
                     .map_or(now_ms, |reading| reading.since_ms);
-                claude.insert(id, ClaudeProcessSession { since_ms, lease });
+                claude.insert(
+                    id,
+                    ClaudeProcessSession {
+                        since_ms,
+                        lease,
+                        source: SessionSource::default(),
+                        source_search_complete: false,
+                    },
+                );
             }
             if !registry.complete {
                 for (id, row) in previous

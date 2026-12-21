@@ -18,7 +18,10 @@ pub(in crate::windows) enum Open {
     ClaudeProcess(String),
 }
 
-pub(in crate::windows) fn claude_process_title(id: &str) -> String {
+pub(in crate::windows) fn claude_process_title(id: &str, title: Option<&str>) -> String {
+    if let Some(title) = title {
+        return title.to_owned();
+    }
     if is_conversation_uuid(id) {
         format!("Claude Code session · {}", &id[..8])
     } else {
@@ -120,7 +123,9 @@ pub(in crate::windows) fn show(
     for row in &active {
         let target = match row {
             ActiveRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
-            ActiveRow::BeforeUsage(id, _) => unmeasured_row(ui, id, row.state(now), palette),
+            ActiveRow::BeforeUsage(id, process) => {
+                unmeasured_row(ui, id, process, row.state(now), palette)
+            }
         };
         if target.is_some() {
             open = target;
@@ -138,8 +143,14 @@ pub(in crate::windows) fn show(
     open
 }
 
-fn unmeasured_row(ui: &mut Ui, id: &str, state: State, palette: Palette) -> Option<Open> {
-    let name = claude_process_title(id);
+fn unmeasured_row(
+    ui: &mut Ui,
+    id: &str,
+    process: &ClaudeProcessSession,
+    state: State,
+    palette: Palette,
+) -> Option<Open> {
+    let name = claude_process_title(id, process.source.title.as_deref());
     let status = if state == State::Waiting {
         "Waiting"
     } else {
