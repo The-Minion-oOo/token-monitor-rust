@@ -2539,11 +2539,7 @@ impl TrayApp {
         if let Some(limits) = self.limits(page) {
             limits.refresh(ctx);
         }
-        if page == Page::Settings && self.settings.is_general() {
-            self.startup.refresh();
-        } else if page != Page::Settings {
-            self.shortcuts.stop_recording();
-        }
+        self.sync_settings_navigation();
         if let Some(settings) = &mut self.android_sync {
             settings.conceal();
             if page == Page::Settings {
