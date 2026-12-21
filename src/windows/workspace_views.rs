@@ -194,11 +194,18 @@ impl Settings {
                 .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
                     ui.horizontal(|ui| {
                         let name = desktop_locale::text(ui, label(view));
-                        let id = ui.scope_id().with("drag");
                         let handle = ui
-                            .dnd_drag_source(id, view, |ui| ui.label("↕"))
-                            .response
+                            .add(
+                                egui::Button::new("↕")
+                                    .frame(false)
+                                    .sense(egui::Sense::click_and_drag()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Grab)
                             .on_hover_text("Drag or use the arrow keys to reorder");
+                        handle.dnd_set_drag_payload(view);
+                        if handle.clicked() {
+                            handle.request_focus();
+                        }
                         handle.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
@@ -403,7 +410,7 @@ mod tests {
         frame(
             &mut settings,
             vec![egui::Event::AccessKitActionRequest(ActionRequest {
-                action: Action::Focus,
+                action: Action::Click,
                 target_tree: TreeId::ROOT,
                 target_node: handle,
                 data: None,
