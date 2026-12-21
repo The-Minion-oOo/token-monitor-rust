@@ -4,6 +4,7 @@ use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand, WindowLevel};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -16,10 +17,11 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_NCDESTROY,
-    WM_NCHITTEST, WS_THICKFRAME,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsWindowVisible, IsZoomed, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+    WM_NCDESTROY, WM_NCHITTEST, WS_THICKFRAME,
 };
+use winit::platform::windows::WindowExtWindows;
 
 const CONTROLS_WIDTH: f32 = 142.0;
 const CAPTION_HEIGHT: f32 = 34.0;
@@ -79,6 +81,11 @@ pub(super) struct Chrome {
     window_mode: WindowMode,
     window_path: PathBuf,
     window_error: Option<&'static str>,
+    hide_taskbar: bool,
+    taskbar_path: PathBuf,
+    taskbar_error: Option<&'static str>,
+    applied_hide_taskbar: bool,
+    next_taskbar_check: Option<Instant>,
     caption: CaptionPixels,
 }
 
@@ -93,6 +100,12 @@ impl Chrome {
                 Some("The saved window mode could not be read."),
             ),
         };
+        let taskbar_path = root.join("hide-taskbar.json");
+        let (hide_taskbar, taskbar_error) = match profile_json::read_limited(&taskbar_path, 4096) {
+            Ok(hidden) => (hidden, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (false, None),
+            Err(_) => (false, Some("Could not read the taskbar setting.")),
+        };
         if window_mode == WindowMode::Floating {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(window_mode.level()));
         }
@@ -100,6 +113,9 @@ impl Chrome {
             window_mode,
             window_path,
             window_error,
+            hide_taskbar,
+            taskbar_path,
+            taskbar_error,
             ..Self::default()
         }
     }
@@ -139,15 +155,45 @@ impl Chrome {
         if let Some(error) = self.window_error {
             ui.small(error);
         }
+        let mut hidden = self.hide_taskbar;
+        if ui.checkbox(&mut hidden, "Hide taskbar icon").changed() {
+            self.save_taskbar_visibility(hidden);
+            ui.ctx().request_repaint();
+        }
+        if let Some(error) = self.taskbar_error {
+            ui.small(error);
+        } else if self.hide_taskbar
+            && self.next_taskbar_check.is_some()
+            && !self.applied_hide_taskbar
+        {
+            ui.small("The taskbar icon stays visible while the tray is unavailable.");
+        }
     }
 
-    pub(super) fn sync(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    fn save_taskbar_visibility(&mut self, hidden: bool) {
+        if profile_json::write(&self.taskbar_path, &hidden).is_err() {
+            self.taskbar_error = Some("Could not save the taskbar setting.");
+            return;
+        }
+        self.hide_taskbar = hidden;
+        self.taskbar_error = None;
+        self.next_taskbar_check = None;
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        ctx: &Context,
+        frame: &eframe::Frame,
+        tray: &super::tray::Surface,
+    ) {
         let Some(window) = super::frame_window(frame) else {
             return;
         };
         let dark = ctx.theme() == egui::Theme::Dark;
         if self.window != Some(window) {
             self.window = Some(window);
+            self.applied_hide_taskbar = false;
+            self.next_taskbar_check = None;
             self.dark = None;
             self.caption = CaptionPixels::default();
             install_frame(window);
@@ -168,6 +214,45 @@ impl Chrome {
         if self.dark != Some(dark) {
             attribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
             self.dark = Some(dark);
+        }
+        self.sync_taskbar(ctx, frame, window, tray);
+    }
+
+    pub(super) fn refresh_taskbar_on_show(&mut self) {
+        self.next_taskbar_check = None;
+    }
+
+    fn sync_taskbar(
+        &mut self,
+        ctx: &Context,
+        frame: &eframe::Frame,
+        handle: HWND,
+        tray: &super::tray::Surface,
+    ) {
+        if !self.hide_taskbar && !self.applied_hide_taskbar {
+            return;
+        }
+        if unsafe { IsWindowVisible(handle) } == 0 {
+            // Reapply after the tray or shortcut shows the window again.
+            self.next_taskbar_check = None;
+            return;
+        }
+        let Some(window) = frame.winit_window() else {
+            return;
+        };
+        let now = Instant::now();
+        if self.next_taskbar_check.is_some_and(|next| now < next) {
+            return;
+        }
+        let hidden = self.hide_taskbar && tray.is_registered();
+        if hidden != self.applied_hide_taskbar || (hidden && self.next_taskbar_check.is_none()) {
+            window.set_skip_taskbar(hidden);
+            self.applied_hide_taskbar = hidden;
+        }
+        if self.hide_taskbar {
+            let interval = Duration::from_secs(5);
+            self.next_taskbar_check = Some(now + interval);
+            ctx.request_repaint_after(interval);
         }
     }
 
@@ -632,6 +717,29 @@ mod tests {
         assert!(
             unsupported.window_mode == WindowMode::Normal && unsupported.window_error.is_some()
         );
+    }
+
+    #[test]
+    fn taskbar_preference_survives_restart_and_keeps_its_last_value_when_saving_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        assert!(!chrome.hide_taskbar && chrome.taskbar_error.is_none());
+        chrome.save_taskbar_visibility(true);
+        let mut reopened = Chrome::open(root.path(), &ctx);
+        assert!(reopened.hide_taskbar && reopened.taskbar_error.is_none());
+
+        let saved = reopened.taskbar_path.clone();
+        reopened.taskbar_path = root.path().to_owned();
+        reopened.save_taskbar_visibility(false);
+        assert!(reopened.hide_taskbar && reopened.taskbar_error.is_some());
+        reopened.taskbar_path = saved.clone();
+        reopened.save_taskbar_visibility(false);
+        assert!(!Chrome::open(root.path(), &ctx).hide_taskbar);
+
+        std::fs::write(saved, b"null").unwrap();
+        let damaged = Chrome::open(root.path(), &ctx);
+        assert!(!damaged.hide_taskbar && damaged.taskbar_error.is_some());
     }
 
     #[test]

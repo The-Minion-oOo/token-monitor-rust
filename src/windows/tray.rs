@@ -480,6 +480,10 @@ impl Surface {
         })
     }
 
+    pub(super) fn is_registered(&self) -> bool {
+        self.icon.rect().is_some()
+    }
+
     pub(super) fn settings_ui(&mut self, ui: &mut Ui) -> bool {
         let quota = self.shows_quota();
         if self.settings.ui(ui, &self.rows) {
