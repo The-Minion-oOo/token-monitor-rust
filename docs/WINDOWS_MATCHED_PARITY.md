@@ -1175,3 +1175,16 @@ Depth 100 makes dividers and the main-window control outlines stronger. I saved 
 | --- | --- | --- |
 | 0 | [Rust Appearance at Depth 0](assets/windows-matched/glass-depth-rust-default.jpg) | [Javis Appearance at Depth 0](assets/windows-matched/glass-depth-javis-default.jpg) |
 | 100 | ![Rust Appearance at Depth 100 after reopening](assets/windows-matched/glass-depth-rust-full.jpg) | [Javis Appearance at Depth 100](assets/windows-matched/glass-depth-javis-full.jpg) |
+
+## Windows background image
+
+Both apps showed **290 Today tokens** in a 760 × 760 floating window at 100% scaling. I used the same generated PNG and synthetic backdrop with Light appearance, Transparent glass at 70%, and image opacity at 28%.
+
+I preloaded the PNG in each isolated profile and reopened both apps. The saved image appeared in both windows. I moved each test profile copy aside and reopened the apps again to capture the no-image state.
+
+| Appearance | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Saved image after reopen | ![Rust Appearance with the saved test image](assets/windows-matched/background-image-rust-active.jpg) | [Javis Appearance with the saved test image](assets/windows-matched/background-image-javis-active.jpg) |
+| Reopened without the image | [Rust Appearance without the test image](assets/windows-matched/background-image-rust-baseline.jpg) | [Javis Appearance without the test image](assets/windows-matched/background-image-javis-baseline.jpg) |
+
+The Rust Appearance panel covers the image behind its controls. More of the image shows through the Javis panel. The library tests cover importing a local image, failed replacement, JPEG rotation, and file removal. Selecting and removing an image through the native controls and checking the opaque Windows fallback still need a desktop pass.

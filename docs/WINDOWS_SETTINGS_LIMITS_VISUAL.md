@@ -8,7 +8,7 @@ I saved Light, Largest text, and a manual rate of 0.9 EUR per USD in an isolated
 
 ![Earlier Windows Settings with the section list and 290 generated tokens.](assets/windows-settings-dark.jpg)
 
-[Light Settings after restart](assets/windows-settings-light.jpg) · [Current Appearance](assets/windows-matched/glass-depth-rust-default.jpg) · [Earlier Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
+[Light Settings after restart](assets/windows-settings-light.jpg) · [Current Appearance](assets/windows-matched/background-image-rust-active.jpg) · [Earlier Appearance](assets/windows-settings-appearance.jpg) · [Display currency](assets/windows-settings-currency.jpg)
 
 Turn on **Show compact token total** in Appearance to display an estimate beside the exact count. Counts below the first selected unit show the exact value alone. [Matched Home captures](WINDOWS_MATCHED_PARITY.md#windows-compact-token-total)
 
@@ -19,6 +19,8 @@ Choose **System** or **Transparent** under **Glass Backdrop**. System restores t
 Use **Glass** to set the tint for System and Transparent. Dashboard follows the saved value on translucent backgrounds. Solid and the Windows accessibility fallback stay opaque. [Matched Glass tint captures](WINDOWS_MATCHED_PARITY.md#windows-glass-tint)
 
 Use **Depth** to strengthen dividers and control edges. It shares the saved divider setting with Dashboard and keeps the Glass tint separate. [Matched Windows Depth captures](WINDOWS_MATCHED_PARITY.md#windows-glass-depth)
+
+Choose a PNG or JPEG under **Background image**. The app keeps a copy in its profile. **Image opacity** stays separate from Glass. **Remove image** clears the profile copy. [Matched background image captures](WINDOWS_MATCHED_PARITY.md#windows-background-image)
 
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
