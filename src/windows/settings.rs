@@ -20,12 +20,22 @@ enum Section {
     Import,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 enum WindowSection {
     #[default]
-    Tray,
+    Main,
     EdgeDock,
     Bubble,
+    Tray,
+}
+
+impl WindowSection {
+    const TABS: [(Self, Text); 4] = [
+        (Self::Main, Text::MainWindow),
+        (Self::EdgeDock, Text::EdgeDock),
+        (Self::Bubble, Text::FloatingBubble),
+        (Self::Tray, Text::Tray),
+    ];
 }
 
 pub(super) struct Navigation {
@@ -58,6 +68,10 @@ impl Navigation {
         self.scroll_to = self.section;
     }
 
+    pub(super) fn open_main_window(&mut self) {
+        self.open_window(WindowSection::Main);
+    }
+
     pub(super) fn open_tray(&mut self) {
         self.open_window(WindowSection::Tray);
     }
@@ -70,6 +84,10 @@ impl Navigation {
         self.window = window;
         self.section = Some(Section::Window);
         self.scroll_to = self.section;
+    }
+
+    fn shows_shortcut(&self) -> bool {
+        self.section == Some(Section::Window) && self.window == WindowSection::Main
     }
 
     pub(super) fn open_plugins(&mut self) {
@@ -237,7 +255,7 @@ impl TrayApp {
         if self.page == Page::Settings && self.settings.section == Some(Section::General) {
             self.startup.refresh();
         }
-        if self.page != Page::Settings || self.settings.section != Some(Section::Window) {
+        if self.page != Page::Settings || !self.settings.shows_shortcut() {
             self.shortcuts.stop_recording();
         }
     }
@@ -296,21 +314,20 @@ impl TrayApp {
                 self.sync_detail_visibility(ui.ctx());
             }
             Section::Window => {
-                self.chrome.window_settings(ui);
-                ui.separator();
-                self.shortcuts.ui(ui);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for (section, label) in [
-                        (WindowSection::Tray, "Tray"),
-                        (WindowSection::EdgeDock, "Edge Dock"),
-                        (WindowSection::Bubble, "Floating bubble"),
-                    ] {
-                        ui.selectable_value(&mut self.settings.window, section, label);
-                    }
-                });
+                let next = window_tabs(ui, self.settings.window);
+                if next != self.settings.window {
+                    self.settings.window = next;
+                    self.sync_settings_navigation();
+                    ui.ctx().request_repaint();
+                }
                 ui.separator();
                 let update_quota = match self.settings.window {
+                    WindowSection::Main => {
+                        self.chrome.window_settings(ui);
+                        ui.separator();
+                        self.shortcuts.ui(ui);
+                        false
+                    }
                     WindowSection::Tray => {
                         let update_quota = self.tray.settings_ui(ui);
                         self.chrome.taskbar_settings(ui);
@@ -439,6 +456,162 @@ impl TrayApp {
     }
 }
 
+fn window_tabs(ui: &mut Ui, selected: WindowSection) -> WindowSection {
+    use egui::{Align, EventFilter, FocusDirection, Key, Layout, Modifiers, Role, UiBuilder};
+
+    const TAB_HEIGHT: f32 = 52.0;
+    let language = desktop_locale::language(ui);
+    let tabs = WindowSection::TABS;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let spacing = ui.spacing().item_spacing.x;
+    let available = ui.available_width();
+    let label_width = ui
+        .fonts_mut(|fonts| {
+            tabs.map(|(_, key)| {
+                fonts
+                    .layout_no_wrap(
+                        language.text(key).into(),
+                        font.clone(),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            })
+        })
+        .into_iter()
+        .fold(0.0_f32, f32::max);
+    let minimum = (label_width + 18.0).max(82.0);
+    let columns = [4.0, 2.0, 1.0]
+        .into_iter()
+        .find(|count| available >= count * minimum + (count - 1.0) * spacing)
+        .unwrap_or(1.0);
+    let width = ((available - (columns - 1.0) * spacing) / columns)
+        .floor()
+        .max(1.0);
+    let base = ui.make_persistent_id("window-surface");
+    let tab_id = |section| base.with(section);
+    let mut focus = None;
+    let bounds = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(available, TAB_HEIGHT),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(bounds)
+            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true))
+            .accessibility_role(Role::TabList),
+        |ui| {
+            for (index, (section, key)) in tabs.into_iter().enumerate() {
+                let label = language.text(key);
+                let id = tab_id(section);
+                let active = selected == section;
+                let (_, rect) = ui.allocate_space(egui::vec2(width, TAB_HEIGHT));
+                let sense = if active {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::CLICK
+                };
+                let response = ui.interact(rect, id, sense);
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(Role::Tab, ui.is_enabled(), label));
+                ui.ctx()
+                    .accesskit_node_builder(id, |node| node.set_selected(active));
+                if response.has_focus() {
+                    ui.memory_mut(|memory| {
+                        memory.set_focus_lock_filter(
+                            id,
+                            EventFilter {
+                                horizontal_arrows: true,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let last = tabs.len() - 1;
+                    if let Some(next) = ui.input_mut(|input| {
+                        [
+                            (Key::ArrowLeft, (index + last) % tabs.len()),
+                            (Key::ArrowRight, (index + 1) % tabs.len()),
+                            (Key::Home, 0),
+                            (Key::End, last),
+                        ]
+                        .into_iter()
+                        .find_map(|(key, index)| {
+                            input
+                                .consume_key(Modifiers::NONE, key)
+                                .then_some(tabs[index].0)
+                        })
+                    }) {
+                        focus = Some(next);
+                    }
+                }
+                if response.clicked() {
+                    focus = Some(section);
+                }
+                paint_window_tab(ui, section, label, &response, active, &font);
+            }
+        },
+    );
+    if let Some(section) = focus {
+        ui.memory_mut(|memory| {
+            memory.move_focus(FocusDirection::None);
+            memory.request_focus(tab_id(section));
+        });
+    }
+    focus.unwrap_or(selected)
+}
+
+fn paint_window_tab(
+    ui: &Ui,
+    section: WindowSection,
+    label: &str,
+    response: &egui::Response,
+    selected: bool,
+    font: &egui::FontId,
+) {
+    let visuals = ui.style().interact_selectable(response, selected);
+    let border = if response.has_focus() {
+        egui::Stroke::new(1.5, Palette::workspace(ui).accent)
+    } else {
+        visuals.bg_stroke
+    };
+    let rect = response.rect;
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        8,
+        visuals.weak_bg_fill,
+        border,
+        egui::StrokeKind::Inside,
+    );
+    let color = visuals.text_color();
+    let center = egui::pos2(rect.center().x, rect.top() + 16.0);
+    let display = egui::Rect::from_center_size(center, egui::vec2(24.0, 16.0));
+    painter.rect_stroke(
+        display,
+        3,
+        egui::Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    let (offset, size) = match section {
+        WindowSection::Main => ((0.0, 0.0), (12.0, 8.0)),
+        WindowSection::EdgeDock => ((9.0, 0.0), (2.5, 10.0)),
+        WindowSection::Bubble => ((6.0, 1.0), (5.0, 5.0)),
+        WindowSection::Tray => ((6.0, 5.0), (6.0, 2.5)),
+    };
+    let mark = egui::Rect::from_center_size(
+        center + egui::vec2(offset.0, offset.1),
+        egui::vec2(size.0, size.1),
+    );
+    painter.rect_filled(mark, 2, color);
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + 37.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        color,
+    );
+}
+
 fn section_header(
     ui: &mut Ui,
     section: Section,
@@ -530,4 +703,125 @@ fn section_header(
         response.scroll_to_me(None);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::{Action, ActionRequest, TreeId};
+
+    #[test]
+    fn window_routes_only_show_the_shortcut_on_main() {
+        let mut navigation = Navigation {
+            section: Some(Section::Window),
+            ..Default::default()
+        };
+        assert!(navigation.shows_shortcut());
+        navigation.open_tray();
+        assert_eq!(navigation.window, WindowSection::Tray);
+        assert!(!navigation.shows_shortcut());
+        navigation.open_edge_dock();
+        assert_eq!(navigation.window, WindowSection::EdgeDock);
+        assert!(!navigation.shows_shortcut());
+        navigation.open_main_window();
+        assert!(navigation.shows_shortcut());
+    }
+
+    #[test]
+    fn window_tabs_support_consecutive_arrows_and_clicks_from_another_tab() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |selected: &mut WindowSection, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760.0, 640.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| *selected = window_tabs(ui, *selected),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let mut selected = WindowSection::Main;
+        let tree = frame(&mut selected, Vec::new())
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let node = |name| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::Tab && node.label() == Some(name))
+                .unwrap()
+                .0
+        };
+        let click = |target| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: target,
+                data: None,
+            })
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&mut selected, vec![click(node("Main Window"))]);
+        let _ = frame(&mut selected, vec![key(egui::Key::ArrowRight)]);
+        assert_eq!(selected, WindowSection::EdgeDock);
+        let _ = frame(&mut selected, vec![key(egui::Key::ArrowRight)]);
+        assert_eq!(selected, WindowSection::Bubble);
+        let _ = frame(&mut selected, vec![key(egui::Key::End)]);
+        assert_eq!(selected, WindowSection::Tray);
+        let _ = frame(&mut selected, vec![click(node("Main Window"))]);
+        assert_eq!(selected, WindowSection::Main);
+    }
+
+    #[test]
+    fn window_tabs_use_the_top_row_and_wrap_at_compact_width() {
+        for width in [760.0, 340.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 640.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    window_tabs(ui, WindowSection::Main);
+                },
+            );
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let top = |label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == egui::Role::Tab && node.label() == Some(label))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap()
+                    .y0
+            };
+            let main = top("Main Window");
+            assert!(main < 24.0, "Main tab at {main} for width {width}");
+            assert_eq!(top("Edge Dock"), main);
+            let tray = top("Tray");
+            if width == 760.0 {
+                assert_eq!(tray, main);
+            } else {
+                assert!((52.0..64.0).contains(&(tray - main)));
+            }
+        }
+    }
 }

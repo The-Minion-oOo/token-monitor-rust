@@ -1251,3 +1251,17 @@ Both profiles reopened in Portuguese (Brazil). I restored English afterward. In 
 | Window shortcut | [Rust Window showing the saved shortcut](assets/windows-matched/window-shortcut-rust.jpg) | [Javis Window showing the same shortcut](assets/windows-matched/window-shortcut-javis.jpg) |
 
 Javis app updates, advanced configuration, and support diagnostics remain under the General maintenance comparison. The real Discord client check is tracked in [issue #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194).
+
+
+## Windows surface settings tabs
+
+I compared Rust and Javis v0.109.0 in Light at 760 × 760 and 100% scaling, with the same 290 Today tokens. Both opened Window on Main Window, with separate Edge Dock, Floating bubble, and Tray tabs. Window mode and the shortcut are on Main Window. Rust's **Hide taskbar icon** stays on Tray.
+
+Right Arrow switched through Edge Dock and Floating bubble, End opened Tray, and Home returned to Main Window in both apps. In Rust, leaving Main Window canceled shortcut recording. Normal saved and Floating restored from the same tab. The benchmark command for the native **Tray Display → Custom** action opened Tray directly. The routing tests cover the Edge Dock and Main Window destinations. The layout test also checks the two-row tab arrangement at 340 points.
+
+| Setting | Rust | Javis v0.109.0 |
+| --- | --- | --- |
+| Initial Main Window tab | ![Rust Main Window with the four surface tabs](assets/windows-matched/window-main-tab-rust.jpg) | [Javis Main Window](assets/windows-matched/window-main-tab-javis.jpg) |
+| Tray tab | [Rust Tray](assets/windows-matched/window-tray-tab-rust.jpg) | [Javis Tray](assets/windows-matched/window-tray-tab-javis.jpg) |
+
+Taskbar placement, hover, and native tray delivery remain under the Windows tray checks. [Parity checklist](PARITY_CHECKLIST.md#windows-visual-pass)

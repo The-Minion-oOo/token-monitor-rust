@@ -22,7 +22,7 @@ Use **Depth** to strengthen dividers and control edges. It shares the saved divi
 
 Choose a PNG or JPEG under **Background image**. The app keeps a copy in its profile. **Image opacity** stays separate from Glass. **Remove image** clears the profile copy. [Matched background image captures](WINDOWS_MATCHED_PARITY.md#windows-background-image) · [Native picker and fallback checks](WINDOWS_MATCHED_PARITY.md#native-windows-background-image-checks)
 
-**General** contains language, sign-in, Discord Rich Presence, and the build version. Record the show or hide shortcut in **Window**. [Matched General and Window captures](WINDOWS_MATCHED_PARITY.md#windows-general-and-window-shortcuts)
+**General** contains language, sign-in, Discord Rich Presence, and the build version. Record the show or hide shortcut in **Window → Main Window**. Edge Dock, Floating bubble, and Tray each have their own tab. [Matched General captures](WINDOWS_MATCHED_PARITY.md#windows-general-and-window-shortcuts) · [Matched Window tabs](WINDOWS_MATCHED_PARITY.md#windows-surface-settings-tabs)
 
 In **Settings → Main → View switcher**, drag a shown view or use the arrow keys on its reorder handle. Select a view to show or hide it. [Matched Main view controls](WINDOWS_MATCHED_PARITY.md#windows-main-view-switcher)
 

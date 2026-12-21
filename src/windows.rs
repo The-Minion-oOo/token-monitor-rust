@@ -468,6 +468,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "show" => Action::Show,
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
+                "settings-tray" => Action::SettingsTray,
                 "sessions" => Action::Sessions,
                 "inspect-session-activity" => Action::InspectSessionActivity,
                 "tools" => Action::Tools,
@@ -4167,7 +4168,7 @@ impl eframe::App for TrayApp {
                 }
                 Action::TrayWindow(mode) => {
                     if !self.chrome.set_window_mode(ctx, mode) {
-                        self.settings.open_tray();
+                        self.settings.open_main_window();
                         self.set_page(Page::Settings, ctx);
                     }
                     self.tray.sync_window_mode(self.chrome.window_mode());
