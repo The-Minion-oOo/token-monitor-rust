@@ -65,32 +65,12 @@ fn open_local(path: &Path) -> io::Result<File> {
 
 #[cfg(windows)]
 pub(crate) fn choose(owner: windows_sys::Win32::Foundation::HWND) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-        OPENFILENAMEW,
-    };
-    use windows_sys::w;
-
-    let mut path = vec![0_u16; 32_768];
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFilter: w!("Plugin package (*.tmplugin)\0*.tmplugin\0"),
-        nFilterIndex: 1,
-        lpstrFile: path.as_mut_ptr(),
-        nMaxFile: path.len() as u32,
-        lpstrTitle: w!("Choose a plugin package"),
-        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
-        ..Default::default()
-    };
-    // The modal dialog borrows the buffer and static UTF-16 strings on this thread.
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-        return None;
-    }
-    let end = path.iter().position(|unit| *unit == 0)?;
-    Some(PathBuf::from(OsString::from_wide(&path[..end])))
+    crate::windows::file_picker::choose(
+        owner,
+        "Choose a plugin package",
+        "Plugin package (*.tmplugin)",
+        "*.tmplugin",
+    )
 }
 
 #[cfg(target_os = "macos")]

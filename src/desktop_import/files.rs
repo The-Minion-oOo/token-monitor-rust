@@ -40,6 +40,14 @@ fn valid_local_path(path: &Path) -> bool {
     true
 }
 
+#[cfg(windows)]
+pub(crate) fn read_local_file(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    if !valid_local_path(path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    read(path, limit)
+}
+
 pub(super) fn read(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let file = match open_regular(path) {
         Ok(file) => file,

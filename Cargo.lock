@@ -2047,6 +2047,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4227,6 +4229,7 @@ dependencies = [
  "global-hotkey",
  "http",
  "iana-time-zone",
+ "image",
  "json-patch",
  "ksni",
  "libloading",
