@@ -1521,6 +1521,7 @@ struct ProjectView {
     selected: Option<(ProjectRange, Option<String>)>,
     selected_row: Option<usize>,
     pending_project_focus: Option<Option<String>>,
+    focused_project: Option<(egui::Id, Option<String>)>,
     breakdown: project_shares::Preference,
     loading: bool,
     dirty: bool,
@@ -1743,12 +1744,18 @@ impl ProjectView {
                 format_tokens(report.rows.len())
             ));
         }
+        let scroll_salt = "project-results";
         let mut list = egui::ScrollArea::vertical()
-            .id_salt("project-results")
+            .id_salt(scroll_salt)
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.reset_scroll) {
             self.pending_project_focus = None;
             list = list.vertical_scroll_offset(0.0);
+        } else if self.dirty
+            && let Some((id, key)) = &self.focused_project
+            && ui.memory(|memory| memory.has_focus(*id))
+        {
+            self.pending_project_focus = Some(key.clone());
         }
         let height = project_rows::row_height(ui);
         let step = height + ui.spacing().item_spacing.y;
@@ -1773,6 +1780,25 @@ impl ProjectView {
                 .as_ref()
                 .map(|(position, _, shares)| (*position, shares.len().max(1))),
         );
+        if let Some(key) = &self.pending_project_focus {
+            if let Some(position) = self
+                .matches
+                .iter()
+                .position(|&index| &report.rows[index].key == key)
+            {
+                let id = ui.make_persistent_id(egui::IdSalt::new(scroll_salt));
+                let offset = egui::scroll_area::State::load(ui.ctx(), id)
+                    .map_or(0.0, |state| state.clamped_offset().y);
+                let top = viewport.row_top(position);
+                let room = (ui.available_height() - height).max(0.0);
+                let visible_offset = offset.clamp((top - room).max(0.0), top);
+                if visible_offset != offset {
+                    list = list.vertical_scroll_offset(visible_offset);
+                }
+            } else {
+                self.pending_project_focus = None;
+            }
+        }
         list.show_viewport(ui, |ui, visible| {
             ui.set_height(viewport.height());
             let origin = ui.max_rect().min;
@@ -1785,7 +1811,11 @@ impl ProjectView {
                     egui::vec2(width, height),
                 )
             };
+            let summaries = viewport.visible_rows(visible_y.clone());
+            let row_in_view =
+                |position| visible_y.contains(&(viewport.row_top(position) + height * 0.5));
 
+            let mut focus_after_layout = None;
             let mut draw_summaries = |ui: &mut Ui, positions: std::ops::Range<usize>| {
                 for position in positions {
                     let index = self.matches[position];
@@ -1833,13 +1863,28 @@ impl ProjectView {
                         row.request_focus();
                         self.selected = (!selected).then(|| (self.range, project.key.clone()));
                         self.selected_row = (!selected).then_some(index);
+                        if expanded
+                            .as_ref()
+                            .is_some_and(|(open, _, _)| *open < position)
+                        {
+                            focus_after_layout = Some(project.key.clone());
+                        }
                         ui.ctx().request_repaint();
                     }
-                    if self.pending_project_focus.as_ref() == Some(&project.key) {
+                    if self.pending_project_focus.as_ref() == Some(&project.key)
+                        && row_in_view(position)
+                    {
                         row.request_focus();
                         self.pending_project_focus = None;
                     }
                     if row.has_focus() {
+                        if self
+                            .focused_project
+                            .as_ref()
+                            .is_none_or(|(id, _)| *id != row.id)
+                        {
+                            self.focused_project = Some((row.id, project.key.clone()));
+                        }
                         let (down, up) = ui.input_mut(|input| {
                             use egui::{Key, Modifiers};
                             (
@@ -1857,21 +1902,19 @@ impl ProjectView {
                         {
                             self.pending_project_focus =
                                 Some(report.rows[destination_index].key.clone());
-                            ui.scroll_to_rect(row_rect(destination), None);
                             ui.ctx().request_repaint();
                         }
                     }
                     row.on_hover_text(path.unwrap_or(&project.name));
                 }
             };
-            let summaries = viewport.visible_rows(visible_y.clone());
             let split = expanded.as_ref().map_or(summaries.end, |(position, _, _)| {
                 (position + 1).clamp(summaries.start, summaries.end)
             });
             draw_summaries(ui, summaries.start..split);
 
             if let Some((position, project, shares)) = &expanded {
-                for index in viewport.visible_details(visible_y) {
+                for index in viewport.visible_details(visible_y.clone()) {
                     let share = shares.get(index);
                     let rect = egui::Rect::from_min_size(
                         origin + egui::vec2(0.0, viewport.detail_row_top(*position, index)),
@@ -1903,6 +1946,9 @@ impl ProjectView {
                 );
             }
             draw_summaries(ui, split..summaries.end);
+            if focus_after_layout.is_some() {
+                self.pending_project_focus = focus_after_layout;
+            }
         });
         std::mem::take(&mut self.dirty).then_some(report)
     }
@@ -6025,6 +6071,132 @@ mod tests {
             frame(vec![key(Key::Enter, true)]).1.as_deref(),
             Some("workspace-5")
         );
+    }
+
+    #[test]
+    fn project_focus_survives_collapsing_an_above_viewport_breakdown_and_refresh() {
+        use crate::projects::Project;
+        use egui::{Event, Modifiers, PointerButton};
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let ctx = Context::default();
+        let report = |after_refresh| {
+            let mut projects: Vec<_> = (0..30)
+                .map(|n| Project::new(Some(format!("workspace-{n}")), format!("Project {n}")))
+                .collect();
+            for n in 0..24 {
+                projects[0]
+                    .add(
+                        Tool::Codex,
+                        format!("model-{n}"),
+                        None,
+                        Tokens {
+                            input: 10,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            if after_refresh {
+                projects.rotate_left(2);
+            }
+            Box::new(ProjectReport::new(
+                today,
+                ProjectRange::Month,
+                projects,
+                crate::usage::core_counts(240, 0),
+            ))
+        };
+        let mut view = ProjectView {
+            selected: Some((ProjectRange::Month, Some("workspace-0".into()))),
+            ..Default::default()
+        };
+        view.breakdown.mode = project_shares::Mode::Models;
+        view.update(Ok(report(false)));
+        let run = |view: &mut ProjectView, events| {
+            let mut layout = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let step = project_rows::row_height(ui) + ui.spacing().item_spacing.y;
+                    let viewport = project_rows::Viewport::new(
+                        step,
+                        project_rows::detail_step(ui),
+                        30,
+                        Some((0, 24)),
+                    );
+                    layout = Some(viewport.row_top(1));
+                    view.results_ui(ui, today, &Aliases::default(), currency);
+                },
+            );
+            output.textures_delta.clear();
+            (output, layout.unwrap())
+        };
+        let project_center = |output: egui::FullOutput| {
+            output.shapes.iter().find_map(|draw| match &draw.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "Project 1" => {
+                    let center = text.pos + text.galley.rect.center().to_vec2();
+                    draw.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+        };
+        let (_, offset) = run(&mut view, vec![]);
+        let wheel = |phase, amount| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, amount),
+            phase,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        };
+        run(
+            &mut view,
+            vec![
+                Event::PointerMoved(egui::pos2(120.0, 240.0)),
+                wheel(egui::TouchPhase::Start, 0.0),
+                wheel(egui::TouchPhase::Move, 10.0 - offset),
+            ],
+        );
+        let pos = project_center(run(&mut view, vec![wheel(egui::TouchPhase::End, 0.0)]).0)
+            .expect("the second project should be visible below the expanded breakdown");
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut view, vec![Event::PointerMoved(pos), pointer(true)]);
+        run(&mut view, vec![pointer(false)]);
+        assert_eq!(
+            view.selected.as_ref().and_then(|(_, key)| key.as_deref()),
+            Some("workspace-1")
+        );
+        let focused = ctx.memory(|memory| memory.focused()).unwrap();
+        run(&mut view, vec![]);
+        assert!(
+            project_center(run(&mut view, vec![]).0).is_some(),
+            "project hidden after switching, pending={:?}",
+            view.pending_project_focus
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(focused)));
+
+        view.update(Ok(report(true)));
+        run(&mut view, vec![]);
+        assert!(
+            project_center(run(&mut view, vec![]).0).is_some(),
+            "project hidden after refresh, pending={:?}",
+            view.pending_project_focus
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(focused)));
     }
 
     #[test]
