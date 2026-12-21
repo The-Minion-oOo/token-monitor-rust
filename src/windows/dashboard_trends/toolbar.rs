@@ -26,8 +26,13 @@ pub(super) fn show(
     let graph = ["Bars", "K-line"];
     let metric = ["Tokens", "Cost"];
     let axis = ["By tool", "By model"];
-    let dates = ["7 days", "30 days", "90 days", "1 year", "All"];
     let width = |labels: &[&str]| strip_width(ui, labels, &font);
+    let full_dates = ["7 days", "30 days", "90 days", "1 year", "All", "Week"];
+    let dates = if width(&full_dates) <= ui.available_width() {
+        full_dates
+    } else {
+        ["7D", "30D", "90D", "1Y", "All", "Week"]
+    };
     let fixed = [
         width(&graph),
         width(&metric),
@@ -113,6 +118,7 @@ pub(super) fn show(
             Some(ExtendedRange::All) => 4,
             None if *period == Period::Last7 => 0,
             None if *period == Period::Last30 => 1,
+            None if *period == Period::Week => 5,
             None => usize::MAX,
         };
         let (rect, next) = strip(ui, "range", dates, active, &font);
@@ -128,6 +134,10 @@ pub(super) fn show(
             Some(2) => *extended = Some(ExtendedRange::Last90),
             Some(3) => *extended = Some(ExtendedRange::Last365),
             Some(4) => *extended = Some(ExtendedRange::All),
+            Some(5) => {
+                *period = Period::Week;
+                *extended = None;
+            }
             _ => (),
         }
         rect
@@ -358,6 +368,20 @@ mod tests {
             Some(click(start.groups[4], 0.29)),
         );
         assert_eq!(period, Period::Last30);
+        assert!(controls.extended.is_none());
+        assert!(controls.pricing);
+        assert_eq!(axis, TrendBreakdown::Model);
+
+        let narrow = draw(&ctx, 425.0, &mut controls, &mut period, &mut axis, None);
+        draw(
+            &ctx,
+            425.0,
+            &mut controls,
+            &mut period,
+            &mut axis,
+            Some(click(narrow.groups[4], 0.94)),
+        );
+        assert_eq!(period, Period::Week);
         assert!(controls.extended.is_none());
         assert!(controls.pricing);
         assert_eq!(axis, TrendBreakdown::Model);
