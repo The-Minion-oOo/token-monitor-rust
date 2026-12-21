@@ -1573,23 +1573,30 @@ fn show_turns(
                             .size()
                             .x;
                         let width = (ui.available_width() - amount_width - 16.0).max(36.0);
-                        let (_, rect) = ui.allocate_space(egui::vec2(
-                            width,
-                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
-                        ));
                         let id = egui::Id::unique((
                             "session-prompt",
                             session.tool.name(),
                             &session.id,
                             group.source,
                         ));
-                        let button = ui.interact(rect, id, egui::Sense::click());
-                        button.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::DisclosureTriangle,
-                                ui.is_enabled(),
-                                title,
+                        let button = ui
+                            .scope_builder(
+                                egui::UiBuilder::new().scope_id(id.with("disclosure")),
+                                |ui| {
+                                    ui.allocate_exact_size(
+                                        egui::vec2(
+                                            width,
+                                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
+                                        ),
+                                        egui::Sense::click(),
+                                    )
+                                    .1
+                                },
                             )
+                            .inner;
+                        let rect = button.rect;
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title)
                         });
                         let clicked = button.clicked();
                         ui.ctx().accesskit_node_builder(button.id, |node| {
@@ -3045,6 +3052,73 @@ mod tests {
             frame(235.0, vec![]);
             frame(900.0, vec![]);
         }
+        let before_click = frame(235.0, vec![]);
+        let prompt = before_click
+            .shapes
+            .iter()
+            .find_map(|draw| {
+                let egui::epaint::Shape::Text(text) = &draw.shape else {
+                    return None;
+                };
+                text.galley
+                    .text()
+                    .contains("Generated prompt")
+                    .then(|| text.galley.rect.center() + text.pos.to_vec2())
+            })
+            .expect("prompt disclosure text");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: prompt,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(235.0, vec![egui::Event::PointerMoved(prompt)]);
+        frame(235.0, vec![click(true)]);
+        frame(235.0, vec![click(false)]);
+        let collapsed = frame(235.0, vec![]);
+        let has_reply = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|draw| {
+            matches!(&draw.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "AI Reply #1")
+        })
+        };
+        assert!(
+            !has_reply(&collapsed),
+            "pointer click should collapse the prompt"
+        );
+        let tree = collapsed.platform_output.accesskit_update.unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label() == Some("Generated prompt")
+                    && node.role() == egui::accesskit::Role::Button
+            })
+            .expect("named prompt disclosure");
+        assert_eq!(node.is_expanded(), Some(false));
+        let focused = frame(
+            235.0,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            })],
+        );
+        assert_eq!(focused.platform_output.accesskit_update.unwrap().focus, *id,);
+        frame(
+            235.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            has_reply(&frame(235.0, vec![])),
+            "Enter should expand the prompt"
+        );
     }
 
     #[test]
