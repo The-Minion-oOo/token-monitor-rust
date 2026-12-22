@@ -1,4 +1,4 @@
-use super::{ChartDay, appearance::Palette};
+use super::{ChartDay, appearance::Palette, home::ActiveDaysRange};
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::compact_tokens;
@@ -17,6 +17,7 @@ pub(super) struct HomeActivity {
     ready: bool,
     loading: bool,
     warning: Option<&'static str>,
+    lifetime_days: Option<usize>,
 }
 
 impl HomeActivity {
@@ -25,6 +26,7 @@ impl HomeActivity {
         ready: bool,
         loading: bool,
         warning: Option<&'static str>,
+        lifetime_days: Option<usize>,
     ) -> Self {
         let peak = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
         Self {
@@ -33,6 +35,7 @@ impl HomeActivity {
             ready,
             loading,
             warning,
+            lifetime_days,
         }
     }
 
@@ -41,6 +44,7 @@ impl HomeActivity {
         ui: &mut Ui,
         today: NaiveDate,
         selected: &mut Option<NaiveDate>,
+        range: ActiveDaysRange,
     ) -> bool {
         let palette = Palette::workspace(ui);
         let mut open = false;
@@ -50,15 +54,13 @@ impl HomeActivity {
         let days = &self.days[days..];
         ui.horizontal(|ui| {
             section_label(ui, "ACTIVITY", palette.text);
-            let active = days
-                .iter()
-                .filter(|day| day.total().unwrap_or(0) > 0)
-                .count();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.ready {
-                    format!("{active} active days in the last 12 months")
-                } else {
-                    "Open calendar".into()
+                let label = match self.count(days, range) {
+                    Some((ActiveDaysRange::AllTime, count)) => format!("{count} active days"),
+                    Some((ActiveDaysRange::Last12Months, count)) => {
+                        format!("{count} active days in the last 12 months")
+                    }
+                    None => "Open calendar".into(),
                 };
                 open = ui
                     .add(
@@ -82,6 +84,25 @@ impl HomeActivity {
             open = true;
         }
         open
+    }
+
+    pub(super) fn count(
+        &self,
+        days: &[ChartDay],
+        range: ActiveDaysRange,
+    ) -> Option<(ActiveDaysRange, usize)> {
+        if range == ActiveDaysRange::AllTime
+            && let Some(count) = self.lifetime_days
+        {
+            return Some((range, count));
+        }
+        self.ready.then(|| {
+            let count = days
+                .iter()
+                .filter(|day| day.total().unwrap_or(0) > 0)
+                .count();
+            (ActiveDaysRange::Last12Months, count)
+        })
     }
 
     pub(super) fn trend(&self, ui: &mut Ui, exact: bool) -> bool {

@@ -912,7 +912,7 @@ fn token_anatomy(total: u128, [input, read, write, output]: [u128; 4]) -> [u128;
         })
 }
 
-fn verified_lifetime_overview<'a>(
+pub(super) fn verified_lifetime_overview<'a>(
     usage: UsageView<'_>,
     fresh: super::export::Freshness,
     lifetime: Option<&'a crate::usage::LifetimeOverview>,

@@ -453,7 +453,7 @@ pub(crate) struct LifetimeOverview {
     pub today: ByTool<u64>,
     pub counts: OverviewCounts,
     pub peak_tokens: u128,
-    pub active_days: usize,
+    pub active_dates: Box<[NaiveDate]>,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
 }
@@ -494,7 +494,6 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
         return None;
     }
     counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
-    let active_days = dates.values().filter(|&&active| active).count();
     let current_streak = std::iter::successors(Some(models.day), |day| day.pred_opt())
         .take_while(|day| dates.get(day) == Some(&true))
         .count();
@@ -506,7 +505,10 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
         today,
         counts,
         peak_tokens,
-        active_days,
+        active_dates: dates
+            .into_iter()
+            .filter_map(|(day, active)| active.then_some(day))
+            .collect(),
         current_streak,
         favorite_model,
     })
@@ -1456,17 +1458,20 @@ impl DetailDemand {
     }
 }
 
+pub struct ActivityReport {
+    pub(crate) history: History,
+    pub(crate) warning: Option<&'static str>,
+    pub(crate) retained_active_dates: Option<Box<[NaiveDate]>>,
+}
+
 pub enum DetailReport {
     Sessions(SessionIndex),
     Projects(Box<ProjectReport>),
     DashboardWork(Box<WorkReport>),
-    Activity {
-        history: History,
-        warning: Option<&'static str>,
-    },
+    Activity(ActivityReport),
     ModelTrends {
         report: ModelTrends,
-        activity: Option<(History, Option<&'static str>)>,
+        activity: Option<ActivityReport>,
     },
 }
 
@@ -1475,7 +1480,7 @@ fn scan_activity(
     calendar: &Calendar,
     store: &mut Store,
     cancelled: impl Fn() -> bool,
-) -> Result<(History, Option<&'static str>), &'static str> {
+) -> Result<ActivityReport, &'static str> {
     let first = crate::calendar::activity_scan_start(calendar.day);
     let warning = scan_history(config, calendar, first, &cancelled)
         .and_then(|days| {
@@ -1498,7 +1503,17 @@ fn scan_activity(
     if cancelled() {
         return Err("Activity check stopped.");
     }
-    Ok((store.activity(calendar.day), warning))
+    let (history, retained_active_dates) = store.activity(calendar.day);
+    let warning = warning.or_else(|| {
+        retained_active_dates
+            .is_none()
+            .then_some("Some retained activity days could not be read.")
+    });
+    Ok(ActivityReport {
+        history,
+        warning,
+        retained_active_dates,
+    })
 }
 
 enum Request {
@@ -2192,10 +2207,10 @@ impl Collector {
                             )
                             .map(Box::new)
                             .map(DetailReport::DashboardWork),
-                            DetailView::Activity => scan_activity(
-                                &config, calendar, store, cancelled,
-                            )
-                            .map(|(history, warning)| DetailReport::Activity { history, warning }),
+                            DetailView::Activity => {
+                                scan_activity(&config, calendar, store, cancelled)
+                                    .map(DetailReport::Activity)
+                            }
                             DetailView::ModelTrends { pricing, extended } => {
                                 let first = if extended {
                                     crate::calendar::activity_start(calendar.day)
@@ -2223,11 +2238,15 @@ impl Collector {
                         } else {
                             let delay = match &result {
                                 Err(_)
-                                | Ok(DetailReport::Activity {
-                                    warning: Some(_), ..
-                                })
+                                | Ok(DetailReport::Activity(ActivityReport {
+                                    warning: Some(_),
+                                    ..
+                                }))
                                 | Ok(DetailReport::ModelTrends {
-                                    activity: Some((_, Some(_))),
+                                    activity:
+                                        Some(ActivityReport {
+                                            warning: Some(_), ..
+                                        }),
                                     ..
                                 }) => Some(HISTORY_RETRY),
                                 Ok(DetailReport::ModelTrends { report, .. })
@@ -2980,7 +2999,7 @@ mod tests {
         let (usd, unpriced) = available.models.pricing_totals();
         assert!((usd - 0.007).abs() < 1e-10);
         assert_eq!(unpriced, 0);
-        assert_eq!(overview.active_days, 3);
+        assert_eq!(overview.active_dates.len(), 3);
         assert_eq!(overview.current_streak, 2);
         assert_eq!(overview.peak_tokens, 600);
         assert_eq!(overview.favorite_model.as_deref(), Some("gpt-5.5"));
@@ -3004,7 +3023,7 @@ mod tests {
         .unwrap()
         .overview
         .unwrap();
-        assert_eq!(older.active_days, 1);
+        assert_eq!(older.active_dates.len(), 1);
         assert_eq!(older.peak_tokens, 600);
         assert_eq!(older.favorite_model, None);
     }
