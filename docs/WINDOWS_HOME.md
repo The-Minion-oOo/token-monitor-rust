@@ -4,13 +4,15 @@
 
 [Home header comparison](assets/windows-matched/home-rust-after.jpg) · [Previous visual pass](assets/windows-final-home.jpg) · [Original window capture](assets/windows-home.jpg)
 
-Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
+Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. Choose the panel's **Limits display** under **Settings → Main**. Default uses compact meters, Text uses the readings alone, and Progress bars puts the meters below the readings. [Home limits displays](WINDOWS_MATCHED_PARITY.md#windows-home-limits-display) [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
 
 Select **Models** to open the model breakdown and costs for the selected usage range. Select a session on Home to open its details. Local Codex and Claude activity labels come from their transcripts. [Home rows comparison](WINDOWS_MATCHED_PARITY.md#home-model-and-session-rows)
 
 Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order. **Model rows** and **Session rows** each accept 1 to 50, with five as the default. Active sessions can appear beyond the recent-session count. Select **Save layout** to apply the changes. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
-![Home layout under Main with separate model and session counts](assets/windows-matched/home-rows-settings-rust.jpg)
+![Home layout with the Progress bars choice selected](assets/windows-matched/limit-display-setting-rust.jpg)
+
+[Earlier Home row settings](assets/windows-matched/home-rows-settings-rust.jpg)
 
 [Earlier Main layout](assets/windows-final-main-settings.jpg) · [Previous window capture](assets/windows-settings-main.jpg)
 

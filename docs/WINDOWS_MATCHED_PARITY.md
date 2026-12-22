@@ -1337,3 +1337,15 @@ The Javis v0.109.0 renderer also showed 50 rows in each section at the upper lim
 ![Rust Home after reopening with two models and three sessions](assets/windows-matched/home-rows-reduced-rust.jpg)
 
 [Main setting](assets/windows-matched/home-rows-settings-rust.jpg) · [PR #461](https://github.com/The-Minion-oOo/token-monitor-rust/pull/461)
+
+## Windows Home limits display
+
+Under **Settings → Main**, choose **Default**, **Text**, or **Progress bars**, then select **Save layout**. Default keeps compact meters beside the readings. Text shows the percentages and reset times alone. Progress bars puts a wider meter below each reading. Older Main layouts keep Default.
+
+I used generated five-hour and weekly Codex windows with **65%** and **80%** remaining. Rust's native window and the isolated Javis v0.109.0 renderer used the same readings at 360 × 650 and 100% scaling. Both showed the two reset times and kept Progress bars after reopening. I checked the Default and Text layouts before saving Progress bars in Rust.
+
+| Default | Text | Progress bars after reopening |
+| --- | --- | --- |
+| ![Rust Home with compact limit meters](assets/windows-matched/limit-display-default-rust.jpg) | ![Rust Home with percentages and no limit meters](assets/windows-matched/limit-display-text-rust.jpg) | ![Rust Home with a wide meter below each limit reading](assets/windows-matched/limit-display-bars-rust.jpg) |
+
+[Main display setting](assets/windows-matched/limit-display-setting-rust.jpg) · [Issue #462](https://github.com/The-Minion-oOo/token-monitor-rust/issues/462)

@@ -714,7 +714,7 @@ impl OverviewFrame {
                         if let Some(panel) = &limits {
                             panel.draw(ui);
                         } else {
-                            open_limits = home::limits(ui, self.quota);
+                            open_limits = home::limits(ui, self.quota, home::LimitDisplay::Default);
                         }
                     });
                 };

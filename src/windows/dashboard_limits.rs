@@ -139,6 +139,7 @@ impl Group {
                 home::LimitPaint {
                     color,
                     untouched,
+                    display: home::LimitDisplay::Default,
                     pace: row.pace,
                 }
             })
