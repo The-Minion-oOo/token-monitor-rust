@@ -69,6 +69,8 @@ At 340 × 690, the most recent months were in view on open. In Rust I moved back
 
 Rust uses token intensity. Javis offers cost intensity as a separate setting and can include cost in its tooltip. The captures use the same metrics and chart inputs and show the remaining differences in typography and spacing. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
 
+[Change the Active days range in Main](#windows-home-active-days)
+
 ### Home trend labels
 
 Settings → Main remembers whether the selected Home trend point uses compact or exact tokens. With 1,234,567 generated tokens, Javis v0.109.0 and Rust showed 1.2M in compact mode and 1,234,567 in exact mode. The Rust tests also checked the same exact count as 1.234.567 in Spanish.
@@ -1295,3 +1297,15 @@ The isolated Javis v0.109.0 renderer kept Today active and switched the active m
 ![Rust Main with Today as the startup range and Last 7 Days as the middle tab](assets/windows-matched/main-middle-rust.jpg)
 
 The Rust layout tests cover hiding a selected range and resetting the custom order. The Rust capture uses Light at 760 × 760 and 100% scaling. [Rust Home after returning from Settings](assets/windows-matched/main-middle-home-rust.jpg) · [PR #455](https://github.com/The-Minion-oOo/token-monitor-rust/pull/455)
+
+## Windows Home active days
+
+I generated usage on three dates, including one outside the Home calendar. Rust showed **3 active days** with All Time and **2 active days in the last 12 months** after I saved that range in Main. The calendar covered the same months and Today stayed at 290 tokens. The isolated Javis v0.109.0 renderer showed both counts with the same inputs. Both kept Last 12 Months after reopening.
+
+All Time is the default. Rust counts a date once when it appears in both the current logs and the retained archive. A failed lifetime check or an unreadable older retained day leaves the rolling count available when the rolling data is complete.
+
+| All Time | Last 12 Months |
+| --- | --- |
+| ![Home shows 3 active days](assets/windows-matched/home-active-days-all-rust.jpg) | ![Home shows 2 active days in the last 12 months](assets/windows-matched/home-active-days-year-rust.jpg) |
+
+The Rust window captures use Light at 760 × 760 and 100% scaling. [Main setting](assets/windows-matched/home-active-days-setting-rust.jpg) · [PR #457](https://github.com/The-Minion-oOo/token-monitor-rust/pull/457)

@@ -30,6 +30,8 @@ Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Mo
 
 Choose **Default middle date tab** in **Settings → Main** to change the middle tab on the widget. **Default usage range** still sets the starting view. The middle tab control is hidden while a custom date order is active. Dashboard follows the widget's tabs when **Follow main app** is on. [Middle date tab comparison](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
 
+Choose **All Time** or **Last 12 Months** under **Settings → Main → Active days**. The Home calendar still covers the last 12 months. All Time counts active dates from verified usage and retained history, with a rolling count while the lifetime result is unavailable. [Active days comparison](WINDOWS_MATCHED_PARITY.md#windows-home-active-days)
+
 Codex Limits shows the day, month, and all-time usage choices above the provider panel. The session and weekly meters sit side by side when they fit. Named quotas span the row. The percentages describe how much is left. Each reset countdown has the exact local time on hover.
 
 ![Earlier Codex Limits with the session, weekly, and named model bars.](assets/windows-codex-limits-dark.jpg)
