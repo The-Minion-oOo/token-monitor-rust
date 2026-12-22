@@ -601,7 +601,7 @@ impl OverviewFrame {
                         ui.set_min_width(ui.available_width());
                         if let Some(preferences) = preferences {
                             let stage = preferences.activity_stage;
-                            let metric = preferences.activity_metric;
+                            let metric = preferences.activity_metric.unwrap_or_default();
                             overview.stage_controls(ui, stage, metric);
                             if stage.is_activity() {
                                 ui.strong(desktop_locale::text(ui, Text::DashboardActivityTitle));

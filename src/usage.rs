@@ -6,7 +6,7 @@ pub(crate) use crate::scanner_report::{
 };
 use crate::scanner_report::{
     Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
-    read_matched_model_report, read_model_report, scanner_tool,
+    read_matched_model_report, read_model_report, read_model_report_with_coverage, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -456,9 +456,19 @@ pub(crate) struct LifetimeOverview {
     pub active_dates: Box<[NaiveDate]>,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
+    pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
 }
 
-fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOverview> {
+pub(crate) struct ActivityDayPrice {
+    pub tokens: ByTool<u64>,
+    pub usd: f64,
+}
+
+fn lifetime_overview(
+    graph: &Graph,
+    models: &ModelReport,
+    graph_prices_match: bool,
+) -> Option<LifetimeOverview> {
     let omitted = graph.omitted_daily_active_ms();
     let mut dates = BTreeMap::new();
     let mut totals = empty_tool_counts::<u128>();
@@ -466,17 +476,33 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
     let mut counts = OverviewCounts::ZERO;
     let mut peak_tokens = 0;
     let mut rolling_models = BTreeMap::<&str, u128>::new();
+    let mut activity_prices = BTreeMap::new();
     let rolling_start = history::activity_start(models.day);
+    let calendar_start = crate::calendar::home_activity_start(models.day);
     for row in &graph.contributions {
         if row.date > models.day {
             return None;
         }
+        let price_calendar_day = graph_prices_match && row.date >= calendar_start;
+        let mut known_usd = 0.0;
         let day = OverviewDay::from_graph(row, omitted, |client, total| {
             if row.date >= rolling_start && total > 0 {
                 let label = shared_model_label(client.client.tool.model_label(&client.model_id));
                 *rolling_models.entry(label).or_default() += u128::from(total);
             }
+            if price_calendar_day {
+                known_usd += client.known_cost().unwrap_or(0.0);
+            }
         })?;
+        if known_usd.is_finite() && known_usd > 0.0 {
+            activity_prices.insert(
+                row.date,
+                ActivityDayPrice {
+                    tokens: day.tokens,
+                    usd: known_usd,
+                },
+            );
+        }
         let day_tokens = day.tokens.into_iter().map(u128::from).sum();
         if dates.insert(row.date, day_tokens > 0).is_some() {
             return None;
@@ -511,6 +537,7 @@ fn lifetime_overview(graph: &Graph, models: &ModelReport) -> Option<LifetimeOver
             .collect(),
         current_streak,
         favorite_model,
+        activity_prices,
     })
 }
 
@@ -590,10 +617,11 @@ fn parse_lifetime(
         .map(serde_json::from_slice)
         .transpose()
         .map_err(|_| "The scanner returned an unreadable All Time pricing report.")?;
-    let models = read_model_report(report, graph.iter().flat_map(|g| &g.contributions), day)?;
+    let (models, prices_match) =
+        read_model_report_with_coverage(report, graph.iter().flat_map(|g| &g.contributions), day)?;
     let overview = graph
         .as_ref()
-        .and_then(|graph| lifetime_overview(graph, &models))
+        .and_then(|graph| lifetime_overview(graph, &models, prices_match))
         .map(Box::new);
     Ok(LifetimeReport { models, overview })
 }
@@ -2998,6 +3026,10 @@ mod tests {
         assert!((usd - 0.007).abs() < 1e-10);
         assert_eq!(unpriced, 0);
         assert_eq!(overview.active_dates.len(), 3);
+        assert_eq!(overview.activity_prices.len(), 2);
+        let today_price = &overview.activity_prices[&today];
+        assert_eq!(today_price.tokens[Tool::Codex.index()], 140);
+        assert_eq!(today_price.usd, 0.001);
         assert_eq!(overview.current_streak, 2);
         assert_eq!(overview.peak_tokens, 600);
         assert_eq!(overview.favorite_model.as_deref(), Some("gpt-5.5"));
@@ -3024,6 +3056,14 @@ mod tests {
         assert_eq!(older.active_dates.len(), 1);
         assert_eq!(older.peak_tokens, 600);
         assert_eq!(older.favorite_model, None);
+
+        reports[0]["model"] = json!("other-model");
+        let unmatched = parse_lifetime(&model_bytes(&reports[..]), Some(&graph), today)
+            .unwrap()
+            .overview
+            .unwrap();
+        assert_eq!(unmatched.active_dates.len(), 3);
+        assert!(unmatched.activity_prices.is_empty());
     }
 
     #[test]

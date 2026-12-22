@@ -2565,23 +2565,25 @@ impl TrayApp {
             && ctx.input(|input| input.viewport().minimized != Some(true))
     }
 
-    fn sync_dashboard_date_buttons(&mut self, ctx: &Context) {
+    fn sync_dashboard_settings(&mut self, ctx: &Context) {
         self.dashboard_window.sync_main_ranges(
             ctx,
             self.home_settings.date_tabs(),
             self.home_settings.middle_range(),
             self.home_settings.saved_default_range(),
         );
+        self.dashboard_window
+            .sync_home_activity_metric(ctx, self.home_settings.heatmap_metric());
     }
 
     fn open_dashboard_window(&mut self, ctx: &Context) {
-        self.sync_dashboard_date_buttons(ctx);
+        self.sync_dashboard_settings(ctx);
         self.dashboard_window.open(ctx);
         self.sync_detail_visibility(ctx);
     }
 
     fn sync_detail_visibility(&mut self, ctx: &Context) {
-        self.sync_dashboard_date_buttons(ctx);
+        self.sync_dashboard_settings(ctx);
         self.sync_quota_demand();
         let visible = self.view_visible(ctx);
         let overview = self.page == Page::Dashboard && self.dashboard_tab == DashboardTab::Overview;
@@ -3262,16 +3264,21 @@ impl TrayApp {
         };
         let uses_history = trend_range == self.period;
         let active_days_range = self.home_settings.active_days_range();
+        let lifetime = dashboard::verified_lifetime_overview(
+            data,
+            self.usage_freshness(),
+            self.lifetime_overview.as_deref(),
+        );
         let lifetime_dates = (active_days_range == home::ActiveDaysRange::AllTime)
-            .then(|| {
-                dashboard::verified_lifetime_overview(
-                    data,
-                    self.usage_freshness(),
-                    self.lifetime_overview.as_deref(),
-                )
-                .map(|report| report.active_dates.as_ref())
-            })
-            .flatten();
+            .then_some(lifetime)
+            .flatten()
+            .map(|report| report.active_dates.as_ref());
+        let calendar_metric = match self.home_settings.heatmap_metric() {
+            activity_stage::Metric::Tokens => activity_home::CalendarMetric::Tokens,
+            activity_stage::Metric::Cost => {
+                activity_home::CalendarMetric::Cost(lifetime.map(|report| &report.activity_prices))
+            }
+        };
         let activity = self
             .home_settings
             .sections()
@@ -3416,6 +3423,7 @@ impl TrayApp {
                                     today,
                                     &mut self.activity_view.selected,
                                     active_days_range,
+                                    calendar_metric,
                                 )
                             {
                                 home_dashboard_tab = DashboardTab::Activity;
@@ -4648,7 +4656,8 @@ impl eframe::App for TrayApp {
         );
         let home_lifetime = self.page == Page::Usage
             && self.view_visible(ctx)
-            && self.home_settings.active_days_range() == home::ActiveDaysRange::AllTime
+            && (self.home_settings.active_days_range() == home::ActiveDaysRange::AllTime
+                || self.home_settings.heatmap_metric() == activity_stage::Metric::Cost)
             && self
                 .home_settings
                 .sections()

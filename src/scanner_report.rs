@@ -638,6 +638,18 @@ pub(crate) struct GraphRow {
     pub(crate) messages: Option<u64>,
 }
 
+impl GraphRow {
+    pub(crate) fn known_cost(&self) -> Option<f64> {
+        matches!(
+            self.cost_provenance
+                .as_ref()
+                .map(|value| value.kind.as_str()),
+            Some("providerReported" | "estimated")
+        )
+        .then_some(self.cost)
+    }
+}
+
 pub(crate) fn optional_counter<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -672,6 +684,15 @@ pub(crate) fn read_model_report<'a>(
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
 ) -> Result<ModelReport, &'static str> {
+    read_model_report_inner(report, dates, day, false).map(|(report, _)| report)
+}
+
+#[cfg(windows)]
+pub(crate) fn read_model_report_with_coverage<'a>(
+    report: ScannerModelReport,
+    dates: impl Iterator<Item = &'a Contribution>,
+    day: NaiveDate,
+) -> Result<(ModelReport, bool), &'static str> {
     read_model_report_inner(report, dates, day, false)
 }
 
@@ -681,7 +702,7 @@ pub(crate) fn read_matched_model_report<'a>(
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
 ) -> Result<ModelReport, &'static str> {
-    read_model_report_inner(report, dates, day, true)
+    read_model_report_inner(report, dates, day, true).map(|(report, _)| report)
 }
 
 fn read_model_report_inner<'a>(
@@ -689,7 +710,7 @@ fn read_model_report_inner<'a>(
     dates: impl Iterator<Item = &'a Contribution>,
     day: NaiveDate,
     require_match: bool,
-) -> Result<ModelReport, &'static str> {
+) -> Result<(ModelReport, bool), &'static str> {
     if report.group_by != "client,model" {
         return Err("The scanner did not return usage by model.");
     }
@@ -702,17 +723,17 @@ fn read_model_report_inner<'a>(
         costs.tokens.add(tokens)?;
         add_cost(&mut costs.reported_cost, row.cost)?;
         // Mixed contributions do not split unknown from priced usage.
-        match row.cost_provenance.as_ref().map(|p| p.kind.as_str()) {
-            Some("providerReported" | "estimated") => {
-                add_cost(&mut costs.estimated_cost, row.cost)?
-            }
-            _ => costs.unavailable_tokens += tokens.total(),
+        if let Some(cost) = row.known_cost() {
+            add_cost(&mut costs.estimated_cost, cost)?;
+        } else {
+            costs.unavailable_tokens += tokens.total();
         }
     }
     let mut tools = BTreeMap::<Tool, ModelUsage>::new();
     let mut models = BTreeMap::<Tool, BTreeMap<String, ModelUsage>>::new();
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
+    let mut graph_matches = true;
     for row in report.entries {
         let tool = row.client.tool;
         let tokens = row.tokens.counts(tool)?;
@@ -727,11 +748,11 @@ fn read_model_report_inner<'a>(
                 && (m.reported_cost - row.cost).abs()
                     <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
         });
-        if require_match
-            && covered.is_none()
-            && (graph_price.is_some() || tokens.total() != 0 || row.cost != 0.0)
-        {
-            return Err("Model details do not match the dated usage graph.");
+        if covered.is_none() && (graph_price.is_some() || tokens.total() != 0 || row.cost != 0.0) {
+            if require_match {
+                return Err("Model details do not match the dated usage graph.");
+            }
+            graph_matches = false;
         }
         let (cost_usd, unpriced_tokens) = match covered {
             Some(model) if model.unavailable_tokens == 0 => (row.cost, 0),
@@ -751,17 +772,19 @@ fn read_model_report_inner<'a>(
             .or_default()
             .add(usage)?;
     }
-    if require_match
-        && prices
-            .values()
-            .any(|cost| cost.tokens.total() != 0 || cost.reported_cost != 0.0)
+    if prices
+        .values()
+        .any(|cost| cost.tokens.total() != 0 || cost.reported_cost != 0.0)
     {
-        return Err("The dated usage graph has extra model rows.");
+        if require_match {
+            return Err("The dated usage graph has extra model rows.");
+        }
+        graph_matches = false;
     }
     for rows in models.values_mut() {
         limit_models(rows)?;
     }
-    Ok(ModelReport { day, tools, models })
+    Ok((ModelReport { day, tools, models }, graph_matches))
 }
 
 #[derive(Deserialize)]

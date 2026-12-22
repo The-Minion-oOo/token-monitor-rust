@@ -4,6 +4,7 @@ pub(super) mod session_rows;
 
 use super::{
     Period,
+    activity_stage::Metric,
     appearance::{Palette, muted},
     atomic_file, ordered_rows, profile_json,
 };
@@ -445,6 +446,8 @@ struct Layout {
     show_exact_trend_tokens: bool,
     #[serde(default)]
     active_days_range: ActiveDaysRange,
+    #[serde(default)]
+    heatmap_metric: Metric,
 }
 
 fn default_middle_range() -> Period {
@@ -472,6 +475,7 @@ impl Default for Layout {
             show_limits: true,
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
+            heatmap_metric: Metric::default(),
         }
     }
 }
@@ -684,6 +688,10 @@ impl Settings {
         self.saved.active_days_range
     }
 
+    pub(super) fn heatmap_metric(&self) -> Metric {
+        self.saved.heatmap_metric
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
@@ -725,6 +733,11 @@ impl Settings {
                 ActiveDaysRange::Last12Months,
                 "Last 12 Months",
             );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Heatmap color");
+            ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Cost, "Cost");
+            ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Tokens, "Tokens");
         });
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
@@ -960,6 +973,7 @@ mod tests {
             ActiveDaysRange::AllTime
         );
         assert_eq!(previous_layout.middle_range(), Period::Month);
+        assert_eq!(previous_layout.heatmap_metric(), Metric::Cost);
         previous_layout.draft.show_live_rate = true;
         previous_layout
             .remember_middle_range(Period::Last30)
@@ -988,6 +1002,7 @@ mod tests {
         draft.show_live_rate = true;
         draft.show_exact_trend_tokens = true;
         draft.active_days_range = ActiveDaysRange::Last12Months;
+        draft.heatmap_metric = Metric::Tokens;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
@@ -995,6 +1010,7 @@ mod tests {
         assert!(reopened.show_live_rate());
         assert!(reopened.show_exact_trend_tokens());
         assert_eq!(reopened.active_days_range(), ActiveDaysRange::Last12Months);
+        assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [Section::Activity, Section::Models, Section::Summary]

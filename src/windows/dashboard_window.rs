@@ -171,7 +171,7 @@ pub(super) struct Preferences {
     pub(super) preferred_limit_provider: Option<Provider>,
     pub(super) ribbon_grouping: dashboard_ribbon::RibbonGrouping,
     pub(super) activity_stage: Stage,
-    pub(super) activity_metric: Metric,
+    pub(super) activity_metric: Option<Metric>,
     pub(super) flow: dashboard_flow::Settings,
     display_mode: dashboard_display_mode::Mode,
     background: Background,
@@ -187,7 +187,7 @@ impl Default for Preferences {
             preferred_limit_provider: None,
             ribbon_grouping: dashboard_ribbon::RibbonGrouping::default(),
             activity_stage: Stage::default(),
-            activity_metric: Metric::default(),
+            activity_metric: None,
             flow: dashboard_flow::Settings::default(),
             display_mode: dashboard_display_mode::Mode::default(),
             background: Background::default(),
@@ -269,6 +269,7 @@ pub(super) struct Window {
     preferences_file: PathBuf,
     preferences: Preferences,
     main_ranges: dashboard_dates::Main,
+    home_activity_metric: Metric,
     claude_source: claude_source::Source,
     file: PathBuf,
     saved: Option<Placement>,
@@ -338,6 +339,7 @@ impl Window {
             preferences_file,
             preferences,
             main_ranges,
+            home_activity_metric: Metric::default(),
             claude_source: claude_source::Source::new(claude_home.to_owned()),
             file,
             saved,
@@ -452,6 +454,7 @@ impl Window {
         let sender = self.sender.clone();
         let billing = Arc::clone(&self.billing);
         let pointer_timing = self.display_native.pointer_timing();
+        let home_activity_metric = self.home_activity_metric;
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
             let mut content = content.lock().expect("Dashboard content");
             let observation = ViewportObservation::sample(ui.ctx(), class);
@@ -497,11 +500,12 @@ impl Window {
                         ui.small(desktop_locale::text(ui, Text::DashboardSettingsSaveFailed));
                     }
                     ui.add_space(8.0);
+                    let activity_metric = content
+                        .preferences
+                        .activity_metric
+                        .unwrap_or(home_activity_metric);
                     if benchmark {
-                        let selected_stage = (
-                            content.preferences.activity_stage,
-                            content.preferences.activity_metric,
-                        );
+                        let selected_stage = (content.preferences.activity_stage, activity_metric);
                         if pane == Pane::Overview && content.reported_stage != Some(selected_stage)
                         {
                             emit_benchmark(BenchmarkEvent::DashboardStageSelection {
@@ -531,7 +535,10 @@ impl Window {
                             content.reported_ranges = Some(state);
                         }
                     }
-                    let preferences = content.preferences;
+                    let preferences = Preferences {
+                        activity_metric: Some(activity_metric),
+                        ..content.preferences
+                    };
                     let claude_quota = content.claude_quota;
                     let scoped = content.devices.scoped();
                     let WindowContent {
@@ -727,14 +734,28 @@ impl Window {
     }
 
     pub(super) fn set_activity_metric(&mut self, ctx: &Context, metric: Metric) {
-        if self.preferences.activity_metric != metric {
+        if self
+            .preferences
+            .activity_metric
+            .unwrap_or(self.home_activity_metric)
+            != metric
+        {
             self.save_preferences(
                 ctx,
                 Preferences {
-                    activity_metric: metric,
+                    activity_metric: Some(metric),
                     ..self.preferences
                 },
             );
+        }
+    }
+
+    pub(super) fn sync_home_activity_metric(&mut self, ctx: &Context, metric: Metric) {
+        if self.home_activity_metric != metric {
+            self.home_activity_metric = metric;
+            if self.shown() && self.preferences.activity_metric.is_none() {
+                ctx.request_repaint_of(id());
+            }
         }
     }
 
@@ -1893,6 +1914,28 @@ mod tests {
         assert!(content.settings_error);
         assert_eq!(content.preferences.ribbon_grouping, Tokens);
         assert!(!content.preferences.show_velocity);
+    }
+
+    #[test]
+    fn dashboard_follows_home_heatmap_color_until_a_different_metric_is_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let load = || {
+            Window::load(
+                directory.path(),
+                directory.path(),
+                std::sync::mpsc::channel().0,
+                Arc::new(Mutex::new(Billing::open(directory.path()))),
+            )
+        };
+        let mut window = load();
+        window.sync_home_activity_metric(&ctx, Metric::Tokens);
+        window.set_activity_metric(&ctx, Metric::Tokens);
+        assert_eq!(window.preferences.activity_metric, None);
+        window.set_activity_metric(&ctx, Metric::Cost);
+        let mut reopened = load();
+        reopened.sync_home_activity_metric(&ctx, Metric::Tokens);
+        assert_eq!(reopened.preferences.activity_metric, Some(Metric::Cost));
     }
 
     #[test]
