@@ -418,6 +418,15 @@ impl Section {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) enum ActiveDaysRange {
+    #[default]
+    #[serde(rename = "all")]
+    AllTime,
+    #[serde(rename = "year")]
+    Last12Months,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
@@ -434,6 +443,8 @@ struct Layout {
     show_limits: bool,
     #[serde(default)]
     show_exact_trend_tokens: bool,
+    #[serde(default)]
+    active_days_range: ActiveDaysRange,
 }
 
 fn default_middle_range() -> Period {
@@ -460,6 +471,7 @@ impl Default for Layout {
             show_live_rate: false,
             show_limits: true,
             show_exact_trend_tokens: false,
+            active_days_range: ActiveDaysRange::default(),
         }
     }
 }
@@ -668,6 +680,10 @@ impl Settings {
         self.saved.show_exact_trend_tokens
     }
 
+    pub(super) fn active_days_range(&self) -> ActiveDaysRange {
+        self.saved.active_days_range
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
@@ -696,6 +712,19 @@ impl Settings {
             ui.label("Trend point values");
             ui.selectable_value(&mut self.draft.show_exact_trend_tokens, false, "Compact");
             ui.selectable_value(&mut self.draft.show_exact_trend_tokens, true, "Exact");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Active days");
+            ui.selectable_value(
+                &mut self.draft.active_days_range,
+                ActiveDaysRange::AllTime,
+                "All Time",
+            );
+            ui.selectable_value(
+                &mut self.draft.active_days_range,
+                ActiveDaysRange::Last12Months,
+                "Last 12 Months",
+            );
         });
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
@@ -926,6 +955,10 @@ mod tests {
         assert!(!previous_layout.show_live_rate());
         assert!(previous_layout.show_limits());
         assert!(!previous_layout.show_exact_trend_tokens());
+        assert_eq!(
+            previous_layout.active_days_range(),
+            ActiveDaysRange::AllTime
+        );
         assert_eq!(previous_layout.middle_range(), Period::Month);
         previous_layout.draft.show_live_rate = true;
         previous_layout
@@ -954,12 +987,14 @@ mod tests {
         draft.default_range = Period::Month;
         draft.show_live_rate = true;
         draft.show_exact_trend_tokens = true;
+        draft.active_days_range = ActiveDaysRange::Last12Months;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
         assert_eq!(reopened.middle_range(), Period::Last7);
         assert!(reopened.show_live_rate());
         assert!(reopened.show_exact_trend_tokens());
+        assert_eq!(reopened.active_days_range(), ActiveDaysRange::Last12Months);
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [Section::Activity, Section::Models, Section::Summary]

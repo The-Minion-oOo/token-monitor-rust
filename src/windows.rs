@@ -3261,11 +3261,25 @@ impl TrayApp {
             period => period,
         };
         let uses_history = trend_range == self.period;
+        let active_days_range = self.home_settings.active_days_range();
+        let lifetime_dates = (active_days_range == home::ActiveDaysRange::AllTime)
+            .then(|| {
+                dashboard::verified_lifetime_overview(
+                    data,
+                    self.usage_freshness(),
+                    self.lifetime_overview.as_deref(),
+                )
+                .map(|report| report.active_dates.as_ref())
+            })
+            .flatten();
         let activity = self
             .home_settings
             .sections()
             .any(home::Section::uses_activity)
-            .then(|| self.activity_view.home(today, data.history, snapshot));
+            .then(|| {
+                self.activity_view
+                    .home(today, data.history, snapshot, lifetime_dates)
+            });
         let days = (uses_history && data.history.is_some()).then(|| data.days(trend_range));
         let range_totals = days.as_deref().and_then(range_totals);
         let RangeUsage {
@@ -3397,7 +3411,12 @@ impl TrayApp {
                         }
                         home::Section::Activity => {
                             if let Some(activity) = &activity
-                                && activity.grid(ui, today, &mut self.activity_view.selected)
+                                && activity.grid(
+                                    ui,
+                                    today,
+                                    &mut self.activity_view.selected,
+                                    active_days_range,
+                                )
                             {
                                 home_dashboard_tab = DashboardTab::Activity;
                                 destination = Some(Page::Dashboard);
@@ -3980,12 +3999,12 @@ impl eframe::App for TrayApp {
                                 self.project_view.update(Ok(report))
                             }
                             Ok(DetailReport::DashboardWork(_)) => (),
-                            Ok(DetailReport::Activity { history, warning }) => {
-                                self.activity_view.update(history, warning);
+                            Ok(DetailReport::Activity(report)) => {
+                                self.activity_view.update(report);
                             }
                             Ok(DetailReport::ModelTrends { report, activity }) => {
-                                if let Some((history, warning)) = activity {
-                                    self.activity_view.update(history, warning);
+                                if let Some(activity) = activity {
+                                    self.activity_view.update(activity);
                                 }
                                 self.model_trends = Some(Arc::new(report));
                                 self.model_trends_error = None;
@@ -4627,6 +4646,13 @@ impl eframe::App for TrayApp {
                 || self.dashboard_window.showing_subscriptions()
                 || detail_history,
         );
+        let home_lifetime = self.page == Page::Usage
+            && self.view_visible(ctx)
+            && self.home_settings.active_days_range() == home::ActiveDaysRange::AllTime
+            && self
+                .home_settings
+                .sections()
+                .any(|section| section == home::Section::Activity);
         let model_watch = self
             .bubble
             .cost_watch()
@@ -4638,7 +4664,8 @@ impl eframe::App for TrayApp {
                         .any(|period| period != Period::AllTime),
             )
             .with_lifetime(
-                self.dashboard_window.local_overview_period().is_some()
+                home_lifetime
+                    || self.dashboard_window.local_overview_period().is_some()
                     || overview_ranges
                         .into_iter()
                         .any(|period| period == Period::AllTime),

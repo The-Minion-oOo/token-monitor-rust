@@ -4,13 +4,14 @@ use super::dashboard_trends::ExtendedRange;
 use super::{BenchmarkEvent, ChartDay, data_card, emit_benchmark, saved_tokens, snapshot_totals};
 use crate::desktop_locale::{self, Language, Text};
 use crate::history::{self, DailyTotal, History};
-use crate::usage::{Snapshot, Tool};
+use crate::usage::{ActivityReport, Snapshot, Tool};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 
 #[derive(Default)]
 pub(super) struct ActivityView {
     history: Option<History>,
+    retained_active_dates: Option<Box<[NaiveDate]>>,
     pub(super) selected: Option<NaiveDate>,
     today: Option<DailyTotal>,
     loading: bool,
@@ -39,9 +40,10 @@ impl ActivityView {
         self.warning = Some(error);
     }
 
-    pub(super) fn update(&mut self, history: History, warning: Option<&'static str>) {
-        self.history = Some(history);
-        self.warning = warning;
+    pub(super) fn update(&mut self, report: ActivityReport) {
+        self.history = Some(report.history);
+        self.retained_active_dates = report.retained_active_dates;
+        self.warning = report.warning;
         self.loading = false;
         self.reported = false;
     }
@@ -131,6 +133,7 @@ impl ActivityView {
         today: NaiveDate,
         recent: Option<&History>,
         snapshot: Option<&Snapshot>,
+        lifetime_dates: Option<&[NaiveDate]>,
     ) -> HomeActivity {
         let (ready, days) = self.days(
             crate::calendar::activity_scan_start(today),
@@ -138,7 +141,22 @@ impl ActivityView {
             recent,
             snapshot,
         );
-        HomeActivity::new(days, ready, self.loading, self.warning)
+        let ready = ready && !self.loading && self.warning.is_none();
+        let lifetime_days = lifetime_dates
+            .zip(self.retained_active_dates.as_deref().filter(|_| ready))
+            .map(|(live, retained)| {
+                let retained_today = days
+                    .last()
+                    .is_some_and(|day| day.date == today && day.total().is_some_and(|n| n > 0))
+                    && live.binary_search(&today).is_err();
+                live.len()
+                    + usize::from(retained_today)
+                    + retained
+                        .iter()
+                        .filter(|day| **day < today && live.binary_search(day).is_err())
+                        .count()
+            });
+        HomeActivity::new(days, ready, self.loading, self.warning, lifetime_days)
     }
 
     pub(super) fn ui(
@@ -369,13 +387,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn home_counts_verified_retained_and_live_dates_once_and_falls_back() {
+        use crate::windows::home::ActiveDaysRange::{AllTime, Last12Months};
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let retained = today - chrono::Days::new(390);
+        let older_live = today - chrono::Days::new(500);
+        let row = DailyTotal::new(today, crate::usage::core_counts(100, 0));
+        let days = [ChartDay {
+            date: today,
+            tokens: Some(row.tokens),
+        }];
+        let history = History {
+            through: today,
+            days: vec![row].into(),
+        };
+        let mut view = ActivityView::default();
+        view.update(ActivityReport {
+            history: history.clone(),
+            warning: None,
+            retained_active_dates: Some(Box::new([retained, today])),
+        });
+        let live = [older_live, today];
+        let current = view.home(today, None, None, Some(&live));
+        assert_eq!(current.count(&days, AllTime), Some((AllTime, 3)));
+        assert_eq!(current.count(&days, Last12Months), Some((Last12Months, 1)));
+        let unverified = view.home(today, None, None, None);
+        assert_eq!(unverified.count(&days, AllTime), Some((Last12Months, 1)));
+        let removed_live = view.home(today, None, None, Some(&[older_live]));
+        assert_eq!(removed_live.count(&days, AllTime), Some((AllTime, 3)));
+        view.update_today(Some(DailyTotal::new(
+            today,
+            crate::usage::core_counts(0, 0),
+        )));
+        let removed_today = view.home(today, None, None, Some(&[older_live]));
+        assert_eq!(removed_today.count(&days, AllTime), Some((AllTime, 2)));
+        let stale = view.home(today.succ_opt().unwrap(), None, None, None);
+        assert_eq!(stale.count(&days, AllTime), None);
+        view.update(ActivityReport {
+            history: history.clone(),
+            warning: None,
+            retained_active_dates: None,
+        });
+        assert_eq!(
+            view.home(today, None, None, Some(&live))
+                .count(&days, AllTime),
+            Some((Last12Months, 1))
+        );
+        view.update(ActivityReport {
+            history,
+            warning: Some("Some retained activity days could not be read."),
+            retained_active_dates: None,
+        });
+        assert_eq!(
+            view.home(today, None, None, Some(&live))
+                .count(&days, AllTime),
+            None
+        );
+    }
+
+    #[test]
     fn all_trend_history_starts_at_first_record_inside_the_370_day_window() {
         let today = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
         let leap_day = today.pred_opt().unwrap();
         let excluded = crate::calendar::activity_start(today).pred_opt().unwrap();
         let mut view = ActivityView::default();
-        view.update(
-            History {
+        view.update(ActivityReport {
+            history: History {
                 through: today,
                 days: vec![
                     DailyTotal::new(excluded, crate::usage::core_counts(900, 0)),
@@ -383,8 +460,9 @@ mod tests {
                 ]
                 .into(),
             },
-            None,
-        );
+            warning: None,
+            retained_active_dates: None,
+        });
         let all = view.trend_days(today, ExtendedRange::All, None, None);
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].date, leap_day);

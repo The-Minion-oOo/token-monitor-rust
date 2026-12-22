@@ -31,7 +31,7 @@ impl Summary {
             tokens: Some(tokens),
             usd: (usd.is_finite() && (usd > 0.0 || unpriced == 0)).then_some(usd),
             unpriced,
-            active_days: Some(overview.active_days),
+            active_days: Some(overview.active_dates.len()),
             streak: Some(overview.current_streak),
             active_ms: overview.counts.active_ms,
             peak: Some(overview.peak_tokens),

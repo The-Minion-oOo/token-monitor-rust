@@ -1588,13 +1588,11 @@ impl Window {
             self.models = None;
             self.fetch_error = None;
             match result {
-                Ok(DetailReport::Activity { history, warning }) => {
-                    self.activity.update(history, warning)
-                }
+                Ok(DetailReport::Activity(report)) => self.activity.update(report),
                 Ok(DetailReport::ModelTrends { report, activity }) => {
                     self.models = Some(Arc::new(report));
-                    if let Some((history, warning)) = activity {
-                        self.activity.update(history, warning);
+                    if let Some(activity) = activity {
+                        self.activity.update(activity);
                     }
                 }
                 Err(error) => {

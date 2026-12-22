@@ -49,6 +49,12 @@ pub struct History {
     pub days: Arc<[DailyTotal]>,
 }
 
+pub(crate) struct ActivityArchive {
+    pub history: History,
+    pub active_dates: Option<Box<[NaiveDate]>>,
+    pub rolling_complete: bool,
+}
+
 impl History {
     pub(crate) fn daily(&self, date: NaiveDate) -> Option<&DailyTotal> {
         self.days
@@ -644,7 +650,7 @@ impl Store {
     }
 
     pub fn history(&mut self, through: NaiveDate) -> History {
-        self.history_since(window_start(through), through)
+        self.history_since(window_start(through), through).0
     }
 
     pub(crate) fn session_day(
@@ -674,8 +680,29 @@ impl Store {
         self.session_day(snapshot, totals, room)
     }
 
-    pub fn activity(&mut self, through: NaiveDate) -> History {
-        self.history_since(crate::calendar::activity_scan_start(through), through)
+    pub(crate) fn activity(&mut self, through: NaiveDate) -> ActivityArchive {
+        let first = through
+            .checked_sub_days(Days::new(RETAIN_DAYS - 1))
+            .unwrap_or(NaiveDate::MIN);
+        let activity_start = crate::calendar::activity_scan_start(through);
+        let (mut history, unreadable) = self.history_since(first.min(activity_start), through);
+        let active_dates = unreadable.is_none().then(|| {
+            history
+                .days
+                .iter()
+                .filter(|row| row.tokens.iter().any(|&tokens| tokens > 0))
+                .map(|row| row.day)
+                .collect()
+        });
+        let split = history.days.partition_point(|day| day.day < activity_start);
+        if split > 0 {
+            history.days = Arc::from(&history.days[split..]);
+        }
+        ActivityArchive {
+            history,
+            active_dates,
+            rolling_complete: unreadable.is_none_or(|day| day < activity_start),
+        }
     }
 
     pub(crate) fn retained_sessions(
@@ -777,21 +804,31 @@ impl Store {
         }
     }
 
-    fn history_since(&mut self, start: NaiveDate, through: NaiveDate) -> History {
+    fn history_since(
+        &mut self,
+        start: NaiveDate,
+        through: NaiveDate,
+    ) -> (History, Option<NaiveDate>) {
         if let Some(live) = &self.live {
-            return History {
-                through,
-                days: live
-                    .range(start..=through)
-                    .map(|(_, total)| *total)
-                    .collect(),
-            };
+            return (
+                History {
+                    through,
+                    days: live
+                        .range(start..=through)
+                        .map(|(_, total)| *total)
+                        .collect(),
+                },
+                None,
+            );
         }
-        if !self.dir.is_dir() {
-            return History {
-                through,
-                days: Arc::from([]),
-            };
+        if let Err(error) = self.dir.metadata() {
+            return (
+                History {
+                    through,
+                    days: Arc::from([]),
+                },
+                (error.kind() != io::ErrorKind::NotFound).then_some(through),
+            );
         }
         if self.pruned != Some(through) && self.prune(through).is_ok() {
             self.pruned = Some(through);
@@ -802,9 +839,16 @@ impl Store {
                 .retain(|day, _| *day >= first && *day <= through);
         }
         let mut days = Vec::new();
+        let mut unreadable = None;
         for day in start.iter_days().take_while(|day| *day <= through) {
-            let Ok(metadata) = self.day_path(day).metadata() else {
-                continue;
+            let metadata = match self.day_path(day).metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        unreadable = Some(day);
+                    }
+                    continue;
+                }
             };
             let stamp = metadata.modified().ok();
             if let Some((mtime, len, total)) = self.totals.get(&day)
@@ -820,12 +864,17 @@ impl Store {
                     self.totals.insert(day, (stamp, metadata.len(), total));
                 }
                 days.push(total);
+            } else {
+                unreadable = Some(day);
             }
         }
-        History {
-            through,
-            days: days.into(),
-        }
+        (
+            History {
+                through,
+                days: days.into(),
+            },
+            unreadable,
+        )
     }
 
     fn prune(&self, through: NaiveDate) -> io::Result<()> {
@@ -1193,10 +1242,10 @@ mod tests {
 
         let mut second = temp.store().with_sources(source_config("second"));
         assert_eq!(
-            second.activity(date).days[0].tokens,
+            second.activity(date).history.days[0].tokens,
             crate::usage::core_counts(10, 0)
         );
-        assert_eq!(second.activity(date).days[0].parts, [10, 0, 0, 0]);
+        assert_eq!(second.activity(date).history.days[0].parts, [10, 0, 0, 0]);
         second
             .record(&snapshot(
                 day,
@@ -1211,6 +1260,7 @@ mod tests {
             temp.store()
                 .with_sources(source_config(source))
                 .activity(date)
+                .history
                 .days[0]
                 .tokens
         };
@@ -1268,22 +1318,22 @@ mod tests {
         archive.save_today(&first, "scanner").unwrap();
         let mut live = temp.store().without_archive();
         assert!(live.load_today(first.day, "scanner").is_none());
-        assert!(live.activity(through).days.is_empty());
+        assert!(live.activity(through).history.days.is_empty());
         live.record(&first).unwrap();
         assert_eq!(
-            live.activity(through).days[0].tokens[Tool::Codex.index()],
+            live.activity(through).history.days[0].tokens[Tool::Codex.index()],
             27
         );
         let empty = snapshot(date, &[]);
         live.record(&empty).unwrap();
         live.save_today(&empty, "scanner").unwrap();
         assert_eq!(
-            live.activity(through).days[0].tokens[Tool::Codex.index()],
+            live.activity(through).history.days[0].tokens[Tool::Codex.index()],
             0
         );
         let mut reopened = temp.store();
         assert_eq!(
-            reopened.activity(through).days[0].tokens[Tool::Codex.index()],
+            reopened.activity(through).history.days[0].tokens[Tool::Codex.index()],
             27
         );
         assert_eq!(reopened.load_today(first.day, "scanner").unwrap().total, 27);
@@ -1365,15 +1415,26 @@ mod tests {
         }
         let mut reopened = temp.store();
         assert_eq!(reopened.history(today).days.len(), 1);
+        let archive = reopened.activity(today);
         assert_eq!(
-            reopened
-                .activity(today)
+            archive
+                .history
                 .days
                 .iter()
                 .map(|d| (d.day, d.tokens[Tool::Codex.index()]))
                 .collect::<Vec<_>>(),
             [(first, 42), (today, 42)]
         );
+        assert_eq!(
+            archive.active_dates.as_deref(),
+            Some(&[first.pred_opt().unwrap(), first, today][..])
+        );
+        let older = first.pred_opt().unwrap();
+        fs::write(reopened.day_path(older), b"unreadable retained day").unwrap();
+        let archive = reopened.activity(today);
+        assert!(archive.rolling_complete);
+        assert!(archive.active_dates.is_none());
+        assert_eq!(archive.history.days.len(), 2);
         assert_eq!(reopened.history(today).days.len(), 1);
     }
 
@@ -1386,6 +1447,10 @@ mod tests {
         let path = store.day_path(observation.day);
         fs::write(&path, b"incomplete archive").unwrap();
         assert!(store.history(observation.day).days.is_empty());
+        let archive = store.activity(observation.day);
+        assert!(archive.history.days.is_empty());
+        assert!(archive.active_dates.is_none());
+        assert!(!archive.rolling_complete);
         assert!(store.record(&observation).is_err());
         assert_eq!(fs::read(path).unwrap(), b"incomplete archive");
     }
