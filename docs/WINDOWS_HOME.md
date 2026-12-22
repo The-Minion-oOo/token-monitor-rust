@@ -8,11 +8,11 @@ Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron fo
 
 Select **Models** to open the model breakdown and costs for the selected usage range. Select a session on Home to open its details. Local Codex and Claude activity labels come from their transcripts. [Home rows comparison](WINDOWS_MATCHED_PARITY.md#home-model-and-session-rows)
 
-Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order, then select **Save layout**. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
+Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order. **Model rows** and **Session rows** each accept 1 to 50, with five as the default. Active sessions can appear beyond the recent-session count. Select **Save layout** to apply the changes. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
-![Current Home controls under Main.](assets/windows-final-main-settings.jpg)
+![Home layout under Main with separate model and session counts](assets/windows-matched/home-rows-settings-rust.jpg)
 
-[Earlier window capture](assets/windows-settings-main.jpg)
+[Earlier Main layout](assets/windows-final-main-settings.jpg) · [Previous window capture](assets/windows-settings-main.jpg)
 
 [Original test capture](assets/windows-home-settings.jpg)
 
