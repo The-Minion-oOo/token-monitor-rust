@@ -3057,11 +3057,16 @@ mod tests {
         assert_eq!(older.peak_tokens, 600);
         assert_eq!(older.favorite_model, None);
 
-        reports[0]["model"] = json!("other-model");
-        let unmatched = parse_lifetime(&model_bytes(&reports[..]), Some(&graph), today)
-            .unwrap()
-            .overview
-            .unwrap();
+        let mut unmatched: Value = serde_json::from_slice(&report).unwrap();
+        unmatched["entries"][0]["model"] = json!("other-model");
+        let unmatched = parse_lifetime(
+            &serde_json::to_vec(&unmatched).unwrap(),
+            Some(&graph),
+            today,
+        )
+        .unwrap()
+        .overview
+        .unwrap();
         assert_eq!(unmatched.active_dates.len(), 3);
         assert!(unmatched.activity_prices.is_empty());
     }
