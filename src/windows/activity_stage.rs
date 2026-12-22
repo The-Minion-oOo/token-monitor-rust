@@ -1,4 +1,4 @@
-use super::activity_home::{TILE, tile_color, tile_level};
+use super::activity_home::{TILE, cost_tile_level, tile_color, tile_level};
 use super::appearance::Palette;
 use super::{BenchmarkEvent, ChartDay, currency, emit_benchmark};
 use crate::calendar::{home_activity_month, home_activity_start};
@@ -175,24 +175,7 @@ impl Frame {
     fn level(&self, cell: &Cell, metric: Metric) -> usize {
         match metric {
             Metric::Tokens => tile_level(cell.total.unwrap_or(0), self.peak_tokens),
-            Metric::Cost => {
-                let Some(cost) = cell
-                    .known_cost()
-                    .filter(|&cost| cost > 0.0 && self.peak_cost > 0.0)
-                else {
-                    return 0;
-                };
-                let ratio = cost / self.peak_cost;
-                if ratio >= 0.75 {
-                    4
-                } else if ratio >= 0.50 {
-                    3
-                } else if ratio >= 0.25 {
-                    2
-                } else {
-                    1
-                }
-            }
+            Metric::Cost => cost_tile_level(cell.known_cost().unwrap_or(0.0), self.peak_cost),
         }
     }
 

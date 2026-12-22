@@ -2,14 +2,34 @@ use super::{ChartDay, appearance::Palette, home::ActiveDaysRange};
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_ui::compact_tokens;
+use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
+use std::collections::BTreeMap;
 
 pub(super) const TILE: f32 = 9.0;
 const PITCH: f32 = 12.0;
 const GRID_HEIGHT: f32 = 7.0 * PITCH - (PITCH - TILE);
 const TREND_DAYS: usize = 45;
 const BLUE: Color32 = Color32::from_rgb(115, 189, 245);
+
+#[derive(Clone, Copy)]
+pub(super) enum CalendarMetric<'a> {
+    Tokens,
+    Cost(Option<&'a BTreeMap<NaiveDate, ActivityDayPrice>>),
+}
+
+impl CalendarMetric<'_> {
+    fn cost(self, day: &ChartDay) -> f64 {
+        match self {
+            Self::Cost(Some(prices)) => prices
+                .get(&day.date)
+                .filter(|price| day.tokens == Some(price.tokens))
+                .map_or(0.0, |price| price.usd),
+            _ => 0.0,
+        }
+    }
+}
 
 pub(super) struct HomeActivity {
     days: Vec<ChartDay>,
@@ -45,6 +65,7 @@ impl HomeActivity {
         today: NaiveDate,
         selected: &mut Option<NaiveDate>,
         range: ActiveDaysRange,
+        metric: CalendarMetric<'_>,
     ) -> bool {
         let palette = Palette::workspace(ui);
         let mut open = false;
@@ -79,7 +100,7 @@ impl HomeActivity {
         } else if self.peak == 0 && self.loading {
             ui.small("Checking activity…");
         }
-        if let Some(date) = draw_grid(ui, days, self.peak, palette) {
+        if let Some(date) = draw_grid(ui, days, metric, palette) {
             *selected = (date != today).then_some(date);
             open = true;
         }
@@ -149,6 +170,22 @@ pub(super) fn tile_level(total: u128, peak: u128) -> usize {
     }
 }
 
+pub(super) fn cost_tile_level(cost: f64, peak: f64) -> usize {
+    if cost <= 0.0 || peak <= 0.0 {
+        return 0;
+    }
+    let ratio = cost / peak;
+    if ratio >= 0.75 {
+        4
+    } else if ratio >= 0.5 {
+        3
+    } else if ratio >= 0.25 {
+        2
+    } else {
+        1
+    }
+}
+
 pub(super) fn tile_color(level: usize, palette: Palette) -> Color32 {
     const COLORS: [(u8, u8, u8, u8); 4] = [
         (90, 170, 255, 46),
@@ -163,8 +200,19 @@ pub(super) fn tile_color(level: usize, palette: Palette) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-fn draw_grid(ui: &mut Ui, days: &[ChartDay], peak: u128, palette: Palette) -> Option<NaiveDate> {
+fn draw_grid(
+    ui: &mut Ui,
+    days: &[ChartDay],
+    metric: CalendarMetric<'_>,
+    palette: Palette,
+) -> Option<NaiveDate> {
     let first = days.first()?;
+    let peak_tokens = days.iter().filter_map(ChartDay::total).max().unwrap_or(0);
+    let peak_cost = if matches!(metric, CalendarMetric::Cost(Some(_))) {
+        days.iter().map(|day| metric.cost(day)).fold(0.0, f64::max)
+    } else {
+        0.0
+    };
     let language = desktop_locale::language(ui);
     let lead = first.date.weekday().num_days_from_sunday() as usize;
     let width = (days.len() + lead).div_ceil(7) as f32 * PITCH - (PITCH - TILE);
@@ -232,7 +280,11 @@ fn draw_grid(ui: &mut Ui, days: &[ChartDay], peak: u128, palette: Palette) -> Op
                     egui::Vec2::splat(TILE),
                 );
                 let total = day.total().unwrap_or(0);
-                let color = tile_color(tile_level(total, peak), palette);
+                let level = match metric {
+                    CalendarMetric::Tokens => tile_level(total, peak_tokens),
+                    CalendarMetric::Cost(_) => cost_tile_level(metric.cost(day), peak_cost),
+                };
+                let color = tile_color(level, palette);
                 paint.rect_filled(cell, 2.0, color);
                 if clicked_at.is_some_and(|pos| cell.contains(pos)) {
                     selected = Some(day.date);
@@ -480,6 +532,40 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heatmap_cost_uses_only_prices_matching_the_displayed_day() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let priced_tokens = crate::usage::core_counts(120, 0);
+        let prices = BTreeMap::from([(
+            date,
+            ActivityDayPrice {
+                tokens: priced_tokens,
+                usd: 1.0,
+            },
+        )]);
+        let cost = CalendarMetric::Cost(Some(&prices));
+        let row = |date, tokens| ChartDay {
+            date,
+            tokens: Some(tokens),
+        };
+        assert_eq!(cost.cost(&row(date, priced_tokens)), 1.0);
+        assert_eq!(
+            cost.cost(&row(date, crate::usage::core_counts(0, 120))),
+            0.0
+        );
+        assert_eq!(
+            cost.cost(&row(date.pred_opt().unwrap(), priced_tokens)),
+            0.0
+        );
+        assert_eq!(
+            CalendarMetric::Cost(None).cost(&row(date, priced_tokens)),
+            0.0
+        );
+        for (value, level) in [(0.0, 0), (0.24, 1), (0.25, 2), (0.5, 3), (0.75, 4)] {
+            assert_eq!(cost_tile_level(value, 1.0), level);
+        }
+    }
 
     #[test]
     fn trend_keyboard_previews_dates_and_opens_the_widget_trends() {
