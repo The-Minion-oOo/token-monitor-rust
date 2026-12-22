@@ -67,9 +67,9 @@ I compared the same generated Codex and Claude Code logs in Light mode on Window
 
 At 340 × 690, the most recent months were in view on open. In Rust I moved back to older months with horizontal scrolling and used Home and End to move to the first and last calendar weeks. With the trend focused I checked the first date, the next recorded date, and Today. Clicking a tile opened that date in Dashboard Activity. The separate Dashboard calendar retained all 181 active days, a current streak of 3 and a longest streak of 8 after I removed 293 generated log files and restarted.
 
-Rust uses token intensity. Javis offers cost intensity as a separate setting and can include cost in its tooltip. The captures use the same metrics and chart inputs and show the remaining differences in typography and spacing. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
+These captures use token intensity, with the same chart inputs in both apps. Javis also offers cost intensity. The captures show the differences in typography and spacing at the time of the comparison. [Compact Javis window](assets/windows-home-activity/javis-home-activity-compact.jpg) · [Compact Rust window](assets/windows-home-activity/rust-home-activity-compact.jpg) · [Issue #223](https://github.com/The-Minion-oOo/token-monitor-rust/issues/223)
 
-[Change the Active days range in Main](#windows-home-active-days)
+[Current heatmap colors](#windows-home-heatmap-color) · [Change the active-day range in Main](#windows-home-active-days)
 
 ### Home trend labels
 
@@ -1309,3 +1309,21 @@ All Time is the default. Rust counts a date once when it appears in both the cur
 | ![Home shows 3 active days](assets/windows-matched/home-active-days-all-rust.jpg) | ![Home shows 2 active days in the last 12 months](assets/windows-matched/home-active-days-year-rust.jpg) |
 
 The Rust window captures use Light at 760 × 760 and 100% scaling. [Main setting](assets/windows-matched/home-active-days-setting-rust.jpg) · [PR #457](https://github.com/The-Minion-oOo/token-monitor-rust/pull/457)
+
+## Windows Home heatmap color
+
+I compared the native Rust window and the isolated Javis v0.109.0 renderer with the same three generated days and custom prices. Cost is the default. The $0.63 day used the strongest cost shade, the $0.0665 day used a lighter shade, and the unpriced day stayed unshaded. Tokens colored all three recorded days from their totals. The chart and active-day count kept the same dates.
+
+| Generated usage | Verified cost | Cost shade | Token shade |
+| --- | ---: | ---: | ---: |
+| Today · 290 tokens | $0.0665 | 1 | 4 |
+| 12 days earlier · 240 tokens | $0.63 | 4 | 4 |
+| 4 days earlier · 210 tokens | Unpriced | 0 | 3 |
+
+The Cost shade uses known prices from the existing lifetime graph when its model totals match and the day's tool totals still agree. Both profiles reopened with Tokens selected. The separate Dashboard inherited Tokens and switched to Cost when I changed its own control.
+
+| Cost | Tokens after reopening |
+| --- | --- |
+| ![Rust Home calendar shaded by verified costs](assets/windows-matched/home-heatmap-cost-rust.jpg) | ![Rust Home calendar shaded by token totals](assets/windows-matched/home-heatmap-tokens-rust.jpg) |
+
+[Main setting](assets/windows-matched/home-heatmap-settings-rust.jpg) · [PR #459](https://github.com/The-Minion-oOo/token-monitor-rust/pull/459)
