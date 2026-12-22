@@ -84,62 +84,6 @@ fn preview_rows<'a>(
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::usage::{Session, Tokens};
-
-    #[test]
-    fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {
-        let now = Utc::now();
-        let now_ms = now.timestamp_millis();
-        let rows = [HomeSession::new(&Session {
-            tool: Tool::Codex,
-            id: "recorded".into(),
-            last_active_ms: Some(now_ms - 1_000),
-            tokens: Tokens {
-                input: 70,
-                ..Tokens::default()
-            },
-            models: BTreeMap::new(),
-            projects: Default::default(),
-            local_cost: Default::default(),
-            native_total: None,
-            recorded_calls: None,
-        })];
-        let mut processes = BTreeMap::from([(
-            "older".into(),
-            ClaudeProcessSession::fixture(State::Waiting, now_ms - 2_000),
-        )]);
-        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
-        assert!(matches!(
-            selected.as_slice(),
-            [
-                (PreviewRow::Recorded(_), State::Idle),
-                (PreviewRow::BeforeUsage("older", _), State::Waiting),
-            ]
-        ));
-        processes.insert(
-            "newer".into(),
-            ClaudeProcessSession::fixture(State::Running, now_ms),
-        );
-        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
-        assert!(matches!(
-            selected.as_slice(),
-            [
-                (PreviewRow::BeforeUsage("newer", _), State::Running),
-                (PreviewRow::BeforeUsage("older", _), State::Waiting),
-            ]
-        ));
-        let later = now + chrono::TimeDelta::seconds(31);
-        let selected: Vec<_> = preview_rows(&rows, &processes, later, 1).collect();
-        assert!(matches!(
-            selected.as_slice(),
-            [(PreviewRow::Recorded(_), State::Idle)]
-        ));
-    }
-}
-
 pub(in crate::windows) fn show(
     ui: &mut Ui,
     rows: &[HomeSession],
@@ -388,5 +332,61 @@ fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
         format!("{hours}h")
     } else {
         format!("{}d", (hours + 12) / 24)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::{Session, Tokens};
+
+    #[test]
+    fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let rows = [HomeSession::new(&Session {
+            tool: Tool::Codex,
+            id: "recorded".into(),
+            last_active_ms: Some(now_ms - 1_000),
+            tokens: Tokens {
+                input: 70,
+                ..Tokens::default()
+            },
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        })];
+        let mut processes = BTreeMap::from([(
+            "older".into(),
+            ClaudeProcessSession::fixture(State::Waiting, now_ms - 2_000),
+        )]);
+        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [
+                (PreviewRow::Recorded(_), State::Idle),
+                (PreviewRow::BeforeUsage("older", _), State::Waiting),
+            ]
+        ));
+        processes.insert(
+            "newer".into(),
+            ClaudeProcessSession::fixture(State::Running, now_ms),
+        );
+        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [
+                (PreviewRow::BeforeUsage("newer", _), State::Running),
+                (PreviewRow::BeforeUsage("older", _), State::Waiting),
+            ]
+        ));
+        let later = now + chrono::TimeDelta::seconds(31);
+        let selected: Vec<_> = preview_rows(&rows, &processes, later, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [(PreviewRow::Recorded(_), State::Idle)]
+        ));
     }
 }

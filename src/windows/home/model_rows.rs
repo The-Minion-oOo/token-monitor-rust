@@ -211,4 +211,22 @@ mod tests {
         assert_eq!(ranked(&report, 1)[0].share, 50);
         assert_eq!(ranked(&report, 50).len(), 6);
     }
+
+    #[test]
+    fn home_model_limit_caps_the_ranked_list_at_fifty() {
+        let report = ModelReport {
+            day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+            tools: BTreeMap::from([(Tool::Codex, usage((1..=55).sum()))]),
+            models: BTreeMap::from([(
+                Tool::Codex,
+                (1..=55)
+                    .map(|n| (format!("model-{n:02}"), usage(n)))
+                    .collect(),
+            )]),
+        };
+        let rows = ranked(&report, 50);
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0].model, "model-55");
+        assert_eq!(rows[49].model, "model-06");
+    }
 }
