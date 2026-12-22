@@ -145,9 +145,10 @@ impl ActivityView {
         let lifetime_days = lifetime_dates
             .zip(self.retained_active_dates.as_deref().filter(|_| ready))
             .map(|(live, retained)| {
-                let retained_today = self.today.is_some_and(|row| {
-                    row.day == today && row.tokens.iter().any(|&tokens| tokens > 0)
-                }) && live.binary_search(&today).is_err();
+                let retained_today = days
+                    .last()
+                    .is_some_and(|day| day.date == today && day.total().is_some_and(|n| n > 0))
+                    && live.binary_search(&today).is_err();
                 live.len()
                     + usize::from(retained_today)
                     + retained
@@ -412,7 +413,6 @@ mod tests {
         assert_eq!(current.count(&days, Last12Months), Some((Last12Months, 1)));
         let unverified = view.home(today, None, None, None);
         assert_eq!(unverified.count(&days, AllTime), Some((Last12Months, 1)));
-        view.update_today(Some(row));
         let removed_live = view.home(today, None, None, Some(&[older_live]));
         assert_eq!(removed_live.count(&days, AllTime), Some((AllTime, 3)));
         view.update_today(Some(DailyTotal::new(
@@ -423,6 +423,16 @@ mod tests {
         assert_eq!(removed_today.count(&days, AllTime), Some((AllTime, 2)));
         let stale = view.home(today.succ_opt().unwrap(), None, None, None);
         assert_eq!(stale.count(&days, AllTime), None);
+        view.update(ActivityReport {
+            history: history.clone(),
+            warning: None,
+            retained_active_dates: None,
+        });
+        assert_eq!(
+            view.home(today, None, None, Some(&live))
+                .count(&days, AllTime),
+            Some((Last12Months, 1))
+        );
         view.update(ActivityReport {
             history,
             warning: Some("Some retained activity days could not be read."),
