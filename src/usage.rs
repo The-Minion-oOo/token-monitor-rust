@@ -27,7 +27,9 @@ use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
-pub(crate) use home_sessions::{ClaudeProcessSession, HomeSession, SessionPreviews};
+pub(crate) use home_sessions::{
+    ClaudeProcessSession, HOME_DEFAULT_ROWS, HOME_MAX_ROWS, HomeSession, SessionPreviews,
+};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -1662,7 +1664,7 @@ pub struct Collector {
     detail_revisions: Arc<[AtomicU64; DetailSurface::ALL.len()]>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
-    watching_home: Arc<AtomicBool>,
+    watching_home: Arc<AtomicU8>,
     watching_history: Arc<AtomicBool>,
     watching_models: Arc<AtomicU8>,
     model_readouts_missing: bool,
@@ -1702,7 +1704,7 @@ impl Collector {
         let turn_revision_worker = Arc::clone(&turn_revision);
         let watching_sessions = Arc::new(AtomicBool::new(false));
         let watch_titles = Arc::clone(&watching_sessions);
-        let watching_home = Arc::new(AtomicBool::new(false));
+        let watching_home = Arc::new(AtomicU8::new(0));
         let show_home = Arc::clone(&watching_home);
         let watching_history = Arc::new(AtomicBool::new(false));
         let show_history = Arc::clone(&watching_history);
@@ -2121,15 +2123,19 @@ impl Collector {
                     };
                     let background_interrupted =
                         || interrupted() || (0..details.len()).any(detail_changed);
+                    let home_rows = show_home.load(Ordering::Relaxed);
                     if !first_today
                         && event_limit.is_none()
-                        && show_home.load(Ordering::Relaxed)
+                        && home_rows > 0
                         && next_home.is_some_and(|due| now >= due)
                         && !background_interrupted()
                     {
-                        let cancelled =
-                            || background_interrupted() || !show_home.load(Ordering::Relaxed);
-                        let preview = home.update(&config, Utc::now(), cancelled);
+                        let cancelled = || {
+                            background_interrupted()
+                                || show_home.load(Ordering::Relaxed) != home_rows
+                        };
+                        let preview =
+                            home.update(&config, Utc::now(), usize::from(home_rows), cancelled);
                         if !cancelled()
                             && Calendar::read().as_ref().ok() == Some(&*calendar)
                             && let Some(rows) = preview
@@ -2468,7 +2474,7 @@ impl Collector {
                             next_models,
                             details.iter().filter_map(|detail| detail.due).min(),
                             next_home.filter(|_| {
-                                show_home.load(Ordering::Relaxed) && !background_interrupted()
+                                show_home.load(Ordering::Relaxed) > 0 && !background_interrupted()
                             }),
                             next_shared_titles,
                         ]
@@ -2614,8 +2620,8 @@ impl Collector {
         self.request_refresh(false);
     }
 
-    pub(crate) fn watch_home_sessions(&self, enabled: bool) {
-        if self.watching_home.swap(enabled, Ordering::Relaxed) != enabled {
+    pub(crate) fn watch_home_sessions(&self, rows: u8) {
+        if self.watching_home.swap(rows, Ordering::Relaxed) != rows {
             let _ = self.requests.send(Request::HomeSessions);
         }
     }

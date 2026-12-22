@@ -8,8 +8,6 @@ use crate::windows::{
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeMap;
 
-const ROWS: usize = 5;
-
 #[derive(Debug, PartialEq, Eq)]
 struct ModelRow<'a> {
     model: &'a str,
@@ -53,7 +51,7 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
     models
 }
 
-fn ranked(report: &ModelReport) -> Vec<ModelRow<'_>> {
+fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
     let total: u128 = report.tool_totals().into_iter().sum();
     if total == 0 {
         return Vec::new();
@@ -66,7 +64,7 @@ fn ranked(report: &ModelReport) -> Vec<ModelRow<'_>> {
         right.tokens.cmp(&left.tokens).then_with(|| a.cmp(b))
     });
     rows.into_iter()
-        .take(ROWS)
+        .take(limit)
         .map(|(model, row)| ModelRow {
             model,
             tokens: row.tokens,
@@ -81,6 +79,7 @@ pub(in crate::windows) fn show(
     report: Option<&ModelReport>,
     aliases: &Aliases,
     unavailable: &str,
+    limit: usize,
 ) -> bool {
     let palette = Palette::workspace(ui);
     let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size + 1.0);
@@ -96,7 +95,7 @@ pub(in crate::windows) fn show(
             ui.small(RichText::new(unavailable).color(palette.secondary));
             return;
         };
-        let rows = ranked(report);
+        let rows = ranked(report, limit);
         if rows.is_empty() {
             ui.small(RichText::new("No model usage recorded.").color(palette.secondary));
         }
@@ -194,7 +193,7 @@ mod tests {
                 ),
             ]),
         };
-        let rows = ranked(&report);
+        let rows = ranked(&report, 5);
         assert_eq!(
             rows.iter().map(|row| row.model).collect::<Vec<_>>(),
             ["shared", "a", "b", "c", "d"]
@@ -209,5 +208,25 @@ mod tests {
             }
         );
         assert_eq!(rows.iter().map(|row| u16::from(row.share)).sum::<u16>(), 93);
+        assert_eq!(ranked(&report, 1)[0].share, 50);
+        assert_eq!(ranked(&report, 50).len(), 6);
+    }
+
+    #[test]
+    fn home_model_limit_caps_the_ranked_list_at_fifty() {
+        let report = ModelReport {
+            day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+            tools: BTreeMap::from([(Tool::Codex, usage((1..=55).sum()))]),
+            models: BTreeMap::from([(
+                Tool::Codex,
+                (1..=55)
+                    .map(|n| (format!("model-{n:02}"), usage(n)))
+                    .collect(),
+            )]),
+        };
+        let rows = ranked(&report, 50);
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0].model, "model-55");
+        assert_eq!(rows[49].model, "model-06");
     }
 }

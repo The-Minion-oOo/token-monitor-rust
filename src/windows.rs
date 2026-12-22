@@ -67,8 +67,8 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
-    HomeSession, ModelReport, ModelTrends, RecentModelReports, Snapshot, Tool, Update,
-    snapshot_totals,
+    HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, RecentModelReports, Snapshot, Tool,
+    Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
@@ -2592,10 +2592,16 @@ impl TrayApp {
             && self.session_view.range != SessionRange::Yesterday
             && !self.hub_receiver.remote_sessions();
         let separate_dashboard = self.dashboard_window.overview_period().is_some();
-        self.collector.watch_home_sessions(
-            separate_dashboard
-                || (visible && (self.page == Page::Usage || overview || local_session_list)),
-        );
+        let preview_rows = if visible && self.page == Page::Usage {
+            self.home_settings
+                .session_row_count()
+                .max(HOME_DEFAULT_ROWS)
+        } else if separate_dashboard || (visible && (overview || local_session_list)) {
+            HOME_DEFAULT_ROWS
+        } else {
+            0
+        };
+        self.collector.watch_home_sessions(preview_rows);
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
             || self.dashboard_window.needs_flow_rate()
@@ -3242,10 +3248,17 @@ impl TrayApp {
             self.lifetime.as_ref(),
         );
         let snapshot = data.snapshot;
+        let session_limit = usize::from(self.home_settings.session_row_count());
         let saved_sessions: Vec<_> = snapshot
             .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
             .into_iter()
-            .flat_map(|snapshot| snapshot.sessions.iter().take(5).map(HomeSession::new))
+            .flat_map(|snapshot| {
+                snapshot
+                    .sessions
+                    .iter()
+                    .take(session_limit)
+                    .map(HomeSession::new)
+            })
             .collect();
         let home_sessions: &[HomeSession] = if saved_sessions.is_empty() {
             &self.home_sessions
@@ -3326,6 +3339,7 @@ impl TrayApp {
                             home_sessions,
                             &self.session_view.claude_processes,
                             &self.model_settings.aliases,
+                            session_limit,
                         );
                         ui.separator();
                     }
@@ -3404,6 +3418,7 @@ impl TrayApp {
                                 report,
                                 &self.model_settings.aliases,
                                 unavailable,
+                                self.home_settings.model_row_count(),
                             ) {
                                 destination = Some(Page::Models);
                             }
@@ -3443,6 +3458,7 @@ impl TrayApp {
                         home_sessions,
                         &self.session_view.claude_processes,
                         &self.model_settings.aliases,
+                        session_limit,
                     );
                 }
                 if !limits && self.home_settings.sections().next().is_none() {

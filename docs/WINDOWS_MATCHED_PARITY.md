@@ -1327,3 +1327,13 @@ The Cost shade uses known prices from the existing lifetime graph when its model
 | ![Rust Home calendar shaded by verified costs](assets/windows-matched/home-heatmap-cost-rust.jpg) | ![Rust Home calendar shaded by token totals](assets/windows-matched/home-heatmap-tokens-rust.jpg) |
 
 [Main setting](assets/windows-matched/home-heatmap-settings-rust.jpg) · [PR #459](https://github.com/The-Minion-oOo/token-monitor-rust/pull/459)
+
+## Windows Home row counts
+
+I used 56 generated sessions and 56 models for the Today view. Both builds started with five of each. I saved two Models rows and three Sessions rows and verified those counts after reopening. The Today total stayed at 7,196 tokens.
+
+The Javis v0.109.0 renderer also showed 50 rows in each section at the upper limit and returned to five after reset. Rust tests cover the model ranking at 50, the session preview's retained rows, and keeping running or waiting sessions visible outside the chosen count. Changing the count uses the existing usage snapshots.
+
+![Rust Home after reopening with two models and three sessions](assets/windows-matched/home-rows-reduced-rust.jpg)
+
+[Main setting](assets/windows-matched/home-rows-settings-rust.jpg) · [PR #461](https://github.com/The-Minion-oOo/token-monitor-rust/pull/461)

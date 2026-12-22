@@ -10,7 +10,7 @@ use crate::windows::{
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::windows) enum Open {
     List,
@@ -29,12 +29,12 @@ pub(in crate::windows) fn claude_process_title(id: &str, title: Option<&str>) ->
     }
 }
 
-enum ActiveRow<'a> {
+enum PreviewRow<'a> {
     Recorded(&'a HomeSession),
     BeforeUsage(&'a str, &'a ClaudeProcessSession),
 }
 
-impl ActiveRow<'_> {
+impl PreviewRow<'_> {
     fn sort_time(&self) -> Option<i64> {
         match self {
             Self::Recorded(row) => row.last_active_ms,
@@ -52,31 +52,53 @@ impl ActiveRow<'_> {
     }
 }
 
+fn preview_rows<'a>(
+    rows: &'a [HomeSession],
+    processes: &'a BTreeMap<String, ClaudeProcessSession>,
+    now: DateTime<Utc>,
+    limit: usize,
+) -> impl Iterator<Item = (PreviewRow<'a>, State)> {
+    let measured_claude: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.key.0 == Tool::Claude)
+        .map(|row| row.key.1.as_str())
+        .collect();
+    let mut entries: Vec<_> = rows
+        .iter()
+        .map(PreviewRow::Recorded)
+        .chain(processes.iter().filter_map(|(id, process)| {
+            (matches!(
+                process.state(now.timestamp_millis()),
+                Some(State::Running | State::Waiting)
+            ) && !measured_claude.contains(id.as_str()))
+            .then_some(PreviewRow::BeforeUsage(id, process))
+        }))
+        .collect();
+    entries.sort_by_key(|row| Reverse(row.sort_time()));
+    entries
+        .into_iter()
+        .enumerate()
+        .filter_map(move |(index, row)| {
+            let state = row.state(now);
+            (index < limit || state != State::Idle).then_some((row, state))
+        })
+}
+
 pub(in crate::windows) fn show(
     ui: &mut Ui,
     rows: &[HomeSession],
     processes: &BTreeMap<String, ClaudeProcessSession>,
     aliases: &Aliases,
+    limit: usize,
 ) -> Option<Open> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
-    let mut active: Vec<_> = rows
-        .iter()
-        .filter(|row| row.state(now) != State::Idle)
-        .map(ActiveRow::Recorded)
-        .chain(processes.iter().filter_map(|(id, process)| {
-            (matches!(process.state(now_ms), Some(State::Running | State::Waiting))
-                && !rows
-                    .iter()
-                    .any(|row| row.key.0 == Tool::Claude && row.key.1 == *id))
-            .then_some(ActiveRow::BeforeUsage(id, process))
-        }))
-        .collect();
-    active.sort_by_key(|row| Reverse(row.sort_time()));
+    let (active, recent): (Vec<_>, Vec<_>) =
+        preview_rows(rows, processes, now, limit).partition(|(_, state)| *state != State::Idle);
     let running = active
         .iter()
-        .filter(|row| row.state(now) == State::Running)
+        .filter(|(_, state)| *state == State::Running)
         .count();
     let heading = ui.horizontal(|ui| {
         ui.small(RichText::new("SESSIONS").strong().monospace());
@@ -115,28 +137,25 @@ pub(in crate::windows) fn show(
     {
         ui.ctx().request_repaint_after(expiry);
     }
-    let mut recent = rows
-        .iter()
-        .filter(|row| row.state(now) == State::Idle)
-        .take(5)
-        .peekable();
-    for row in &active {
+    for (row, state) in &active {
         let target = match row {
-            ActiveRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
-            ActiveRow::BeforeUsage(id, process) => {
-                unmeasured_row(ui, id, process, row.state(now), palette)
+            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette),
+            PreviewRow::BeforeUsage(id, process) => {
+                unmeasured_row(ui, id, process, *state, palette)
             }
         };
         if target.is_some() {
             open = target;
         }
     }
-    if !active.is_empty() && recent.peek().is_some() {
+    if !active.is_empty() && !recent.is_empty() {
         ui.separator();
         ui.small(RichText::new("Recent").monospace().color(palette.secondary));
     }
-    for row in recent {
-        if let Some(target) = session_row(ui, row, now, aliases, palette) {
+    for (row, _) in recent {
+        if let PreviewRow::Recorded(row) = row
+            && let Some(target) = session_row(ui, row, now, aliases, palette)
+        {
             open = Some(target);
         }
     }
@@ -313,5 +332,61 @@ fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
         format!("{hours}h")
     } else {
         format!("{}d", (hours + 12) / 24)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::{Session, Tokens};
+
+    #[test]
+    fn home_limit_keeps_newer_and_older_unmeasured_active_sessions() {
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let rows = [HomeSession::new(&Session {
+            tool: Tool::Codex,
+            id: "recorded".into(),
+            last_active_ms: Some(now_ms - 1_000),
+            tokens: Tokens {
+                input: 70,
+                ..Tokens::default()
+            },
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        })];
+        let mut processes = BTreeMap::from([(
+            "older".into(),
+            ClaudeProcessSession::fixture(State::Waiting, now_ms - 2_000),
+        )]);
+        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [
+                (PreviewRow::Recorded(_), State::Idle),
+                (PreviewRow::BeforeUsage("older", _), State::Waiting),
+            ]
+        ));
+        processes.insert(
+            "newer".into(),
+            ClaudeProcessSession::fixture(State::Running, now_ms),
+        );
+        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [
+                (PreviewRow::BeforeUsage("newer", _), State::Running),
+                (PreviewRow::BeforeUsage("older", _), State::Waiting),
+            ]
+        ));
+        let later = now + chrono::TimeDelta::seconds(31);
+        let selected: Vec<_> = preview_rows(&rows, &processes, later, 1).collect();
+        assert!(matches!(
+            selected.as_slice(),
+            [(PreviewRow::Recorded(_), State::Idle)]
+        ));
     }
 }

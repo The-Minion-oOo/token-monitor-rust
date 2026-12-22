@@ -7,8 +7,8 @@ use crate::session_activity::State;
 use crate::transcripts::{ClaudeActivityCatalog, SessionSource, Sources, TitleCache};
 use chrono::{DateTime, NaiveDate, Utc};
 
-const RECENT_ROWS: usize = 5;
-const ACTIVE_CANDIDATES: usize = 24;
+pub(crate) const HOME_DEFAULT_ROWS: u8 = 5;
+pub(crate) const HOME_MAX_ROWS: u8 = 50;
 const ACTIVITY_MS: i64 = 10 * 60 * 1000;
 const LOOKUP_RETRY: Duration = Duration::from_secs(15);
 const LOOKUP_BUDGET: Duration = Duration::from_millis(120);
@@ -18,6 +18,10 @@ const RETRY_DELAY: Duration = Duration::from_millis(750);
 const MAX_LOOKUP_RETRIES: u8 = 2;
 
 type Key = (Tool, String);
+
+fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
+    last_active_ms.is_some_and(|stamp| (0..=ACTIVITY_MS).contains(&now_ms.saturating_sub(stamp)))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClaudeProcessSession {
@@ -84,9 +88,7 @@ impl HomeSession {
     }
 
     fn recently_active(&self, now: DateTime<Utc>) -> bool {
-        self.last_active_ms.is_some_and(|stamp| {
-            (0..=ACTIVITY_MS).contains(&now.timestamp_millis().saturating_sub(stamp))
-        })
+        recently_active(self.last_active_ms, now.timestamp_millis())
     }
 
     pub(crate) fn state(&self, now: DateTime<Utc>) -> State {
@@ -126,7 +128,7 @@ impl HomeSession {
 pub(super) struct HomeSessions {
     day: Option<NaiveDate>,
     today: Vec<HomeSession>,
-    extra_claude_today: Vec<HomeSession>,
+    extra_live_today: Vec<HomeSession>,
     previous_tokens: BTreeMap<Key, u128>,
     previous_recent: Vec<HomeSession>,
     titles: TitleCache,
@@ -155,14 +157,18 @@ impl HomeSessions {
         self.today = snapshot
             .sessions
             .iter()
-            .take(ACTIVE_CANDIDATES)
+            .take(usize::from(HOME_MAX_ROWS))
             .map(HomeSession::new)
             .collect();
-        self.extra_claude_today = snapshot
+        let now_ms = Utc::now().timestamp_millis();
+        self.extra_live_today = snapshot
             .sessions
             .iter()
-            .skip(ACTIVE_CANDIDATES)
-            .filter(|session| session.tool == Tool::Claude)
+            .skip(usize::from(HOME_MAX_ROWS))
+            .filter(|session| {
+                session.tool == Tool::Claude
+                    || (session.tool.is_core() && recently_active(session.last_active_ms, now_ms))
+            })
             .map(HomeSession::new)
             .collect();
     }
@@ -180,7 +186,7 @@ impl HomeSessions {
                     .entry((session.tool, session.id.clone()))
                     .or_default() += u128::from(session.total());
             }
-            for session in day.sessions.iter().take(RECENT_ROWS) {
+            for session in day.sessions.iter().take(usize::from(HOME_MAX_ROWS)) {
                 let row = HomeSession::new(session);
                 let key = row.key.clone();
                 if recent
@@ -194,24 +200,25 @@ impl HomeSessions {
         self.previous_recent = recent.into_values().collect();
         self.previous_recent
             .sort_unstable_by(|a, b| a.order().cmp(&b.order()));
-        self.previous_recent.truncate(RECENT_ROWS);
+        self.previous_recent.truncate(usize::from(HOME_MAX_ROWS));
     }
 
     pub(super) fn update(
         &mut self,
         config: &Config,
         now: DateTime<Utc>,
+        limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> Option<SessionPreviews> {
         let now_ms = now.timestamp_millis();
         let mut claude = self.read_claude(config, now_ms, &cancelled);
-        let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms);
+        let (mut rows, today_keys) = self.measured_candidates(&claude, now_ms, limit);
         let keys: BTreeSet<_> = rows
             .iter()
             .enumerate()
             .filter(|(index, row)| {
                 row.key.0.is_core()
-                    && (*index < RECENT_ROWS
+                    && (*index < limit
                         || (today_keys.contains(&row.key) && row.recently_active(now)))
             })
             .map(|(_, row)| row.key.clone())
@@ -302,7 +309,7 @@ impl HomeSessions {
         let mut index = 0;
         rows.retain(|row| {
             index += 1;
-            index <= RECENT_ROWS || row.state(now) != State::Idle
+            index <= limit || row.state(now) != State::Idle
         });
         let preview = SessionPreviews {
             recorded: rows,
@@ -315,18 +322,33 @@ impl HomeSessions {
         &self,
         claude: &BTreeMap<String, ClaudeProcessSession>,
         now_ms: i64,
+        limit: usize,
     ) -> (Vec<HomeSession>, BTreeSet<Key>) {
-        let extra = self.extra_claude_today.iter().filter(|row| {
-            claude.get(&row.key.1).is_some_and(|process| {
-                matches!(process.state(now_ms), Some(State::Running | State::Waiting))
-            })
-        });
-        let mut rows: Vec<_> = self.today.iter().chain(extra).cloned().collect();
+        let extra = self
+            .today
+            .iter()
+            .skip(limit)
+            .chain(&self.extra_live_today)
+            .filter(|row| {
+                (row.key.0.is_core() && recently_active(row.last_active_ms, now_ms))
+                    || (row.key.0 == Tool::Claude
+                        && claude.get(&row.key.1).is_some_and(|process| {
+                            matches!(process.state(now_ms), Some(State::Running | State::Waiting))
+                        }))
+            });
+        let mut rows: Vec<_> = self
+            .today
+            .iter()
+            .take(limit)
+            .chain(extra)
+            .cloned()
+            .collect();
         let today_keys: BTreeSet<_> = rows.iter().map(|row| row.key.clone()).collect();
         rows.extend(
             self.previous_recent
                 .iter()
                 .filter(|row| !today_keys.contains(&row.key))
+                .take(limit)
                 .cloned(),
         );
         rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
@@ -502,7 +524,7 @@ mod tests {
         assert_eq!(history.today[0].tokens, 80);
 
         let live = || make(Tool::Claude, "same", 65, 5);
-        let mut recent: Vec<_> = (0..ACTIVE_CANDIDATES)
+        let mut recent: Vec<_> = (0..HOME_MAX_ROWS)
             .map(|i| make(Tool::Codex, &format!("new-{i}"), 10, 10 + i as i64))
             .collect();
         recent.push(live());
@@ -519,7 +541,8 @@ mod tests {
                 ClaudeProcessSession::fixture(State::Running, now_ms),
             ),
         ]);
-        let (rows, today_keys) = history.measured_candidates(&processes, now_ms);
+        let (rows, today_keys) =
+            history.measured_candidates(&processes, now_ms, usize::from(HOME_DEFAULT_ROWS));
         let key = (Tool::Claude, "same".to_owned());
         let mut matching = rows.iter().filter(|row| row.key == key);
         let resumed = matching.next().unwrap();
@@ -529,9 +552,41 @@ mod tests {
         assert_eq!(resumed.tokens, 145);
         assert_eq!(resumed.state(now), State::Waiting);
         assert!(!rows.iter().any(|row| row.key.1 == "unmeasured"));
-        let (rows, today_keys) = history.measured_candidates(&processes, now_ms + 31_000);
+        let (rows, today_keys) = history.measured_candidates(
+            &processes,
+            now_ms + 31_000,
+            usize::from(HOME_DEFAULT_ROWS),
+        );
         assert!(!today_keys.contains(&key));
         assert_eq!(rows.iter().find(|row| row.key == key).unwrap().tokens, 80);
+
+        let many = |prefix| {
+            (0..55)
+                .rev()
+                .map(|index| make(Tool::Codex, &format!("{prefix}-{index}"), 20, index))
+                .collect()
+        };
+        let today = day(2026, 12, 14, many("today"));
+        history.today(&today);
+        history.history(&[day(2026, 12, 13, many("prior"))], today.day);
+        assert_eq!(history.today.len(), usize::from(HOME_MAX_ROWS));
+        assert_eq!(history.previous_recent.len(), usize::from(HOME_MAX_ROWS));
+        let none = BTreeMap::new();
+        let (default, _) =
+            history.measured_candidates(&none, now_ms, usize::from(HOME_DEFAULT_ROWS));
+        let (expanded, _) = history.measured_candidates(&none, now_ms, usize::from(HOME_MAX_ROWS));
+        assert_eq!(default.len(), usize::from(HOME_DEFAULT_ROWS) * 2);
+        assert_eq!(expanded.len(), usize::from(HOME_MAX_ROWS) * 2);
+
+        let mut sessions = many("today");
+        sessions.insert(51, make(Tool::Codex, "active-beyond-cap", 10, now_ms));
+        history.today(&day(2026, 12, 14, sessions));
+        for limit in [5, 24, 50] {
+            let (_, candidates) = history.measured_candidates(&none, now_ms, limit);
+            assert!(candidates.contains(&(Tool::Codex, "active-beyond-cap".into())));
+        }
+        let (_, expired) = history.measured_candidates(&none, now_ms + ACTIVITY_MS + 1, 5);
+        assert!(!expired.contains(&(Tool::Codex, "active-beyond-cap".into())));
 
         history.today(&day(2027, 1, 1, Vec::new()));
         assert!(history.previous_recent.is_empty() && history.previous_tokens.is_empty());
