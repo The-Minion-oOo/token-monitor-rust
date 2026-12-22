@@ -11,6 +11,7 @@ use super::{
 use crate::{
     desktop_locale,
     tray_quota::{Observation, Window, duration_label},
+    usage::{HOME_DEFAULT_ROWS, HOME_MAX_ROWS},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -448,6 +449,10 @@ struct Layout {
     active_days_range: ActiveDaysRange,
     #[serde(default)]
     heatmap_metric: Metric,
+    #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
+    model_rows: u8,
+    #[serde(default = "default_row_count", deserialize_with = "read_row_count")]
+    session_rows: u8,
 }
 
 fn default_middle_range() -> Period {
@@ -456,6 +461,17 @@ fn default_middle_range() -> Period {
 
 fn limits_default() -> bool {
     true
+}
+
+fn default_row_count() -> u8 {
+    HOME_DEFAULT_ROWS
+}
+
+fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(value.as_i64().map_or(HOME_DEFAULT_ROWS, |count| {
+        count.clamp(1, i64::from(HOME_MAX_ROWS)) as u8
+    }))
 }
 
 impl Default for Layout {
@@ -476,6 +492,8 @@ impl Default for Layout {
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
             heatmap_metric: Metric::default(),
+            model_rows: HOME_DEFAULT_ROWS,
+            session_rows: HOME_DEFAULT_ROWS,
         }
     }
 }
@@ -692,6 +710,14 @@ impl Settings {
         self.saved.heatmap_metric
     }
 
+    pub(super) fn model_row_count(&self) -> usize {
+        usize::from(self.saved.model_rows)
+    }
+
+    pub(super) fn session_row_count(&self) -> u8 {
+        self.saved.session_rows
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
@@ -738,6 +764,16 @@ impl Settings {
             ui.label("Heatmap color");
             ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Cost, "Cost");
             ui.selectable_value(&mut self.draft.heatmap_metric, Metric::Tokens, "Tokens");
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (title, rows) in [
+                ("Model rows", &mut self.draft.model_rows),
+                ("Session rows", &mut self.draft.session_rows),
+            ] {
+                let label = ui.label(title);
+                ui.add(egui::DragValue::new(rows).range(1..=HOME_MAX_ROWS))
+                    .labelled_by(label.id);
+            }
         });
         ui.add_space(9.0);
         ui.label(RichText::new("Visible sections in display order").color(muted(ui)));
@@ -793,6 +829,24 @@ impl Settings {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn home_row_counts_clamp_without_resetting_the_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home-layout.json");
+        let mut value = serde_json::to_value(Layout {
+            show_live_rate: true,
+            ..Layout::default()
+        })
+        .unwrap();
+        value["modelRows"] = serde_json::json!(75);
+        value["sessionRows"] = serde_json::json!(-1);
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let settings = Settings::open(root.path());
+        assert_eq!(settings.model_row_count(), usize::from(HOME_MAX_ROWS));
+        assert_eq!(settings.session_row_count(), 1);
+        assert!(settings.show_live_rate());
+    }
 
     #[test]
     fn middle_date_tab_setting_preserves_other_selections_and_unsaved_layout() {
@@ -974,6 +1028,11 @@ mod tests {
         );
         assert_eq!(previous_layout.middle_range(), Period::Month);
         assert_eq!(previous_layout.heatmap_metric(), Metric::Cost);
+        assert_eq!(
+            previous_layout.model_row_count(),
+            usize::from(HOME_DEFAULT_ROWS)
+        );
+        assert_eq!(previous_layout.session_row_count(), HOME_DEFAULT_ROWS);
         previous_layout.draft.show_live_rate = true;
         previous_layout
             .remember_middle_range(Period::Last30)
@@ -1003,6 +1062,8 @@ mod tests {
         draft.show_exact_trend_tokens = true;
         draft.active_days_range = ActiveDaysRange::Last12Months;
         draft.heatmap_metric = Metric::Tokens;
+        draft.model_rows = 12;
+        draft.session_rows = 32;
         draft.save(&path).unwrap();
         let reopened = Settings::open(&root);
         assert_eq!(reopened.default_range(), Period::Month);
@@ -1011,6 +1072,8 @@ mod tests {
         assert!(reopened.show_exact_trend_tokens());
         assert_eq!(reopened.active_days_range(), ActiveDaysRange::Last12Months);
         assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
+        assert_eq!(reopened.model_row_count(), 12);
+        assert_eq!(reopened.session_row_count(), 32);
         assert_eq!(
             reopened.sections().collect::<Vec<_>>(),
             [Section::Activity, Section::Models, Section::Summary]
