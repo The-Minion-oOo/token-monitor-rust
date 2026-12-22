@@ -1503,16 +1503,14 @@ fn scan_activity(
     if cancelled() {
         return Err("Activity check stopped.");
     }
-    let (history, retained_active_dates) = store.activity(calendar.day);
+    let archive = store.activity(calendar.day);
     let warning = warning.or_else(|| {
-        retained_active_dates
-            .is_none()
-            .then_some("Some retained activity days could not be read.")
+        (!archive.rolling_complete).then_some("Some retained activity days could not be read.")
     });
     Ok(ActivityReport {
-        history,
+        history: archive.history,
         warning,
-        retained_active_dates,
+        retained_active_dates: archive.active_dates,
     })
 }
 
