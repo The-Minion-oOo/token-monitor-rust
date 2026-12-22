@@ -23,7 +23,7 @@ use std::time::Duration;
 const FILE_LIMIT: u64 = 8 * 1024;
 const LIMITS_RIGHT_PADDING: f32 = 8.0;
 
-pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
+pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisplay) -> bool {
     let palette = Palette::workspace(ui);
     let rows = limit_rows(ui, quota);
     let populated = rows[0].is_some();
@@ -61,6 +61,7 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>) -> bool {
             draw_limit_rows(ui, &rows, &font, palette, |_| LimitPaint {
                 color: palette.text,
                 untouched: false,
+                display,
                 pace: None,
             });
         } else {
@@ -211,6 +212,7 @@ pub(super) struct LimitRow {
 pub(super) struct LimitPaint {
     pub(super) color: egui::Color32,
     pub(super) untouched: bool,
+    pub(super) display: LimitDisplay,
     pub(super) pace: Option<f32>,
 }
 
@@ -269,14 +271,19 @@ impl LimitRow {
         const INDENT: f32 = 17.0;
         const GAP: f32 = 8.0;
         let height = (font.size + 4.0).max(16.0);
-        let sense = if paint.pace.is_some() {
+        let stacked = paint.display == LimitDisplay::Bars;
+        let pace = paint
+            .pace
+            .filter(|_| paint.display == LimitDisplay::Default);
+        let sense = if pace.is_some() {
             egui::Sense::focusable_noninteractive()
         } else {
             egui::Sense::hover()
         };
+        let row_height = height + if stacked { 7.0 } else { 0.0 };
         let (row, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
-        if let Some(pace) = paint.pace {
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), sense);
+        if let Some(pace) = pace {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Group,
@@ -291,6 +298,9 @@ impl LimitRow {
             });
         }
         let label = |ui: &mut Ui, x, width, text: &str, color, align| {
+            if width <= 0.0 || text.is_empty() {
+                return;
+            }
             let rect =
                 egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(width, height));
             let label = egui::Label::new(RichText::new(text).font(font.clone()).color(color))
@@ -299,8 +309,12 @@ impl LimitRow {
             ui.put(rect, label);
         };
         let left = row.left() + INDENT;
-        let meter_left = left + name + reset + 2.0 * GAP;
+        let reading = reading.min((row.width() - LIMITS_RIGHT_PADDING).max(0.0));
         let reading_left = row.right() - reading - LIMITS_RIGHT_PADDING;
+        let available = reading_left - GAP - left;
+        let name = name.min(available.max(0.0));
+        let reset = reset.min((available - name - GAP).max(0.0));
+        let meter_left = left + name + reset + 2.0 * GAP;
         label(
             ui,
             left,
@@ -317,11 +331,20 @@ impl LimitRow {
             palette.secondary,
             egui::Align::Max,
         );
+        let (track_left, track_right, track_top) = if stacked {
+            (
+                left,
+                row.right() - LIMITS_RIGHT_PADDING,
+                row.top() + height + 1.0,
+            )
+        } else {
+            (meter_left, reading_left - GAP, row.center().y - 2.0)
+        };
         let track = egui::Rect::from_min_max(
-            egui::pos2(meter_left, row.center().y - 2.0),
-            egui::pos2(reading_left - GAP, row.center().y + 2.0),
+            egui::pos2(track_left, track_top),
+            egui::pos2(track_right, track_top + 4.0),
         );
-        if track.is_positive() {
+        if paint.display != LimitDisplay::Text && track.is_positive() {
             let opacity = if paint.untouched { 0.72 } else { 1.0 };
             ui.painter()
                 .rect_filled(track, 2.0, palette.text.gamma_multiply(0.13 * opacity));
@@ -345,7 +368,7 @@ impl LimitRow {
             paint.color,
             egui::Align::Max,
         );
-        paint.pace.filter(|_| track.is_positive()).map(|pace| {
+        pace.filter(|_| track.is_positive()).map(|pace| {
             let x = track.left() + track.width() * pace;
             LimitMarker {
                 line: [
@@ -429,6 +452,16 @@ pub(super) enum ActiveDaysRange {
     Last12Months,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum LimitDisplay {
+    Bars,
+    Text,
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
@@ -443,6 +476,8 @@ struct Layout {
     show_live_rate: bool,
     #[serde(default = "limits_default")]
     show_limits: bool,
+    #[serde(default)]
+    limit_display: LimitDisplay,
     #[serde(default)]
     show_exact_trend_tokens: bool,
     #[serde(default)]
@@ -489,6 +524,7 @@ impl Default for Layout {
             date_tabs: Vec::new(),
             show_live_rate: false,
             show_limits: true,
+            limit_display: LimitDisplay::default(),
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
             heatmap_metric: Metric::default(),
@@ -694,6 +730,10 @@ impl Settings {
         self.saved.show_limits
     }
 
+    pub(super) fn limit_display(&self) -> LimitDisplay {
+        self.saved.limit_display
+    }
+
     pub(super) fn show_live_rate(&self) -> bool {
         self.saved.show_live_rate
     }
@@ -741,6 +781,18 @@ impl Settings {
             })
             .inner;
         ui.checkbox(&mut self.draft.show_limits, "Show Codex limits");
+        ui.add_enabled_ui(self.draft.show_limits, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Limits display");
+                for (mode, name) in [
+                    (LimitDisplay::Default, "Default"),
+                    (LimitDisplay::Text, "Text"),
+                    (LimitDisplay::Bars, "Progress bars"),
+                ] {
+                    ui.selectable_value(&mut self.draft.limit_display, mode, name);
+                }
+            });
+        });
         ui.checkbox(&mut self.draft.show_live_rate, "Show live token rate");
         ui.horizontal_wrapped(|ui| {
             ui.label("Trend point values");
@@ -991,6 +1043,83 @@ mod tests {
     }
 
     #[test]
+    fn home_limit_display_keeps_readings_in_all_three_modes() {
+        fn draw(display: LimitDisplay) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+            let now = Utc::now();
+            let rows = [
+                Some(LimitRow::from_window(
+                    10080,
+                    0.0,
+                    Some(now + TimeDelta::days(5)),
+                    now,
+                )),
+                Some(LimitRow::from_window(300, 20.0, None, now)),
+            ];
+            let font = egui::FontId::monospace(17.0);
+            let mut output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(240.0, 120.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let palette = Palette::workspace(ui);
+                    draw_limit_rows(ui, &rows, &font, palette, |_| LimitPaint {
+                        color: palette.text,
+                        untouched: false,
+                        display,
+                        pace: None,
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let mut labels = Vec::new();
+            let mut meter_shapes = Vec::new();
+            for drawn in output.shapes {
+                match drawn.shape {
+                    egui::Shape::Text(text) => {
+                        labels.push((
+                            text.galley.text().to_owned(),
+                            text.galley.rect.translate(text.pos.to_vec2()),
+                        ));
+                    }
+                    egui::Shape::Rect(rect) if rect.rect.height() == 4.0 => {
+                        meter_shapes.push(rect.rect)
+                    }
+                    _ => {}
+                }
+            }
+            (labels, meter_shapes)
+        }
+
+        let (text_labels, text_meters) = draw(LimitDisplay::Text);
+        let (default_labels, inline_meters) = draw(LimitDisplay::Default);
+        let (bar_labels, stacked_meters) = draw(LimitDisplay::Bars);
+        assert_eq!(text_labels, default_labels);
+        for labels in [&text_labels, &bar_labels] {
+            assert_eq!(
+                labels
+                    .iter()
+                    .map(|(label, _)| label.as_str())
+                    .collect::<Vec<_>>(),
+                ["Weekly", "5d 0h", "100%", "Session", "80%"]
+            );
+            assert!(labels.windows(2).all(|labels| {
+                let (_, left) = labels[0];
+                let (_, right) = labels[1];
+                left.bottom() <= right.top() || left.right() < right.left()
+            }));
+        }
+        assert!(text_meters.is_empty());
+        assert_eq!(inline_meters.len(), 4);
+        assert_eq!(stacked_meters.len(), 4);
+        assert!(stacked_meters[0].top() > bar_labels[0].1.bottom());
+        assert!(stacked_meters[0].width() > inline_meters[0].width());
+    }
+
+    #[test]
     fn older_profile_starts_with_defaults_and_reopens_a_saved_layout() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1003,6 +1132,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let path = root.join("home-layout.json");
         assert_eq!(Settings::open(&root).default_range(), Period::Today);
+        assert_eq!(Settings::open(&root).limit_display(), LimitDisplay::Default);
         assert_eq!(
             Settings::open(&root).sections().collect::<Vec<_>>(),
             [
@@ -1021,6 +1151,7 @@ mod tests {
         assert!(!previous_layout.unreadable);
         assert!(!previous_layout.show_live_rate());
         assert!(previous_layout.show_limits());
+        assert_eq!(previous_layout.limit_display(), LimitDisplay::Default);
         assert!(!previous_layout.show_exact_trend_tokens());
         assert_eq!(
             previous_layout.active_days_range(),
@@ -1060,6 +1191,7 @@ mod tests {
         draft.default_range = Period::Month;
         draft.show_live_rate = true;
         draft.show_exact_trend_tokens = true;
+        draft.limit_display = LimitDisplay::Text;
         draft.active_days_range = ActiveDaysRange::Last12Months;
         draft.heatmap_metric = Metric::Tokens;
         draft.model_rows = 12;
@@ -1070,6 +1202,7 @@ mod tests {
         assert_eq!(reopened.middle_range(), Period::Last7);
         assert!(reopened.show_live_rate());
         assert!(reopened.show_exact_trend_tokens());
+        assert_eq!(reopened.limit_display(), LimitDisplay::Text);
         assert_eq!(reopened.active_days_range(), ActiveDaysRange::Last12Months);
         assert_eq!(reopened.heatmap_metric(), Metric::Tokens);
         assert_eq!(reopened.model_row_count(), 12);
@@ -1080,6 +1213,12 @@ mod tests {
         );
         Layout::default().save(&path).unwrap();
         assert_eq!(Settings::open(&root).saved, Layout::default());
+        let mut layout = serde_json::to_value(Layout::default()).unwrap();
+        layout["limitDisplay"] = serde_json::json!("future-mode");
+        fs::write(&path, serde_json::to_vec(&layout).unwrap()).unwrap();
+        let future = Settings::open(&root);
+        assert!(!future.unreadable);
+        assert_eq!(future.limit_display(), LimitDisplay::Default);
         fs::write(&path, b"{} malformed").unwrap();
         let mut malformed = Settings::open(&root);
         assert!(malformed.unreadable);

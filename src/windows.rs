@@ -3267,6 +3267,7 @@ impl TrayApp {
         };
         let mut sections = self.home_settings.sections().peekable();
         let limits = self.home_settings.show_limits();
+        let limit_display = self.home_settings.limit_display();
         let has_summary = self
             .home_settings
             .sections()
@@ -3329,7 +3330,7 @@ impl TrayApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut show_sessions = true;
-                if limits && !has_summary && home::limits(ui, self.quota) {
+                if limits && !has_summary && home::limits(ui, self.quota, limit_display) {
                     destination = Some(Page::CodexLimits);
                 }
                 while let Some(section) = sections.next() {
@@ -3398,7 +3399,7 @@ impl TrayApp {
                                     ui.label(RichText::new(status).color(muted(ui)));
                                 }
                             }
-                            if limits && home::limits(ui, self.quota) {
+                            if limits && home::limits(ui, self.quota, limit_display) {
                                 destination = Some(Page::CodexLimits);
                             }
                         }
