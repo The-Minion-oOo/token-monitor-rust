@@ -511,7 +511,7 @@ enum Control {
 }
 
 /// The footer's icon buttons.
-const FOOTER_CONTROL: egui::Vec2 = egui::vec2(34.0, 30.0);
+pub(super) const FOOTER_CONTROL: egui::Vec2 = egui::vec2(34.0, 30.0);
 
 pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
     let key = if open {
@@ -522,12 +522,6 @@ pub(super) fn settings_button(ui: &mut Ui, open: bool) -> egui::Response {
     let name = desktop_locale::text(ui, key);
     let icon = Control::Icon(icons::SETTINGS);
     control(ui, icon, name, open, true, FOOTER_CONTROL)
-}
-
-pub(super) fn refresh_button(ui: &mut Ui, visible: bool) -> egui::Response {
-    let name = desktop_locale::text(ui, Text::Refresh);
-    let icon = Control::Icon(icons::REFRESH);
-    control(ui, icon, name, false, visible, FOOTER_CONTROL)
 }
 
 fn control(

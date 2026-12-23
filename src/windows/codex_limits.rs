@@ -171,6 +171,15 @@ impl Limits {
         }
     }
 
+    /// Whether the last read worked, once it has ended.
+    pub fn outcome(&self) -> Option<bool> {
+        match self.state {
+            State::Reading(_) => None,
+            State::Failed(_) => Some(false),
+            State::Idle | State::Loaded(_) => Some(true),
+        }
+    }
+
     pub fn refresh(&mut self, ctx: &Context) {
         if !self.enabled() || matches!(self.state, State::Reading(_)) || self.switching.is_some() {
             return;

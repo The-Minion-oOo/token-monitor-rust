@@ -11,7 +11,8 @@ app-window, for the window icon.
 
 Token Monitor: https://github.com/Javis603/token-monitor
 The limits gauge, redrawn as lines from its settings icon, the sync method and connection
-icons, and the bell of the Quota alerts plugin. Its license is in the Token Monitor notice.
+icons, the refresh arrow and spinner, and the bell of the Quota alerts plugin. Its license
+is in the Token Monitor notice.
 
 The plain circle and the two window mode arrows were drawn for this app.
 

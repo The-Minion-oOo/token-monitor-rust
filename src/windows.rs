@@ -34,6 +34,7 @@ mod detail_tokens;
 mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
+mod footer;
 mod home;
 mod http;
 mod hub_receiver;
@@ -2213,6 +2214,8 @@ struct TrayApp {
     workspace_views: workspace_views::Settings,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
+    switcher: footer::Switcher,
+    refresh_button: footer::Refresh,
     /// Whether the view was opened from Home, which adds a way back.
     opened_from_home: bool,
     session_view: SessionView,
@@ -2389,6 +2392,8 @@ impl TrayApp {
             workspace_views: workspace_views::Settings::open(&state_root),
             billing: Arc::clone(&billing),
             page: Page::Usage,
+            switcher: footer::Switcher::default(),
+            refresh_button: footer::Refresh::default(),
             opened_from_home: false,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
@@ -2700,7 +2705,7 @@ impl TrayApp {
     }
 
     fn refresh(&mut self) {
-        self.message = Some("Refreshing usage…");
+        self.message = None;
         self.collector.refresh();
         if matches!(
             self.detail_view,
@@ -2772,6 +2777,7 @@ impl TrayApp {
         self.opened_from_home &= page == Page::Settings
             || (self.page == Page::Settings && page == self.settings.return_to);
         self.page = page;
+        self.refresh_button.leave();
         if let Some(limits) = self.limits(page) {
             limits.refresh(ctx);
         }
@@ -3632,181 +3638,6 @@ impl TrayApp {
         }
     }
 
-    fn workspace_navigation(&mut self, ui: &mut Ui, current: Page) {
-        let palette = Palette::workspace(ui);
-        let is_settings = self.page == Page::Settings;
-        let is_home = self.page == Page::Usage;
-        let show_usage_actions = is_home || matches!(self.page, Page::Tools | Page::Models);
-        let usage_period = self.period;
-        let local_sessions = current == Page::Sessions && !self.hub_receiver.remote_sessions();
-        let codex_limits = current == Page::CodexLimits;
-        let projects = current == Page::Projects && !is_settings;
-        let project_breakdown =
-            projects && self.project_view.show_breakdown(Local::now().date_naive());
-        let compact =
-            !is_settings && (show_usage_actions || local_sessions || codex_limits || projects);
-        egui::Panel::bottom("workspace-navigation")
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                top: 6,
-                bottom: 14,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                let share_picker_width = if project_breakdown {
-                    project_shares::picker_width(ui)
-                } else {
-                    0.0
-                };
-                let stacked_project_breakdown = project_breakdown
-                    && !project_shares::fits_workspace_footer(ui, share_picker_width);
-                if stacked_project_breakdown {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.project_view.breakdown.show(ui, share_picker_width);
-                    });
-                }
-                if local_sessions && !is_settings {
-                    self.session_view.tool_filters(ui, palette);
-                }
-                ui.horizontal(|ui| {
-                    let label = match current {
-                        Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => Text::Limits,
-                        Page::Dashboard => Text::Dashboard,
-                        Page::Projects => Text::Projects,
-                        Page::Sessions => Text::Sessions,
-                        Page::Tools => Text::Tools,
-                        Page::Models => Text::Models,
-                        Page::ProviderStatus => Text::Status,
-                        Page::Plugins => Text::Plugins,
-                        Page::Subscriptions => Text::Subscriptions,
-                        Page::TopUps => Text::TopUps,
-                        _ => Text::Home,
-                    };
-                    let name = desktop_locale::text(ui, label);
-                    let accessible = if is_settings {
-                        format!("{name} view menu")
-                    } else if compact {
-                        format!("{name} view and refresh menu")
-                    } else {
-                        name.to_owned()
-                    };
-                    let icon = workspace_views::icon(current);
-                    let switcher = view_switcher(ui, icon, name);
-                    switcher.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
-                    });
-                    egui::Popup::menu(&switcher).show(|ui| {
-                        let selected = self.workspace_views.visible().find_map(|(page, label)| {
-                            (page != current
-                                && ui.button(desktop_locale::text(ui, label)).clicked())
-                            .then_some(page)
-                        });
-                        if let Some(page) = selected {
-                            if page == Page::Dashboard {
-                                self.dashboard_tab = DashboardTab::Overview;
-                            }
-                            self.set_page(page, ui.ctx());
-                            ui.close();
-                        }
-                        if ui
-                            .button(desktop_locale::text(ui, Text::OpenDashboardWindow))
-                            .clicked()
-                        {
-                            self.open_dashboard_window(ui.ctx());
-                            ui.close();
-                        }
-                        if show_usage_actions {
-                            ui.separator();
-                            if ui
-                                .button(desktop_locale::text(ui, Text::RefreshUsage))
-                                .clicked()
-                            {
-                                self.refresh();
-                                if self.detail_view == Some(DetailView::Activity) {
-                                    self.refresh_detail();
-                                }
-                                ui.close();
-                            }
-                            if matches!(
-                                usage_period,
-                                Period::Today | Period::Month | Period::AllTime
-                            ) && ui
-                                .add_enabled(
-                                    !self.refreshing_prices,
-                                    egui::Button::new("Refresh prices"),
-                                )
-                                .on_hover_text(
-                                    "Download current pricing catalogs for local cost estimates.",
-                                )
-                                .clicked()
-                            {
-                                self.refreshing_prices = true;
-                                self.price_message = Some("Downloading pricing catalogs…");
-                                self.collector.refresh_prices();
-                                ui.close();
-                            }
-                        } else if compact {
-                            ui.separator();
-                            if ui.button(desktop_locale::text(ui, Text::Refresh)).clicked() {
-                                self.refresh_page(current, ui.ctx());
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let settings = chrome::settings_button(ui, is_settings);
-                        if settings.clicked() {
-                            let page = if is_settings { current } else { Page::Settings };
-                            self.set_page(page, ui.ctx());
-                        }
-                        if !matches!(
-                            current,
-                            Page::Subscriptions
-                                | Page::TopUps
-                                | Page::ProviderStatus
-                                | Page::Plugins
-                        ) {
-                            // Shown from the settings button, as on the desktop it follows.
-                            let near = settings.rect.expand2(egui::vec2(40.0, 4.0));
-                            let visible = is_settings
-                                || settings.has_focus()
-                                || ui.rect_contains_pointer(near);
-                            if chrome::refresh_button(ui, visible).clicked() {
-                                self.refresh_page(current, ui.ctx());
-                            }
-                        }
-                        if project_breakdown && !stacked_project_breakdown {
-                            self.project_view.breakdown.show(ui, share_picker_width);
-                        }
-                    });
-                });
-            });
-    }
-
-    fn refresh_page(&mut self, page: Page, ctx: &Context) {
-        if let Some(limits) = self.limits(page) {
-            limits.refresh(ctx);
-        } else if page == Page::Sessions && self.hub_receiver.remote_sessions() {
-            self.hub_receiver.refresh_sessions();
-        } else if matches!(page, Page::Sessions | Page::Projects) {
-            self.refresh_detail();
-        } else {
-            self.refresh();
-            let detail = match self.detail_view {
-                Some(DetailView::ModelTrends { pricing, .. }) => {
-                    page == Page::Dashboard && !pricing
-                }
-                Some(DetailView::Activity) => true,
-                _ => page == Page::Dashboard,
-            };
-            if detail {
-                self.refresh_detail();
-            }
-        }
-    }
-
     fn current_usage(&self) -> UsageView<'_> {
         UsageView::current(
             Local::now().date_naive(),
@@ -3856,6 +3687,7 @@ impl TrayApp {
         self.hub_observed_at = None;
         self.hub_stale = false;
         self.collection_error = None;
+        self.refresh_button.cancel(footer::Source::Usage);
         self.hub_session_days = None;
         self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
         self.hub_title_names = None;
@@ -4067,12 +3899,13 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.invalidate_activity_frame();
                     self.snapshot_saved = false;
                     self.message = None;
+                    self.refresh_button.at = Some(Local::now());
+                    self.refresh_button.settle(footer::Source::Usage, true);
                 }
                 Update::Cached(snapshot) => {
                     self.dashboard_window.invalidate_activity_frame();
                     self.snapshot = Some(snapshot);
                     self.snapshot_saved = true;
-                    self.message = Some("Refreshing usage…");
                 }
                 Update::History {
                     history,
@@ -4124,6 +3957,8 @@ impl eframe::App for TrayApp {
                     result,
                 } => {
                     if revision == self.detail_revision {
+                        self.refresh_button
+                            .settle(footer::Source::Detail, result.is_ok());
                         if self.dashboard_window.shows_activity()
                             && self.dashboard_window.shares_detail(self.detail_view)
                         {
@@ -4274,6 +4109,7 @@ impl eframe::App for TrayApp {
                     });
                 }
                 Update::Error(message) => {
+                    self.refresh_button.settle(footer::Source::Usage, false);
                     self.message = Some(message);
                     self.collection_error = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
@@ -5077,51 +4913,6 @@ fn format_rate(value: f64) -> String {
     } else {
         format_tokens(value.round() as u128)
     }
-}
-
-/// The footer's view button. Its chevron looks like a second button, but both open the menu.
-fn view_switcher(ui: &mut Ui, icon: icons::Icon, name: &str) -> egui::Response {
-    const CHEVRON: f32 = 24.0;
-    let look = Look::of(ui);
-    // A placeholder color lets the text follow the button state.
-    let text = RichText::new(name).color(egui::Color32::PLACEHOLDER);
-    let text = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (ui.available_width() * 0.52).clamp(100.0, 150.0) - CHEVRON - 38.0,
-        egui::TextStyle::Body,
-    );
-    let size = egui::vec2(text.size().x + 38.0 + CHEVRON, 30.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let open = egui::Popup::menu(&response).is_open();
-    let (fill, border, color) = if open || response.hovered() || response.has_focus() {
-        let border = if response.has_focus() { 0.9 } else { 0.24 };
-        (
-            look.tint(look.accent, 0.08),
-            look.tint(look.accent, border),
-            look.text,
-        )
-    } else {
-        (look.overlay(0.049), look.line(0.18), look.muted)
-    };
-    let painter = ui.painter();
-    let stroke = egui::Stroke::new(1.0, border);
-    painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
-    painter.vline(rect.right() - CHEVRON, rect.shrink(1.0).y_range(), stroke);
-    let square = |x: f32, size: f32| {
-        egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::Vec2::splat(size))
-    };
-    paint(painter, icon, square(rect.left() + 16.5, 15.0), color);
-    let chevron = if open {
-        icons::CHEVRON_UP
-    } else {
-        icons::CHEVRON_DOWN
-    };
-    let middle = rect.right() - CHEVRON / 2.0;
-    paint(painter, chevron, square(middle, 12.0), color);
-    let place = egui::pos2(rect.left() + 30.0, rect.center().y - text.size().y / 2.0);
-    painter.galley(place, text, color);
-    response
 }
 
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {

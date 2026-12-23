@@ -62,6 +62,10 @@ impl SessionsView {
         self.report.as_ref()?.as_ref().ok()?.title_generation
     }
 
+    pub(super) fn outcome(&self) -> Option<bool> {
+        self.report.as_ref().map(Result::is_ok)
+    }
+
     pub(super) fn refresh(&mut self) {
         self.serial = self.serial.wrapping_add(1);
         self.report = None;

@@ -1,8 +1,10 @@
 //! Short animations. Each one ends by itself, and none asks for another frame after that.
 
 use super::surface;
-use eframe::egui::{Id, Ui};
+use eframe::egui::emath::Rot2;
+use eframe::egui::{Color32, Id, Pos2, Stroke, Ui, Vec2};
 use std::hash::Hash;
+use std::time::Duration;
 
 /// Whether Windows shows animations.
 pub(super) fn allowed() -> bool {
@@ -25,6 +27,11 @@ fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
         }
     }
     curve(y1, y2, (low + high) / 2.0)
+}
+
+/// The CSS curve `ease`.
+fn ease(at: f64) -> f64 {
+    bezier([0.25, 0.1, 0.25, 1.0], at)
 }
 
 fn ease_slide(at: f64) -> f64 {
@@ -71,6 +78,33 @@ fn tween(ui: &Ui, id: Id, to: f64, seconds: f64, ease: fn(f64) -> f64, animated:
         ui.ctx().request_repaint();
     }
     value.unwrap_or(to)
+}
+
+/// The angle of an arrow that turns over while something is open.
+pub(super) fn turn(ui: &Ui, id: Id, open: bool, animated: bool) -> f32 {
+    let to = if open { std::f64::consts::PI } else { 0.0 };
+    tween(ui, id.with("turn"), to, 0.14, ease, animated) as f32
+}
+
+/// Eight spokes that fade around the circle and turn one spoke at a time.
+pub(super) fn spinner(ui: &Ui, center: Pos2, size: f32, color: Color32, animated: bool) {
+    const STEP: f64 = 0.9 / 8.0;
+    const FADE: [f32; 8] = [0.12, 0.16, 0.22, 0.30, 0.44, 0.62, 0.78, 0.95];
+    let step = if animated {
+        let time = ui.input(|input| input.time);
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(STEP - time % STEP));
+        (time / STEP) as usize % 8
+    } else {
+        0
+    };
+    let scale = size / 11.0;
+    for (spoke, fade) in FADE.into_iter().enumerate() {
+        let turn = Rot2::from_angle((spoke + step) as f32 * std::f32::consts::FRAC_PI_4);
+        let end = |far: f32| center + turn * Vec2::new(0.0, -far * scale);
+        let stroke = Stroke::new(1.3 * scale, color.gamma_multiply(fade));
+        ui.painter().line_segment([end(2.0), end(4.75)], stroke);
+    }
 }
 
 /// The position of a marker that slides to its new place.

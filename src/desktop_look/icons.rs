@@ -90,8 +90,12 @@ pub(crate) const ARROW_UP: Icon = line("M12 3 4 11h4.5v9h7v-9H20z");
 pub(crate) const ARROW_DOWN: Icon = line("M12 21l8-8h-4.5V4h-7v9H4z");
 pub(crate) const UNDO: Icon =
     line("M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11");
-pub(crate) const REFRESH: Icon =
-    line("M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5");
+pub(crate) const REFRESH: Icon = Icon(
+    1.0,
+    22.14,
+    3.4,
+    "M18.75 6.02A8.6 8.6 0 1 1 9.46 4.17M9.46 11.08V2.76H1",
+);
 pub(crate) const RESET: Icon = line("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5");
 pub(crate) const SETTINGS: Icon = line(
     "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
@@ -117,6 +121,8 @@ pub(crate) const HIDE: Icon = line(
     "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
 );
 pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
+pub(crate) const EXTERNAL_LINK: Icon =
+    line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
 pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
@@ -332,6 +338,7 @@ mod tests {
             HIDE,
             MORE,
             BELL,
+            EXTERNAL_LINK,
             ARROW_LEFT,
             SORT,
             SEARCH,

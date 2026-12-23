@@ -586,6 +586,11 @@ impl Receiver {
         self.sessions.ui(ui, &self.state);
     }
 
+    /// Whether the last session read worked, once it has ended.
+    pub(super) fn sessions_outcome(&self) -> Option<bool> {
+        self.sessions.outcome()
+    }
+
     pub(super) fn refresh_sessions(&mut self) {
         self.sessions.refresh();
     }

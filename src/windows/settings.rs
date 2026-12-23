@@ -379,6 +379,15 @@ impl TrayApp {
             Section::Collection => {
                 self.collection_ui(ui, frame);
                 fold_card(ui, "Models and pricing", "", None, |ui| {
+                    let idle = !self.refreshing_prices;
+                    if rows::button_row(ui, "Pricing catalogs", "Refresh prices", idle).clicked() {
+                        self.refreshing_prices = true;
+                        self.price_message = Some("Downloading pricing catalogs…");
+                        self.collector.refresh_prices();
+                    }
+                    if let Some(message) = self.price_message {
+                        rows::note(ui, message);
+                    }
                     let reports = self
                         .lifetime
                         .iter()

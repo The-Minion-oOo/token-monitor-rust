@@ -432,7 +432,7 @@ pub(super) fn rule(ui: &mut Ui) {
 }
 
 /// A hairline inside a section, which fades out at both ends.
-fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
+pub(super) fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
     let line = Look::of(ui).line(0.13);
     let mut mesh = egui::Mesh::default();
     for (index, (at, color)) in [
