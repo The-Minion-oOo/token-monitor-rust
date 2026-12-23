@@ -29,6 +29,8 @@ flowchart LR
 
 I replayed the four left and right placement cases on two extended displays at 100%. All four Rust cases preserved focus and updated from 400 to 660 Today tokens while Home was hidden. I also checked Javis v0.109.0’s 64 DIP always-visible rail on both edges. The configured single Javis item used 120 DIPs of vertical space. The three fixed Rust rows used 174 DIPs. The one-display, mixed-DPI, and direct pointer checks for this build remain open. [Focused replay](../benchmarks/windows_edge_dock.py) · [Javis placement source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/edgeDock/geometry.js)
 
+The Today card lists up to seven tools and grows to keep the cost above the hint. With more than seven, it shows the six largest and adds the rest together in one row. The rail stays in place while the card grows. Javis also shows six tools before its list scrolls. [Javis card list](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/edgeDock/dock.js#L2286)
+
 ### Reveal and card timing
 
 With auto-hide on, the dock shows a 6 × 72 DIP handle centered on the rail's resting position. The handle reveals the rail before a card opens. Moving between rows switches cards immediately once a card is open.

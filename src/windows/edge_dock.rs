@@ -9,7 +9,7 @@ use super::{
     surface::{Display, displays},
 };
 use crate::tray_quota::Observation;
-use crate::usage::{ModelReport, Snapshot};
+use crate::usage::{ByTool, ModelReport, Snapshot, Tool};
 use chrono::{Local, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use geometry::{Card, Edge};
@@ -82,6 +82,40 @@ struct Readouts {
     cards: [Vec<String>; 3],
     dark: bool,
     text_size: TextSize,
+}
+
+/// Today's total and cost surround the tools on the tallest card.
+#[cfg(test)]
+const MAX_CARD_ROWS: usize = MAX_TOOL_ROWS + 2;
+const MAX_TOOL_ROWS: usize = 7;
+
+fn tool_rows(counts: ByTool<u64>) -> Vec<String> {
+    let mut tools: Vec<_> = Tool::ALL
+        .into_iter()
+        .zip(counts)
+        .filter(|&(tool, count)| tool.is_core() || count > 0)
+        .collect();
+    if tools.len() > MAX_TOOL_ROWS {
+        tools.retain(|&(_, count)| count > 0);
+    }
+    let mut rest = Vec::new();
+    if tools.len() > MAX_TOOL_ROWS {
+        tools.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        rest = tools.split_off(MAX_TOOL_ROWS - 1);
+    }
+    let mut rows: Vec<_> = tools
+        .into_iter()
+        .map(|(tool, count)| format!("{} · {} tokens", tool.name(), format_tokens(count)))
+        .collect();
+    if !rest.is_empty() {
+        let total: u64 = rest.iter().map(|(_, count)| count).sum();
+        rows.push(format!(
+            "{} other tools · {} tokens",
+            rest.len(),
+            format_tokens(total)
+        ));
+    }
+    rows
 }
 
 type Usage<'a> = (
@@ -311,14 +345,7 @@ impl Dock {
         if let Some(snapshot) = snapshot {
             rail[0] = compact_tokens(snapshot.total);
             cards[0].push(format!("{} tokens", format_tokens(snapshot.total)));
-            for (tool, count) in crate::usage::Tool::ALL
-                .into_iter()
-                .zip(snapshot_totals(snapshot))
-            {
-                if tool.is_core() || count > 0 {
-                    cards[0].push(format!("{} · {} tokens", tool.name(), format_tokens(count)));
-                }
-            }
+            cards[0].extend(tool_rows(snapshot_totals(snapshot)));
             if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
                 let (label, unpriced) =
                     super::estimated_cost(report, currency, super::Language::English);
@@ -431,6 +458,35 @@ mod tests {
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Err(SAVE_FAILED));
         assert!(!dock.checked(Shortcut::Toggle));
         assert_eq!(dock.draft, draft);
+    }
+
+    #[test]
+    fn today_lists_every_tool_until_the_smallest_share_one_row() {
+        let mut counts = crate::usage::core_counts(140, 260);
+        for extra in 0..=Tool::ALL.len() - 2 {
+            if extra > 0 {
+                counts[extra + 1] = extra as u64;
+            }
+            let rows = tool_rows(counts);
+            assert_eq!(rows.len(), (extra + 2).min(MAX_TOOL_ROWS));
+            if extra + 2 <= MAX_TOOL_ROWS {
+                assert_eq!(
+                    rows[..2],
+                    ["Codex · 140 tokens", "Claude Code · 260 tokens"]
+                );
+                assert!(!rows.iter().any(|row| row.contains("other tools")));
+            } else {
+                assert_eq!(rows[0], "Claude Code · 260 tokens");
+                let hidden = extra as u64 - 4;
+                assert_eq!(
+                    rows[MAX_TOOL_ROWS - 1],
+                    format!(
+                        "{hidden} other tools · {} tokens",
+                        format_tokens(hidden * (hidden + 1) / 2)
+                    )
+                );
+            }
+        }
     }
 
     #[test]
