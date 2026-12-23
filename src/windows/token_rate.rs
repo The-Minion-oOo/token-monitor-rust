@@ -105,7 +105,7 @@ impl Pill {
 
         let mut switch = response.clicked();
         let open = self.opens(ui, &response);
-        self.focus = response.has_focus();
+        let focused = std::mem::replace(&mut self.focus, response.has_focus());
         if open {
             let room = ui.ctx().content_rect();
             let width = CARD.min(room.width() - 24.0);
@@ -141,6 +141,10 @@ impl Pill {
                 switch |= popup.inner.clicked();
             }
         }
+        if focused && !self.focus {
+            // The card closes in the next frame.
+            ui.ctx().request_repaint();
+        }
         switch
     }
 
@@ -166,9 +170,6 @@ impl Pill {
             }
         }
         self.dismissed &= near;
-        if self.focus && !button.has_focus() {
-            ui.ctx().request_repaint();
-        }
         let open = near && !self.dismissed;
         if !open {
             self.card = None;
@@ -672,11 +673,20 @@ mod tests {
         assert!(window.pill.card.is_some());
         window.key(Key::Tab);
         assert!(window.pill.focus && window.pill.card.is_some());
+        for _ in 0..5 {
+            window.frame(vec![]);
+        }
+        // Only the end of the reading asks for another frame.
+        assert!(window.repaint > Duration::from_secs(5));
         window.key(Key::Enter);
         assert_eq!(window.unit, RateUnit::TokensPerMinute);
         window.key(Key::Escape);
         window.frame(vec![]);
         assert!(window.pill.card.is_none() && window.pill.dismissed);
+        for _ in 0..5 {
+            window.frame(vec![]);
+        }
+        assert!(window.repaint > Duration::from_secs(5));
         // It opens again after the pointer comes and goes.
         window.ctx.memory_mut(|memory| {
             let focused = memory.focused().unwrap();
