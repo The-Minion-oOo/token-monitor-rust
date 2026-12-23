@@ -1039,36 +1039,114 @@ fn the_collector_corrects_saved_history() {
     wait(120);
 }
 
+/// Records days as the collector does and reads them back from their files.
+struct Saved {
+    root: tempfile::TempDir,
+    zone: String,
+    today: chrono::NaiveDate,
+}
+
+impl Saved {
+    fn new() -> Self {
+        let calendar = Calendar::read().unwrap();
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            zone: calendar.zone,
+            today: calendar.day,
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.root.path(), "fixture", &self.zone)
+    }
+
+    fn snapshot(&self, age: u64, rows: &[Value]) -> crate::usage::Snapshot {
+        let day = self.today - chrono::Days::new(age);
+        let bytes = report(rows).to_string();
+        crate::usage::read_usage(
+            serde_json::from_str(&bytes).unwrap(),
+            day,
+            "client,session,model",
+            None,
+        )
+        .unwrap()
+    }
+
+    fn totals(&self) -> Vec<u64> {
+        let days = self.store().history(self.today).days;
+        days.iter().map(|day| day.tokens.iter().sum()).collect()
+    }
+}
+
+fn claim(by_opencode: bool) -> Vec<Claim> {
+    vec![Claim {
+        session: ClaudeSession {
+            claude: "one".into(),
+            opencode: "o".into(),
+        },
+        by_opencode,
+    }]
+}
+
+#[test]
+fn a_session_continued_in_the_other_tool_keeps_its_earlier_days() {
+    for (first, second, by_opencode) in [
+        (("claude", "one"), ("opencode", "o"), true),
+        (("opencode", "o"), ("claude", "one"), false),
+    ] {
+        let saved = Saved::new();
+        let (first, second) = (
+            |tokens| row(first.0, first.1, tokens),
+            |tokens| row(second.0, second.1, tokens),
+        );
+        let mut store = saved.store();
+        for age in [2, 1, 0] {
+            store.record(&saved.snapshot(age, &[first(100)])).unwrap();
+        }
+        // Only the last two days have usage in the other tool, and one of them has no tokens.
+        store.claim(claim(by_opencode));
+        store.record(&saved.snapshot(2, &[])).unwrap();
+        store.record(&saved.snapshot(1, &[second(0)])).unwrap();
+        store.record(&saved.snapshot(0, &[second(120)])).unwrap();
+        assert_eq!(saved.totals(), [100, 100, 120]);
+    }
+}
+
+#[test]
+fn an_empty_scan_drops_a_claimed_session_only_beside_its_saved_replacement() {
+    for by_opencode in [true, false] {
+        let saved = Saved::new();
+        let (claude, opencode) = (row("claude", "one", 100), row("opencode", "o", 120));
+        let mut store = saved.store();
+        // Usage without a session must survive too.
+        let mut alone = saved.snapshot(2, std::slice::from_ref(&claude));
+        alone.tools.get_mut(&Tool::Claude).unwrap().input += 7;
+        store.record(&alone).unwrap();
+        let alone = saved.snapshot(1, std::slice::from_ref(&opencode));
+        store.record(&alone).unwrap();
+        store
+            .record(&saved.snapshot(0, &[claude, opencode]))
+            .unwrap();
+        assert_eq!(saved.totals(), [107, 120, 220]);
+        store.claim(claim(by_opencode));
+        for age in [2, 1, 0] {
+            store.settle(&saved.snapshot(age, &[])).unwrap();
+        }
+        let left = if by_opencode { 120 } else { 100 };
+        assert_eq!(saved.totals(), [107, 120, left]);
+    }
+}
+
 #[test]
 fn a_claim_keeps_every_row_the_scan_still_counts() {
-    let root = tempfile::tempdir().unwrap();
-    let calendar = Calendar::read().unwrap();
-    let mut fixture = Fixture::new();
-    let mut store = Store::new(root.path(), "fixture", &calendar.zone);
-    let claim = |by_opencode| {
-        vec![Claim {
-            session: ClaudeSession {
-                claude: "one".into(),
-                opencode: "o".into(),
-            },
-            by_opencode,
-        }]
-    };
-    let mut record = |rows: &[Value], by_opencode| {
-        fixture.scanner(&report(rows), &report(&[]));
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
-        store.claim(claim(by_opencode));
-        let total = store.record(&today.snapshot).unwrap();
-        total.tokens.iter().sum::<u64>()
-    };
-    assert_eq!(record(&[row("opencode", "o", 7)], true), 7);
-    // Claude Code's logs no longer hold the session either.
-    assert_eq!(record(&[], false), 7);
-    // A row that the scan still counts always stays.
+    let saved = Saved::new();
     let both = [row("opencode", "o", 7), row("claude", "one", 3)];
-    assert_eq!(record(&both, true), 10);
-    assert_eq!(record(&both, false), 10);
+    let mut store = saved.store();
+    for by_opencode in [true, false] {
+        store.claim(claim(by_opencode));
+        store.record(&saved.snapshot(0, &both)).unwrap();
+        assert_eq!(saved.totals(), [10]);
+    }
 }
 
 #[test]

@@ -395,7 +395,8 @@ impl Day {
         Ok(changed)
     }
 
-    /// Drops the row that the current scan replaced with the other tool's.
+    /// Drops one tool's row when the other tool has usage for the same session that day.
+    /// Without that, the saved row is the only record, so it stays.
     fn settle(&mut self, snapshot: &Snapshot, claims: &[Claim]) -> bool {
         if claims.is_empty() {
             return false;
@@ -406,20 +407,25 @@ impl Day {
             .map(|row| (row.tool, row.id.as_str()))
             .collect();
         let mut changed = false;
-        for Claim {
-            session,
-            by_opencode,
-        } in claims
-        {
-            let claude = (Tool::Claude, session.claude.as_str());
-            let opencode = (Tool::OpenCode, session.opencode.as_str());
-            let (tool, id) = if *by_opencode { claude } else { opencode };
-            if current.contains(&(tool, id)) || !(*by_opencode || current.contains(&claude)) {
-                continue;
-            }
-            if let Some(counts) = self.tools.get_mut(&tool) {
-                changed |= counts.sessions.remove(id).is_some();
-                counts.session_parts.remove(id);
+        for claim in claims {
+            let claude = (Tool::Claude, claim.session.claude.as_str());
+            let opencode = (Tool::OpenCode, claim.session.opencode.as_str());
+            let (kept, dropped) = if claim.by_opencode {
+                (opencode, claude)
+            } else {
+                (claude, opencode)
+            };
+            let replaced = self
+                .tools
+                .get(&kept.0)
+                .and_then(|counts| counts.sessions.get(kept.1))
+                .is_some_and(|&tokens| tokens > 0);
+            if replaced
+                && !current.contains(&dropped)
+                && let Some(counts) = self.tools.get_mut(&dropped.0)
+            {
+                changed |= counts.sessions.remove(dropped.1).is_some();
+                counts.session_parts.remove(dropped.1);
             }
         }
         changed
@@ -593,9 +599,19 @@ impl Store {
         self.claims = claims;
     }
 
-    /// Whether an empty scan of `day` can still correct a saved one.
-    pub(crate) fn settles(&self, day: NaiveDate) -> bool {
-        !self.claims.is_empty() && self.day_path(day).is_file()
+    /// Applies the claims to a saved day whose logs are gone, and changes nothing else.
+    pub(crate) fn settle(&self, snapshot: &Snapshot) -> io::Result<()> {
+        if self.claims.is_empty() || self.live.is_some() || !self.day_path(snapshot.day).is_file() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        if let Some(mut data) = self.recover_day(snapshot.day)?
+            && data.settle(snapshot, &self.claims)
+        {
+            let (bytes, _) = self.encode_day(&mut data, FILE_LIMIT)?;
+            self.write(&self.day_path(snapshot.day), &bytes)?;
+        }
+        Ok(())
     }
 
     fn day_path(&self, day: NaiveDate) -> PathBuf {

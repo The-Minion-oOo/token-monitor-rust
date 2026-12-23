@@ -1579,10 +1579,11 @@ fn scan_activity(
                     break;
                 }
                 let empty = day.total == 0 && day.sessions.is_empty();
-                if empty && config.preserve_deleted && !store.settles(day.day) {
-                    continue;
-                }
-                saved &= store.record(&day).is_ok();
+                saved &= if empty && config.preserve_deleted {
+                    store.settle(&day).is_ok()
+                } else {
+                    store.record(&day).is_ok()
+                };
             }
             saved
                 .then_some(())
