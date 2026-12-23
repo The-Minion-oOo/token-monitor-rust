@@ -27,7 +27,7 @@ fn log_rank(name: &str) -> Option<u64> {
     }
 }
 
-fn reader(file: File) -> io::Result<Box<dyn Read>> {
+pub(super) fn reader(file: File) -> io::Result<Box<dyn Read>> {
     let mut file = BufReader::new(file);
     if file.fill_buf()?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;

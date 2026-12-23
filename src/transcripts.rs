@@ -6,6 +6,7 @@ mod pi;
 mod reasonix;
 mod sqlite;
 
+use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -163,6 +164,17 @@ pub struct TitleCache {
     claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
     codex: CodexTitles,
     home: HomeWalk,
+    folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Walk {
+    /// Every transcript, with its title.
+    Details,
+    /// Stops once each transcript is found, and continues after an interruption.
+    Home,
+    /// Stops once each transcript is found, without reading titles.
+    Locate,
 }
 
 /// Where an interrupted Home lookup continues, so a large source is still covered.
@@ -398,7 +410,7 @@ impl TitleCache {
         if sessions.iter().any(|s| s.tool == Tool::OpenCode) {
             opencode::add_sources(config, sessions, sources, &cancelled);
         }
-        if !self.scan_roots(roots, &mut catalog, false, &cancelled) {
+        if !self.scan_roots(roots, &mut catalog, Walk::Details, &cancelled) {
             return catalog;
         }
         buddy_extension::add_sources(config, sessions, &mut catalog.sources, &cancelled);
@@ -450,7 +462,7 @@ impl TitleCache {
         let complete = self.scan_roots(
             config.roots().filter(|(tool, _)| tool.is_core()),
             &mut catalog,
-            true,
+            Walk::Home,
             &cancelled,
         );
         catalog.more_titles |= !complete;
@@ -461,14 +473,17 @@ impl TitleCache {
         &mut self,
         roots: impl Iterator<Item = (Tool, PathBuf)>,
         catalog: &mut Catalog,
-        stop_at_match: bool,
+        purpose: Walk,
         cancelled: &impl Fn() -> bool,
     ) -> bool {
         let sources = &mut catalog.sources;
         let mut title_deadline = None;
-        let mut walk = std::mem::take(&mut self.home);
-        if !stop_at_match || !walk.keys.iter().eq(sources.keys()) {
-            walk = HomeWalk::default();
+        let mut walk = HomeWalk::default();
+        if purpose == Walk::Home {
+            let previous = std::mem::take(&mut self.home);
+            if previous.keys.iter().eq(sources.keys()) {
+                walk = previous;
+            }
         }
         for (key, mut source) in walk.found {
             let Some(transcript) = &mut source.transcript else {
@@ -513,7 +528,7 @@ impl TitleCache {
                 let waiting = directories.len();
                 for entry in entries.flatten() {
                     if cancelled() {
-                        if stop_at_match {
+                        if purpose == Walk::Home {
                             // This folder starts again, without the subfolders it had added.
                             directories.truncate(waiting);
                             directories.push((dir, depth));
@@ -573,7 +588,7 @@ impl TitleCache {
                                 len: meta.len(),
                                 backing: Backing::Jsonl,
                             };
-                            if tool == Tool::Claude {
+                            if tool == Tool::Claude && purpose != Walk::Locate {
                                 let (title, pending) =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 source.title = title;
@@ -581,7 +596,7 @@ impl TitleCache {
                             }
                             source.transcript = Some(transcript);
                             remaining -= 1;
-                            if stop_at_match && remaining == 0 {
+                            if purpose != Walk::Details && remaining == 0 {
                                 break 'roots;
                             }
                         }
@@ -589,12 +604,72 @@ impl TitleCache {
                 }
             }
         }
-        let retained: BTreeSet<_> = sources
-            .values()
-            .filter_map(|row| row.transcript.as_ref().map(|t| &t.path))
-            .collect();
-        self.claude.retain(|path, _| retained.contains(path));
+        if purpose != Walk::Locate {
+            let retained: BTreeSet<_> = sources
+                .values()
+                .filter_map(|row| row.transcript.as_ref().map(|t| &t.path))
+                .collect();
+            self.claude.retain(|path, _| retained.contains(path));
+        }
         true
+    }
+
+    /// The folder each session's transcript recorded. A transcript is read again once it changes.
+    pub(crate) fn working_folders<R: Iterator<Item = (Tool, PathBuf)>>(
+        &mut self,
+        config: &Config,
+        sessions: BTreeSet<(Tool, String)>,
+        roots: impl FnOnce() -> R,
+        running: &RunningDistributions,
+        cancelled: &impl Fn() -> bool,
+    ) -> Vec<((Tool, String), String)> {
+        let mut catalog = Catalog {
+            sources: Sources::new(),
+            more_titles: false,
+        };
+        for key in &sessions {
+            if cancelled() {
+                return Vec::new();
+            }
+            if let Some((transcript, folder)) = self.folders.get_mut(key) {
+                if !running.reaches(&transcript.path) {
+                    continue;
+                }
+                let mut current = transcript.clone();
+                if current.refresh_stamp() {
+                    if current != *transcript
+                        && let Ok(found) = working_folder(&current)
+                    {
+                        (*transcript, *folder) = (current, found);
+                    }
+                    continue;
+                }
+            }
+            catalog
+                .sources
+                .insert(key.clone(), SessionSource::default());
+        }
+        if !catalog.sources.is_empty() {
+            let tools: BTreeSet<_> = catalog.sources.keys().map(|(tool, _)| *tool).collect();
+            let roots = roots().filter(|(tool, _)| tools.contains(tool));
+            self.scan_roots(roots, &mut catalog, Walk::Locate, cancelled);
+            dsh::add_sources(config, &mut catalog.sources, cancelled);
+        }
+        for (key, source) in catalog.sources {
+            if let Some(transcript) = source.transcript
+                && !cancelled()
+                && let Ok(folder) = working_folder(&transcript)
+            {
+                self.folders.insert(key, (transcript, folder));
+            }
+        }
+        sessions
+            .into_iter()
+            .filter_map(|key| {
+                let folder = self.folders.get(&key)?.1.clone()?;
+                Some((key, folder))
+            })
+            .collect()
     }
 
     fn claude_title(
@@ -798,6 +873,37 @@ impl CodexTitles {
         }
         !self.done
     }
+}
+
+fn working_folder(source: &Transcript) -> io::Result<Option<String>> {
+    let input = dsh::reader(source.open()?)?.take(256 * 1024);
+    let mut folder = None;
+    for_reader(
+        input,
+        0,
+        || false,
+        |line| {
+            if let Ok(record) = serde_json::from_slice::<Value>(line) {
+                let record = record
+                    .get("payload")
+                    .filter(|payload| payload.is_object())
+                    .unwrap_or(&record);
+                folder = [
+                    "cwd",
+                    "project_path",
+                    "projectPath",
+                    "workingDirectory",
+                    "working_directory",
+                ]
+                .into_iter()
+                .filter_map(|name| record[name].as_str().map(str::trim))
+                .find(|path| !path.is_empty())
+                .map(str::to_owned);
+            }
+            folder.is_none()
+        },
+    )?;
+    Ok(folder)
 }
 
 fn transcript_id(tool: Tool, stem: &str) -> &str {

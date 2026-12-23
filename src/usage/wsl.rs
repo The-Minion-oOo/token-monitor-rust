@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, ErrorKind, Read};
@@ -561,14 +562,24 @@ fn distribution_name(path: &Path) -> Option<&str> {
         .flatten()
 }
 
-pub(crate) fn path_is_available(path: &Path) -> bool {
-    distribution_name(path).is_none_or(|requested| {
-        running_distros().is_ok_and(|names| {
-            names
+/// The running distributions, listed once when a WSL path first needs them. Opening a path in a
+/// stopped distribution would start it.
+#[derive(Default)]
+pub(crate) struct RunningDistributions(OnceCell<Vec<String>>);
+
+impl RunningDistributions {
+    pub(crate) fn reaches(&self, path: &Path) -> bool {
+        distribution_name(path).is_none_or(|requested| {
+            self.0
+                .get_or_init(|| running_distros().unwrap_or_default())
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(requested))
         })
-    })
+    }
+}
+
+pub(crate) fn path_is_available(path: &Path) -> bool {
+    RunningDistributions::default().reaches(path)
 }
 
 fn child_directories<I: Iterator<Item = io::Result<DirEntry>>>(

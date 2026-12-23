@@ -1,5 +1,5 @@
 use super::{
-    Calendar, Config, SESSION_WORKSPACE_GROUP, Session, TitleCache, agent_sources, project_entries,
+    Calendar, Config, ProjectRoots, Projects, Session, TitleCache, agent_sources, project_entries,
     read_projects, read_usage, session_source_roots,
 };
 use crate::projects::{ProjectRange, ProjectReport};
@@ -36,10 +36,12 @@ pub(super) fn scan(
     range: ProjectRange,
     titles: &mut TitleCache,
     agents: &agent_sources::AgentRoots,
+    project_roots: &mut ProjectRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<WorkReport, &'static str> {
     let report = project_entries(config, calendar, range, &cancelled)?;
-    let projects = read_projects(&report, calendar.day, range)?;
+    let folders = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
+    let projects = read_projects(&report, &folders, calendar.day, range)?;
     let scanner_titles: BTreeMap<_, _> = report
         .sessions
         .iter()
@@ -53,7 +55,7 @@ pub(super) fn scan(
             })
         })
         .collect();
-    let usage = read_usage(report, calendar.day, SESSION_WORKSPACE_GROUP, None)?;
+    let usage = read_usage(report, calendar.day, Some(&folders), None)?;
     let candidates = &usage.sessions[..usage.sessions.len().min(TITLE_CANDIDATES)];
     let mut catalog = titles.scan(
         config,
