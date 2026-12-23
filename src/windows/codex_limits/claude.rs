@@ -128,6 +128,14 @@ pub(in crate::windows) fn record(
         },
         profile,
     };
+    let has_reading = |quota: &DashboardQuota| quota.windows().next().is_some();
+    if !has_reading(&saved.quota)
+        && profile_json::read_limited::<Saved>(&path(home), SNAPSHOT_LIMIT)
+            .is_ok_and(|last| last.profile == saved.profile && has_reading(&last.quota))
+    {
+        // Keep the last reading with its own check time, so it still expires.
+        return Ok(());
+    }
     profile_json::write(&path(home), &saved)?;
     let display: Vec<_> = [
         (&saved.quota.five_hour, "5h"),
@@ -171,9 +179,44 @@ pub(super) fn read(home: &Path) -> Result<Snapshot, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Utc, dashboard_quota, path, profile_json};
+    use super::{Duration, Utc, dashboard_quota, path, profile_json, record};
     use chrono::{DateTime, TimeDelta};
     use serde_json::json;
+
+    #[test]
+    fn a_payload_without_limits_keeps_the_last_reading_of_the_same_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let reset = (Utc::now() + TimeDelta::hours(2)).timestamp();
+        let window = |used: f64| json!({ "used_percentage": used, "resets_at": reset });
+        let send = |profile: &str, payload: serde_json::Value| {
+            record(
+                dir.path(),
+                Some(profile.into()),
+                payload.to_string().as_bytes(),
+                Vec::new(),
+            )
+            .unwrap();
+            dashboard_quota(dir.path()).unwrap()
+        };
+        let both =
+            json!({ "rate_limits": { "five_hour": window(12.0), "seven_day": window(34.5) } });
+        let first = send("work", both);
+        assert_eq!(first.windows().count(), 2);
+        assert_eq!(send("work", json!({})), first);
+        assert_eq!(send("work", json!({ "rate_limits": null })), first);
+
+        // A window missing from a real reading is not carried under the new check time.
+        let weekly = send(
+            "work",
+            json!({ "rate_limits": { "seven_day": window(35.0) } }),
+        );
+        assert!(weekly.checked >= first.checked);
+        assert_eq!(
+            weekly.windows().map(|w| w.minutes).collect::<Vec<_>>(),
+            [10080]
+        );
+        assert_eq!(send("personal", json!({})).windows().count(), 0);
+    }
 
     #[test]
     fn dashboard_read_ignores_profiles_and_expires_each_window_independently() {

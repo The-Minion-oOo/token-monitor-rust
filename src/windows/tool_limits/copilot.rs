@@ -315,7 +315,7 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
         }
         if quota.entitlement_requests <= 0
             || quota.used_requests < 0
-            || !(0.0..=100.0).contains(&quota.remaining_percentage)
+            || !quota.remaining_percentage.is_finite()
         {
             continue;
         }
@@ -330,15 +330,18 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
                         .map(|date| date.and_utc())
                 })
         });
-        let mut row = meter(
-            label,
-            Amount::Used(100.0 - quota.remaining_percentage),
-            reset,
-        );
-        row.detail = Some(format!(
+        // The reference app caps the meter and reports the full overage beside it.
+        let used = (100.0 - quota.remaining_percentage).max(0.0);
+        let mut row = meter(label, Amount::Used(used.min(100.0)), reset);
+        let requests = format!(
             "{} of {} requests used",
             quota.used_requests, quota.entitlement_requests
-        ));
+        );
+        row.detail = Some(if used > 100.0 {
+            format!("{}% used · {requests}", used.round())
+        } else {
+            requests
+        });
         rows.push(row);
     }
     if rows.is_empty() {

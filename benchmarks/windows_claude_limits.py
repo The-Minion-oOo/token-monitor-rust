@@ -109,6 +109,9 @@ def check(exe, scanner, mapper, root):
         snapshot.write_text(json.dumps(saved), encoding='utf-8')
         expect('stale', [])
         write(None)
+        assert json.loads(snapshot.read_text(encoding='utf-8')) == saved
+        snapshot.unlink()
+        write(None)
         expect('empty', [])
         send_command(process, 'quit')
         assert process.wait(timeout=10) == 0

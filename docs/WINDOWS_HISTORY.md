@@ -41,6 +41,8 @@ The app can show a saved Today snapshot while checking the current logs when the
 
 By default, the last verified daily counts are kept in the local app profile under `%LOCALAPPDATA%\TokenMonitorRust\usage`. A lower count or explicit zero from Tokscale replaces the saved count for that session and day. When an identifiable session disappears from the source, the archive retains its last verified count for that day. Tokscale can also preserve previously observed turns from compacted Claude Code transcripts. The active archive keeps 400 calendar days. History saved for one set of sources and one time zone has its own scope. The archive contains usage metadata and token counts. [Collection and retention settings](WINDOWS_COLLECTION.md)
 
+If a saved day is damaged, the app renames its file to something like `2026-12-11.unreadable-1.json` in the same folder and rebuilds the day from the current logs. Counts for sessions whose logs were already removed can’t be rebuilt, so that day may show less usage than before. A day with no current logs shows as unavailable. The activity calendar and Sessions note that saved history is incomplete while a renamed file from the last 400 days is there. Delete the file to clear the note. If Windows can’t open a file, or another app version wrote it in a different format, the file stays in place and the app tries again.
+
 ## Large fixture comparison
 
 I reused the 3,160-session Windows fixture, pinned Tokscale scanner, and process-tree sampler from the [desktop baseline](WINDOWS_BASELINE.md) and the [tray prototype](WINDOWS_PROTOTYPE.md). The history build also verifies Yesterday, This Month, and Last 30 Days at startup and after every scripted turn.
