@@ -9,6 +9,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::serve::Listener as _;
 use axum::{
     Json, Router,
     routing::{delete, get, post},
@@ -32,6 +33,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 mod devices;
 pub(crate) mod fixed_ranges;
 pub(crate) mod history;
+mod listener;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
 pub(crate) mod shared_settings;
@@ -310,7 +312,7 @@ struct ServerState {
 }
 
 pub(crate) struct Server {
-    listener: tokio::net::TcpListener,
+    listener: listener::Bounded,
     state: ServerState,
 }
 
@@ -318,7 +320,7 @@ impl Server {
     pub(crate) fn open(settings: HubSettings, standalone: bool) -> io::Result<Self> {
         let listener = TcpListener::bind(settings.bind)?;
         listener.set_nonblocking(true)?;
-        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let listener = listener::Bounded::new(tokio::net::TcpListener::from_std(listener)?);
         let uploads = uploads::Uploads::default();
         let mut initial = LatestSnapshot {
             standalone,

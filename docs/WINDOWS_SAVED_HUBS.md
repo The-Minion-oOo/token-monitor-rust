@@ -4,7 +4,7 @@ Open **Settings → Multi-device Sync**. Enter the address, secret and an option
 
 Choose a row under **Saved Hubs**, then choose **Connect saved Hub**, **Edit saved Hub**, or **Remove saved Hub**. The name above the usage total belongs to the active connection. Editing a Hub at the same address can keep its existing secret. Enter a fresh secret when changing the address. Windows protects each saved credential for the current user, with the saved profile ID and address bound to it. [Windows Data Protection API](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
-The receiver clears the old usage when a switch succeeds. Removing the active saved Hub leaves the receiver disconnected and selects a remaining entry for the next manual connection. Javis v0.108.0 switches to its first remaining profile on removal. A saved secret rejected by the Hub pauses automatic reconnect until the next manual connection. [Javis profile behavior](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/hubProfiles.js)
+The receiver clears the old usage when a switch succeeds. Removing the active saved Hub leaves the receiver disconnected and selects a remaining entry for the next manual connection. Javis v0.108.0 switches to its first remaining profile on removal. A saved secret rejected by the Hub pauses automatic reconnect until the next manual connection. Other replies, such as a proxy page while the Hub restarts, are retried. Redirects are never followed. [Javis profile behavior](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/hubProfiles.js)
 
 ## Share local usage
 

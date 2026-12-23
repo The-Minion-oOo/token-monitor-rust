@@ -4220,6 +4220,9 @@ impl eframe::App for TrayApp {
                 }
             }
         }
+        if let Some(settings) = &mut self.android_sync {
+            publish_hub |= settings.poll(ctx, &mut self.hub);
+        }
         if publish_hub {
             self.publish_hub();
         }

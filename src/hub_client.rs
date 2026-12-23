@@ -511,9 +511,6 @@ async fn read_stream(
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Status::Unauthorized;
     }
-    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-        return Status::Reconnecting;
-    }
     let event_stream = response
         .headers()
         .get(CONTENT_TYPE)
@@ -526,8 +523,10 @@ async fn read_stream(
                 .trim()
                 .eq_ignore_ascii_case("text/event-stream")
         });
+    // A proxy can answer with its own page or a redirect while the Hub restarts.
+    // Redirects are never followed, so the secret stays with the saved address.
     if status != StatusCode::OK || !event_stream {
-        return Status::Rejected;
+        return Status::Reconnecting;
     }
 
     let mut events = Events::default();
@@ -901,5 +900,59 @@ mod tests {
         }
         drop(connection);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn gateway_pages_are_retried_without_following_redirects_and_a_bad_secret_stops() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = elsewhere.local_addr().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let page =
+                "Content-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup";
+            for reply in [
+                format!("HTTP/1.1 302 Found\r\nLocation: http://{target}/\r\n{page}"),
+                format!("HTTP/1.1 404 Not Found\r\n{page}"),
+                format!("HTTP/1.1 200 OK\r\n{page}"),
+                concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    "event: snapshot\ndata: {\"type\":\"stats\",\"stats\":{\"devices\":[]}}\n\n",
+                )
+                .to_owned(),
+                format!("HTTP/1.1 403 Forbidden\r\n{page}"),
+            ] {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                socket.write_all(reply.as_bytes()).unwrap();
+            }
+            server
+        });
+        let endpoint = Endpoint::new(&format!("http://{address}"), "test-secret").unwrap();
+        let (seen, statuses) = results::channel();
+        let mut connection = Connection::start(endpoint, move || seen.send(()).unwrap()).unwrap();
+        let mut last = Status::Connecting;
+        let mut connected = false;
+        while !last.finished() {
+            statuses.recv_timeout(Duration::from_secs(15)).unwrap();
+            last = connection.state().status;
+            connected |= last == Status::Connected;
+        }
+        assert_eq!(last, Status::Unauthorized);
+        assert!(connected);
+        let server = worker.join().unwrap();
+        thread::sleep(RETRY_START * 2);
+        for listener in [server, elsewhere] {
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
     }
 }

@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{mem, ptr, slice};
 use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -18,6 +19,8 @@ use windows_sys::Win32::Security::Cryptography::{
 const SETTINGS_VERSION: u8 = 1;
 const DEFAULT_PORT: u16 = 17324;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
+const RETRY_START: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 const SECRET_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 #[derive(Deserialize, Serialize)]
@@ -178,6 +181,7 @@ pub struct AndroidSync {
     addresses: Vec<Ipv4Addr>,
     addresses_unavailable: bool,
     message: Option<(bool, &'static str)>,
+    retry: Option<(Instant, Duration)>,
     revealed_secret: Option<String>,
     confirm_reset: bool,
 }
@@ -185,7 +189,7 @@ pub struct AndroidSync {
 impl AndroidSync {
     pub fn open(profile: &Path) -> (Self, Option<Hub>) {
         let path = profile.join("android-sync.json");
-        let (saved, mut message) = match SavedPairing::load(&path) {
+        let (saved, message) = match SavedPairing::load(&path) {
             Ok(saved) => (Some(saved), None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
             Err(_) => (
@@ -196,33 +200,73 @@ impl AndroidSync {
                 )),
             ),
         };
-        let hub = saved
-            .as_ref()
-            .filter(|saved| saved.enabled)
-            .and_then(|saved| match saved.start(profile) {
-                Ok(hub) => Some(hub),
-                Err(error) => {
-                    message = Some((true, start_error(&error)));
-                    None
-                }
-            });
-        (
-            Self {
-                path,
-                address: saved.as_ref().map(|saved| *saved.address.ip()),
-                port: saved
-                    .as_ref()
-                    .map_or(DEFAULT_PORT, |saved| saved.address.port())
-                    .to_string(),
-                saved,
-                addresses: Vec::new(),
-                addresses_unavailable: false,
-                message,
-                revealed_secret: None,
-                confirm_reset: false,
-            },
-            hub,
-        )
+        let mut sync = Self {
+            path,
+            address: saved.as_ref().map(|saved| *saved.address.ip()),
+            port: saved
+                .as_ref()
+                .map_or(DEFAULT_PORT, |saved| saved.address.port())
+                .to_string(),
+            saved,
+            addresses: Vec::new(),
+            addresses_unavailable: false,
+            message,
+            retry: None,
+            revealed_secret: None,
+            confirm_reset: false,
+        };
+        let hub = sync.resume(RETRY_START);
+        (sync, hub)
+    }
+
+    /// Starts the saved pairing. The network or Tailscale can come up after
+    /// Windows signs in, so a missing address is tried again after `wait`.
+    fn resume(&mut self, wait: Duration) -> Option<Hub> {
+        self.retry = None;
+        let saved = self.saved.as_ref().filter(|saved| saved.enabled)?;
+        match saved.start(self.profile()) {
+            Ok(hub) => {
+                self.message = None;
+                Some(hub)
+            }
+            Err(error) => {
+                let message = if error.kind() == io::ErrorKind::AddrNotAvailable {
+                    self.retry = Some((Instant::now() + wait, wait));
+                    "The saved address is not available yet. Sharing starts when it is."
+                } else {
+                    start_error(&error)
+                };
+                self.message = Some((true, message));
+                None
+            }
+        }
+    }
+
+    /// Returns true when a waiting pairing starts sharing.
+    pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        let Some((due, wait)) = self.retry else {
+            return false;
+        };
+        // Choosing another address or port replaces the saved pairing.
+        let unchanged = self.saved.as_ref().is_some_and(|saved| {
+            self.address == Some(*saved.address.ip())
+                && self.port.trim() == saved.address.port().to_string()
+        });
+        if hub.is_some() || !unchanged {
+            self.retry = None;
+            return false;
+        }
+        if Instant::now() >= due {
+            *hub = self.resume((wait * 2).min(RETRY_MAX));
+        }
+        if let Some((due, _)) = self.retry {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+        hub.is_some()
+    }
+
+    fn profile(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
     }
 
     pub fn refresh_addresses(&mut self) {
@@ -259,8 +303,9 @@ impl AndroidSync {
             address: SocketAddrV4::new(address, port),
             protected_secret,
         };
-        let profile = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let started = saved.start(profile).map_err(|error| start_error(&error))?;
+        let started = saved
+            .start(self.profile())
+            .map_err(|error| start_error(&error))?;
         saved
             .save(&self.path)
             .map_err(|_| "Could not save Android Sync settings. Sharing is off.")?;
@@ -271,6 +316,7 @@ impl AndroidSync {
 
     fn stop(&mut self, hub: &mut Option<Hub>) -> Result<(), &'static str> {
         self.conceal();
+        self.retry = None;
         // Turn off network access even when the profile cannot be written.
         *hub = None;
         if let Some(saved) = &mut self.saved {
@@ -507,5 +553,71 @@ mod tests {
             disabled.saved.as_ref().unwrap().secret().unwrap(),
             replacement
         );
+    }
+
+    #[test]
+    fn saved_pairing_waits_for_its_address_until_it_changes_or_is_turned_off() {
+        let profile =
+            Profile(std::env::temp_dir().join(format!("token-monitor-{}", new_secret().unwrap())));
+        fs::create_dir(&profile.0).unwrap();
+        let taken = local_addresses().unwrap();
+        let missing = (1..255)
+            .map(|last| Ipv4Addr::new(100, 127, 254, last))
+            .find(|address| !taken.contains(address))
+            .unwrap();
+        SavedPairing {
+            version: SETTINGS_VERSION,
+            enabled: true,
+            address: SocketAddrV4::new(missing, DEFAULT_PORT),
+            protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
+        }
+        .save(&profile.0.join("android-sync.json"))
+        .unwrap();
+        let ctx = egui::Context::default();
+        let open = || {
+            let (sync, hub) = AndroidSync::open(&profile.0);
+            assert!(hub.is_none());
+            assert_eq!(sync.retry.unwrap().1, RETRY_START);
+            sync
+        };
+        let now = || Some((Instant::now(), RETRY_MAX));
+
+        let mut sync = open();
+        let first = sync.retry;
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry, first);
+        sync.retry = Some((Instant::now(), RETRY_START));
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry.unwrap().1, RETRY_START * 2);
+        sync.retry = now();
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry.unwrap().1, RETRY_MAX);
+
+        sync.port = "17325".to_owned();
+        sync.retry = now();
+        assert!(!sync.poll(&ctx, &mut None));
+        assert!(sync.retry.is_none());
+
+        // Loopback stands in for the saved address once the network is up.
+        let mut sync = open();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        sync.address = Some(Ipv4Addr::LOCALHOST);
+        sync.port = address.port().to_string();
+        sync.saved.as_mut().unwrap().address =
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, address.port());
+        sync.retry = now();
+        let mut hub = None;
+        assert!(sync.poll(&ctx, &mut hub));
+        assert_eq!(hub.as_ref().unwrap().address, address);
+        assert!(sync.retry.is_none() && sync.message.is_none());
+        assert!(!sync.poll(&ctx, &mut hub));
+
+        let mut sync = open();
+        sync.stop(&mut None).unwrap();
+        assert!(sync.retry.is_none());
+        let (sync, hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none() && sync.retry.is_none());
     }
 }
