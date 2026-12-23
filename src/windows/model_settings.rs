@@ -286,15 +286,11 @@ impl Settings {
         self.rank_by_cost
     }
 
-    pub(super) fn ranking_error(&self) -> Option<&'static str> {
+    fn ranking_error(&self) -> Option<&'static str> {
         self.ranking_error
     }
 
-    pub(super) fn toggle_ranking(&mut self) {
-        self.set_ranking(!self.rank_by_cost);
-    }
-
-    fn set_ranking(&mut self, rank_by_cost: bool) {
+    pub(super) fn set_ranking(&mut self, rank_by_cost: bool) {
         if rank_by_cost == self.rank_by_cost && self.ranking_error.is_none() {
             return;
         }
@@ -541,7 +537,7 @@ mod tests {
         assert!(!settings.ranks_by_cost());
         assert_eq!(settings.ranking_error(), None);
         fs::create_dir(&settings.ranking_path).unwrap();
-        settings.toggle_ranking();
+        settings.set_ranking(true);
         assert!(!settings.ranks_by_cost());
         assert_eq!(
             settings.ranking_error(),
@@ -552,7 +548,7 @@ mod tests {
             Some("Could not read the saved model ranking.")
         );
         fs::remove_dir(&settings.ranking_path).unwrap();
-        settings.toggle_ranking();
+        settings.set_ranking(true);
         assert_eq!(settings.ranking_error(), None);
         assert!(Settings::open(temp.path(), temp.path()).ranks_by_cost());
     }

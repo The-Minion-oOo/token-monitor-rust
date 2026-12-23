@@ -5,7 +5,7 @@ use crate::desktop_look::{
     marks::{self, Mark},
 };
 use crate::desktop_ui::compact_tokens;
-use crate::usage::{ModelReport, Tool};
+use crate::usage::{ModelReport, Tokens, Tool};
 use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
@@ -27,7 +27,8 @@ pub(in crate::windows) struct ModelTotals {
     pub(in crate::windows) tool: Tool,
     pub(in crate::windows) cost_usd: f64,
     pub(in crate::windows) unpriced: u128,
-    largest: u64,
+    pub(in crate::windows) parts: Tokens,
+    pub(in crate::windows) largest: u64,
 }
 
 pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str, ModelTotals> {
@@ -43,8 +44,11 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
                 tool: *tool,
                 cost_usd: 0.0,
                 unpriced: 0,
+                parts: Tokens::default(),
                 largest: 0,
             });
+            // The reports already keep every total within range.
+            let _ = combined.parts.add(usage.tokens);
             combined.tokens += u128::from(tokens);
             combined.cost_usd += usage.cost_usd;
             combined.unpriced += u128::from(usage.unpriced_tokens);
@@ -167,7 +171,7 @@ pub(in crate::windows) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{ModelUsage, Tokens};
+    use crate::usage::ModelUsage;
     use chrono::NaiveDate;
 
     fn usage(input: u64) -> ModelUsage {

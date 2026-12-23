@@ -560,6 +560,7 @@ impl TrayApp {
         let breakdown = !settings
             && current == Page::Projects
             && self.project_view.show_breakdown(Local::now().date_naive());
+        let tool_switch = !settings && current == Page::Tools && self.tools_view.switch;
         let margin = egui::Margin {
             top: 6,
             bottom: 14,
@@ -607,6 +608,7 @@ impl TrayApp {
                     if rate {
                         let covered = settings
                             || (breakdown && !stacked)
+                            || tool_switch
                             || self.refresh_button.revealed
                             || self.refresh_button.state != State::Idle;
                         self.live_rate_ui(ui, row, covered);
@@ -615,6 +617,9 @@ impl TrayApp {
                         self.utility_buttons(ui, current);
                         if breakdown && !stacked {
                             self.project_view.breakdown.show(ui, picker);
+                        }
+                        if tool_switch {
+                            self.tools_view.switch(ui);
                         }
                     });
                 });

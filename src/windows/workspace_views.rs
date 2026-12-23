@@ -590,7 +590,7 @@ mod tests {
         })]);
         assert!(models.ranks_by_cost());
         assert!(model_settings::Settings::open(dir.path(), dir.path()).ranks_by_cost());
-        models.toggle_ranking();
+        models.set_ranking(false);
         assert!(!models.ranks_by_cost());
         assert!(!model_settings::Settings::open(dir.path(), dir.path()).ranks_by_cost());
     }

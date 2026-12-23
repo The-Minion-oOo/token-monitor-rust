@@ -26,7 +26,7 @@ Choose a PNG or JPEG under **Background image**. The app keeps a copy in its pro
 
 In **Settings → Main → View switcher**, drag a shown view or use the arrow keys on its reorder handle. Select a view to show or hide it. [Matched Main view controls](WINDOWS_MATCHED_PARITY.md#windows-main-view-switcher)
 
-Select **Models** in that Settings list to choose **Tokens** or **Cost**. The Models toolbar uses the same saved setting. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
+Select **Models** in that Settings list to choose how the Models view ranks its rows, by **Tokens** or **Cost**. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
 
 Choose **Default middle date tab** in **Settings → Main** to change the middle tab on the widget. **Default usage range** still sets the starting view. The middle tab control is hidden while a custom date order is active. Dashboard follows the widget's tabs when **Follow main app** is on. [Middle date tab comparison](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
 

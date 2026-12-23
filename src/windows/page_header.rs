@@ -294,6 +294,7 @@ impl TrayApp {
         headline.show(ui, period, compact.as_deref(), currency, |ui| match view {
             Page::Sessions if on_screen => self.session_view.actions(ui),
             Page::Projects if on_screen => self.project_view.actions(ui),
+            Page::Models if on_screen && headline.cost.is_ok() => self.models_view.actions(ui),
             _ => {}
         });
         if on_screen {
