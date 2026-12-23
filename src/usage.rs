@@ -13,8 +13,10 @@ mod amp_cache;
 mod claude_activity;
 mod dashboard_work;
 mod home_sessions;
+mod live_totals;
 pub(crate) use dashboard_work::Row as WorkSessionRow;
 pub use dashboard_work::WorkReport;
+pub(crate) use live_totals::follow_lifetime;
 mod source_paths;
 pub(crate) mod wsl;
 
@@ -53,6 +55,12 @@ const CLOCK_CHECK: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(10);
 const HISTORY_QUIET: Duration = Duration::from_secs(3);
 const HISTORY_RETRY: Duration = Duration::from_secs(30);
+/// Steady writes can delay a background scan this long before it runs anyway.
+const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
+/// Quick retries for a full scan that disagrees with its pricing graph.
+const UNMATCHED_RETRIES: u8 = 3;
+/// Minimum gap between activity-driven model scans.
+const MODEL_SPACING: Duration = Duration::from_secs(30);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -242,13 +250,16 @@ impl ReportEntry {
     }
 }
 
-fn parse_report(
-    bytes: &[u8],
-    day: NaiveDate,
-    live_rate: bool,
-) -> Result<(Snapshot, ModelCounters), &'static str> {
+struct TodayScan {
+    snapshot: Snapshot,
+    models: Option<Box<ModelReport>>,
+    counters: ModelCounters,
+}
+
+fn parse_report(bytes: &[u8], day: NaiveDate, live_rate: bool) -> Result<TodayScan, &'static str> {
     let report: Report =
         serde_json::from_slice(bytes).map_err(|_| "The scanner returned an unreadable report.")?;
+    let models = live_totals::live_models(&report, day).map(Box::new);
     let mut counters = ModelCounters::new();
     let snapshot = read_usage(
         report,
@@ -256,7 +267,11 @@ fn parse_report(
         SESSION_GROUP,
         live_rate.then_some(&mut counters),
     )?;
-    Ok((snapshot, counters))
+    Ok(TodayScan {
+        snapshot,
+        models,
+        counters,
+    })
 }
 
 fn read_usage(
@@ -356,6 +371,8 @@ pub struct RecentModelReports {
     pub(crate) ranges: Vec<(SessionRange, ModelReport)>,
     #[cfg(windows)]
     pub(crate) dashboard_week: Option<ModelReport>,
+    /// False when usage changed between the model report and its pricing graph.
+    pub(crate) graph_matched: bool,
 }
 
 impl RecentModelReports {
@@ -448,6 +465,8 @@ impl OverviewDay {
 
 pub struct LifetimeReport {
     pub models: ModelReport,
+    /// Today's share of `models`, when the pricing graph confirms it.
+    pub(crate) today: Option<ModelReport>,
     pub(crate) overview: Option<Box<LifetimeOverview>>,
 }
 
@@ -625,7 +644,14 @@ fn parse_lifetime(
         .as_ref()
         .and_then(|graph| lifetime_overview(graph, &models, prices_match))
         .map(Box::new);
-    Ok(LifetimeReport { models, overview })
+    let today = graph
+        .as_ref()
+        .and_then(|graph| live_totals::verified_today(graph, &models));
+    Ok(LifetimeReport {
+        models,
+        today,
+        overview,
+    })
 }
 
 pub fn month_start(day: NaiveDate) -> NaiveDate {
@@ -729,14 +755,21 @@ fn parse_recent_models(
         .extra
         .remove(DASHBOARD_WEEK_WINDOW)
         .and_then(|window| matched_window(window, dashboard_week_bounds(day)));
+    let (today, today_matched) = read_model_report_with_coverage(
+        windows.today,
+        dates.clone().filter(|d| d.date == day),
+        day,
+    )?;
+    let (month, month_matched) = read_model_report_with_coverage(
+        windows.month,
+        dates.filter(|d| first <= d.date && d.date <= day),
+        day,
+    )?;
     Ok(RecentModelReports {
         overview,
-        today: read_model_report(windows.today, dates.clone().filter(|d| d.date == day), day)?,
-        month: read_model_report(
-            windows.month,
-            dates.filter(|d| first <= d.date && d.date <= day),
-            day,
-        )?,
+        today,
+        month,
+        graph_matched: today_matched && month_matched,
         ranges,
         #[cfg(windows)]
         dashboard_week,
@@ -896,7 +929,7 @@ fn scan_today(
     calendar: &Calendar,
     stopping: &AtomicBool,
     live_rate: bool,
-) -> Result<(Snapshot, ModelCounters), &'static str> {
+) -> Result<TodayScan, &'static str> {
     let date = calendar.day.to_string();
     let bytes = run_report(
         config,
@@ -1549,8 +1582,7 @@ enum Request {
     PricingChanged,
     TrayQuota(bool),
     HomeSessions,
-    HistoryReadout,
-    ModelReadout,
+    ModelReadout(ModelWatch),
     HubSessionDays,
     HubTitles,
     Refresh {
@@ -1595,10 +1627,16 @@ impl ModelWatch {
             _ => self,
         }
     }
+}
 
-    pub(crate) fn includes(self, watch: Self) -> bool {
-        self as u8 & watch as u8 != 0
-    }
+fn spaced(last: Option<Instant>, due: Instant) -> Instant {
+    last.map_or(due, |last| due.max(last + MODEL_SPACING))
+}
+
+/// Tracks how long a due scan has been waiting for a pause in activity.
+fn overdue(due: Option<Instant>, waiting: &mut Option<Instant>, now: Instant) -> bool {
+    due.is_some_and(|due| now >= due)
+        && now.duration_since(*waiting.get_or_insert(now)) >= BACKGROUND_WAIT
 }
 
 fn schedule_model_readouts(
@@ -1631,7 +1669,14 @@ pub enum Update {
     SourceIdle,
     TrayQuota(Option<Observation>),
     Cached(Snapshot),
-    Data(Snapshot, Option<Box<DailyTotal>>, Option<RateReport>),
+    Data {
+        snapshot: Snapshot,
+        /// Today by model with the scanner's unverified costs, and the price
+        /// revision they were read at.
+        models: Option<(u64, Box<ModelReport>)>,
+        archived: Option<Box<DailyTotal>>,
+        rate: Option<RateReport>,
+    },
     HomeSessions(NaiveDate, SessionPreviews),
     History {
         history: History,
@@ -1665,9 +1710,7 @@ pub struct Collector {
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
     watching_home: Arc<AtomicU8>,
-    watching_history: Arc<AtomicBool>,
-    watching_models: Arc<AtomicU8>,
-    model_readouts_missing: bool,
+    watching_counts: Arc<AtomicU8>,
     sharing_session_days: Arc<AtomicBool>,
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
@@ -1706,10 +1749,8 @@ impl Collector {
         let watch_titles = Arc::clone(&watching_sessions);
         let watching_home = Arc::new(AtomicU8::new(0));
         let show_home = Arc::clone(&watching_home);
-        let watching_history = Arc::new(AtomicBool::new(false));
-        let show_history = Arc::clone(&watching_history);
-        let watching_models = Arc::new(AtomicU8::new(ModelWatch::Off as u8));
-        let show_models = Arc::clone(&watching_models);
+        let watching_counts = Arc::new(AtomicU8::new(ModelWatch::Off as u8));
+        let show_counts = Arc::clone(&watching_counts);
         let sharing_session_days = Arc::new(AtomicBool::new(false));
         let share_days = Arc::clone(&sharing_session_days);
         let hub_title_epoch = Arc::new(AtomicU64::new(0));
@@ -1880,9 +1921,15 @@ impl Collector {
                 let mut active: Option<(Calendar, Store)> = None;
                 let mut next_today = Instant::now();
                 let mut next_history = Some(next_today);
-                let mut history_current = false;
+                let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
+                let mut models_waiting: Option<Instant> = None;
+                let mut models_scanned: Option<Instant> = None;
+                // Kinds of model report with no newer Today, as ModelWatch flags.
+                let mut models_current = ModelWatch::Off as u8;
+                let mut published_prices = [None; 2];
+                let mut unmatched_scans = [0_u8; 2];
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_shared_titles = None;
                 let mut titles = TitleCache::default();
@@ -1921,11 +1968,6 @@ impl Collector {
                                     next_recent = Some(now);
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
-                                Ok(Request::HistoryReadout)
-                                    if !history_current && show_history.load(Ordering::Relaxed) =>
-                                {
-                                    next_history = Some(now);
-                                }
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
                                 Ok(Request::HubTitles) => next_shared_titles = Some(now),
                                 Ok(Request::Detail {
@@ -1981,7 +2023,7 @@ impl Collector {
                         active = Some((calendar, store));
                         next_today = now;
                         next_history = Some(now);
-                        history_current = false;
+                        published_prices = [None; 2];
                         next_lifetime = Some(now);
                         next_recent = next_lifetime;
                         for detail in &mut details {
@@ -2038,6 +2080,7 @@ impl Collector {
                         let key = scanner_key(&config);
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
+                        let prices = price_requested.load(Ordering::Relaxed);
                         let update = scan_today(&config, calendar, &stop_worker, enabled);
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
@@ -2046,8 +2089,12 @@ impl Collector {
                             continue;
                         }
                         match update {
-                            Ok((snapshot, counters)) => {
-                                history_current = false;
+                            Ok(TodayScan {
+                                snapshot,
+                                models,
+                                counters,
+                            }) => {
+                                models_current = ModelWatch::Off as u8;
                                 let rate = enabled.then_some(RateReport {
                                     counters,
                                     observed_at: Instant::now(),
@@ -2060,7 +2107,12 @@ impl Collector {
                                     });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
-                                send(Update::Data(snapshot, archived.map(Box::new), rate));
+                                send(Update::Data {
+                                    snapshot,
+                                    models: models.map(|models| (prices, models)),
+                                    archived: archived.map(Box::new),
+                                    rate,
+                                });
                                 if first_today {
                                     send(Update::History {
                                         history: store.history(calendar.day),
@@ -2076,23 +2128,24 @@ impl Collector {
                                 }
                                 let finished = Instant::now();
                                 next_today = finished + interval;
+                                if archived.is_none() || !cached {
+                                    let retry = finished + HISTORY_RETRY;
+                                    next_history =
+                                        Some(next_history.map_or(retry, |due| due.min(retry)));
+                                }
                                 let source_changed = std::mem::take(&mut smart_dirty);
                                 let after_today = finished + HISTORY_QUIET;
+                                // Totals and cost follow Today on their own. Message counts
+                                // and active time on the Dashboard need the full reports.
                                 schedule_model_readouts(
-                                    show_models.load(Ordering::Relaxed),
-                                    after_today,
+                                    show_counts.load(Ordering::Relaxed),
+                                    spaced(models_scanned, after_today),
                                     &mut next_recent,
                                     &mut next_lifetime,
                                 );
-                                if show_history.load(Ordering::Relaxed) {
-                                    next_history = Some(
-                                        next_history
-                                            .map_or(after_today, |due| due.min(after_today)),
-                                    );
-                                }
                                 if smart {
-                                    // Every new Today observation invalidates export readiness.
-                                    // A today-only refresh must wake these scans too in Smart mode.
+                                    // Smart has no timer for these scans, so new activity
+                                    // schedules the check against the full reports.
                                     next_history.get_or_insert(after_today);
                                     next_lifetime.get_or_insert(after_today);
                                     next_recent.get_or_insert(after_today);
@@ -2121,8 +2174,17 @@ impl Collector {
                     let detail_changed = |index: usize| {
                         worker_detail_revisions[index].load(Ordering::Relaxed) != revisions[index]
                     };
-                    let background_interrupted =
-                        || interrupted() || (0..details.len()).any(detail_changed);
+                    // An overdue scan finishes even when more usage is being written.
+                    let background_cancelled = |overdue: bool| {
+                        let stopped = if overdue {
+                            stop_worker.load(Ordering::Relaxed)
+                                || refresh_worker.load(Ordering::Relaxed)
+                        } else {
+                            interrupted()
+                        };
+                        stopped || (0..details.len()).any(detail_changed)
+                    };
+                    let background_interrupted = || background_cancelled(false);
                     let home_rows = show_home.load(Ordering::Relaxed);
                     if !first_today
                         && event_limit.is_none()
@@ -2304,32 +2366,38 @@ impl Collector {
                         continue;
                     }
                     let next_models = [next_lifetime, next_recent].into_iter().flatten().min();
+                    let models_overdue = overdue(next_models, &mut models_waiting, now);
                     if !first_today
                         && event_limit.is_none()
                         && next_models.is_some_and(|due| now >= due)
-                        && !background_interrupted()
+                        && !background_cancelled(models_overdue)
                     {
                         let revision = price_requested.load(Ordering::Relaxed);
                         let cancelled = || {
-                            background_interrupted()
+                            background_cancelled(models_overdue)
                                 || price_requested.load(Ordering::Relaxed) != revision
                         };
                         let recent = next_recent == next_models;
-                        let (deadline, update, succeeded) = if recent {
+                        let (deadline, update, succeeded, matched) = if recent {
                             let result = scan_recent_models(&config, calendar, cancelled);
+                            let matched = result.as_ref().is_ok_and(|report| report.graph_matched);
                             let succeeded = result.is_ok();
                             (
                                 &mut next_recent,
                                 Update::RecentModels(revision, result),
                                 succeeded,
+                                matched,
                             )
                         } else {
                             let result = scan_lifetime(&config, calendar, cancelled);
+                            let matched =
+                                result.as_ref().is_ok_and(|report| report.today.is_some());
                             let succeeded = result.is_ok();
                             (
                                 &mut next_lifetime,
                                 Update::Lifetime(revision, result),
                                 succeeded,
+                                matched,
                             )
                         };
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
@@ -2338,8 +2406,28 @@ impl Collector {
                         *deadline = if cancelled() {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
-                            send(update);
-                            let delay = if succeeded {
+                            let kind = usize::from(recent);
+                            let misses = &mut unmatched_scans[kind];
+                            *misses = if matched { 0 } else { misses.saturating_add(1) };
+                            let published = &mut published_prices[kind];
+                            // Usage written during the scan can leave it partly priced, so
+                            // try again soon. Some sources never match and wait for the
+                            // regular schedule after a few attempts.
+                            let settled = *misses == 0 || *misses > UNMATCHED_RETRIES;
+                            if succeeded || settled || *published != Some(revision) {
+                                *published = succeeded.then_some(revision);
+                                send(update);
+                            }
+                            if succeeded && !pending.load(Ordering::Relaxed) {
+                                models_current |= if recent {
+                                    ModelWatch::Recent
+                                } else {
+                                    ModelWatch::Lifetime
+                                } as u8;
+                            }
+                            models_waiting = None;
+                            models_scanned = Some(Instant::now());
+                            let delay = if succeeded && settled {
                                 (!smart).then_some(interval)
                             } else {
                                 Some(HISTORY_RETRY)
@@ -2348,32 +2436,24 @@ impl Collector {
                         };
                         continue;
                     }
+                    let history_overdue = overdue(next_history, &mut history_waiting, now);
                     if !first_today
                         && event_limit.is_none()
                         && next_history.is_some_and(|due| now >= due)
-                        && !background_interrupted()
+                        && !background_cancelled(history_overdue)
                     {
+                        let cancelled = || background_cancelled(history_overdue);
                         let first = history::window_start(calendar.day);
                         let collect_sessions = share_days.load(Ordering::Relaxed);
                         let extra = collect_sessions
                             .then(|| calendar.day.checked_sub_days(chrono::Days::new(30)))
                             .flatten()
                             .filter(|extra| *extra < first);
-                        let mut history = scan_history_with_extra(
-                            &config,
-                            calendar,
-                            first,
-                            extra,
-                            background_interrupted,
-                        );
-                        if history.is_err() && extra.is_some() && !background_interrupted() {
-                            history = scan_history_with_extra(
-                                &config,
-                                calendar,
-                                first,
-                                None,
-                                background_interrupted,
-                            );
+                        let mut history =
+                            scan_history_with_extra(&config, calendar, first, extra, cancelled);
+                        if history.is_err() && extra.is_some() && !cancelled() {
+                            history =
+                                scan_history_with_extra(&config, calendar, first, None, cancelled);
                         }
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
@@ -2381,9 +2461,10 @@ impl Collector {
                         if Calendar::read().as_ref().ok() != Some(&*calendar) {
                             continue;
                         }
-                        if background_interrupted() {
+                        if cancelled() {
                             next_history = Some(Instant::now() + HISTORY_QUIET);
                         } else {
+                            history_waiting = None;
                             match history {
                                 Ok((days, extra)) => {
                                     home.history(&days, calendar.day);
@@ -2393,7 +2474,7 @@ impl Collector {
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
                                     for day in days {
-                                        if background_interrupted() {
+                                        if cancelled() {
                                             break;
                                         }
                                         match store.record(&day) {
@@ -2419,7 +2500,7 @@ impl Collector {
                                     if stop_worker.load(Ordering::Relaxed) {
                                         break;
                                     }
-                                    if background_interrupted() {
+                                    if cancelled() {
                                         next_history = Some(Instant::now() + HISTORY_QUIET);
                                         continue;
                                     }
@@ -2429,7 +2510,6 @@ impl Collector {
                                     {
                                         rows.push(extra);
                                     }
-                                    history_current = saved;
                                     send(Update::History {
                                         history: store.history(calendar.day),
                                         reconciled: saved,
@@ -2458,7 +2538,6 @@ impl Collector {
                                     next_history = delay.map(|delay| Instant::now() + delay);
                                 }
                                 Err(message) => {
-                                    history_current = false;
                                     send(Update::HistoryError(message));
                                     next_history = Some(Instant::now() + HISTORY_RETRY);
                                 }
@@ -2491,15 +2570,16 @@ impl Collector {
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::HomeSessions) => next_home = Some(Instant::now()),
-                        Ok(Request::HistoryReadout) => {
-                            if !history_current && show_history.load(Ordering::Relaxed) {
-                                let soon = Instant::now() + HISTORY_QUIET;
-                                next_history = Some(next_history.map_or(soon, |due| due.min(soon)));
-                            }
-                        }
-                        Ok(Request::ModelReadout) => schedule_model_readouts(
-                            show_models.load(Ordering::Relaxed),
-                            Instant::now() + HISTORY_QUIET,
+                        // A source that never matches waits for the regular schedule.
+                        Ok(Request::ModelReadout(watch)) => schedule_model_readouts(
+                            [ModelWatch::Lifetime, ModelWatch::Recent]
+                                .into_iter()
+                                .zip(unmatched_scans)
+                                .filter(|&(_, misses)| misses > UNMATCHED_RETRIES)
+                                .fold(watch as u8 & !models_current, |watch, (kind, _)| {
+                                    watch & !(kind as u8)
+                                }),
+                            spaced(models_scanned, Instant::now() + HISTORY_QUIET),
                             &mut next_recent,
                             &mut next_lifetime,
                         ),
@@ -2560,16 +2640,8 @@ impl Collector {
                             let now = Instant::now();
                             let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
                             next_today = (now + DEBOUNCE).min(limit);
-                            let after_today = next_today + HISTORY_QUIET;
-                            next_lifetime = Some(after_today);
-                            next_recent = next_lifetime;
                             for detail in &mut details {
-                                detail.schedule(after_today);
-                            }
-                            if !config.preserve_deleted
-                                || next_history.is_some_and(|due| due <= now)
-                            {
-                                next_history = Some(after_today);
+                                detail.schedule(next_today + HISTORY_QUIET);
                             }
                         }
                         Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -2587,9 +2659,7 @@ impl Collector {
             turn_revision,
             watching_sessions,
             watching_home,
-            watching_history,
-            watching_models,
-            model_readouts_missing: false,
+            watching_counts,
             sharing_session_days,
             hub_title_epoch,
             rate_revision,
@@ -2626,22 +2696,16 @@ impl Collector {
         }
     }
 
-    pub(crate) fn watch_history_readout(&self, enabled: bool) {
-        if self.watching_history.load(Ordering::Relaxed) != enabled {
-            self.watching_history.store(enabled, Ordering::Relaxed);
-            if enabled {
-                let _ = self.requests.send(Request::HistoryReadout);
-            }
+    /// Keeps message counts and active time current while a Dashboard shows them.
+    pub(crate) fn watch_model_counts(&self, watch: ModelWatch) {
+        let previous = self.watching_counts.swap(watch as u8, Ordering::Relaxed);
+        if watch as u8 & !previous != 0 {
+            self.request_models(watch);
         }
     }
 
-    pub(crate) fn watch_model_readouts(&mut self, watch: ModelWatch, needs_refresh: bool) {
-        let previous = self.watching_models.swap(watch as u8, Ordering::Relaxed);
-        let was_missing = std::mem::replace(&mut self.model_readouts_missing, needs_refresh);
-        // A Today refresh can invalidate the reports while a readout is opening.
-        if needs_refresh && (previous != watch as u8 || !was_missing) {
-            let _ = self.requests.send(Request::ModelReadout);
-        }
+    pub(crate) fn request_models(&self, watch: ModelWatch) {
+        let _ = self.requests.send(Request::ModelReadout(watch));
     }
 
     pub(crate) fn watch_hub_session_days(&self, enabled: bool) {
@@ -2832,12 +2896,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dashboard_and_bubble_can_keep_both_model_windows_current() {
+    fn steady_writes_delay_a_due_scan_only_for_a_bounded_time() {
+        let start = Instant::now();
+        let mut waiting = None;
+        assert!(!overdue(Some(start + HISTORY_QUIET), &mut waiting, start));
+        assert!(waiting.is_none());
+        assert!(!overdue(Some(start), &mut waiting, start));
+        // Cancelled attempts move the deadline without restarting the wait.
+        let later = start + BACKGROUND_WAIT;
+        assert!(!overdue(Some(later + HISTORY_QUIET), &mut waiting, later));
+        assert!(overdue(Some(later), &mut waiting, later));
+
+        assert_eq!(spaced(None, later), later);
+        assert_eq!(spaced(Some(start), later), start + MODEL_SPACING);
+        let quiet = start + MODEL_SPACING * 2;
+        assert_eq!(spaced(Some(start), quiet), quiet);
+    }
+
+    #[test]
+    fn both_model_windows_can_be_scheduled_together() {
         let now = Instant::now();
         let soon = now + Duration::from_secs(1);
         let watch = ModelWatch::Lifetime.with_recent(true);
-        assert!(watch.includes(ModelWatch::Recent));
-        assert!(watch.includes(ModelWatch::Lifetime));
 
         let mut recent = Some(now);
         let mut lifetime = None;
@@ -3509,9 +3589,17 @@ mod tests {
           ],
           "sessions":[{"client":"codex","sessionId":"same","lastActiveMs":42}]
         }"#;
-        let (usage, counters) = parse_report(data, day, false).unwrap();
+        let TodayScan {
+            snapshot: usage,
+            counters,
+            ..
+        } = parse_report(data, day, false).unwrap();
         assert!(counters.is_empty());
-        let (enabled, counters) = parse_report(data, day, true).unwrap();
+        let TodayScan {
+            snapshot: enabled,
+            counters,
+            ..
+        } = parse_report(data, day, true).unwrap();
         assert_eq!(enabled.total, usage.total);
         assert_eq!(
             counters.into_values().collect::<Vec<_>>(),

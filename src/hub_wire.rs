@@ -682,6 +682,7 @@ mod tests {
         let stale = RecentModelReports {
             #[cfg(windows)]
             dashboard_week: None,
+            graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(previous_day, "old-model", 50, 9.0),
@@ -698,6 +699,7 @@ mod tests {
         let mut recent = RecentModelReports {
             #[cfg(windows)]
             dashboard_week: None,
+            graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),
             today: make_report(day, "new-model", 50, 0.5),

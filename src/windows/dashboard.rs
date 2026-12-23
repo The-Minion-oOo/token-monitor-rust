@@ -1503,6 +1503,7 @@ mod tests {
                 (SessionRange::Last30Days, report(4)),
             ],
             dashboard_week: Some(report(2)),
+            graph_matched: true,
         };
 
         for (range, offset) in [
@@ -1569,6 +1570,7 @@ mod tests {
         ]);
         let recent = RecentModelReports {
             dashboard_week: None,
+            graph_matched: true,
             today: blank_report(),
             month: blank_report(),
             overview,
@@ -1643,6 +1645,7 @@ mod tests {
         };
         let mut recent = RecentModelReports {
             dashboard_week: None,
+            graph_matched: true,
             ranges: Vec::new(),
             today: model_report(),
             month: model_report(),
@@ -1817,6 +1820,7 @@ mod tests {
         }
         let recent = RecentModelReports {
             dashboard_week: None,
+            graph_matched: true,
             ranges: Vec::new(),
             today: ModelReport {
                 tools: snapshot

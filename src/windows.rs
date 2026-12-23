@@ -69,8 +69,8 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
-    HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, RecentModelReports, Snapshot, Tool,
-    Update, snapshot_totals,
+    HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch, RecentModelReports,
+    Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
@@ -2175,6 +2175,7 @@ struct TrayApp {
     hub_title_names: Option<crate::transcripts::SharedCodexTitles>,
     actions: Receiver<Action>,
     snapshot: Option<Snapshot>,
+    live_models: Option<Box<ModelReport>>,
     snapshot_saved: bool,
     history: Option<History>,
     history_error: Option<&'static str>,
@@ -2183,6 +2184,7 @@ struct TrayApp {
     recent_reconciled: bool,
     lifetime_reconciled: bool,
     lifetime: Option<ModelReport>,
+    lifetime_today: Option<ModelReport>,
     lifetime_overview: Option<Box<crate::usage::LifetimeOverview>>,
     lifetime_error: Option<&'static str>,
     recent_models: Option<RecentModelReports>,
@@ -2330,6 +2332,7 @@ impl TrayApp {
             hub_title_names: None,
             actions,
             snapshot: None,
+            live_models: None,
             snapshot_saved: false,
             history: None,
             history_error: None,
@@ -2338,6 +2341,7 @@ impl TrayApp {
             recent_reconciled: false,
             lifetime_reconciled: false,
             lifetime: None,
+            lifetime_today: None,
             lifetime_overview: None,
             lifetime_error: None,
             recent_models: None,
@@ -2430,6 +2434,34 @@ impl TrayApp {
                 .map(|(&tool, tokens)| (tool, u128::from(tokens.total()))),
             estimate,
         )
+    }
+
+    fn recent_follows(&mut self) -> Option<bool> {
+        self.recent_models
+            .as_mut()?
+            .follow(self.live_models.as_deref()?)
+    }
+
+    fn lifetime_follows(&mut self) -> Option<bool> {
+        crate::usage::follow_lifetime(
+            self.lifetime.as_mut()?,
+            self.lifetime_today.as_mut()?,
+            self.lifetime_overview.as_deref_mut(),
+            self.live_models.as_deref()?,
+        )
+    }
+
+    /// Moves the verified reports to the latest Today and requests a full scan
+    /// for any that cannot follow it.
+    fn follow_today(&mut self) {
+        self.recent_reconciled = self.recent_follows() == Some(true);
+        self.lifetime_reconciled = self.lifetime_follows() == Some(true);
+        let missing = ModelWatch::Off
+            .with_recent(!self.recent_reconciled)
+            .with_lifetime(!self.lifetime_reconciled);
+        if !matches!(missing, ModelWatch::Off) {
+            self.collector.request_models(missing);
+        }
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -3067,9 +3099,11 @@ impl TrayApp {
                 let mut summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
-                    self.history.as_ref().filter(|_| freshness.history),
-                    self.lifetime.as_ref().filter(|_| freshness.lifetime),
-                    self.recent_models.as_ref().filter(|_| freshness.recent),
+                    // The report builder checks these against Today. All Time can lag
+                    // behind it until a full scan when the two cannot be reconciled.
+                    self.history.as_ref().filter(|_| self.history_reconciled),
+                    self.lifetime.as_ref(),
+                    self.recent_models.as_ref(),
                     stamp,
                     interval,
                 );
@@ -3758,9 +3792,11 @@ impl TrayApp {
         self.tray.invalidate();
         self.edge_dock.invalidate();
         self.collector.reprice();
+        self.live_models = None;
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
         self.lifetime = None;
+        self.lifetime_today = None;
         self.lifetime_overview = None;
         self.recent_models = None;
         self.lifetime_error = None;
@@ -3797,6 +3833,7 @@ impl TrayApp {
             hub.reset();
         }
         self.snapshot = None;
+        self.live_models = None;
         self.snapshot_saved = false;
         self.history = None;
         self.history_error = None;
@@ -3804,6 +3841,7 @@ impl TrayApp {
         self.recent_reconciled = false;
         self.lifetime_reconciled = false;
         self.lifetime = None;
+        self.lifetime_today = None;
         self.lifetime_overview = None;
         self.lifetime_error = None;
         self.recent_models = None;
@@ -3951,11 +3989,16 @@ impl eframe::App for TrayApp {
                     self.reset_collection();
                     publish_hub = false;
                 }
-                Update::Data(snapshot, archived, rate) => {
-                    // Models and date ranges are scanned after the live snapshot.
-                    self.history_reconciled = false;
-                    self.recent_reconciled = false;
-                    self.lifetime_reconciled = false;
+                Update::Data {
+                    snapshot,
+                    models,
+                    archived,
+                    rate,
+                } => {
+                    self.live_models = models
+                        .filter(|(prices, _)| self.collector.is_current_price(*prices))
+                        .map(|(_, models)| models);
+                    self.follow_today();
                     if let Some(rate) = rate
                         && self.collector.is_current_rate(&rate)
                     {
@@ -3969,8 +4012,8 @@ impl eframe::App for TrayApp {
                     self.hub_observed_at = Some(Utc::now());
                     self.hub_stale = false;
                     publish_hub = true;
-                    self.snapshot = Some(snapshot);
                     let archived = archived.map(|day| *day);
+                    self.snapshot = Some(snapshot);
                     self.activity_view.update_today(archived);
                     self.dashboard_window.activity.update_today(archived);
                     self.dashboard_window.invalidate_activity_frame();
@@ -4114,28 +4157,52 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Update::Lifetime(revision, result) if self.collector.is_current_price(revision) => {
+                    // A scan interrupted by new usage cannot follow Today. The report
+                    // already shown can, so it stays until a clean scan or a new day.
+                    if result.as_ref().is_ok_and(|report| report.today.is_none())
+                        && self.lifetime_follows().is_some()
+                    {
+                        continue;
+                    }
                     self.dashboard_window.invalidate_activity_frame();
                     publish_hub |= self.lifetime.is_some() || result.is_ok();
                     self.lifetime_reconciled = result.is_ok();
-                    (self.lifetime, self.lifetime_overview, self.lifetime_error) = match result {
-                        Ok(report) => (Some(report.models), report.overview, None),
-                        Err(message) => (None, None, Some(message)),
-                    };
+                    self.lifetime_error = result.as_ref().err().copied();
+                    (self.lifetime, self.lifetime_today, self.lifetime_overview) = result
+                        .map_or((None, None, None), |report| {
+                            (Some(report.models), report.today, report.overview)
+                        });
+                    // Usage may have changed since the displayed Today was read.
+                    if let Some(known) = self.lifetime_follows() {
+                        self.lifetime_reconciled = known;
+                    }
                 }
                 Update::RecentModels(revision, result)
                     if self.collector.is_current_price(revision) =>
                 {
+                    let interrupted = result.as_ref().is_ok_and(|scan| {
+                        self.recent_models
+                            .as_ref()
+                            .is_some_and(|current| current.outprices(scan))
+                    });
+                    if interrupted && self.recent_follows().is_some() {
+                        continue;
+                    }
                     publish_hub |= self.recent_models.is_some() || result.is_ok();
                     self.recent_reconciled = result.is_ok();
                     (self.recent_models, self.recent_models_error) = match result {
                         Ok(report) => (Some(report), None),
                         Err(message) => (None, Some(message)),
                     };
+                    if let Some(known) = self.recent_follows() {
+                        self.recent_reconciled = known;
+                    }
                 }
                 Update::Lifetime(..) | Update::RecentModels(..) => {}
                 Update::PriceRefresh(result) => {
                     self.refreshing_prices = false;
                     if result.is_ok() {
+                        self.live_models = None;
                         self.invalidate_detail_pricing();
                     }
                     self.price_message = Some(match result {
@@ -4662,55 +4729,19 @@ impl eframe::App for TrayApp {
         .then_some(self.dashboard_overview_period);
         let window_period = self.dashboard_window.local_accounting_period();
         let overview_ranges = [overview_period, window_period].into_iter().flatten();
-        let overview_history = overview_ranges
-            .clone()
-            .any(|period| !matches!(period, Period::Today | Period::AllTime));
-        let detail_history = matches!(self.page, Page::Tools | Page::Models)
-            && self.period.recent_detail_range().is_some()
-            && self.view_visible(ctx);
-        self.collector.watch_history_readout(
-            self.bubble.shows_month()
-                || self.tray.shows_month()
-                || overview_history
-                || self.dashboard_window.trend_query().is_some()
-                    && self
-                        .dashboard_window
-                        .device_scope()
-                        .is_none_or(|scope| scope.local_usage())
-                || self.dashboard_window.showing_subscriptions()
-                || detail_history,
-        );
-        let home_lifetime = self.page == Page::Usage
-            && self.view_visible(ctx)
-            && (self.home_settings.active_days_range() == home::ActiveDaysRange::AllTime
-                || self.home_settings.heatmap_metric() == activity_stage::Metric::Cost)
-            && self
-                .home_settings
-                .sections()
-                .any(|section| section == home::Section::Activity);
-        let model_watch = self
-            .bubble
-            .cost_watch()
-            .with_recent(
-                detail_history
-                    || self.dashboard_window.showing_subscriptions()
-                    || overview_ranges
+        self.collector.watch_model_counts(
+            ModelWatch::Off
+                .with_recent(
+                    overview_ranges
                         .clone()
                         .any(|period| period != Period::AllTime),
-            )
-            .with_lifetime(
-                home_lifetime
-                    || self.dashboard_window.local_overview_period().is_some()
-                    || overview_ranges
+                )
+                .with_lifetime(
+                    overview_ranges
                         .into_iter()
                         .any(|period| period == Period::AllTime),
-            );
-        let models_missing = (model_watch.includes(crate::usage::ModelWatch::Recent)
-            && !self.recent_reconciled)
-            || (model_watch.includes(crate::usage::ModelWatch::Lifetime)
-                && !self.lifetime_reconciled);
-        self.collector
-            .watch_model_readouts(model_watch, snapshot.is_some() && models_missing);
+                ),
+        );
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -6885,6 +6916,7 @@ mod tests {
         };
         let recent = RecentModelReports {
             dashboard_week: None,
+            graph_matched: true,
             today: empty(),
             month: empty(),
             overview: [(previous, 110), (yesterday, 220)]
