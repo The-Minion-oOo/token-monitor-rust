@@ -2710,7 +2710,7 @@ impl TrayApp {
 
     fn refresh(&mut self) {
         self.message = None;
-        self.collector.refresh();
+        self.refresh_button.usage = self.collector.refresh();
         if matches!(
             self.detail_view,
             Some(DetailView::ModelTrends { pricing: true, .. })
@@ -3837,6 +3837,7 @@ impl eframe::App for TrayApp {
                 }
                 Update::Data {
                     snapshot,
+                    refresh,
                     models,
                     archived,
                     rate,
@@ -3867,7 +3868,7 @@ impl eframe::App for TrayApp {
                     self.snapshot_saved = false;
                     self.message = None;
                     self.refresh_button.at = Some(Local::now());
-                    self.refresh_button.settle(footer::Source::Usage, true);
+                    self.refresh_button.scanned(refresh, true);
                 }
                 Update::Cached(snapshot) => {
                     self.dashboard_window.invalidate_activity_frame();
@@ -4075,8 +4076,8 @@ impl eframe::App for TrayApp {
                         Err(message) => message,
                     });
                 }
-                Update::Error(message) => {
-                    self.refresh_button.settle(footer::Source::Usage, false);
+                Update::Error(message, refresh) => {
+                    self.refresh_button.scanned(refresh, false);
                     self.message = Some(message);
                     self.collection_error = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {

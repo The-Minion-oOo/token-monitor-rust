@@ -1728,6 +1728,8 @@ pub enum Update {
     Cached(Snapshot),
     Data {
         snapshot: Snapshot,
+        /// The last [`Collector::refresh`] asked for before the scan started.
+        refresh: u64,
         /// Today by model with the scanner's unverified costs, and the price
         /// revision they were read at.
         models: Option<(u64, Box<ModelReport>)>,
@@ -1757,7 +1759,8 @@ pub enum Update {
         revision: u64,
         result: Result<Turns, &'static str>,
     },
-    Error(&'static str),
+    /// Why Today could not be read, and the last refresh asked for before that scan.
+    Error(&'static str, u64),
 }
 
 pub struct Collector {
@@ -1765,6 +1768,7 @@ pub struct Collector {
     pub updates: Receiver<Update>,
     stopping: Arc<AtomicBool>,
     refresh_pending: Arc<AtomicBool>,
+    refresh_revision: Arc<AtomicU64>,
     detail_revisions: Arc<[AtomicU64; DetailSurface::ALL.len()]>,
     turn_revision: Arc<AtomicU64>,
     watching_sessions: Arc<AtomicBool>,
@@ -1809,6 +1813,8 @@ impl Collector {
         let stop_worker = Arc::clone(&stopping);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_worker = Arc::clone(&refresh_pending);
+        let refresh_revision = Arc::new(AtomicU64::new(0));
+        let refreshes = Arc::clone(&refresh_revision);
         let detail_revisions = Arc::new(std::array::from_fn(|_| AtomicU64::new(0)));
         let worker_detail_revisions = Arc::clone(&detail_revisions);
         let turn_revision = Arc::new(AtomicU64::new(0));
@@ -2034,11 +2040,12 @@ impl Collector {
                         notice.clone_from(&latest);
                         send(Update::Notice(latest));
                     }
+                    let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
                     let calendar = match Calendar::read() {
                         Ok(calendar) => calendar,
                         Err(message) => {
-                            send(Update::Error(message));
+                            send(Update::Error(message, refresh));
                             // A user-requested stop can wake the retry wait.
                             match incoming.recv_timeout(RETRY) {
                                 Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -2197,6 +2204,7 @@ impl Collector {
                                 next_home = Some(Instant::now());
                                 send(Update::Data {
                                     snapshot,
+                                    refresh,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
                                     rate,
@@ -2249,7 +2257,7 @@ impl Collector {
                                 }
                             }
                             Err(message) => {
-                                send(Update::Error(message));
+                                send(Update::Error(message, refresh));
                                 if let Some(outcome) = full_scan.fail() {
                                     send(Update::FullScan(outcome));
                                 }
@@ -2783,6 +2791,7 @@ impl Collector {
             updates,
             stopping,
             refresh_pending,
+            refresh_revision,
             detail_revisions,
             turn_revision,
             watching_sessions,
@@ -2817,8 +2826,11 @@ impl Collector {
         self.price_revision.load(Ordering::Relaxed) == revision
     }
 
-    pub fn refresh(&self) {
+    /// Returns a number that only the scans started from now on report.
+    pub fn refresh(&self) -> u64 {
+        let refresh = self.refresh_revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.request_refresh(false);
+        refresh
     }
 
     /// Refreshes every report and answers with `Update::FullScan` once they are all in.

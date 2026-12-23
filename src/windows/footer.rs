@@ -13,6 +13,8 @@ const LEAVE: f64 = 0.16;
 const MENU_PADDING: f32 = 7.0;
 /// How long the refresh button shows how a refresh ended.
 const SETTLED: f64 = 0.7;
+/// The longest a refresh may take. A scan stops after 30 seconds, and can wait for another.
+const LIMIT: f64 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Choice {
@@ -389,6 +391,10 @@ enum State {
 #[derive(Default)]
 pub(super) struct Refresh {
     state: State,
+    /// When the current refresh started.
+    since: Option<f64>,
+    /// The refresh that a scan has to follow, from [`Collector::refresh`].
+    pub(super) usage: u64,
     /// When the shown usage was read.
     pub(super) at: Option<DateTime<Local>>,
     /// Whether the pointer or the focus was near in the last frame.
@@ -396,6 +402,18 @@ pub(super) struct Refresh {
 }
 
 impl Refresh {
+    fn start(&mut self, source: Source) {
+        self.state = State::Busy(source);
+        self.since = None;
+    }
+
+    /// Reports a scan. One that was already running can't answer a later refresh.
+    pub(super) fn scanned(&mut self, refresh: u64, ok: bool) {
+        if refresh >= self.usage {
+            self.settle(Source::Usage, ok);
+        }
+    }
+
     pub(super) fn settle(&mut self, source: Source, ok: bool) {
         if self.state == State::Busy(source) {
             self.state = State::Settled(ok, None);
@@ -434,6 +452,15 @@ impl Refresh {
     /// nothing to report.
     fn show(&mut self, ui: &mut Ui, revealed: bool, animated: bool) -> bool {
         let now = ui.input(|input| input.time);
+        if let State::Busy(source) = self.state {
+            let rest = LIMIT - (now - *self.since.get_or_insert(now));
+            if rest > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(rest));
+            } else {
+                self.settle(source, false);
+            }
+        }
         if let State::Settled(ok, until) = self.state {
             let until = until.unwrap_or(now + SETTLED);
             if now < until {
@@ -581,19 +608,19 @@ impl TrayApp {
             ui.ctx().request_repaint();
         }
         if self.refresh_button.show(ui, revealed, motion::allowed()) {
-            self.refresh_page(current, ui.ctx());
+            // Settings covers the view, so Refresh reads the usage there.
+            self.refresh_page(self.page, ui.ctx());
         }
     }
 
     /// Refreshes what the view shows.
     pub(super) fn refresh_page(&mut self, page: Page, ctx: &Context) {
-        let source = if let Some(limits) = self.limits(page) {
-            limits.refresh(ctx);
+        let limits = self.limits(page);
+        let source = if limits.is_some_and(|limits| limits.refresh(ctx)) {
             Source::Limits(page)
-        } else if page == Page::ProviderStatus {
-            if !self.provider_status.check(ctx) {
-                return;
-            }
+        } else if page == Page::ProviderStatus
+            && (self.provider_status.check(ctx) || self.provider_status.outcome().is_none())
+        {
             Source::Status
         } else if page == Page::Sessions && self.hub_receiver.remote_sessions() {
             self.hub_receiver.refresh_sessions();
@@ -615,7 +642,7 @@ impl TrayApp {
             }
             Source::Usage
         };
-        self.refresh_button.state = State::Busy(source);
+        self.refresh_button.start(source);
     }
 
     /// Settles a refresh that reports no result of its own.
@@ -936,15 +963,18 @@ mod tests {
         assert_eq!(frame(&mut refresh, 0.1, true), idle);
 
         for (ok, ended) in [(true, "Refreshed"), (false, "Refresh failed")] {
-            refresh.state = State::Busy(Source::Usage);
+            refresh.start(Source::Usage);
             let (label, disabled, delay) = frame(&mut refresh, 0.1, true);
             assert_eq!((label.as_str(), disabled), ("Refreshing…", true));
-            // One frame per spoke, and none with animations turned off.
+            // One frame per spoke, and with animations turned off only the one at the limit.
             assert!(delay <= Duration::from_millis(113), "{delay:?}");
-            assert_eq!(frame(&mut refresh, 0.1, false).2, Duration::MAX);
+            assert!(frame(&mut refresh, 0.1, false).2 > Duration::from_secs(100));
             refresh.settle(Source::Detail, ok);
+            // This scan was already running when the refresh was asked for.
+            refresh.usage = 2;
+            refresh.scanned(1, true);
             assert_eq!(refresh.state, State::Busy(Source::Usage));
-            refresh.settle(Source::Usage, ok);
+            refresh.scanned(2, ok);
             let (label, disabled, _) = frame(&mut refresh, 0.1, true);
             assert_eq!((label.as_str(), disabled), (ended, false));
             assert_eq!(frame(&mut refresh, 0.69, true).0, ended);
@@ -956,9 +986,27 @@ mod tests {
         let label = format!("Refresh stats · Stats refreshed {read}");
         assert_eq!(frame(&mut refresh, 0.1, true).0, label);
 
-        refresh.state = State::Busy(Source::Limits(Page::CodexLimits));
-        refresh.leave();
-        assert_eq!(refresh.state, State::Idle);
+        // A reply that never comes can't keep the button turning.
+        refresh.at = None;
+        for source in [
+            Source::Usage,
+            Source::Detail,
+            Source::Limits(Page::CodexLimits),
+            Source::Status,
+            Source::HubSessions,
+        ] {
+            refresh.start(source);
+            assert_eq!(frame(&mut refresh, 0.1, true).0, "Refreshing…");
+            assert_eq!(frame(&mut refresh, LIMIT - 0.1, true).0, "Refreshing…");
+            assert_eq!(frame(&mut refresh, 0.2, true).0, "Refresh failed");
+            assert_eq!(frame(&mut refresh, SETTLED, true), idle);
+
+            refresh.start(source);
+            refresh.leave();
+            let kept = source == Source::Usage;
+            assert_eq!(refresh.state != State::Idle, kept);
+            refresh.cancel(source);
+        }
     }
 
     #[test]
