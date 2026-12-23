@@ -26,23 +26,25 @@ Some tools keep usage in SQLite or in a folder the scanner only looks for inside
 | ZCode | `db.sqlite` and project logs |
 | Zed | `threads.db` |
 
-A copy includes the database and its write-ahead log, so recent rows are counted before the tool checkpoints them. I compare the size, time and header of both files before and after copying, and start again if anything changed. If a database stays busy, or has an unfinished rollback journal, the last good copy stays in use and the next check tries again.
+A copy includes the database and its write-ahead log, so recent rows are counted before the tool checkpoints them. I copy the database first and the log second, then compare both with how they looked before. Rows added to the same log are fine, because SQLite ignores a partly copied transaction. If the database itself changed or the log started over, I copy again, up to three times. After that, or with an unfinished rollback journal, the last good copy stays in use until the next check. An empty, damaged or unreadable database is skipped.
 
-- Copies are checked every five minutes, when the running distributions change, and when you select **Refresh**. Unchanged files are reused.
-- Each Linux home can use up to 1 GiB of copies. A tool that doesn't fit in what is left is skipped, and its plain log folders are still read where it has them. Claude is copied last.
-- The copies can hold conversation text, because a database is copied whole. They stay in the app's cache folder and are removed on a normal exit, when a newer copy replaces them, or when the distribution stops. After a crash, the next run with WSL collection on removes them.
-- Each report needs one more scan for every Linux home that has copies.
+- Copies are checked every five minutes, when the running distributions change, and when you select **Refresh**. If nothing changed, nothing is copied and the last scanner report is used again.
+- Each Linux home can use up to 1 GiB of copies, and each tool up to 65,536 files and folders. A tool that doesn't fit is left out, and Home names it: **Too large to copy from WSL, so not counted**. Claude is copied last.
+- Claude Code's logs are read in place unless Claude Desktop has sessions too, or OpenCode ran some of them. The scanner drops those repeats only when it reads both tools together. If Claude doesn't fit beside OpenCode, I leave OpenCode out, so a session never counts twice.
+- If the scanner can't read a copy, the last report from the same day stays in use. Without one, Home shows **Could not read some WSL usage, so totals may be low.** A scan that failed slowly is tried again after five minutes or on **Refresh**.
+- The app checks that a distribution is running before each home and tool, before each database copy and after a read error. It stops with that distribution as soon as it isn't running.
+- The copies can hold conversation text, because a database is copied whole. They stay in the app's cache folder in two folders per Linux home, which take turns. They are removed on a normal exit or when the distribution stops. After a crash, the next start removes them, even with WSL collection off.
 - Active time still comes from the main scan, so a copied source adds tokens and cost only.
 
 When a distribution stops, its copies are removed and live totals drop to what is still readable. Recorded daily history stays. When it starts again, the next scan brings its usage back.
 
 ### Hermes export
 
-An export published under `~/.local/share/token-monitor-rust/sqlite-export/hermes/state.db` still works. It is read only when `~/.hermes/state.db` isn't there, for example with a custom Hermes folder.
+An export published under `~/.local/share/token-monitor-rust/sqlite-export/hermes/state.db` still works. It is read only when `~/.hermes/state.db` isn't there, for example with a custom Hermes folder. A live database that is busy or damaged doesn't bring the older export back.
 
 ### Detected distributions and tools
 
-The data for Javis's **WSL detection** panel is ready, but the settings page doesn't show it yet. It lists every distribution, marks stopped ones with **The WSL distribution is stopped.**, and reports each tool found in the running ones with or without usage. Stopped distributions are listed by name and never opened. [Detection](../src/usage/wsl/detection.rs)
+The data for Javis's **WSL detection** panel is ready, but the settings page doesn't show it yet. It lists every distribution, marks stopped ones with **The WSL distribution is stopped.**, and reports each tool found in the running ones with or without usage. Stopped distributions are listed by name and never opened. It uses the copies that collection already made, so it has nothing to show before the first scan. [Detection](../src/usage/wsl/detection.rs)
 
 ### Comparison with the pinned scanner
 
@@ -69,6 +71,20 @@ This check uses generated folders in place of a network path. I haven't yet repe
 ```powershell
 python benchmarks/windows_wsl_sources.py --scanner <path to the pinned tokscale.exe>
 ```
+
+The scanner also looks in app-data folders and tool variables, so the comparison runs in an environment built from empty, where every home, app-data and temporary folder is a generated one. The test refuses to run otherwise.
+
+### Refresh cost
+
+I timed a refresh with nothing changed on a generated Linux home of 54 MB in 2,089 files. It holds the sources above, 50,000 more OpenCode messages and 2,000 more ZCode logs. Both are release builds, with the pinned scanner and a local folder in place of the network path. The time is the median of 11 refreshes. The bytes cover the app and the scanner together.
+
+| Refresh with nothing changed | Before | Now |
+| --- | ---: | ---: |
+| Time | 3,782 ms | 245 ms |
+| Read from disk or cache | 8.09 MB | 0.04 MB |
+| Scanner runs | 2 | 1 |
+
+"Before" is the first version that copied databases. The scanner now runs only for the Windows files and the logs read in place. Adding 5,000 copied rows to 5,000 different ones took 5,032 ms before and takes 14 ms now, as the median of seven runs. Other builds were running on the computer, so the times are rough.
 
 ## Earlier WSL2 checks
 
