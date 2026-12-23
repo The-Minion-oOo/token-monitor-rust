@@ -858,6 +858,6 @@ fn a_saved_key_follows_the_servers_answers() {
     // Turning the tool off and on doesn't get around the wait.
     checks.configure(Vec::new(), Default::default());
     checks.configure(wanted, Default::default());
-    settle(&checks, Status::RateLimited, false);
     assert!(quiet());
+    settle(&checks, Status::RateLimited, false);
 }

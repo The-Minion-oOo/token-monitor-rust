@@ -1594,25 +1594,24 @@ Open **Settings → AI Tool Limits**. I matched the controls with the Javis v0.1
 
 | Javis control | Rust |
 | --- | --- |
-| Provider switches | Codex and Claude Code, grouped as **Enabled** and **Disabled** with counts. Both start on |
+| Provider switches | Every provider, grouped as **Enabled** and **Disabled** with counts, with search and drag to reorder |
 | Refresh | Adaptive, 1, 2, 5, 15, or 30 minutes, with 5 minutes by default |
 | Adaptive | Same pace: every 5 minutes, and as often as every minute when a quota is running out |
 | Show Source | Adds **RPC** or **Local** after the update time. Off by default |
 | Mask account emails | Shows `f***t@example.com` when a Codex profile is checked, and for emails in Hub account labels, Codex profile names, plan names, and subscription or top-up accounts. Text fields still show the full email. Off by default |
 | Bars show | **Remaining** by default, or **Used** |
 
-A disabled tool is not read, and its page says **Disabled**. Turning off Codex also stops the quota reading for Home, Dashboard, Tray, and Edge Dock. **Used** changes the bars and percentages in those places, on both limits pages, and under more tool limits. Low-limit colors and quota alerts still follow what remains.
+A disabled tool is not read, and it is not on the Limits page. Turning off Codex also stops the quota reading for Home, Dashboard, Tray, and Edge Dock. **Used** changes the bars and percentages in those places, and on the Limits page. Low-limit colors and quota alerts still follow what remains.
 
 Tests check the defaults, reopen the settings after each edit, and confirm that only that value changed.
 
 These parts are still different:
 
-- Rust reads on the interval only while a limits page is open. Javis reads in the background. Home, Tray, and Edge Dock use the quota from local Codex logs in Rust.
-- The other tools in Rust are checked by hand and have no switch here.
-- Javis can search providers and drag them into order. Rust orders its views in **Main** and the Dashboard providers in the Dashboard settings.
+- Javis can sign in to some providers through a browser window. Rust takes a pasted credential or the sign-in of an installed tool.
+- Javis has options of its own for some providers and a forecast for Codex resets. Rust has neither.
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
 
-**Open Codex limits** and **Open Claude Code limits** go to each page. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
+For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
 
 ## Windows Dashboard Subscriptions
 
@@ -1771,8 +1770,8 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 
 These parts are still different:
 
-- The tools in Collection have no details to open or health summary, and AI Tool Limits lists only Codex and Claude Code.
-- Main follows the Javis order. Rust has an extra **Overview** and keeps separate pages for Codex limits, Claude Code limits, tool quotas, and top-ups. Home sections have no options of their own or vendor colors.
+- The tools in Collection have no details to open or health summary.
+- Main follows the Javis order. Rust has an extra **Overview** and keeps a separate page for top-ups.
 - Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.

@@ -1,14 +1,18 @@
 # Tool quotas on Windows
 
-Open **Tool quotas** from the Windows page menu, choose a provider and select **Check quota**. For API providers, paste a key for that check. The app sends it to the listed provider over HTTPS, declines redirects and keeps the key off disk. For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt.
+Open **Limits** from the Windows page menu to see every provider that is turned on, with its windows, balances and reset times. The same readings appear on Home, on the Dashboard, in the tray, in the bubble and in the Edge Dock. They are not sent to Android.
 
-The page shows the reported currency, allowance and reset time. A reading expires after five minutes or when the relevant quota window ends. These readings stay on the page. They are not sent to Android or included in account history.
+To add a provider, open **Settings → AI Tool Limits**. Turn it on, open its row and choose **Add account**. Paste the key or credential, give the account a name if you like, and select **Save**. The app sends it to the provider’s own host over HTTPS and declines redirects. A saved credential is never shown again. Its menu can rename the account, replace the credential or remove it, and **Remove account** asks first. Drag a provider, or move it with the arrow keys, to change the order.
 
-Kimi Code and GLM Personal and Team now have direct key checks on the same page. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
+For Antigravity and Muse, the check uses the signed-in CLI already installed on Windows. It uses the dedicated usage command and never takes a prompt.
+
+**Bars show** chooses between what is left and what is used. The Limits page says “left” or “used” beside each percentage, and Home and the Dashboard say it in their heading. Hover over a meter on the Limits page to see what was left over time and how much each of the last 14 days used. [Saved history](WINDOWS_QUOTA_HISTORY.md)
+
+Kimi Code and GLM Personal and Team have direct key checks too. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
 
 ClinePass shows the plan windows available to a pasted API key. [ClinePass results](WINDOWS_CLINEPASS_QUOTAS.md)
 
-Zed, Command Code and Mistral Vibe accept a pasted dashboard session for one check. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
+Zed, Command Code and Mistral Vibe accept a pasted dashboard session. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
 MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. MiMo console takes the Cookie of a signed-in console page and shows the plan, the balance and what was spent. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
 
@@ -24,7 +28,7 @@ Devin organization uses the web Authorization value with the organization’s ID
 
 OpenCode console takes the `__Host-console_session` cookie and shows the Go windows and prepaid balance of one workspace. Without a workspace ID it uses the first one in the account. [OpenCode reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/opencode/console.js)
 
-Grok Build credits uses the OAuth access token and user ID from the same Grok Build account for one billing check. The experimental check shows the reported allowance, reset and prepaid credits where available. Signed-in compatibility and alternate sign-in routes remain open. [Grok Build billing source](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs)
+Grok Build credits uses the OAuth access token and user ID from the same Grok Build account for its billing check. The experimental check shows the reported allowance, reset and prepaid credits where available. Signed-in compatibility and alternate sign-in routes remain open. [Grok Build billing source](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs)
 
 Qoder credits takes the request URL and Cookie from the same Qoder usage request. In the browser Network panel, copy the request URL and Cookie value for personal or team credits from the matching Qoder dashboard. Windows checks that single URL on `qoder.com` or `qoder.com.cn` and shows the allowance and its reset when returned. [Qoder reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/qoder/limits.js)
 
@@ -41,7 +45,7 @@ A new profile starts with the tools the app finds on the computer: Codex and Cla
 
 Each command uses the sign-in that tool already saved and the network proxy from Settings. Volcengine and Alibaba can also be checked this way but start off.
 
-The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off. This version has no page to turn them on or save a credential yet.
+The other tools need a saved credential or a sign-in that is already on this computer. They all start off, and nothing below is read for a tool that is off.
 
 | Tool | What is read on this computer without a saved credential |
 | --- | --- |
@@ -55,13 +59,13 @@ These files are only read, and only from a drive of this computer without a link
 
 A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account slot and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Removing an account also takes it out of those files. If one is too damaged to check, the app says so.
 
-A profile from an earlier version keeps the tools it had on. It gets no background requests, and Codex is still asked only while its page is open.
+A profile from an earlier version keeps the tools it had on. It gets no background requests until I turn a provider on. Codex is still asked only while the Limits page is open, and turning Codex on in Settings starts its background check too.
 
-After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour, from this page either. Turning the tool off and on or changing its credential doesn’t end a wait. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
+After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour. Turning the tool off and on or changing its credential doesn’t end a wait. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
 
 When a tool has several accounts, the tray, the bubble and the Edge Dock show the one with the least left, as in Javis’s app. The Edge Dock card says how many there are.
 
-The choices are saved in `limit-providers.json` in the app’s state folder. If that fails, the switch goes back and the page says why.
+The choices are saved in `limit-providers.json` in the app’s state folder. If that fails, the switch goes back and Settings says why.
 
 ## Checks in this build
 

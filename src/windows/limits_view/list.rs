@@ -66,8 +66,15 @@ impl List {
             .id_salt("provider-search")
             .desired_width(f32::INFINITY)
             .char_limit(64)
+            .margin(egui::Margin {
+                left: 26,
+                ..egui::Margin::symmetric(8, 7)
+            })
             .hint_text(hint);
         let search = ui.add(search);
+        let icon = search.rect.left_center() + vec2(14.0, 0.0);
+        let icon = Rect::from_center_size(icon, vec2(12.0, 12.0));
+        paint(ui.painter(), icons::SEARCH, icon, Look::of(ui).muted);
         search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, hint));
         ui.add_space(4.0);
         let query = self.query.trim().to_lowercase();

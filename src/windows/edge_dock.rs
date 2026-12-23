@@ -4,6 +4,7 @@ mod items;
 mod native;
 mod shape;
 
+use super::composition::pick;
 use super::{
     Action,
     appearance::{Palette, TextSize},
@@ -430,7 +431,7 @@ impl Dock {
                     next.items = items;
                 }
                 let opens = &QuotaHistory::ALL;
-                chosen |= choices(ui, "Quota history", &mut next.quota_history, opens);
+                pick(ui, "Quota history", &mut next.quota_history, opens);
                 switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
             });
             card(ui, "Size & appearance", |ui| {

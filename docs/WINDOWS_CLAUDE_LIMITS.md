@@ -1,6 +1,6 @@
 # Claude Code limits on Windows
 
-Open **Home → Claude Code limits** or **Settings → AI Tool Limits → Open Claude Code limits**. The page shows the usage remaining in the five-hour and weekly windows and when each window resets. Hover over a countdown to see the local reset time.
+Open **Limits** from the page menu. The Claude row shows the usage remaining in the five-hour and weekly windows and when each window resets. Hover over a meter to see its history.
 
 ## Set up the Claude Code status line
 
@@ -17,7 +17,7 @@ Use the extracted Windows build. In Claude Code, set the existing `statusLine` s
 
 For a path containing spaces, use `& 'C:/My Tools/token-monitor-rust.exe' --claude-statusline` in PowerShell or `"C:/My Tools/token-monitor-rust.exe" --claude-statusline` in Git Bash. Escape any double quotes when placing the command in JSON. [Claude Code on Windows](https://code.claude.com/docs/en/statusline#windows-configuration)
 
-After Claude Code replies, open the limits page or select **Refresh** to load the latest saved status line reading. While the page is open, the app also loads it at the interval under **Settings → AI Tool Limits → Refresh**. The capture time is when the command ran. Claude Code can reuse its last response’s data when it redraws the status line. The page hides percentages after the window resets or five minutes after capture. Claude Code provides subscription rate limits when the plan and CLI session support them.
+After Claude Code replies, open the Limits page or select **Refresh** to load the latest saved status line reading. While the page is open, the app also loads it at the interval under **Settings → AI Tool Limits → Refresh**. The capture time is when the command ran. Claude Code can reuse its last response’s data when it redraws the status line. The page hides percentages after the window resets or five minutes after capture. Claude Code provides subscription rate limits when the plan and CLI session support them.
 
 If Claude Code sends a status line update without usable limits, the last reading for the same history profile stays with its original capture time. An update with only one window replaces the whole reading, because the missing window has no new value.
 

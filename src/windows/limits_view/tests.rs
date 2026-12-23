@@ -455,3 +455,32 @@ fn accounts_follow_the_hub_and_checks_of_one_provider_have_names() {
         Some("OpenRouter account credits")
     );
 }
+
+#[test]
+fn a_meter_shows_its_history_under_the_pointer() {
+    let quota = crate::windows::limit_history::tests::weekly(Utc::now());
+    let past = State {
+        provider: quota.provider,
+        status: Status::Ready,
+        quota: Some(quota),
+        account: None,
+    };
+    let mut fresh = past.clone();
+    fresh.quota.as_mut().unwrap().history = Default::default();
+    for (state, text) in [
+        (past, "Daily quota usage"),
+        (fresh, "History starts with successful readings."),
+    ] {
+        let accounts = accounts(vec![state], |_, _| (None, None));
+        let mut screen = Screen::new(400.0);
+        let draw = |ui: &mut Ui| assert!(page(ui, &accounts).is_none());
+        screen.frame(Vec::new(), draw);
+        assert!(!screen.text.contains(text));
+        let at = egui::pos2(60.0, 58.0);
+        screen.frame(vec![egui::Event::PointerMoved(at)], draw);
+        for _ in 0..60 {
+            screen.frame(Vec::new(), draw);
+        }
+        assert!(screen.text.contains(text), "{}", screen.text);
+    }
+}

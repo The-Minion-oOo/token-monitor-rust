@@ -1,14 +1,14 @@
 # Codex limits on Windows
 
-Open **Home → Codex limits** or **Settings → AI Tool Limits → Open Codex limits**. The meters show the percentage left, or the percentage used with **Bars show → Used**, and the time until reset. Hover over the countdown for the local reset timestamp. Separate model quotas have their own row. While the page is open, the app reads the limits again at the interval under **Settings → AI Tool Limits → Refresh**. **Refresh** in the footer asks Codex for a new reading right away.
+Open **Limits** from the page menu. Codex has its own row there beside the other providers. The meters show the percentage left, or the percentage used with **Bars show → Used**, and the time until reset. Hover over a meter for its history. Separate model quotas have their own meter. While the page is open, the app reads the limits again at the interval under **Settings → AI Tool Limits → Refresh**. **Refresh** in the footer checks every provider that is on, and the button beside Codex checks only Codex.
 
-In a new profile the app also reads Codex limits in the background at that interval. An earlier profile reads them only while the page is open. [Background checks](WINDOWS_TOOL_QUOTAS.md#background-checks)
+In a new profile the app also reads Codex limits in the background at that interval. An earlier profile reads them only while the page is open, until Codex is turned on in Settings. [Background checks](WINDOWS_TOOL_QUOTAS.md#background-checks)
 
 A percentage stops showing at the window’s reset. Without a newer reading, it also stops one minute after the next timed read was due, and never sooner than five minutes. A timed read keeps the last numbers on screen until it finishes, and a failed read clears them. If Codex omits a reset time, the row follows the same time limit. A fresh reading with no windows has its own message.
 
 The page uses the installed Codex executable and its account limits request. Native `codex.exe` on PATH and the standard Windows npm install are supported. The existing Codex sign-in supplies the account. Quota readings stay in the desktop view. [Javis Codex provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/codex.md#collection-sources)
 
-To read another sign-in, use the **Codex accounts** section to check and confirm an existing Codex profile. [Profile setup](WINDOWS_CODEX_PROFILES.md)
+To read another sign-in, open Codex under **Settings → AI Tool Limits** to check and confirm an existing Codex profile. [Profile setup](WINDOWS_CODEX_PROFILES.md)
 
 To use a proxy for quota checks, open **Settings → General → Advanced → Network proxy**. [Proxy routing](WINDOWS_CODEX_PROXY.md)
 

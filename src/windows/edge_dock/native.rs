@@ -694,7 +694,10 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.card);
             lines(top + side + gap..row.end, 0, &[reading]);
         } else {
-            let mut texts = vec![(label.0, &label.1, cell.label, palette.secondary), reading];
+            let mut texts = vec![
+                (label.0, &label.1, cell.caption, palette.secondary),
+                reading,
+            ];
             if let Some(content) = &cell.detail {
                 texts.push((detail.0, &detail.1, content, palette.secondary));
             }

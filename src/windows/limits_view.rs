@@ -2,12 +2,14 @@
 //! Dashboard share. Nothing here starts a request.
 
 pub(super) mod compact;
+mod history;
 pub(super) mod list;
 
 use super::TrayApp;
 use super::appearance::Palette;
 use super::home::{fading_line, text_column, tool_mark};
 use super::hub_receiver::AccountIdentity;
+use super::limit_history::Chart;
 use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{self, Kind, Provider, Quota, State, Status, Window};
 use super::limit_settings;
@@ -481,12 +483,21 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
         for (index, window) in row.iter().enumerate() {
             let left = rect.left() + (width + gap) * index as f32;
             let min = egui::pos2(left, rect.top());
-            meter(
-                ui,
-                Rect::from_min_size(min, vec2(width, rect.height())),
-                window,
-                color,
-            );
+            let rect = Rect::from_min_size(min, vec2(width, rect.height()));
+            meter(ui, rect, window, color);
+            let id = ui.scope_id().with(("window", &window.label, window.owner));
+            let response = ui.interact(rect, id, Sense::hover());
+            let past = |quota| Chart::new(quota, window, Utc::now());
+            if window.used.is_some() || window.detail.is_some() {
+                response.on_hover_ui(|ui| {
+                    if let Some(detail) = &window.detail {
+                        ui.label(detail);
+                    }
+                    if let Some(chart) = account.quota.as_ref().and_then(past) {
+                        history::show(ui, &chart, color);
+                    }
+                });
+            }
         }
     }
 }
@@ -538,10 +549,6 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32) {
             0.0,
             [(&text, &font, look.muted), ("", &font, look.muted)],
         );
-    }
-    if let Some(detail) = &window.detail {
-        let id = ui.scope_id().with(("window", &window.label, window.owner));
-        ui.interact(rect, id, Sense::hover()).on_hover_text(detail);
     }
 }
 

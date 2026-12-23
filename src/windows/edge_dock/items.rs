@@ -157,7 +157,7 @@ impl Item {
         }
     }
 
-    /// Its mark in Settings.
+    /// Its mark in Settings and on the rail.
     fn glyph(self) -> &'static str {
         match self {
             Self::Usage { period, .. } => match period {
@@ -348,6 +348,8 @@ impl From<String> for Line {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
     pub(super) label: &'static str,
+    /// What the rail writes above the value.
+    pub(super) caption: &'static str,
     pub(super) value: String,
     pub(super) detail: Option<String>,
     /// Whose quota it is. Its mark sits in a ring in place of the label.
@@ -391,6 +393,10 @@ impl Item {
     fn cell(self, facts: &Facts<'_>, style: &Style, now: DateTime<Utc>) -> (Cell, Option<Instant>) {
         let mut cell = Cell {
             label: self.rail_label(),
+            caption: match self {
+                Self::LiveRate { .. } => self.rail_label(),
+                _ => self.glyph(),
+            },
             value: "—".into(),
             detail: None,
             provider: None,
