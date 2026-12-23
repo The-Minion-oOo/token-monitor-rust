@@ -1,8 +1,12 @@
 //! Adds the scanner report for a copied WSL home to the main report.
 
 use serde_json::{Map, Value};
+use std::collections::{HashMap, hash_map::Entry};
 
-const ROW_KEY: [&str; 4] = ["client", "sessionId", "model", "workspaceKey"];
+fn row_key(row: &Value) -> [Option<String>; 4] {
+    ["client", "sessionId", "model", "workspaceKey"]
+        .map(|name| row[name].as_str().map(ToOwned::to_owned))
+}
 
 /// Both reports come from the same scanner and arguments, so their fields match.
 /// Measured activity time stays with the main report, as it does in Javis.
@@ -20,11 +24,18 @@ pub(in crate::usage) fn merge(report: &mut Value, copied: Value) {
                 }
             }
             ("entries", Some(Value::Array(rows)), Value::Array(copied)) => {
+                let mut index: HashMap<_, _> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(position, row)| (row_key(row), position))
+                    .collect();
                 for row in copied {
-                    let same = |old: &&mut Value| ROW_KEY.iter().all(|key| old[key] == row[key]);
-                    match rows.iter_mut().find(same) {
-                        Some(old) => add(old, &row),
-                        None => rows.push(row),
+                    match index.entry(row_key(&row)) {
+                        Entry::Occupied(old) => add(&mut rows[*old.get()], &row),
+                        Entry::Vacant(new) => {
+                            new.insert(rows.len());
+                            rows.push(row);
+                        }
                     }
                 }
             }
