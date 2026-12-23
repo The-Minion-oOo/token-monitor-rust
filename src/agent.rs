@@ -5,13 +5,14 @@ use crate::hub_endpoint::{Endpoint, read_json};
 use crate::profile_json;
 use crate::scanner_report::{ScannerClient, Tool};
 use crate::standalone;
+use chrono::{Local, NaiveDate};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "Usage: token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
 
@@ -195,25 +196,70 @@ async fn run_agent(
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|_| io::Error::other("Could not start the Hub client."))?;
+    share(
+        async || scanner.collect(device, name, interval).await,
+        async |body| upload(&client, &endpoint, device, body).await,
+        once,
+        interval,
+    )
+    .await
+}
+
+/// A finished scan, kept so a retry can send it without reading the logs again.
+struct Scan {
+    body: Value,
+    day: NaiveDate,
+    at: Instant,
+}
+
+impl Scan {
+    fn is_current(&self, interval: Duration, now: Instant, today: NaiveDate) -> bool {
+        now.saturating_duration_since(self.at) < interval && self.day == today
+    }
+}
+
+async fn share(
+    mut collect: impl AsyncFnMut() -> io::Result<Value>,
+    mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
+    once: bool,
+    interval: Duration,
+) -> io::Result<()> {
     let mut retry = Duration::from_secs(1);
+    let mut waiting: Option<Scan> = None;
     loop {
-        let result: io::Result<Value> = async {
-            let body = scanner.collect(device, name, interval).await?;
-            upload(&client, &endpoint, device, &body).await?;
-            Ok(body)
+        let result: io::Result<Scan> = async {
+            let current = waiting.take().filter(|scan| {
+                scan.is_current(interval, Instant::now(), Local::now().date_naive())
+            });
+            let scan = match current {
+                Some(scan) => scan,
+                None => {
+                    let day = Local::now().date_naive();
+                    let body = collect().await?;
+                    let at = Instant::now();
+                    Scan { body, day, at }
+                }
+            };
+            match send(&scan.body).await {
+                Ok(()) => Ok(scan),
+                Err(error) => {
+                    waiting = Some(scan);
+                    Err(error)
+                }
+            }
         }
         .await;
         let delay = match result {
-            Ok(body) => {
+            Ok(scan) => {
                 println!(
                     "Shared {} Today tokens.",
-                    body["periods"]["today"]["totalTokens"]
+                    scan.body["periods"]["today"]["totalTokens"]
                 );
                 if once {
                     return Ok(());
                 }
                 retry = Duration::from_secs(1);
-                interval
+                interval.saturating_sub(scan.at.elapsed()).max(retry)
             }
             Err(error) if once || error.kind() == io::ErrorKind::PermissionDenied => {
                 return Err(error);
@@ -293,6 +339,47 @@ mod tests {
                 .unwrap()
                 .dry_run
         );
+    }
+
+    #[test]
+    fn a_retry_sends_the_same_scan_until_it_is_due_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        for (interval, scans) in [(300_000, 1), (1, 2)] {
+            let (mut collected, mut sent) = (0, Vec::new());
+            let result = runtime.block_on(share(
+                async || {
+                    collected += 1;
+                    Ok(Value::from(collected))
+                },
+                async |body| {
+                    sent.push(body.clone());
+                    // The second refusal ends the loop.
+                    Err(match sent.len() {
+                        1 => io::ErrorKind::Other,
+                        _ => io::ErrorKind::PermissionDenied,
+                    }
+                    .into())
+                },
+                false,
+                Duration::from_millis(interval),
+            ));
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(sent, [1, scans].map(Value::from));
+        }
+        let today = "2026-12-22".parse().unwrap();
+        let at = Instant::now();
+        let scan = Scan {
+            body: Value::Null,
+            day: today,
+            at,
+        };
+        let interval = Duration::from_secs(300);
+        assert!(scan.is_current(interval, at, today));
+        assert!(!scan.is_current(interval, at + interval, today));
+        assert!(!scan.is_current(interval, at, today.succ_opt().unwrap()));
     }
 
     #[test]
