@@ -4,7 +4,7 @@ use super::{
     Action, BenchmarkEvent, Period,
     appearance::Palette,
     compact_tokens,
-    composition::{self, Drawn, Look, Part, Reader},
+    composition::{self, Drawn, Part, Reader},
     currency, dispatch, emit_benchmark,
     limit_readings::Quota,
     limit_settings, profile_json,
@@ -99,12 +99,11 @@ impl Layout {
 /// The icon and the nine usage texts come first.
 const FIRST_DRAWN: usize = 10;
 
+/// The tray's choices, with the icon first.
 fn displays() -> Vec<&'static str> {
-    let (usage, rest) = DISPLAY_LABELS.split_at(FIRST_DRAWN - 1);
-    let mut labels = vec![rest[0]];
-    labels.extend(usage);
-    labels.extend(Drawn::PRESETS.map(|(_, label)| label));
-    labels.extend(rest.last());
+    let mut labels = DISPLAY_LABELS.to_vec();
+    let icon = labels.remove(FIRST_DRAWN - 1 + Drawn::PRESETS.len());
+    labels.insert(0, icon);
     labels
 }
 
@@ -280,15 +279,6 @@ impl Readout {
     }
 }
 
-fn look(palette: Palette) -> Look {
-    Look {
-        ink: palette.text,
-        strength: 0.92,
-        track: 0.22,
-        palette,
-    }
-}
-
 pub(super) struct Bubble {
     path: PathBuf,
     saved: Layout,
@@ -398,12 +388,7 @@ impl Bubble {
                     next.items = Some(items);
                 }
                 if next.drawn.is_some() && next.enabled {
-                    composition::preview(
-                        ui,
-                        "bubble",
-                        &self.parts,
-                        look(Palette::active(ui.ctx())),
-                    );
+                    composition::preview(ui, "bubble", &self.parts, composition::picture);
                 }
                 if ui
                     .add_enabled(

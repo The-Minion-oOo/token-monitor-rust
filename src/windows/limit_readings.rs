@@ -172,13 +172,19 @@ impl Window {
         }
     }
 
+    /// The label and the reading, such as `5h 64% left`.
+    fn brief(&self, show_used: bool) -> String {
+        let mut text = format!("{} {}", self.label, self.value(show_used));
+        if let Some(used) = self.used {
+            text.push(' ');
+            text.push_str(limit_settings::shown(used, show_used).1);
+        }
+        text
+    }
+
     /// One card row. The reset is a clock time, so an open card needs no timer.
     pub(super) fn row(&self, show_used: bool) -> String {
-        let mut row = format!("{} {}", self.label, self.value(show_used));
-        if let Some(used) = self.used {
-            row.push(' ');
-            row.push_str(limit_settings::shown(used, show_used).1);
-        }
+        let mut row = self.brief(show_used);
         if let Some(reset) = self.reset {
             let reset = reset.with_timezone(&Local);
             let format = if reset.num_days_from_ce() == Local::now().num_days_from_ce() {
@@ -243,6 +249,17 @@ impl Quota {
             windows,
             now,
         )
+    }
+
+    /// The provider and its first two windows on one line.
+    pub(super) fn summary(&self, show_used: bool) -> String {
+        let windows = [Choice::Primary, Choice::Secondary].map(|choice| self.window(choice));
+        let mut text = String::from(self.provider.label());
+        for window in windows.into_iter().flatten() {
+            text.push_str(" · ");
+            text.push_str(&window.brief(show_used));
+        }
+        text
     }
 
     pub(super) fn window(&self, choice: Choice) -> Option<&Window> {

@@ -1,8 +1,12 @@
 use super::{
-    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
+    Action, Period, ProjectRange, RangeUsage, TITLE,
+    appearance::Palette,
     chrome::{Chrome, WindowMode},
-    currency, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings, profile_json,
+    composition::{self, Drawn, Look, Mark, Part, Reader},
+    currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings,
+    profile_json,
     surface::Rect,
+    surface_facts::Facts,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
@@ -21,10 +25,13 @@ use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
+use windows_sys::w;
 
 const TOOLTIP_LENGTH: usize = 127;
 const PERIODS: [Period; 3] = [Period::Today, Period::Month, Period::AllTime];
-const DISPLAY_PRESETS: [(&str, Layout); 10] = [
+const DISPLAY_PRESETS: [(&str, Layout); 16] = [
     ("Today Tokens", Layout::combined(Period::Today, true, false)),
     ("Today Cost", Layout::combined(Period::Today, false, true)),
     (
@@ -52,6 +59,15 @@ const DISPLAY_PRESETS: [(&str, Layout); 10] = [
         "Total Tokens + Cost",
         Layout::combined(Period::AllTime, true, true),
     ),
+    ("AI Tool Limits", Layout::drawing(Drawn::Limits)),
+    ("Live rate (tok/s)", Layout::drawing(Drawn::LiveRate)),
+    ("Session Limit Bar", Layout::drawing(Drawn::SessionBars)),
+    ("Weekly Limit Bar", Layout::drawing(Drawn::WeeklyBars)),
+    ("All Tools Limit Bars", Layout::drawing(Drawn::FirstBars)),
+    (
+        "Lowest Remaining Limit Bar",
+        Layout::drawing(Drawn::LowestBars),
+    ),
     (
         "App Icon Only",
         Layout::combined(Period::Today, false, false),
@@ -69,6 +85,12 @@ pub(super) const DISPLAY_LABELS: [&str; DISPLAY_PRESETS.len() + 1] = [
     "Tokens Total",
     "Cost Total ($8.28)",
     "Tokens + Cost Total",
+    Drawn::PRESETS[0].1,
+    Drawn::PRESETS[1].1,
+    Drawn::PRESETS[2].1,
+    Drawn::PRESETS[3].1,
+    Drawn::PRESETS[4].1,
+    Drawn::PRESETS[5].1,
     "Icon only",
     "Custom…",
 ];
@@ -107,6 +129,12 @@ pub(super) struct Layout {
     cost: bool,
     by_tool: bool,
     pub(super) quota: bool,
+    /// Draws the icon and replaces the usage and quota rows.
+    #[serde(
+        deserialize_with = "composition::known_drawn",
+        skip_serializing_if = "Option::is_none"
+    )]
+    drawn: Option<Drawn>,
 }
 
 impl Default for Layout {
@@ -123,10 +151,22 @@ impl Layout {
             cost,
             by_tool: false,
             quota: false,
+            drawn: None,
+        }
+    }
+
+    const fn drawing(drawn: Drawn) -> Self {
+        Self {
+            drawn: Some(drawn),
+            ..Self::combined(Period::Today, false, false)
         }
     }
 
     fn display_preset(self) -> Option<usize> {
+        if self.drawn.is_some() {
+            let same = |(_, preset): &(&str, Self)| preset.drawn == self.drawn;
+            return DISPLAY_PRESETS.iter().position(same);
+        }
         if self.quota || (self.by_tool && self.shows_usage()) {
             return None;
         }
@@ -294,7 +334,7 @@ impl Settings {
         DISPLAY_LABELS[preset.unwrap_or(DISPLAY_PRESETS.len())]
     }
 
-    fn ui(&mut self, ui: &mut Ui, rows: &[String]) -> bool {
+    fn ui(&mut self, ui: &mut Ui, rows: &[String], parts: &[Part]) -> bool {
         let previous = self.saved;
         let mut next = previous;
         let mut chosen = false;
@@ -328,7 +368,11 @@ impl Settings {
         if let Some(message) = self.message {
             ui.label(phrase(ui, message));
         }
-        ui.label(phrase(ui, "Live preview"));
+        if self.saved.drawn.is_some() {
+            composition::preview(ui, "tray", parts, composition::fit);
+        } else {
+            ui.label(phrase(ui, "Live preview"));
+        }
         if rows.is_empty() {
             ui.monospace(phrase(ui, "Icon only"));
         }
@@ -519,13 +563,75 @@ impl MenuCommands {
     }
 }
 
+/// Everything besides the readings that changes what the tray shows.
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    currency: currency::Display,
+    show_used: bool,
+    /// The colours and the icon's size, for a drawn icon.
+    drawing: Option<(Look, i32)>,
+}
+
+/// The picture in the tray. It starts as the app icon.
+#[derive(Default)]
+struct Image {
+    shown: Option<(Vec<Part>, Look, i32)>,
+    /// When to offer a picture again that Windows didn't take. It waits for a frame that is
+    /// drawn anyway.
+    retry: Option<Instant>,
+}
+
+impl Image {
+    /// The icon for this content, or `None` when the tray already has it.
+    fn next(&mut self, parts: &[Part], drawing: Option<(Look, i32)>) -> Option<Icon> {
+        let plain = matches!(parts, [] | [Part::Icon(Mark::App)]);
+        let wanted = drawing
+            .filter(|_| !plain)
+            .map(|(look, size)| (parts.to_vec(), look, size));
+        if wanted == self.shown && self.retry.is_none() {
+            return None;
+        }
+        self.retry = None;
+        self.shown = wanted;
+        drawing
+            .filter(|_| !plain)
+            .and_then(|(look, size)| {
+                let picture = composition::fit(parts, size, look)?;
+                let side = picture.width as u32;
+                Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
+            })
+            .or_else(app_icon)
+    }
+}
+
+fn app_icon() -> Option<Icon> {
+    Icon::from_rgba(icon_pixels(), 32, 32).ok()
+}
+
+/// The taskbar's colours and its icon size in pixels.
+fn taskbar(palette: Palette) -> (Look, i32) {
+    let light = dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1);
+    let size = unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
+        let dpi = match GetDpiForWindow(taskbar) {
+            0 => 96,
+            dpi => dpi,
+        };
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    };
+    (Look::on_taskbar(palette, light), size.clamp(16, 64))
+}
+
 pub(super) struct Surface {
     /// Tests run without one.
     icon: Option<TrayIcon>,
     commands: MenuCommands,
     readouts: Vec<MenuItem>,
     settings: Settings,
-    last_currency: Option<currency::Display>,
+    image: Image,
+    /// What the preview in Settings shows.
+    parts: Vec<Part>,
+    last_style: Option<Style>,
     expiry: Option<Instant>,
     tooltip_retry: Option<Instant>,
     dirty: bool,
@@ -581,7 +687,9 @@ impl Surface {
             commands,
             readouts: Vec::new(),
             settings,
-            last_currency: None,
+            image: Image::default(),
+            parts: Vec::new(),
+            last_style: None,
             expiry: None,
             tooltip_retry: None,
             dirty: true,
@@ -611,16 +719,17 @@ impl Surface {
         let shown = self.presence().show_icon;
         let saved = self.settings.save_presence(presence);
         let show = self.presence().show_icon;
-        if show != shown
-            && let Some(icon) = &self.icon
-        {
-            let _ = icon.set_visible(show);
+        if show != shown {
+            if let Some(icon) = &self.icon {
+                let _ = icon.set_visible(show);
+            }
+            self.invalidate();
         }
         saved
     }
 
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
-        let quota = self.shows_quota();
+        let wanted = self.wants();
         let mut presence = self.presence();
         let mut summary = String::from(phrase(ui, self.settings.label()));
         if presence.tray_only {
@@ -635,7 +744,7 @@ impl Surface {
         );
         surface(ui, presence.show_icon, |ui| {
             card(ui, "Content", |ui| {
-                if self.settings.ui(ui, &self.rows) {
+                if self.settings.ui(ui, &self.rows, &self.parts) {
                     self.commands.sync_display(self.settings.saved);
                     self.invalidate();
                     ui.ctx().request_repaint();
@@ -651,16 +760,16 @@ impl Surface {
         if let Some(message) = self.settings.presence_message {
             ui.label(phrase(ui, message));
         }
-        quota != self.shows_quota()
+        wanted != self.wants()
     }
 
     pub(super) fn apply_display(&mut self, layout: Layout) -> bool {
-        let quota = self.shows_quota();
+        let wanted = self.wants();
         if self.settings.apply_display(layout) {
             self.invalidate();
         }
         self.commands.sync_display(self.settings.saved);
-        quota != self.shows_quota()
+        wanted != self.wants()
     }
 
     pub(super) fn restore_display_check(&self) {
@@ -676,8 +785,12 @@ impl Surface {
         self.commands.sync_dock(dock);
     }
 
-    pub(super) fn shows_quota(&self) -> bool {
-        self.settings.saved.quota
+    /// The Codex quota, the Claude quota and the live rate, when it shows them.
+    pub(super) fn wants(&self) -> [bool; 3] {
+        let layout = self.settings.saved;
+        let mut wanted = layout.drawn.map_or([false; 3], |drawn| drawn.wants(&[]));
+        wanted[0] |= layout.quota;
+        wanted
     }
 
     pub(super) fn shows_month(&self) -> bool {
@@ -694,22 +807,38 @@ impl Surface {
         ctx: &Context,
         currency: currency::Display,
         quota: Option<Observation>,
-        usage: impl FnOnce() -> UsageView<'a>,
+        facts: impl FnOnce() -> Facts<'a>,
     ) -> bool {
         let now = Instant::now();
         if self.tooltip_retry.is_some_and(|retry| now >= retry) {
             self.update_tooltip();
         }
+        let layout = self.settings.saved;
+        let style = Style {
+            currency,
+            show_used: limit_settings::show_used(ctx),
+            drawing: layout.drawn.map(|_| taskbar(Palette::active(ctx))),
+        };
         if !self.dirty
-            && self.last_currency == Some(currency)
+            && self.last_style == Some(style)
             && self.expiry.is_none_or(|expiry| now < expiry)
+            && self.image.retry.is_none_or(|retry| now < retry)
         {
             if let Some(expiry) = self.expiry {
                 ctx.request_repaint_after(expiry - now);
             }
             return false;
         }
-        let layout = self.settings.saved;
+        let facts = facts();
+        let resolved = layout.drawn.map(|drawn| {
+            let reader = Reader {
+                facts: &facts,
+                currency,
+                show_used: style.show_used,
+                now: Utc::now(),
+            };
+            reader.resolve(drawn, &[], false)
+        });
         let (windows, expiry) =
             quota
                 .as_ref()
@@ -718,24 +847,37 @@ impl Surface {
                     let (windows, expiry) = quota.current(Utc::now());
                     (Some(windows), expiry)
                 });
-        if let Some(delay) = expiry {
-            ctx.request_repaint_after(delay);
-        }
         self.expiry = expiry.map(|delay| now + delay);
         self.dirty = false;
-        self.last_currency = Some(currency);
-        let usage = usage();
+        self.last_style = Some(style);
         let usage = if self.shows_month() {
-            usage.for_period(layout.period)
+            facts.usage.for_period(layout.period)
         } else {
-            usage.range(layout.period, None)
+            facts.usage.range(layout.period, None)
         };
-        let rows = layout.readouts(
+        let mut rows = layout.readouts(
             usage,
             currency,
             windows.into_iter().flatten(),
-            limit_settings::show_used(ctx),
+            style.show_used,
         );
+        let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
+            rows.extend(resolved.rows);
+            (resolved.parts, resolved.next)
+        });
+        self.expiry = [self.expiry, next].into_iter().flatten().min();
+        self.parts = parts;
+        if self.presence().show_icon
+            && let Some(icon) = self.image.next(&self.parts, style.drawing)
+            && let Some(shown) = &self.icon
+            && shown.set_icon(Some(icon)).is_err()
+        {
+            // The taskbar may be restarting.
+            self.image.retry = Some(now + Duration::from_secs(5));
+        }
+        if let Some(expiry) = self.expiry {
+            ctx.request_repaint_after(expiry.saturating_duration_since(now));
+        }
         self.set_readouts(rows)
     }
 
@@ -902,8 +1044,8 @@ mod tests {
         let native_items = |menu: &Menu| {
             let sub = unsafe { GetSubMenu(menu.hpopupmenu() as _, 2) };
             assert!(!sub.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(sub) }, 11);
-            (0..11)
+            assert_eq!(unsafe { GetMenuItemCount(sub) }, 17);
+            (0..17)
                 .map(|index| {
                     let state = unsafe { GetMenuState(sub, index, MF_BYPOSITION) };
                     assert_ne!(state, u32::MAX);
@@ -956,7 +1098,7 @@ mod tests {
             native_items(&rebuilt)
                 .iter()
                 .position(|(_, checked)| *checked),
-            Some(10)
+            Some(16)
         );
     }
 
@@ -1120,6 +1262,69 @@ mod tests {
         assert_eq!(settings.saved, icon);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn the_icon_changes_only_with_its_content_and_releases_the_old_one() {
+        use composition::tests::resolved;
+
+        let palette = Palette::for_dark(true);
+        let dark = Look::on_taskbar(palette, false);
+        let parts = |show_used| resolved(Drawn::Limits, &[], show_used, false, None).parts;
+        let (left, used) = (parts(false), parts(true));
+        let mut image = Image::default();
+        assert!(image.next(&[], None).is_none());
+        assert!(image.next(&[], Some((dark, 16))).is_none());
+        assert!(image.next(&left, Some((dark, 16))).is_some());
+        assert!(image.next(&parts(false), Some((dark, 16))).is_none());
+        assert!(image.next(&used, Some((dark, 16))).is_some());
+        assert!(image.next(&used, Some((dark, 20))).is_some());
+        let light = Look::on_taskbar(palette, true);
+        assert!(image.next(&used, Some((light, 20))).is_some());
+        image.retry = Some(Instant::now());
+        assert!(image.next(&used, Some((light, 20))).is_some());
+        assert!(image.next(&used, None).is_some(), "Back to the app icon");
+        assert!(image.next(&left, None).is_none());
+
+        let before = crate::windows::surface::tests::handles();
+        let mut held = None;
+        for index in 0..300 {
+            let next = if index % 2 == 0 { &left } else { &used };
+            held = image.next(next, Some((dark, 16)));
+            assert!(held.is_some());
+        }
+        let after = crate::windows::surface::tests::handles();
+        // Each icon uses three objects. Other tests hold a few of their own.
+        for (before, after) in before.into_iter().zip(after) {
+            assert!(after < before + 100, "{before} to {after}");
+        }
+        drop(held);
+        let (_, size) = taskbar(palette);
+        assert!((16..=64).contains(&size));
+    }
+
+    #[test]
+    fn drawn_displays_reopen_and_older_and_newer_files_still_load() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        for (index, (_, layout)) in DISPLAY_PRESETS.iter().enumerate().rev() {
+            assert_eq!(layout.display_preset(), Some(index));
+            settings.apply_display(*layout);
+            assert_eq!(settings.label(), DISPLAY_LABELS[index]);
+            assert_eq!(Settings::open(root.path()).saved, *layout);
+        }
+        let read = |raw: &str| {
+            std::fs::write(root.path().join("tray-layout.json"), raw).unwrap();
+            let settings = Settings::open(root.path());
+            assert!(!settings.unreadable, "{raw}");
+            settings.saved
+        };
+        let old = r#"{"period":"month","tokens":true,"cost":false,"byTool":true,"quota":true}"#;
+        let layout = read(old);
+        assert_eq!(layout.drawn, None);
+        assert_eq!(serde_json::to_string(&layout).unwrap(), old);
+        let newer = read(r#"{"period":"month","tokens":true,"cost":false,"drawn":"hologram"}"#);
+        assert_eq!(newer, Layout::combined(Period::Month, true, false));
     }
 
     #[test]

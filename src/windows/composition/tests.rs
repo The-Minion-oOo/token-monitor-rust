@@ -43,13 +43,7 @@ pub(in crate::windows) fn every_style() -> Vec<Item> {
 }
 
 fn look(dark: bool) -> Look {
-    let palette = Palette::for_dark(dark);
-    Look {
-        ink: palette.text,
-        strength: 0.92,
-        track: 0.22,
-        palette,
-    }
+    Look::on_card(Palette::for_dark(dark))
 }
 
 fn texts(parts: &[Part]) -> Vec<String> {
@@ -157,6 +151,48 @@ fn presets_pick_tools_by_what_is_left_in_both_directions() {
         assert_eq!(empty.next.is_some(), drawn == Drawn::LiveRate);
         assert!(read(drawn, &one).next.is_some());
     }
+}
+
+#[test]
+fn presets_say_what_they_draw() {
+    let rows = |drawn, show_used| resolved(drawn, &[], show_used, false, None).rows;
+    let codex = "Codex · 5h 64% left · 7d 9% left";
+    assert_eq!(
+        rows(Drawn::Limits, false),
+        [codex, "Claude Code · 5h 78% left · 7d 57% left"]
+    );
+    assert_eq!(rows(Drawn::WeeklyBars, false), [codex]);
+    assert_eq!(
+        rows(Drawn::SessionBars, true),
+        ["Codex · 5h 36% used · 7d 91% used"]
+    );
+    assert_eq!(rows(Drawn::LiveRate, false), ["Live rate · 42.4 tok/s"]);
+    assert!(rows(Drawn::Custom, false).is_empty());
+    let empty = resolved(Drawn::Limits, &[], false, false, Some(&[]));
+    assert_eq!(empty.rows, ["No recent limit reading"]);
+}
+
+#[test]
+fn a_square_fits_every_display_at_each_icon_size() {
+    let mut shown: Vec<_> = Drawn::PRESETS.iter().map(|(drawn, _)| *drawn).collect();
+    shown.push(Drawn::Custom);
+    let every = every_style();
+    for size in [16, 20, 24, 32, 40, 48] {
+        for (index, drawn) in shown.iter().enumerate() {
+            for items in [1, 4, MAX_ITEMS] {
+                let parts = resolved(*drawn, &every[..items], false, false, None).parts;
+                let look = Look::on_taskbar(Palette::for_dark(true), false);
+                let icon = fit(&parts, size, look).unwrap();
+                assert_eq!((icon.width, icon.height), (size, size));
+                assert!(icon.pixels.iter().any(|pixel| pixel[3] > 100));
+                let name = format!("tray-{index}-{items}-{size}");
+                canvas(&name, (size, size), |dc| {
+                    icon.paint(dc, 0, 0, Color32::from_gray(28));
+                });
+            }
+        }
+    }
+    assert!(fit(&[], 16, look(true)).is_none());
 }
 
 #[test]

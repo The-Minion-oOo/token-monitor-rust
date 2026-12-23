@@ -19,6 +19,31 @@ pub(in crate::windows) struct Look {
     pub palette: Palette,
 }
 
+impl Look {
+    /// On the app's own card colour.
+    pub fn on_card(palette: Palette) -> Self {
+        Self {
+            ink: palette.text,
+            strength: 0.92,
+            track: 0.22,
+            palette,
+        }
+    }
+
+    pub fn on_taskbar(palette: Palette, light: bool) -> Self {
+        Self {
+            ink: if light {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            },
+            strength: 1.0,
+            track: 0.32,
+            palette,
+        }
+    }
+}
+
 /// Red, green, blue and alpha for each pixel, from the top row.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::windows) struct Picture {
@@ -121,6 +146,48 @@ fn line(parts: &[&Picture], height: i32) -> Picture {
         x += part.width + gap(height);
     }
     whole
+}
+
+/// Splits parts over lines no wider than `limit`, if they can be.
+fn wrap(parts: &[Picture], height: i32, limit: i32) -> Vec<Vec<&Picture>> {
+    let mut lines: Vec<Vec<&Picture>> = Vec::new();
+    for part in parts {
+        if let Some(line) = lines.last_mut() {
+            line.push(part);
+            if line_width(line, height) <= limit {
+                continue;
+            }
+            line.pop();
+        }
+        lines.push(vec![part]);
+    }
+    lines
+}
+
+/// The parts in a square, on up to three lines and as large as they fit.
+pub(in crate::windows) fn fit(parts: &[Part], size: i32, look: Look) -> Option<Picture> {
+    let size = size.max(1);
+    let at = |height| -> Vec<_> { parts.iter().map(|part| draw(part, height, look)).collect() };
+    let mut best = None;
+    for height in (4.min(size)..=size).rev() {
+        let drawn = at(height);
+        let lines = wrap(&drawn, height, size);
+        let widest = lines.iter().map(|parts| line_width(parts, height)).max()?;
+        let fits = widest <= size && lines.len() <= 3 && lines.len() as i32 * height <= size;
+        if fits || height == 4.min(size) {
+            let lines: Vec<_> = lines.iter().map(|parts| line(parts, height)).collect();
+            best = Some((height, lines));
+            break;
+        }
+    }
+    let (height, lines) = best?;
+    let mut whole = Picture::new(size, size);
+    let mut y = (size - height * lines.len() as i32) / 2;
+    for line in lines {
+        whole.put(&line, (size - line.width).max(0) / 2, y.max(0));
+        y += height;
+    }
+    Some(whole)
 }
 
 fn draw(part: &Part, height: i32, look: Look) -> Picture {

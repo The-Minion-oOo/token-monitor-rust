@@ -502,20 +502,25 @@ fn system_transparency() -> bool {
     {
         return false;
     }
-    let mut enabled = 1_u32;
+    theme_choice(windows_sys::w!("EnableTransparency")) != Some(0)
+}
+
+/// Reads one of the choices under Personalization in Windows Settings.
+pub(super) fn theme_choice(name: windows_sys::core::PCWSTR) -> Option<u32> {
+    let mut value = 0_u32;
     let mut bytes = size_of::<u32>() as u32;
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             windows_sys::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            windows_sys::w!("EnableTransparency"),
+            name,
             RRF_RT_REG_DWORD,
             ptr::null_mut(),
-            ptr::from_mut(&mut enabled).cast(),
+            ptr::from_mut(&mut value).cast(),
             &mut bytes,
         )
     };
-    result != 0 || enabled != 0
+    (result == 0).then_some(value)
 }
 
 #[cfg(test)]

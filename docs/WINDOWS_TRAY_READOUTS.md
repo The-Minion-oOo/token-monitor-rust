@@ -37,11 +37,27 @@ I used the same generated Codex and Claude Code sessions and custom prices in bo
 flowchart LR
     Tray["Tray Display"] --> Presets["Today · This Month · Total"]
     Presets --> Usage["Tokens · Cost · Tokens + Cost"]
+    Tray --> Drawn["Limits · Live rate · Limit bars"]
     Tray --> Icon["App Icon Only"]
     Tray --> Custom["Custom → Windows Settings"]
 ```
 
-I checked the labels and selected state for all eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and replace a custom layout from the menu. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+I checked the labels and selected state for the first eleven shared choices against Javis v0.109.0's Windows menu template. In Rust, each preset updates the saved rows and tooltip. **Custom** opens the existing tray controls. The tests verify native checkmarks after rebuilding the menu, restart with a saved preset, and replace a custom layout from the menu. The Windows taskbar and pointer checks remain open. [Javis Windows menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+
+## Drawn icon
+
+Six more choices draw the icon itself with the readings:
+
+| Tray Display | Icon |
+| --- | --- |
+| AI Tool Limits | The first two tools' percentages, one above the other |
+| Live rate (tok/s) | Tokens per second |
+| Session, Weekly, and Lowest Remaining Limit Bar | The two windows of the tool with the least left |
+| All Tools Limit Bars | One bar for each of the first two tools |
+
+The tooltip and menu say the same in words. Percentages follow Used or Remaining in AI Tool Limits. The text and bars are black or white to match the taskbar. The icon changes only when its content, colours, or size changes, and Windows gets the old one back each time. Without a reading the app icon returns.
+
+Limits come from readings the app already has, so a drawn icon never starts a provider request. Javis also puts the tool's logo beside the bars. A Windows tray icon is square, so I use the whole square for the readings. Tests draw each icon off screen from 16 to 48 pixels and count the Windows handles after 300 changes. I haven't checked it on a real taskbar yet. At 100% scaling the live rate's unit is hard to read.
 
 ## Edge Dock from the tray
 
@@ -68,7 +84,7 @@ Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without
 
 ## Earlier comparison with Javis
 
-I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. This build uses the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)
+I ran both Windows apps with the same generated Codex and Claude Code sessions and custom model prices. Javis v0.108.0 offers token and cost presets and a custom composer that can draw Windows tray bitmaps. That build used the Rust icon, Windows tooltip, and native menu. I checked Javis’s custom composer against the running app’s usage reports. [Javis tray settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis Windows tray code](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/main.js#L5124-L5151)
 
 | Today | Tokens in both apps | Estimated USD in both apps |
 | --- | ---: | ---: |

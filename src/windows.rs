@@ -2364,7 +2364,7 @@ impl TrayApp {
         );
         let quota_enabled = limits.codex
             && (home_settings.show_limits()
-                || tray.shows_quota()
+                || tray.wants()[0]
                 || edge_dock.wants()[0]
                 || bubble.wants()[0]);
         if quota_enabled {
@@ -2582,11 +2582,15 @@ impl TrayApp {
         }
     }
 
-    /// Whether the dock or the bubble shows the Codex quota, the Claude quota
-    /// or the live rate.
+    /// Whether the dock, the bubble or the tray shows the Codex quota, the
+    /// Claude quota or the live rate.
     fn surface_wants(&self) -> [bool; 3] {
-        let (dock, bubble) = (self.edge_dock.wants(), self.bubble.wants());
-        std::array::from_fn(|index| dock[index] || bubble[index])
+        let surfaces = [
+            self.edge_dock.wants(),
+            self.bubble.wants(),
+            self.tray.wants(),
+        ];
+        std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
     }
 
     /// The limits already read by Home, the limits pages or a local file.
@@ -3611,7 +3615,6 @@ impl TrayApp {
     fn sync_quota_demand(&mut self) {
         let enabled = self.limit_settings.saved().codex
             && (self.home_settings.show_limits()
-                || self.tray.shows_quota()
                 || self.surface_wants()[0]
                 || self.dashboard_window.show_limits());
         if enabled != self.quota_enabled {
@@ -4543,6 +4546,7 @@ impl eframe::App for TrayApp {
         if self.surface_readings != readings {
             self.surface_readings = readings;
             self.edge_dock.invalidate();
+            self.tray.invalidate();
         }
         let (quotas, rate) = &self.surface_readings;
         let usage = || {
@@ -4569,7 +4573,7 @@ impl eframe::App for TrayApp {
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
-        if self.tray.update(ctx, currency, self.quota, usage) && self.benchmark {
+        if self.tray.update(ctx, currency, self.quota, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });

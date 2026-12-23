@@ -4,9 +4,10 @@
 mod draw;
 
 use crate::desktop_look::rows::{choices, menu, note};
-pub(super) use draw::{Look, Picture, picture};
+pub(super) use draw::{Look, Picture, fit, picture};
 
 use super::{
+    appearance::Palette,
     bubble::TokenPeriod,
     compact_tokens, currency,
     limit_readings::{self, Choice, Provider, Quota, Window},
@@ -538,19 +539,24 @@ pub(super) fn editor(
     (next != items).then_some(next)
 }
 
-/// Shows the picture the surface draws. The texture changes with its content.
-pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], look: Look) {
+/// Shows what the surface draws. The texture changes with its content.
+pub(super) fn preview(
+    ui: &mut Ui,
+    salt: &str,
+    parts: &[Part],
+    draw: fn(&[Part], i32, Look) -> Option<Picture>,
+) {
     type Shown = (Vec<Part>, Look, i32, egui::TextureHandle);
+    let look = Look::on_card(Palette::active(ui.ctx()));
     let scale = ui.ctx().pixels_per_point();
     let height = (24.0 * scale).round() as i32;
     let id = ui.make_persistent_id((salt, "preview"));
-    let shown =
-        ui.data(|data| data.get_temp::<Shown>(id))
-            .filter(|(old, old_look, old_height, _)| {
-                old == parts && *old_look == look && *old_height == height
-            });
+    let shown = ui.data(|data| data.get_temp::<Shown>(id));
+    let shown = shown.filter(|(old, old_look, old_height, _)| {
+        old == parts && *old_look == look && *old_height == height
+    });
     let shown = shown.or_else(|| {
-        let picture = picture(parts, height, look)?;
+        let picture = draw(parts, height, look)?;
         let size = [picture.width as usize, picture.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, picture.pixels.as_flattened());
         let texture = ui
@@ -615,9 +621,11 @@ impl Text {
     }
 }
 
-/// `next` is when a reading runs out or a countdown changes.
+/// `rows` say the same as a preset in words. `next` is when a reading runs out
+/// or a countdown changes.
 pub(super) struct Resolved {
     pub(super) parts: Vec<Part>,
+    pub(super) rows: Vec<String>,
     pub(super) next: Option<Instant>,
 }
 
@@ -632,44 +640,35 @@ impl Reader<'_> {
     /// `wide` leaves room for icons. A square one has the readings only.
     pub(super) fn resolve(&self, drawn: Drawn, items: &[Item], wide: bool) -> Resolved {
         let mut waits = Vec::new();
-        let parts = match drawn {
-            Drawn::Custom => items
+        let quotas = self.quotas(drawn);
+        let parts = match (drawn, &quotas[..]) {
+            (Drawn::Custom, _) => items
                 .iter()
                 .map(|item| self.part(item, &mut waits))
                 .collect(),
-            Drawn::LiveRate => self.live_rate(wide),
-            Drawn::Limits => self.limits(wide),
-            Drawn::SessionBars => self
-                .lowest(None, Choice::Session)
-                .or_else(|| self.lowest(None, Choice::Weekly))
-                .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide)),
-            Drawn::WeeklyBars => self
-                .lowest(None, Choice::Weekly)
-                .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide)),
-            Drawn::LowestBars => {
-                let left = |quota: &&Quota| {
-                    [Choice::Primary, Choice::Secondary]
-                        .into_iter()
-                        .filter_map(|choice| quota.headline(choice)?.left())
-                        .min_by(f64::total_cmp)
-                };
-                let quotas = self.facts.quotas.iter();
-                quotas
-                    .filter_map(|quota| Some((quota, left(&quota)?)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map_or_else(Vec::new, |(quota, _)| self.pair(quota, wide))
+            (Drawn::LiveRate, _) => self.live_rate(wide),
+            (_, []) => Vec::new(),
+            (Drawn::Limits, quotas) => self.limits(quotas, wide),
+            (_, [quota]) => self.pair(quota, wide),
+            (_, quotas) => vec![Part::Bars {
+                icon: None,
+                rows: quotas
+                    .iter()
+                    .map(|quota| self.bar(quota.headline(Choice::Primary), Value::Follow))
+                    .collect(),
+            }],
+        };
+        let rows = match drawn {
+            Drawn::Custom => Vec::new(),
+            Drawn::LiveRate if self.facts.rate.is_none() => {
+                vec!["Live rate · Waiting for activity".into()]
             }
-            Drawn::FirstBars => match self.first_two()[..] {
-                [] => Vec::new(),
-                [quota] => self.pair(quota, wide),
-                ref quotas => vec![Part::Bars {
-                    icon: None,
-                    rows: quotas
-                        .iter()
-                        .map(|quota| self.bar(quota.headline(Choice::Primary), Value::Follow))
-                        .collect(),
-                }],
-            },
+            Drawn::LiveRate => vec![format!("Live rate · {}", self.rate(false).text)],
+            _ if quotas.is_empty() => vec!["No recent limit reading".into()],
+            _ => quotas
+                .iter()
+                .map(|quota| quota.summary(self.show_used))
+                .collect(),
         };
         let wanted = drawn.wants(items);
         if wanted[0] || wanted[1] {
@@ -684,7 +683,39 @@ impl Reader<'_> {
             .into_iter()
             .chain(rate.map(|reading| reading.expires))
             .min();
-        Resolved { parts, next }
+        Resolved { parts, rows, next }
+    }
+
+    /// The tools a preset shows.
+    fn quotas(&self, drawn: Drawn) -> Vec<&Quota> {
+        let lowest = |choice| self.lowest(None, choice).map(|(quota, _)| quota);
+        let quotas = self.facts.quotas.iter();
+        match drawn {
+            Drawn::Custom | Drawn::LiveRate => Vec::new(),
+            Drawn::Limits | Drawn::FirstBars => quotas
+                .filter(|quota| quota.headline(Choice::Primary).is_some())
+                .take(2)
+                .collect(),
+            Drawn::SessionBars => lowest(Choice::Session)
+                .or_else(|| lowest(Choice::Weekly))
+                .into_iter()
+                .collect(),
+            Drawn::WeeklyBars => lowest(Choice::Weekly).into_iter().collect(),
+            Drawn::LowestBars => {
+                let left = |quota: &Quota| {
+                    [Choice::Primary, Choice::Secondary]
+                        .into_iter()
+                        .filter_map(|choice| quota.headline(choice)?.left())
+                        .min_by(f64::total_cmp)
+                };
+                quotas
+                    .filter_map(|quota| Some((quota, left(quota)?)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(quota, _)| quota)
+                    .into_iter()
+                    .collect()
+            }
+        }
     }
 
     fn used(&self, value: Value) -> bool {
@@ -699,12 +730,6 @@ impl Reader<'_> {
         Some(limit_settings::shown(window?.used?, self.used(value)).0)
     }
 
-    fn first_two(&self) -> Vec<&Quota> {
-        let quotas = self.facts.quotas.iter();
-        let known = quotas.filter(|quota| quota.headline(Choice::Primary).is_some());
-        known.take(2).collect()
-    }
-
     fn pair(&self, quota: &Quota, wide: bool) -> Vec<Part> {
         let bar = |choice| self.bar(quota.headline(choice), Value::Follow);
         vec![Part::Bars {
@@ -713,15 +738,14 @@ impl Reader<'_> {
         }]
     }
 
-    fn limits(&self, wide: bool) -> Vec<Part> {
+    fn limits(&self, quotas: &[&Quota], wide: bool) -> Vec<Part> {
         let text = |quota: &Quota, choice| {
             let window = quota.headline(choice);
             window.map_or_else(Text::missing, |window| {
                 Text::known(window.value(self.show_used))
             })
         };
-        let readings: Vec<_> = match self.first_two()[..] {
-            [] => return Vec::new(),
+        let readings: Vec<_> = match quotas {
             [quota] => [Choice::Primary, Choice::Secondary]
                 .into_iter()
                 .filter(|choice| quota.headline(*choice).is_some())
@@ -730,7 +754,7 @@ impl Reader<'_> {
                     (mark, text(quota, choice))
                 })
                 .collect(),
-            ref quotas => quotas
+            quotas => quotas
                 .iter()
                 .map(|quota| (Some(quota.provider), text(quota, Choice::Primary)))
                 .collect(),
