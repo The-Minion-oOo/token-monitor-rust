@@ -2,7 +2,9 @@
 
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{FontData, FontDefinitions, FontFamily, RichText, Ui};
-use std::path::PathBuf;
+use skrifa::MetadataProvider;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const BOLD: &str = "bold";
@@ -62,24 +64,50 @@ const FACES: [(&str, &[Face]); 3] = [
     ),
 ];
 
-fn folder() -> PathBuf {
-    if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        PathBuf::from(root).join("Fonts")
-    } else if cfg!(target_os = "macos") {
-        "/System/Library/Fonts".into()
-    } else {
-        "/usr/share/fonts".into()
-    }
+/// Larger than any of the faces above.
+const LIMIT: u64 = 32 << 20;
+
+#[cfg(windows)]
+fn folder() -> Option<PathBuf> {
+    crate::usage::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Fonts)
+}
+#[cfg(target_os = "macos")]
+fn folder() -> Option<PathBuf> {
+    Some("/System/Library/Fonts".into())
+}
+#[cfg(target_os = "linux")]
+fn folder() -> Option<PathBuf> {
+    Some("/usr/share/fonts".into())
 }
 
-fn load(face: &Face) -> Option<FontData> {
-    let bytes = std::fs::read(folder().join(face.0)).ok()?;
-    // egui stops on a file it cannot parse.
-    let known = [&[0, 1, 0, 0], b"true", b"OTTO", b"ttcf"];
-    if !known.iter().any(|magic| bytes.starts_with(*magic)) {
-        return None;
-    }
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LIMIT).then_some(bytes)
+}
+
+/// egui panics on a face it cannot parse, so this reads the face the same way first and
+/// checks that every table is in the file and that the face can draw a letter.
+fn usable(bytes: &[u8], index: u32) -> bool {
+    let Ok(font) = skrifa::FontRef::from_index(bytes, index) else {
+        return false;
+    };
+    let complete = font.table_directory().table_records().iter().all(|table| {
+        let end = u64::from(table.offset()) + u64::from(table.length());
+        end <= bytes.len() as u64
+    });
+    let size = skrifa::instance::Size::unscaled();
+    let metrics = font.metrics(size, skrifa::instance::LocationRef::default());
+    let letter = font.charmap().map('n');
+    complete
+        && metrics.units_per_em > 0
+        && metrics.ascent > metrics.descent
+        && letter.is_some_and(|glyph| font.outline_glyphs().get(glyph).is_some())
+}
+
+fn load(folder: &Path, face: &Face) -> Option<FontData> {
+    let bytes = read(&folder.join(face.0)).filter(|bytes| usable(bytes, face.1))?;
     let mut data = FontData::from_owned(bytes);
     data.index = face.1;
     if face.0.starts_with("consola") {
@@ -94,6 +122,10 @@ fn load(face: &Face) -> Option<FontData> {
 
 /// `translations` holds the glyphs of a language no other font covers.
 pub(crate) fn definitions(translations: Option<&'static [u8]>) -> FontDefinitions {
+    definitions_in(&folder().unwrap_or_default(), translations)
+}
+
+fn definitions_in(folder: &Path, translations: Option<&'static [u8]>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut shared = fonts.families[&FontFamily::Proportional].clone();
     // Hack has arrows and shapes that the proportional fonts lack.
@@ -113,7 +145,7 @@ pub(crate) fn definitions(translations: Option<&'static [u8]>) -> FontDefinition
         .families
         .insert(FontFamily::Proportional, shared.clone());
     for (name, faces) in FACES {
-        let Some(data) = faces.iter().find_map(load) else {
+        let Some(data) = faces.iter().find_map(|face| load(folder, face)) else {
             continue;
         };
         fonts.font_data.insert(name.into(), Arc::new(data));
@@ -154,6 +186,73 @@ pub(crate) fn display(ui: &Ui, text: impl Into<String>) -> RichText {
 mod tests {
     use super::*;
     use eframe::egui::{Context, FontId, RawInput};
+
+    /// Lays out and draws text with `bytes` as the only font.
+    fn draw(bytes: Vec<u8>) {
+        let mut fonts = FontDefinitions::empty();
+        let data = Arc::new(FontData::from_owned(bytes));
+        fonts.font_data.insert("face".into(), data);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.insert(family, vec!["face".into()]);
+        }
+        let ctx = Context::default();
+        ctx.set_fonts(fonts);
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            ui.label("Tokens 0123456789 · fi");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_face_egui_cannot_use_is_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let load = |bytes: &[u8], index| {
+            std::fs::write(root.path().join("face.ttf"), bytes).unwrap();
+            load(root.path(), &Face("face.ttf", index, None)).is_some()
+        };
+        let default = FontDefinitions::default();
+        let whole = default.font_data["Hack"].bytes().to_vec();
+        assert!(load(&whole, 0));
+        draw(whole.clone());
+
+        for length in (0..600).chain((600..whole.len()).step_by(9973)) {
+            assert!(!load(&whole[..length], 0), "{length} bytes");
+        }
+        assert!(!load(&whole, 1));
+        assert!(!load(b"\0\x01\0\0", 0));
+        assert!(!load(&[0xff; 4096], 0));
+        assert!(!load(&vec![0; LIMIT as usize + 1], 0));
+        let mut long = whole.clone();
+        long.resize(LIMIT as usize + 1, 0);
+        assert!(!load(&long, 0));
+        std::fs::remove_file(root.path().join("face.ttf")).unwrap();
+        assert!(super::load(root.path(), &Face("face.ttf", 0, None)).is_none());
+        std::fs::create_dir(root.path().join("face.ttf")).unwrap();
+        assert!(super::load(root.path(), &Face("face.ttf", 0, None)).is_none());
+
+        // The window starts with egui's own fonts beside a header or half a file.
+        let interface = FACES[0].1[0].0;
+        let interface = root.path().join(interface);
+        std::fs::create_dir_all(interface.parent().unwrap()).unwrap();
+        for bytes in [&whole[..4], &whole[..whole.len() / 2], &whole[..]] {
+            std::fs::write(&interface, bytes).unwrap();
+            let fonts = definitions_in(root.path(), None);
+            let complete = bytes.len() == whole.len();
+            assert_eq!(fonts.font_data.contains_key("interface"), complete);
+        }
+
+        // Damage in the directory or in a table is either refused or drawn without a panic.
+        let spots = (0..400).step_by(3);
+        for spot in spots.chain((400..whole.len()).step_by(whole.len() / 60)) {
+            let mut damaged = whole.clone();
+            for byte in damaged.iter_mut().skip(spot).take(16) {
+                *byte = !*byte;
+            }
+            if usable(&damaged, 0) {
+                draw(damaged);
+            }
+        }
+    }
 
     /// Every symbol in the interface needs a glyph, whichever of the fonts are installed.
     #[test]

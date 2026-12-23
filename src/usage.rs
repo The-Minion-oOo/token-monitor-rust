@@ -49,7 +49,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) use agent_sources::pi_header;
-pub(crate) use source_paths::{codebuddy_extension_roots, dsh_sessions, reasonix_state};
+pub(crate) use source_paths::{
+    codebuddy_extension_roots, dsh_sessions, known_folder, reasonix_state,
+};
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
