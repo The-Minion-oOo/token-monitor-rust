@@ -1582,7 +1582,7 @@ These parts are still different:
 - Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
-Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. A test draws the sections in every language at the largest text size inside a 340-point window. It leaves out Tray and hosting a Hub, so I checked those in captures.
+Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
 
 The ring beside a running session turns only while the session is running and its row is on screen. It stops when the window is hidden or Settings covers it.
 
