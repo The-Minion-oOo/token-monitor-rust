@@ -734,13 +734,14 @@ pub(crate) fn drawn(mut panel: impl FnMut(&mut Ui)) -> std::collections::BTreeMa
     let mut output = ctx.run_ui(input, |ui| panel(ui));
     output.textures_delta.clear();
     let tree = output.platform_output.accesskit_update.unwrap();
-    tree.nodes
-        .iter()
-        .filter_map(|(_, node)| {
-            let label = node.label().or(node.value())?;
-            Some((label.to_owned(), !node.is_disabled()))
-        })
-        .collect()
+    let mut labels = std::collections::BTreeMap::new();
+    for (_, node) in &tree.nodes {
+        // Selectable text adds a second node that is never disabled.
+        if let Some(label) = node.label().or(node.value()) {
+            *labels.entry(label.to_owned()).or_insert(true) &= !node.is_disabled();
+        }
+    }
+    labels
 }
 
 #[cfg(test)]
