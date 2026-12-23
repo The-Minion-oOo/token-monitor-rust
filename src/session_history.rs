@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(index.rows[3].title, "Codex · orphan");
         let find = |query| index.search(query, None, SessionRange::Today, today, &BTreeMap::new());
         assert_eq!(find("PARSER explore"), [0, 1]);
-        assert_eq!(find("fixtures native"), [0]);
+        assert_eq!(find("fixtures NATIVE"), [0]);
         assert_eq!(find("fixtures"), [0, 1, 2]);
         assert_eq!(find("first loop"), [4, 5]);
         assert_eq!(find("orphan"), [3]);

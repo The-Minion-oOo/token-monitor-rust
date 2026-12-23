@@ -3,7 +3,7 @@ use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
 use super::{Period, SessionView, detail_tokens, format_tokens, home, scroll_offset_for_row};
-use crate::desktop_locale;
+use crate::desktop_locale::{self, Text};
 use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
@@ -403,7 +403,9 @@ impl SessionView {
                     home::session_rows::claude_process_title(id, process.source.title.as_deref());
                 if lowercase.is_empty() || {
                     let visible_id = if is_conversation_uuid(id) { id } else { "" };
-                    let searchable = format!("{title} {visible_id} {}", scope.1).to_lowercase();
+                    let searchable =
+                        format!("{title} {} {visible_id} {}", Tool::Claude.name(), scope.1)
+                            .to_lowercase();
                     lowercase
                         .split_whitespace()
                         .all(|term| searchable.contains(term))
@@ -442,12 +444,23 @@ impl SessionView {
         if index.more_titles && !self.loading {
             ui.label("Reading saved session titles…");
         }
-        if !query.is_empty() || count == 0 {
-            let label = match (count, query.is_empty()) {
-                (0, true) => "No sessions in this date range.".to_owned(),
-                (0, false) => "No matching sessions.".to_owned(),
-                (1, _) => "1 matching session".to_owned(),
-                (count, _) => format!("{} matching sessions", format_tokens(count)),
+        if count == 0 && !query.is_empty() {
+            let language = desktop_locale::language(ui);
+            let message = language
+                .text(Text::NoSessionsMatch)
+                .replace("{query}", query);
+            ui.small(RichText::new(message).color(palette.secondary));
+            if ui.small_button(language.text(Text::ClearSearch)).clicked() {
+                self.search.query.clear();
+                self.search.focus = true;
+                self.filtered_day = None;
+                ui.ctx().request_repaint();
+            }
+        } else if !query.is_empty() || count == 0 {
+            let label = match count {
+                0 => "No sessions in this date range.".to_owned(),
+                1 => "1 matching session".to_owned(),
+                count => format!("{} matching sessions", format_tokens(count)),
             };
             ui.small(RichText::new(label).color(palette.secondary));
         }
@@ -2798,7 +2811,28 @@ mod tests {
         assert!(find(&with_hidden_id, HIDDEN_ID).is_none());
         view.search.query = HIDDEN_ID.into();
         view.invalidate_results();
-        assert_eq!(draw(&mut view).0, Some(0));
+        let (count, empty) = draw(&mut view);
+        assert_eq!(count, Some(0));
+        let message = format!("No sessions match “{HIDDEN_ID}”");
+        assert!(
+            empty.nodes.iter().any(|(_, node)| {
+                [node.label(), node.value()].contains(&Some(message.as_str()))
+            })
+        );
+        frame(
+            &mut view,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: find(&empty, "Clear search").unwrap(),
+                data: None,
+            })],
+        );
+        assert_eq!(draw(&mut view).0, Some(15));
+        assert!(view.search.open && view.search.query.is_empty());
+        view.search.query = "aisle CLAUDE inventory".into();
+        view.invalidate_results();
+        assert_eq!(draw(&mut view).0, Some(1));
 
         for range in [
             SessionRange::Today,

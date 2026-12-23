@@ -87,6 +87,8 @@ catalog! {
     HighestModelCost => ["Highest cost", "費用最高", "费用最高", "비용 높은 순", "費用の高い順", "Maior custo", "Mayor costo"],
     ChangeModelRanking => ["Change model ranking", "切換模型排序", "切换模型排序", "모델 정렬 변경", "モデルの並べ替えを変更", "Alterar ordem dos modelos", "Cambiar orden de modelos"],
     NoModelsInRange => ["No model usage in this date range.", "此日期範圍沒有模型用量。", "此日期范围没有模型用量。", "이 기간에 모델 사용량이 없습니다.", "この期間にモデルの使用量はありません。", "Sem uso de modelos neste período.", "No hay uso de modelos en este intervalo."],
+    NoSessionsMatch => ["No sessions match “{query}”", "沒有符合「{query}」的會話", "没有匹配“{query}”的会话", "“{query}”와 일치하는 세션이 없습니다", "「{query}」に一致するセッションはありません", "Nenhuma sessão corresponde a “{query}”", "Ninguna sesión coincide con “{query}”"],
+    ClearSearch => ["Clear search", "清除搜尋", "重置搜索", "검색어 지우기", "検索をクリア", "Limpar busca", "Borrar búsqueda"],
     NoMatchingModels => ["No matching models.", "沒有相符的模型。", "没有匹配的模型。", "일치하는 모델이 없습니다.", "一致するモデルがありません。", "Nenhum modelo encontrado.", "No se encontraron modelos."],
     ToolQuotas => ["Tool quotas", "工具配額", "工具配额", "도구 할당량", "ツールの割り当て", "Cotas das ferramentas", "Cuotas de las herramientas"],
     Status => ["Status", "狀態", "状态", "상태", "ステータス", "Status", "Estado"],
