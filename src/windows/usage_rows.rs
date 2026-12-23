@@ -246,7 +246,7 @@ fn values(
     ui.min_rect().left()
 }
 
-/// One line of an open row.
+/// One line of an open row. A long name is cut off, unless the style lets it wrap.
 pub(super) fn metric(ui: &mut Ui, name: &str, share: Option<String>, value: Value) {
     let look = Look::of(ui);
     let body = TextStyle::Body.resolve(ui.style()).size;
@@ -273,14 +273,11 @@ pub(super) fn metric(ui: &mut Ui, name: &str, share: Option<String>, value: Valu
             // The value keeps its place, and the name gets what the share leaves.
             let area = ui.available_rect_before_wrap();
             let muted = look.muted;
+            let wrap = ui.style().wrap_mode;
+            let wrap = wrap.unwrap_or(egui::TextWrapMode::Truncate);
             let text = |text: String, font, width, color| {
                 let text = RichText::new(text).font(font).color(color);
-                egui::WidgetText::from(text).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Truncate),
-                    width,
-                    TextStyle::Body,
-                )
+                egui::WidgetText::from(text).into_galley(ui, Some(wrap), width, TextStyle::Body)
             };
             let small = FontId::monospace(body / 1.1);
             let share = share.map(|share| {
@@ -291,9 +288,11 @@ pub(super) fn metric(ui: &mut Ui, name: &str, share: Option<String>, value: Valu
             let width = (area.width() - 6.0 - taken).max(0.0);
             let name = text(name.to_owned(), FontId::proportional(body), width, muted);
             let mut at = area.left();
-            let bottom = area.center().y + name.size().y / 2.0;
+            // The other lines of a long name go below the first.
+            let line = |text: &egui::Galley| text.rows[0].height();
+            let bottom = area.center().y + line(&name) / 2.0;
             for text in [Some(name), share].into_iter().flatten() {
-                let place = pos2(at, bottom - text.size().y);
+                let place = pos2(at, bottom - line(&text));
                 let place = Rect::from_min_size(place, text.size());
                 at = place.right() + 6.0;
                 ui.put(place, egui::Label::new(text).selectable(false));
@@ -311,6 +310,7 @@ pub(super) enum Value {
 pub(super) fn categories(ui: &mut Ui, total: u128, tokens: Tokens) {
     let parts = Parts::new(total, tokens);
     let input = parts.cache_hit + parts.cache_miss;
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
     for (name, value) in [
         ("Input (Cache Hit)", parts.cache_hit),
         ("Input (Cache Miss)", parts.cache_miss),
@@ -325,8 +325,29 @@ pub(super) fn categories(ui: &mut Ui, total: u128, tokens: Tokens) {
     }
 }
 
-/// The outline of four rows under the reason that there are none. It fades in and out while
-/// the first numbers are on their way.
+/// How many seconds the outline of rows may fade in and out.
+const FADES_FOR: f64 = 30.0;
+
+/// Whether [`ghosts`] still fade. They start again after a frame without them.
+fn fading(ui: &Ui) -> bool {
+    if !surface::in_front(ui) || !surface::client_animations_enabled() {
+        return false;
+    }
+    let now = ui.input(|input| input.time);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let start = ui.data_mut(|data| {
+        let shown = data.get_temp_mut_or(ui.scope_id().with("ghosts"), (now, pass));
+        if shown.1 + 1 < pass {
+            shown.0 = now;
+        }
+        shown.1 = pass;
+        shown.0
+    });
+    now - start < FADES_FOR
+}
+
+/// The outline of four rows under the reason that there are none. It fades in and out for a
+/// while when the first numbers are on their way.
 pub(super) fn ghosts(ui: &mut Ui, reason: Option<&str>, pending: bool) {
     let look = Look::of(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -343,11 +364,11 @@ pub(super) fn ghosts(ui: &mut Ui, reason: Option<&str>, pending: bool) {
         ui.add_space(GAP + 3.0);
     }
     let mut strength = 1.0;
-    if pending && surface::client_animations_enabled() {
+    if pending && fading(ui) {
         let turn = ui.input(|input| input.time) / 1.4 % 2.0;
         let ease = (1.0 - (std::f64::consts::PI * turn).cos()) / 2.0;
         strength = 1.0 - 0.55 * ease as f32;
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
     let (head, _) = head(ui);
     for index in 0..4 {
@@ -380,7 +401,22 @@ pub(super) fn ghosts(ui: &mut Ui, reason: Option<&str>, pending: bool) {
 /// The switch for what an open tool shows. Returns the option that was pressed.
 pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
     let look = Look::of(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(104.0, 30.0), Sense::hover());
+    let size = TextStyle::Body.resolve(ui.style()).size / 1.1;
+    let names = [phrase(ui, "Tokens"), desktop_locale::text(ui, Text::Models)].map(|name| {
+        let text = egui::WidgetText::from(RichText::new(name).size(size));
+        let extend = Some(egui::TextWrapMode::Extend);
+        (
+            name,
+            text.into_galley(ui, extend, f32::INFINITY, TextStyle::Body),
+        )
+    });
+    let widths = names
+        .each_ref()
+        .map(|(_, text)| (text.size().x + 16.0).ceil().max(52.0));
+    let size = vec2(widths[0] + widths[1], 30.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = rect.left() + widths[0];
+    let (left, right) = rect.split_left_right_at_x(middle);
     let border = egui::Stroke::new(1.0, look.line(0.18));
     let painter = ui.painter();
     painter.rect(
@@ -391,9 +427,7 @@ pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
         egui::StrokeKind::Inside,
     );
     let mut pressed = None;
-    let names = [phrase(ui, "Tokens"), desktop_locale::text(ui, Text::Models)];
-    for (option, name) in [false, true].into_iter().zip(names) {
-        let (left, right) = rect.split_left_right_at_fraction(0.5);
+    for (option, (name, text)) in [false, true].into_iter().zip(names) {
         let area = if option { right } else { left };
         let id = ui.scope_id().with(("tool-detail", option));
         let response: Response = ui.interact(area, id, Sense::click());
@@ -423,20 +457,12 @@ pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
         } else {
             look.muted
         };
-        let size = TextStyle::Body.resolve(ui.style()).size / 1.1;
-        let text = egui::WidgetText::from(RichText::new(name).size(size)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            area.width() - 8.0,
-            TextStyle::Body,
-        );
         let place = egui::Align2::CENTER_CENTER.anchor_size(area.center(), text.size());
         painter.galley_with_override_text_color(place.min, text, color);
         if response.clicked() && !selected {
             pressed = Some(option);
         }
     }
-    let middle = rect.center().x;
     ui.painter().vline(
         middle,
         rect.top() + 1.0..=rect.bottom() - 1.0,
@@ -450,6 +476,7 @@ pub(super) mod tests {
     use super::*;
     use crate::usage::Tool;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, epaint::Shape};
+    use std::sync::Arc;
 
     const TOKENS: Tokens = Tokens {
         input: 30,
@@ -466,14 +493,26 @@ pub(super) mod tests {
         content: impl FnMut(&mut Ui),
     ) -> (Vec<(String, Rect)>, Duration) {
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(340.0, 550.0))),
             events,
             ..RawInput::default()
         };
+        let (texts, next) = galleys(ctx, input, content);
+        let texts = texts.into_iter();
+        let texts = texts.map(|(galley, place)| (galley.text().to_owned(), place));
+        (texts.collect(), next)
+    }
+
+    /// The same with the laid out texts, for a window of the smallest width.
+    pub(in crate::windows) fn galleys(
+        ctx: &Context,
+        mut input: RawInput,
+        content: impl FnMut(&mut Ui),
+    ) -> (Vec<(Arc<egui::Galley>, Rect)>, Duration) {
+        input.screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(340.0, 550.0)));
         let mut output = ctx.run_ui(input, content);
         output.textures_delta.clear();
         let texts = output.shapes.iter().filter_map(|item| match &item.shape {
-            Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect())),
+            Shape::Text(text) => Some((Arc::clone(&text.galley), text.visual_bounding_rect())),
             _ => None,
         });
         let next = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
@@ -577,17 +616,31 @@ pub(super) mod tests {
     #[test]
     fn only_rows_on_their_way_ask_for_more_frames() {
         let ctx = Context::default();
-        let next = |pending| {
-            let mut last = (Vec::new(), Duration::ZERO);
-            for _ in 0..4 {
-                last = frame(&ctx, Vec::new(), |ui| ghosts(ui, Some("Why"), pending));
+        let mut time = 0.0;
+        // Draws ten frames a second and returns when the one after them is due.
+        let mut next = |pending, focused, seconds: u32| {
+            let mut last = Duration::ZERO;
+            for _ in 0..seconds * 10 {
+                time += 0.1;
+                let input = RawInput {
+                    focused,
+                    time: Some(time),
+                    ..RawInput::default()
+                };
+                last = galleys(&ctx, input, |ui| ghosts(ui, Some("Why"), pending)).1;
             }
-            assert_eq!(last.0[0].0, "Why");
-            last.1
+            last
         };
-        assert_eq!(next(false), Duration::MAX);
+        assert_eq!(next(false, true, 1), Duration::MAX);
+        assert_eq!(next(true, false, 1), Duration::MAX);
         if surface::client_animations_enabled() {
-            assert!(next(true) <= Duration::from_millis(50));
+            let steps = Duration::from_millis(60)..=Duration::from_millis(100);
+            assert!(steps.contains(&next(true, true, 1)));
+            // Numbers that never come don't keep the window busy.
+            assert_eq!(next(true, true, 30), Duration::MAX);
+            assert_eq!(next(true, true, 5), Duration::MAX);
+            assert_eq!(next(false, true, 1), Duration::MAX);
+            assert!(steps.contains(&next(true, true, 1)));
         }
     }
 }

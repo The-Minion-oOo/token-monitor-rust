@@ -217,9 +217,11 @@ fn show_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale::Language;
     use crate::scanner_report::Tokens;
-    use crate::windows::usage_rows::tests::{frame, press};
-    use eframe::egui::{Context, Rect};
+    use crate::windows::appearance::TextSize;
+    use crate::windows::usage_rows::tests::{frame, galleys, press};
+    use eframe::egui::{Context, RawInput, Rect};
 
     #[test]
     fn expanded_models_sort_by_tokens_then_cost_then_id() {
@@ -327,5 +329,91 @@ mod tests {
         draw(press(&texts, "Claude Code"));
         let texts = draw(Vec::new());
         assert!(has(&texts, "Input (Cache Miss)") && !has(&texts, "Models"));
+    }
+
+    #[test]
+    fn an_open_tool_and_the_switch_fit_in_every_language_and_text_size() {
+        let mut totals = [0; Tool::ALL.len()];
+        totals[Tool::Claude.index()] = 1_234_567_890;
+        let used = usage(234_567_890, 1234.5);
+        let used = ModelUsage {
+            tokens: Tokens {
+                output: 1_000_000,
+                cache_read: 900_000_000,
+                ..used.tokens
+            },
+            ..used
+        };
+        let report = ModelReport {
+            timing: Default::default(),
+            day: chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+            tools: [(Tool::Claude, used)].into(),
+            models: [(
+                Tool::Claude,
+                [("claude-sonnet-4-6".to_owned(), used)].into(),
+            )]
+            .into(),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let aliases = Default::default();
+        for language in [
+            Language::English,
+            Language::TraditionalChinese,
+            Language::SimplifiedChinese,
+            Language::Korean,
+            Language::Japanese,
+            Language::Portuguese,
+            Language::Spanish,
+        ] {
+            let ctx = Context::default();
+            let mut locale = desktop_locale::Settings::open(root.path(), &ctx, true);
+            assert!(locale.choose(language, &ctx));
+            for size in TextSize::CHOICES {
+                size.apply(&ctx);
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                let mut view = View {
+                    open: Some(Tool::Claude.id().to_owned()),
+                    ..View::default()
+                };
+                let mut draw = || {
+                    let content = |ui: &mut Ui| {
+                        let tools = [Tool::Claude];
+                        view.show(ui, &tools, totals, Some(&report), currency, &aliases);
+                        view.switch(ui);
+                    };
+                    galleys(&ctx, RawInput::default(), content).0
+                };
+                draw();
+                let texts = draw();
+                let line = |name: &str| {
+                    let found = texts.iter().find(|(text, _)| text.text() == name);
+                    found
+                        .unwrap_or_else(|| panic!("{language:?} {size:?} {name}"))
+                        .1
+                };
+                let names = [
+                    "Input (Cache Hit)",
+                    "Input (Cache Miss)",
+                    "Output",
+                    "Tokens",
+                ];
+                let lines = names.map(|name| line(language.phrase(name)));
+                // A name on two lines moves the next one down.
+                for pair in lines.windows(2) {
+                    assert!(
+                        pair[0].bottom() <= pair[1].top() + 1.0,
+                        "{language:?} {size:?}"
+                    );
+                }
+                let models = line(language.text(Text::Models));
+                assert!(lines[3].right() + 10.0 <= models.left());
+                for (text, place) in &texts {
+                    let name = text.text();
+                    assert!(!text.elided, "{language:?} {size:?} {name}");
+                    assert!(place.right() <= 341.0, "{language:?} {size:?} {name}");
+                }
+            }
+        }
     }
 }

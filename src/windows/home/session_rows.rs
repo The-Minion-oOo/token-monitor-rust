@@ -9,7 +9,7 @@ use crate::windows::{
     appearance::Palette,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
-    surface::client_animations_enabled,
+    surface::{client_animations_enabled, in_front},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -388,8 +388,7 @@ fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: boo
     const TURN: f64 = 1.4;
     const STEPS: f64 = 14.0;
     let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-    let front = ui.input(|input| input.focused && input.viewport().visible() != Some(false));
-    let step = if front && animated && ui.is_rect_visible(shown) {
+    let step = if in_front(ui) && animated && ui.is_rect_visible(shown) {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
         (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS

@@ -29,6 +29,11 @@ pub(super) fn client_animations_enabled() -> bool {
     enabled != 0
 }
 
+/// Whether the window is in use, so that something may move in it.
+pub(super) fn in_front(ui: &eframe::egui::Ui) -> bool {
+    ui.input(|input| input.focused && input.viewport().visible() != Some(false))
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Rect {
     pub x: i32,

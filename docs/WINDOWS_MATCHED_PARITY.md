@@ -358,7 +358,7 @@ The Rust reply label fits within the layout at 340 and 900 egui points in Light 
 
 ## Windows Tools view
 
-Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The 65% and 35% shares are calculated from the 400-token total. [Focused replay](../benchmarks/windows_tools_usage.py)
+Today showed 260 Claude Code tokens with **Daily Claude** and 140 Codex tokens with **Daily Codex**. The estimated costs were $0.00176 and $0.00124, with zero unpriced tokens. Javis v0.109.0 returned the same rows from the generated sessions. The bars compare each tool with the most used one, so Claude Code fills its bar and Codex reaches 54%. [Focused replay](../benchmarks/windows_tools_usage.py)
 
 Each row shows the tool's logo, name, tokens, estimated cost and bar. A press opens it to **Input (Cache Hit)**, **Input (Cache Miss)** and **Output**, and closes the row that was open. **Tokens** and **Models** next to the settings button switch an open tool between those numbers and its models. A row with unpriced tokens adds **+ ?** to its cost. A period without usage shows four empty rows under the reason. I compared the closed and open rows with Javis v0.108.0 at 360 × 640 in Light and Dark. [Rust rows test](../src/windows/usage_rows.rs)
 
