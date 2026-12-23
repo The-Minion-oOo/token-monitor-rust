@@ -86,6 +86,25 @@ pub(super) mod tests {
     }
 
     /// Generated usage: 400 tokens today and $12.34 in total.
+    /// The same facts with some of Codex unpriced.
+    pub(in crate::windows) fn with_partial_facts<T>(read: impl FnOnce(&Facts<'_>) -> T) -> T {
+        with_facts(None, |facts| {
+            let mut lifetime = facts.usage.lifetime.unwrap().clone();
+            lifetime
+                .tools
+                .get_mut(&Tool::Codex)
+                .unwrap()
+                .unpriced_tokens = 5;
+            read(&Facts {
+                usage: UsageView {
+                    lifetime: Some(&lifetime),
+                    ..facts.usage
+                },
+                ..*facts
+            })
+        })
+    }
+
     pub(in crate::windows) fn with_facts<T>(
         rate: Option<crate::live_rate::Reading>,
         read: impl FnOnce(&Facts<'_>) -> T,

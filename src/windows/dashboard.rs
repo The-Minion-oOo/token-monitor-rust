@@ -324,7 +324,7 @@ impl TrayApp {
             }),
             rate_unit: self.home_settings.rate_unit(),
             home_sessions: Arc::clone(&self.home_sessions),
-            quota: self.quota,
+            quota: self.codex_quota().cloned(),
             history_summary,
             attribution,
             aliases: if standalone {
@@ -458,7 +458,7 @@ pub(super) struct OverviewFrame {
     velocity: crate::live_rate::Velocity,
     rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
-    quota: Option<crate::tray_quota::Observation>,
+    quota: Option<super::limit_readings::Quota>,
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.
@@ -663,7 +663,13 @@ impl OverviewFrame {
                 };
                 let wide = ui.available_width() > 930.0;
                 let limits = preferences.map(|prefs| {
-                    dashboard_limits::Panel::new(ui, self.quota, claude_quota, prefs, !wide)
+                    dashboard_limits::Panel::new(
+                        ui,
+                        self.quota.as_ref(),
+                        claude_quota,
+                        prefs,
+                        !wide,
+                    )
                 });
                 if benchmark && let Some(panel) = &limits {
                     panel.report(&mut overview.reported_limits);
@@ -759,7 +765,8 @@ impl OverviewFrame {
                     if let Some(panel) = &limits {
                         panel.draw(ui);
                     } else {
-                        open_limits = home::limits(ui, self.quota, home::LimitDisplay::Default);
+                        open_limits =
+                            home::limits(ui, self.quota.as_ref(), home::LimitDisplay::Default);
                     }
                 };
                 let split = show_limits

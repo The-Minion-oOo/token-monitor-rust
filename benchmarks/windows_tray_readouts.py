@@ -65,8 +65,8 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     before = ['Today · Codex · 140 tokens · $0.0012',
               'Today · Claude Code · 260 tokens · $0.0018']
     after = [before[0], 'Today · Claude Code · 520 tokens · $0.0035']
-    start_quota = 'Codex quota (local) · 5h 65% left · 7d 80% left'
-    next_quota = 'Codex quota (local) · 5h 55% left · 7d 80% left'
+    start_quota = 'Codex quota · 5h 65% left · 7d 80% left'
+    next_quota = 'Codex quota · 5h 55% left · 7d 80% left'
     older_day = datetime.now().astimezone() - timedelta(days=5)
     older_codex = root / 'home/.codex/sessions' / older_day.strftime('%Y/%m/%d') / codex.name
     older_codex.parent.mkdir(parents=True)
@@ -80,7 +80,7 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
         initial = rows(process, events, [*before, start_quota], 'Initial per-tool tray values')
         send_command(process, 'hide')
         wait_render(process, events, lambda event: event['event'] == 'hidden', 'Hide window')
-        rows(process, events, [*before, 'Codex quota (local) · 7d 80% left'], 'Expired five-hour window without a new turn')
+        rows(process, events, [*before, 'Codex quota · 7d 80% left'], 'Expired five-hour window without a new turn')
         write_quota(older_codex, 45, 300)
         append_turn(prior)
         updated = rows(process, events, [*after, next_quota], 'Hidden tray update')
@@ -133,7 +133,7 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     def collect_multi_tool(process):
         events = RenderEvents(process)
         prefixes = ('Today · Codex · 140 tokens', 'Today · Claude Code · 520 tokens',
-                    'Today · Gemini CLI · ', 'Today · Qwen · ', 'Codex quota (local)')
+                    'Today · Gemini CLI · ', 'Today · Qwen · ', 'Codex quota')
 
         def enough_rows(event):
             rows = event.get('rows', [])

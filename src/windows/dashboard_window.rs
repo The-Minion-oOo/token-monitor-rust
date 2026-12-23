@@ -837,6 +837,10 @@ impl Window {
         current
     }
 
+    pub(super) fn preferred_limits(&self) -> Option<Provider> {
+        self.preferences.preferred_limit_provider
+    }
+
     pub(super) fn set_limit_provider_order(&mut self, ctx: &Context, preferred: Option<Provider>) {
         if self.preferences.preferred_limit_provider != preferred {
             self.save_preferences(

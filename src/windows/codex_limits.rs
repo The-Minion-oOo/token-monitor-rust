@@ -41,11 +41,22 @@ enum State {
     Failed(rpc::Error),
 }
 
+/// What the last finished check says to the other surfaces. It outlives the page.
+#[derive(Default)]
+enum Latest {
+    #[default]
+    Unknown,
+    Read(Quota),
+    SignedOut(DateTime<Utc>),
+    OtherAccount,
+}
+
 pub(super) struct Limits {
     source: Source,
     home: PathBuf,
     history: Arc<Mutex<PathBuf>>,
     state: State,
+    latest: Latest,
     settings: limit_settings::Saved,
     /// A timed read that keeps the last reading on screen until it finishes.
     polling: Option<Request>,
@@ -105,6 +116,7 @@ impl Limits {
             home,
             history: Arc::new(Mutex::new(history)),
             state: State::Idle,
+            latest: Latest::default(),
             settings,
             polling: None,
             attempted: None,
@@ -133,6 +145,7 @@ impl Limits {
         self.settings = settings;
         if !self.enabled() {
             self.close();
+            self.latest = Latest::Unknown;
         }
     }
 
@@ -303,9 +316,16 @@ impl Limits {
             Ok(Ok(reading)) => {
                 let snapshot = &reading.snapshot;
                 self.burn.record(snapshot.checked, &snapshot.windows);
-                self.state = State::Loaded(reading);
+                self.load(reading);
             }
-            Ok(Err(error)) => self.state = State::Failed(error),
+            Ok(Err(error)) => {
+                match error {
+                    rpc::Error::SignedOut => self.latest = Latest::SignedOut(Utc::now()),
+                    rpc::Error::DifferentAccount => self.latest = Latest::OtherAccount,
+                    _ => (),
+                }
+                self.state = State::Failed(error);
+            }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.state = State::Failed(rpc::Error::Unavailable)
             }
@@ -385,8 +405,8 @@ impl Limits {
                         match accounts.activate(switching.target, account) {
                             Ok(()) => {
                                 self.burn = Default::default();
-                                self.state = State::Loaded(reading);
                                 accounts.message = Some("Switched the Codex limits profile.");
+                                self.load(reading);
                                 status = "active";
                             }
                             Err(message) => accounts.message = Some(message),
@@ -412,7 +432,10 @@ impl Limits {
         if benchmark {
             emit_benchmark(BenchmarkEvent::CodexProfile {
                 status,
-                selected: accounts.active(),
+                selected: self
+                    .accounts
+                    .as_ref()
+                    .map_or(Choice::Default, Profiles::active),
             });
         }
         status == "active"
@@ -512,11 +535,7 @@ impl Limits {
         })
     }
 
-    /// The loaded windows for the desktop surfaces, without starting a read.
-    pub(super) fn reading(&self, now: DateTime<Utc>) -> Option<Quota> {
-        let State::Loaded(reading) = &self.state else {
-            return None;
-        };
+    fn load(&mut self, reading: Box<Reading>) {
         let snapshot = &reading.snapshot;
         let windows = snapshot.windows.iter().map(|window| {
             Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
@@ -525,7 +544,36 @@ impl Limits {
             Source::Codex => Provider::CODEX,
             Source::Claude => Provider::CLAUDE,
         };
-        Quota::new(provider, snapshot.checked, self.max_age(), windows, now)
+        let age = self.max_age();
+        let quota = Quota::new(provider, snapshot.checked, age, windows, Utc::now());
+        self.latest = quota.map_or(Latest::Unknown, Latest::Read);
+        self.state = State::Loaded(reading);
+    }
+
+    /// The reading every surface shows: the newer of the last check and
+    /// `local`, which comes from the files of the default profile.
+    pub(super) fn choose(&self, local: Option<Quota>, now: DateTime<Utc>) -> Option<Quota> {
+        if !self.enabled() {
+            return None;
+        }
+        let default = self
+            .accounts
+            .as_ref()
+            .is_none_or(|accounts| accounts.readable() && accounts.active() == Choice::Default);
+        let local = local.filter(|local| match self.latest {
+            _ if !default => false,
+            Latest::SignedOut(at) => local.checked > at,
+            Latest::OtherAccount => false,
+            Latest::Unknown | Latest::Read(_) => true,
+        });
+        let read = match &self.latest {
+            Latest::Read(quota) => quota.current(now),
+            _ => None,
+        };
+        local
+            .into_iter()
+            .chain(read)
+            .max_by_key(|quota| quota.checked)
     }
 
     /// A reading stays on screen until the next timed read has had a minute to finish.
@@ -928,6 +976,100 @@ mod tests {
         assert!(!limits.refresh(&ctx));
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_none() && matches!(limits.state, State::Idle));
+    }
+
+    #[test]
+    fn every_surface_gets_the_newest_reading_of_the_active_account() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = |text: &str| {
+            std::fs::write(root.path().join("limits.json"), text).unwrap();
+            limit_settings::Settings::open(root.path()).saved()
+        };
+        let now = Utc::now();
+        let ago = |seconds| now - TimeDelta::seconds(seconds);
+        let local = |seconds| {
+            let windows = [Window::timed(300, 10.0, None)];
+            let age = TimeDelta::minutes(15);
+            Quota::new(Provider::CODEX, ago(seconds), age, windows, now)
+        };
+        let account = |name: &str| history::Account::codex(name, "workspace").unwrap();
+        let reading = |seconds, name: &str| {
+            Box::new(Reading {
+                snapshot: rpc::Snapshot {
+                    checked: ago(seconds),
+                    windows: vec![rpc::Window {
+                        bucket: None,
+                        minutes: 300,
+                        used: 20.0,
+                        reset: None,
+                    }],
+                    quota_session: None,
+                    account: Some(account(name)),
+                    credits: None,
+                    reset_credits: None,
+                },
+                history: None,
+            })
+        };
+        let request = |outcome| {
+            let (send, result) = mpsc::channel();
+            send.send(outcome).unwrap();
+            Request {
+                result,
+                cancelled: Arc::default(),
+            }
+        };
+        let mut limits = Limits::new(
+            Source::Codex,
+            root.path().into(),
+            root.path().join("history.json"),
+            settings("{}"),
+        );
+        let finish = |limits: &mut Limits, outcome| {
+            limits.state = State::Reading(request(outcome));
+            assert!(limits.receive());
+        };
+        let used = |limits: &Limits, local| {
+            let quota = limits.choose(local, now)?;
+            quota.windows[0].used
+        };
+        assert_eq!(used(&limits, local(30)), Some(10.0));
+
+        // The newer reading wins and the page can close.
+        finish(&mut limits, Ok(reading(60, "first")));
+        limits.close();
+        assert_eq!(used(&limits, None), Some(20.0));
+        assert_eq!(used(&limits, local(90)), Some(20.0));
+        assert_eq!(used(&limits, local(30)), Some(10.0));
+        // A failed check keeps the last reading. A sign-out drops both.
+        finish(&mut limits, Err(rpc::Error::Unavailable));
+        assert_eq!(used(&limits, None), Some(20.0));
+        finish(&mut limits, Err(rpc::Error::SignedOut));
+        assert_eq!(used(&limits, local(30)), None);
+        finish(&mut limits, Err(rpc::Error::DifferentAccount));
+        assert_eq!(used(&limits, local(30)), None);
+
+        limits.configure(settings(r#"{"codex":false}"#));
+        assert_eq!(used(&limits, local(30)), None);
+        limits.configure(settings("{}"));
+        assert_eq!(used(&limits, local(30)), Some(10.0));
+
+        // Local sessions belong to the default profile.
+        let home = tempfile::tempdir().unwrap();
+        let profile = serde_json::json!({"label": "Second", "home": home.path()});
+        let accounts = limits.accounts.as_mut().unwrap();
+        accounts
+            .add(serde_json::from_value(profile).unwrap())
+            .unwrap();
+        limits.switching = Some(Switch {
+            target: Choice::Saved(0),
+            commit: true,
+            request: request(Ok(reading(60, "second"))),
+        });
+        assert!(limits.receive_switch(false));
+        assert_eq!(used(&limits, local(30)), Some(20.0));
+        limits.latest = Latest::Unknown;
+        assert_eq!(used(&limits, local(30)), None);
     }
 
     #[test]

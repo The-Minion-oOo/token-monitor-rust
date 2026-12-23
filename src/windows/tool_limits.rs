@@ -517,17 +517,26 @@ impl Limits {
             Err(TryRecvError::Disconnected) => Err(Error::Unavailable),
         };
         if !task.cancelled.load(Ordering::Relaxed) {
-            if let Ok(snapshot) = &result {
-                self.remember(snapshot);
-            }
-            self.result = Some(result);
+            self.finish(result);
         }
         self.task = None;
     }
 
-    fn remember(&mut self, snapshot: &Snapshot) {
+    fn finish(&mut self, result: Result<Snapshot, Error>) {
         let provider = limit_readings::Provider::find(PROVIDERS[self.selected].id);
-        let Some(provider) = provider else { return };
+        if let Some(provider) = provider {
+            match &result {
+                Ok(snapshot) => self.remember(provider, snapshot),
+                Err(Error::Unauthorized | Error::CliSignedOut) => {
+                    self.recent.retain(|quota| quota.provider != provider);
+                }
+                Err(_) => (),
+            }
+        }
+        self.result = Some(result);
+    }
+
+    fn remember(&mut self, provider: limit_readings::Provider, snapshot: &Snapshot) {
         let windows = snapshot.rows.iter().map(Reading::window);
         let quota = Quota::new(
             provider,
@@ -605,7 +614,12 @@ impl Limits {
         hub: &mut HubReceiver,
         benchmark: bool,
     ) {
+        let checking = self.task.is_some();
         self.collect();
+        if checking && self.task.is_none() {
+            // The other surfaces read it on the next pass.
+            ui.ctx().request_repaint();
+        }
         egui::ScrollArea::vertical()
             .id_salt("tool-quota-page")
             .show(ui, |ui| self.form(ui, checks_enabled, hub, benchmark));
@@ -746,11 +760,12 @@ impl Limits {
             if import_report {
                 let report = Zeroizing::new(std::mem::take(&mut self.key));
                 let observed = Utc::now();
-                self.result = Some(if provider.source == Source::TypeSafeReport {
+                self.finish(if provider.source == Source::TypeSafeReport {
                     readings::typesafe_report(&report, observed)
                 } else {
                     kiro::import(&report, observed)
                 });
+                ui.ctx().request_repaint();
             } else {
                 self.begin(ui.ctx().clone(), custom);
             }

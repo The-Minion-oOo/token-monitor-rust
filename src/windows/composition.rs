@@ -416,7 +416,12 @@ impl Item {
     }
 }
 
-fn pick<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, all: &[(T, &'static str)]) {
+pub(super) fn pick<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    all: &[(T, &'static str)],
+) {
     let name = all.iter().find(|(item, _)| item == value);
     let name = name.map_or(all[0].1, |(_, name)| name);
     if let Some(index) = menu(ui, label, name, all.iter().map(|(_, name)| *name)) {
@@ -431,18 +436,14 @@ impl Row {
         }
         match self.metric {
             Metric::Text => {
-                // The text is saved when the field loses the focus.
-                let id = ui.scope_id().with("text");
-                let mut draft = ui
-                    .data(|data| data.get_temp(id))
-                    .unwrap_or_else(|| self.text.clone());
                 let label = ui.label("Text");
-                let edit = egui::TextEdit::singleline(&mut draft).char_limit(MAX_TEXT);
-                if ui.add(edit).labelled_by(label.id).has_focus() {
-                    ui.data_mut(|data| data.insert_temp(id, draft));
-                } else {
-                    ui.data_mut(|data| data.remove::<String>(id));
-                    self.text = draft;
+                let edit = egui::TextEdit::singleline(&mut self.text).char_limit(MAX_TEXT);
+                let mut output = edit.show(ui);
+                let field = output.response.response.labelled_by(label.id);
+                if !field.has_focus() {
+                    // Another item can use this field next. Undo must not bring this text back.
+                    output.state.clear_undoer();
+                    output.state.store(ui.ctx(), field.id);
                 }
             }
             Metric::LiveRate => {
@@ -486,6 +487,37 @@ impl Row {
                 }
             }
         }
+    }
+}
+
+/// Typed text is shown at once and written when the typing pauses.
+#[derive(Default)]
+pub(super) struct Typing(Option<Instant>);
+
+impl Typing {
+    /// Whether this edit came from the keyboard and its save can wait.
+    pub(super) fn wait(&mut self, ctx: &egui::Context) -> bool {
+        let typing = ctx.text_edit_focused();
+        if typing {
+            self.0 = Some(Instant::now() + Duration::from_millis(500));
+        }
+        typing
+    }
+
+    /// Whether the text still has to be written. Asks only once.
+    pub(super) fn take(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    /// Whether to write the text now.
+    pub(super) fn due(&mut self, ctx: &egui::Context) -> bool {
+        let Some(due) = self.0 else { return false };
+        let wait = due.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return self.take();
+        }
+        ctx.request_repaint_after(wait);
+        false
     }
 }
 
@@ -887,11 +919,10 @@ impl Reader<'_> {
                         .totals
                         .map(|totals| compact_tokens(totals.into_iter().sum::<u128>()))
                 } else {
+                    // There is no room to mark a partial cost.
                     let price = usage.pricing.map(|report| report.pricing_totals());
-                    let total = usage.totals.map_or(0, |totals| totals.into_iter().sum());
-                    let known = |(_, unpriced): &(f64, u128)| *unpriced == 0 || *unpriced < total;
                     price
-                        .filter(known)
+                        .filter(|(_, unpriced)| *unpriced == 0)
                         .map(|(usd, _)| self.currency.layout_cost(usd, row.full_cost, row.decimals))
                 };
                 text.map_or_else(Text::missing, Text::known)

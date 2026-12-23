@@ -354,18 +354,17 @@ impl TrayApp {
                     }
                     WindowSection::Tray => {
                         let presence = self.tray.presence();
-                        let quotas = self.limit_readings();
-                        let update_quota = self.tray.settings_ui(ui, &mut self.chrome, &quotas);
+                        let quotas = &self.surface_readings.0;
+                        let update_quota = self.tray.settings_ui(ui, &mut self.chrome, quotas);
                         self.sync_tray_presence(ui.ctx(), presence);
                         update_quota
                     }
                     WindowSection::EdgeDock => {
-                        let update_quota =
-                            self.edge_dock.ui(ui, self.quota, &self.limit_readings());
+                        let update_quota = self.edge_dock.ui(ui, &self.surface_readings.0);
                         self.tray.sync_dock(&self.edge_dock);
                         update_quota
                     }
-                    WindowSection::Bubble => self.bubble.ui(ui, &self.limit_readings()),
+                    WindowSection::Bubble => self.bubble.ui(ui, &self.surface_readings.0),
                 };
                 if update_quota {
                     self.sync_quota_sources();

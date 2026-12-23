@@ -4,7 +4,7 @@ use super::{
     Action, BenchmarkEvent, Period,
     appearance::Palette,
     compact_tokens,
-    composition::{self, Drawn, Part, Reader},
+    composition::{self, Drawn, Part, Reader, Typing},
     currency, dispatch, emit_benchmark,
     limit_readings::Quota,
     limit_settings, profile_json,
@@ -285,6 +285,9 @@ pub(super) struct Bubble {
     message: Option<&'static str>,
     unreadable: bool,
     unavailable: bool,
+    /// The window mode allows a bubble.
+    available: bool,
+    typing: Typing,
     window: Option<native::Window>,
     /// What the preview in Settings shows.
     parts: Vec<Part>,
@@ -304,6 +307,8 @@ impl Bubble {
             message: None,
             unreadable,
             unavailable: false,
+            available: true,
+            typing: Typing::default(),
             window: None,
             parts: Vec::new(),
             sender,
@@ -317,27 +322,35 @@ impl Bubble {
 
     /// The Codex quota, the Claude quota and the live rate, when it shows them.
     pub(super) fn wants(&self) -> [bool; 3] {
-        let drawn = self.saved.drawn.filter(|_| self.enabled());
+        let shown = self.enabled() && self.available && !self.unavailable;
+        let drawn = self.saved.drawn.filter(|_| shown);
         drawn.map_or([false; 3], |drawn| drawn.wants(&self.saved.items()))
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        let result = profile_json::save(
+        self.typing.take();
+        let result = profile_json::save_items(
             &self.path,
             &layout,
             &mut self.unreadable,
             profile_json::read,
         );
-        let Ok(saved) = result else {
+        let Ok((loaded, message)) = result else {
             self.message = Some("Could not save floating bubble settings.");
             return false;
         };
-        let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
         self.saved = loaded.unwrap_or(layout);
         self.unavailable = false;
         written
+    }
+
+    /// Writes the text typed since the last save.
+    pub(super) fn flush(&mut self) {
+        if self.typing.take() {
+            self.save(self.saved.clone());
+        }
     }
 
     pub(super) fn move_to(&mut self, position: Position) {
@@ -402,7 +415,11 @@ impl Bubble {
             });
         });
         if next != self.saved || (self.unreadable && chosen) {
-            self.save(next);
+            if !self.unreadable && next.items != self.saved.items && self.typing.wait(ui.ctx()) {
+                self.saved = next;
+            } else {
+                self.save(next);
+            }
             ui.ctx().request_repaint();
         }
         if let Some(message) = if self.unavailable {
@@ -422,9 +439,30 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
-        facts: impl FnOnce() -> Facts<'a>,
+        facts: impl Fn() -> Facts<'a>,
     ) {
-        if !self.saved.enabled || !available {
+        if self.typing.due(ctx) {
+            self.save(self.saved.clone());
+        }
+        self.available = available;
+        if !self.saved.enabled {
+            self.window = None;
+            return;
+        }
+        // The preview in Settings shows a drawing even without the bubble.
+        let drawing = self.saved.drawn.map(|drawn| {
+            let reader = Reader {
+                facts: &facts(),
+                currency,
+                show_used: limit_settings::show_used(ctx),
+                now: Utc::now(),
+            };
+            reader.resolve(drawn, &self.saved.items(), true)
+        });
+        if let Some(drawing) = &drawing {
+            self.parts.clone_from(&drawing.parts);
+        }
+        if !available {
             self.window = None;
             return;
         }
@@ -443,24 +481,16 @@ impl Bubble {
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
-            if let Some(drawn) = self.saved.drawn {
-                let reader = Reader {
-                    facts: &facts(),
-                    currency,
-                    show_used: limit_settings::show_used(ctx),
-                    now: Utc::now(),
-                };
-                let resolved = reader.resolve(drawn, &self.saved.items(), true);
-                if let Some(next) = resolved.next {
+            if let Some(drawing) = drawing {
+                if let Some(next) = drawing.next {
                     ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
                 }
-                self.parts.clone_from(&resolved.parts);
                 let data = Readout {
                     palette: Palette::active(ctx),
                     period: None,
                     tokens: None,
                     cost: None,
-                    parts: resolved.parts,
+                    parts: drawing.parts,
                 };
                 window.update(&self.saved, data);
                 return;
@@ -630,6 +660,72 @@ mod tests {
             assert!(!bubble.ui(ui, &[]));
         });
         assert!(labels.contains_key("Add display item") && labels.contains_key("Live preview"));
+    }
+
+    #[test]
+    fn a_drag_keeps_the_items_of_a_newer_version_beside_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("floating-bubble.json");
+        let newer = r#"{"enabled":true,"drawn":"custom","items":[{"style":"hologram"}]}"#;
+        std::fs::write(&path, newer).unwrap();
+        let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+        for x in [100, 200] {
+            bubble.move_to(Position {
+                display: "display".into(),
+                x,
+                y: 500,
+            });
+            assert_eq!(bubble.message.is_some(), x == 100);
+        }
+        let kept = |number| {
+            root.path()
+                .join(format!("floating-bubble.newer-{number}.json"))
+        };
+        assert_eq!(std::fs::read_to_string(kept(1)).unwrap(), newer);
+        assert!(!kept(2).exists());
+        let saved = profile_json::read::<Layout>(&path).unwrap();
+        assert_eq!(saved.position.unwrap().x, 200);
+    }
+
+    #[test]
+    fn an_unavailable_bubble_reads_nothing_and_still_saves_and_previews() {
+        use crate::windows::surface_facts::tests::with_facts;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("floating-bubble.json");
+        let mut bubble = Bubble::open(root.path(), std::sync::mpsc::channel().0, false);
+        assert!(bubble.save(Layout {
+            enabled: true,
+            drawn: Some(Drawn::Custom),
+            items: Some(composition::tests::every_style()[..12].to_vec()),
+            ..Layout::default()
+        }));
+        let ctx = composition::tests::typing();
+        let currency = currency::Settings::open(root.path()).display();
+        let update = |bubble: &mut Bubble| {
+            with_facts(None, |facts| {
+                bubble.update(&ctx, currency, false, || Facts { ..*facts });
+            });
+        };
+        update(&mut bubble);
+        assert_eq!(bubble.wants(), [false; 3]);
+        assert!(!bubble.parts.is_empty());
+
+        // Typed text is written after a pause or on the way out.
+        let written = || profile_json::read::<Layout>(&path).unwrap().items;
+        for leaving in [false, true] {
+            let ctx = composition::tests::typing();
+            assert!(bubble.typing.wait(&ctx));
+            bubble.saved.items.as_mut().unwrap().pop();
+            update(&mut bubble);
+            assert_ne!(written(), bubble.saved.items);
+            if leaving {
+                bubble.flush();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(550));
+                update(&mut bubble);
+            }
+            assert_eq!(written(), bubble.saved.items);
+        }
     }
 
     #[test]

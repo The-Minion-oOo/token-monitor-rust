@@ -42,6 +42,8 @@ struct State {
     items: Vec<Item>,
     /// The item in the first row of a rail that is too long for the screen.
     first: usize,
+    /// Wheel movement short of a full step.
+    wheel: i32,
     data: Option<Readouts>,
     geometry: Option<Geometry>,
     displays: Vec<Display>,
@@ -111,6 +113,7 @@ impl State {
             layout: Layout::default(),
             items: Vec::new(),
             first: 0,
+            wheel: 0,
             data: None,
             geometry: None,
             displays: Vec::new(),
@@ -201,18 +204,16 @@ impl State {
         Some(self.cell(self.hover.view.card()?)?.label)
     }
 
-    /// Moves a long rail by one row for each wheel step.
+    /// Moves a long rail by one row for each full wheel step.
     fn scroll(&mut self, window: HWND, delta: i16) {
         let Some(geometry) = self.geometry.filter(|_| self.hover.view != View::Peek) else {
+            self.wheel = 0;
             return;
         };
         let last = self.items.len().saturating_sub(geometry.rows);
-        let first = if delta > 0 {
-            self.first.saturating_sub(1)
-        } else {
-            (self.first + 1).min(last)
-        };
-        if delta != 0 && first != self.first {
+        let rows = wheel_rows(&mut self.wheel, delta);
+        let first = self.first.saturating_add_signed(rows).min(last);
+        if first != self.first {
             self.first = first;
             self.pressed = None;
             self.reflow(window, false);
@@ -386,6 +387,18 @@ impl State {
             });
         }
     }
+}
+
+/// A touchpad sends parts of a step. They add up until the direction changes.
+fn wheel_rows(rest: &mut i32, delta: i16) -> isize {
+    let delta = i32::from(delta);
+    if rest.signum() == -delta.signum() {
+        *rest = 0;
+    }
+    *rest += delta;
+    let rows = *rest / WHEEL_DELTA as i32;
+    *rest %= WHEEL_DELTA as i32;
+    -rows as isize
 }
 
 /// Leaves only the rail and its card when the card is shorter than the rail.
@@ -640,6 +653,15 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_touchpad_moves_one_row_for_each_full_step() {
+        let mut rest = 0;
+        let rows =
+            [-30, -30, -30, -30, -100, 50, 70, -240].map(|delta| wheel_rows(&mut rest, delta));
+        assert_eq!(rows, [0, 0, 0, 1, 0, 0, -1, 2]);
+        assert_eq!(rest, 0);
+    }
 
     #[test]
     fn low_quota_changes_colour_at_25_and_10_percent() {

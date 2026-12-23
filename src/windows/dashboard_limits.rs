@@ -2,10 +2,10 @@ pub(super) mod claude_source;
 
 use super::appearance::Palette;
 use super::codex_limits::claude::DashboardQuota;
+use super::limit_readings::Quota;
 use super::{BenchmarkEvent, emit_benchmark, home, limit_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::bold;
-use crate::tray_quota::Observation;
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{self, RichText, Ui};
@@ -175,7 +175,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(
         ui: &Ui,
-        codex: Option<Observation>,
+        codex: Option<&Quota>,
         claude: Option<DashboardQuota>,
         preferences: super::dashboard_window::Preferences,
         stacked: bool,

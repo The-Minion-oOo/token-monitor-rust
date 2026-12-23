@@ -2,9 +2,9 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE,
     appearance::Palette,
     chrome::{Chrome, WindowMode},
-    composition::{self, Drawn, Look, Mark, Part, Reader},
+    composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
     currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels,
-    limit_readings::Quota,
+    limit_readings::{self, Provider, Quota},
     limit_settings, profile_json,
     surface::Rect,
     surface_facts::Facts,
@@ -12,7 +12,6 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
-use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
@@ -187,7 +186,7 @@ impl Layout {
         self,
         usage: RangeUsage<'_>,
         currency: currency::Display,
-        quota: impl Iterator<Item = Window>,
+        quota: Option<&Quota>,
         show_used: bool,
     ) -> Vec<String> {
         let mut rows = Vec::new();
@@ -220,12 +219,13 @@ impl Layout {
             }
         }
         if self.quota {
-            let mut row = String::from("Codex quota (local)");
-            for window in quota {
-                let _ = write!(row, " · {}", window.label(show_used));
-            }
-            if row == "Codex quota (local)" {
+            let mut row = String::from("Codex quota");
+            let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
+            if windows.peek().is_none() {
                 row.push_str(" · Unavailable");
+            }
+            for window in windows {
+                let _ = write!(row, " · {}", window.brief(show_used));
             }
             rows.push(row);
         }
@@ -286,6 +286,7 @@ pub(super) struct Settings {
     items: Option<Vec<composition::Item>>,
     unreadable: bool,
     message: Option<&'static str>,
+    typing: Typing,
     presence_path: PathBuf,
     presence: Presence,
     presence_unreadable: bool,
@@ -313,6 +314,7 @@ impl Settings {
             items: saved.items,
             unreadable: message.is_some(),
             message,
+            typing: Typing::default(),
             presence_path,
             presence,
             presence_unreadable: presence_message.is_some(),
@@ -346,6 +348,18 @@ impl Settings {
     fn label(&self) -> &'static str {
         let preset = self.saved.display_preset();
         DISPLAY_LABELS[preset.unwrap_or(DISPLAY_PRESETS.len())]
+    }
+
+    fn wants(&self) -> [bool; 3] {
+        if !self.presence.show_icon {
+            return [false; 3];
+        }
+        let layout = self.saved;
+        let mut wanted = layout
+            .drawn
+            .map_or([false; 3], |drawn| drawn.wants(&self.items()));
+        wanted[0] |= layout.quota;
+        wanted
     }
 
     fn items(&self) -> Vec<composition::Item> {
@@ -383,11 +397,11 @@ impl Settings {
                 let layouts = [(false, "Combined"), (true, "By tool")];
                 chosen |= choices(ui, "Usage layout", &mut next.by_tool, &layouts);
             });
-            switch_row(ui, "Show Codex quota from local sessions", &mut next.quota);
+            switch_row(ui, "Show Codex quota", &mut next.quota);
             if next.quota {
                 note(
                     ui,
-                    "Shows recent limits recorded by Codex. Values expire after 15 minutes or when the limit window resets.",
+                    "Shows the newest reading from Codex Limits or from local sessions. Values expire after a few minutes or when the limit window resets.",
                 );
             }
             if (next, &items) != (previous.0, &previous.1) {
@@ -396,7 +410,11 @@ impl Settings {
             }
         }
         if (next, &items) != (previous.0, &previous.1) || (self.unreadable && chosen) {
-            self.save_with(next, items);
+            if !self.unreadable && items != self.items && self.typing.wait(ui.ctx()) {
+                (self.saved, self.items) = (next, items);
+            } else {
+                self.save_with(next, items);
+            }
         }
         if let Some(message) = self.message {
             ui.label(phrase(ui, message));
@@ -424,13 +442,14 @@ impl Settings {
     }
 
     fn save_with(&mut self, layout: Layout, items: Option<Vec<composition::Item>>) -> bool {
+        self.typing.take();
         let layout = Saved { layout, items };
-        let result = profile_json::save(&self.path, &layout, &mut self.unreadable, read_layout);
-        let Ok(saved) = result else {
+        let result =
+            profile_json::save_items(&self.path, &layout, &mut self.unreadable, read_layout);
+        let Ok((loaded, message)) = result else {
             self.message = Some("Could not save the tray layout.");
             return false;
         };
-        let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
         let saved = loaded.unwrap_or(layout);
@@ -762,6 +781,8 @@ impl Surface {
             if let Some(icon) = &self.icon {
                 let _ = icon.set_visible(show);
             }
+            // Windows doesn't take a tooltip for a hidden icon.
+            self.tooltip_retry = show.then(Instant::now);
             self.invalidate();
         }
         saved
@@ -832,12 +853,7 @@ impl Surface {
 
     /// The Codex quota, the Claude quota and the live rate, when it shows them.
     pub(super) fn wants(&self) -> [bool; 3] {
-        let layout = self.settings.saved;
-        let mut wanted = layout
-            .drawn
-            .map_or([false; 3], |drawn| drawn.wants(&self.settings.items()));
-        wanted[0] |= layout.quota;
-        wanted
+        self.settings.wants()
     }
 
     pub(super) fn shows_month(&self) -> bool {
@@ -849,14 +865,30 @@ impl Surface {
         self.dirty = true;
     }
 
+    /// Writes the text typed since the last save.
+    pub(super) fn flush(&mut self) {
+        if self.settings.typing.take() {
+            self.settings.save(self.settings.saved);
+        }
+    }
+
     pub(super) fn update<'a>(
         &mut self,
         ctx: &Context,
         currency: currency::Display,
-        quota: Option<Observation>,
         facts: impl FnOnce() -> Facts<'a>,
     ) -> bool {
+        if self.settings.typing.due(ctx) {
+            self.settings.save(self.settings.saved);
+        }
         let now = Instant::now();
+        // A hidden icon follows the other updates without asking for its own.
+        let shown = self.presence().show_icon;
+        let wake = |at: Instant| {
+            if shown {
+                ctx.request_repaint_after(at.saturating_duration_since(now));
+            }
+        };
         if self.tooltip_retry.is_some_and(|retry| now >= retry) {
             self.update_tooltip();
         }
@@ -872,7 +904,7 @@ impl Surface {
             && self.image.retry.is_none_or(|retry| now < retry)
         {
             if let Some(expiry) = self.expiry {
-                ctx.request_repaint_after(expiry - now);
+                wake(expiry);
             }
             return false;
         }
@@ -886,15 +918,9 @@ impl Surface {
             };
             reader.resolve(drawn, &self.settings.items(), false)
         });
-        let (windows, expiry) =
-            quota
-                .as_ref()
-                .filter(|_| layout.quota)
-                .map_or((None, None), |quota| {
-                    let (windows, expiry) = quota.current(Utc::now());
-                    (Some(windows), expiry)
-                });
-        self.expiry = expiry.map(|delay| now + delay);
+        let quota = limit_readings::find(facts.quotas, Provider::CODEX).filter(|_| layout.quota);
+        let left = quota.and_then(|quota| (quota.until - Utc::now()).to_std().ok());
+        self.expiry = left.map(|left| now + left);
         self.dirty = false;
         self.last_style = Some(style);
         let usage = if self.shows_month() {
@@ -902,19 +928,14 @@ impl Surface {
         } else {
             facts.usage.range(layout.period, None)
         };
-        let mut rows = layout.readouts(
-            usage,
-            currency,
-            windows.into_iter().flatten(),
-            style.show_used,
-        );
+        let mut rows = layout.readouts(usage, currency, quota, style.show_used);
         let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
             rows.extend(resolved.rows);
             (resolved.parts, resolved.next)
         });
         self.expiry = [self.expiry, next].into_iter().flatten().min();
         self.parts = parts;
-        if self.presence().show_icon
+        if shown
             && let Some(icon) = self.image.next(&self.parts, style.drawing)
             && let Some(shown) = &self.icon
             && shown.set_icon(Some(icon)).is_err()
@@ -923,7 +944,7 @@ impl Surface {
             self.image.retry = Some(now + Duration::from_secs(5));
         }
         if let Some(expiry) = self.expiry {
-            ctx.request_repaint_after(expiry.saturating_duration_since(now));
+            wake(expiry);
         }
         self.set_readouts(rows)
     }
@@ -959,9 +980,9 @@ impl Surface {
     /// Fails while Windows shows no taskbar, for example when Explorer restarts. The next
     /// frame that is drawn anyway tries again.
     fn update_tooltip(&mut self) {
-        let tooltip = tooltip(&self.rows);
-        let shown = |icon: &TrayIcon| icon.set_tooltip(Some(tooltip)).is_ok();
-        let failed = !self.icon.as_ref().is_none_or(shown);
+        let icon = self.icon.as_ref().filter(|_| self.presence().show_icon);
+        let shown = |icon: &TrayIcon| icon.set_tooltip(Some(tooltip(&self.rows))).is_ok();
+        let failed = !icon.is_none_or(shown);
         self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
 }
@@ -1405,9 +1426,28 @@ mod tests {
         let mut reopened = Settings::open(root.path());
         assert_eq!((reopened.saved, reopened.items()), (custom, items.clone()));
         assert_eq!(reopened.label(), "Custom…");
+        assert_eq!(reopened.wants(), [true; 3]);
+        assert!(reopened.save_presence(Presence {
+            show_icon: false,
+            tray_only: false,
+        }));
+        assert_eq!(reopened.wants(), [false; 3], "A hidden icon reads nothing");
         // Another choice keeps the items for the next time.
         assert!(reopened.apply_display(Layout::default()));
         assert_eq!(Settings::open(root.path()).items(), items);
+    }
+
+    #[test]
+    fn items_from_a_newer_version_are_kept_beside_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tray-layout.json");
+        let newer = r#"{"period":"today","tokens":true,"cost":false,"byTool":false,"quota":false,"drawn":"custom","items":[{"style":"hologram"}]}"#;
+        std::fs::write(&path, newer).unwrap();
+        let mut settings = Settings::open(root.path());
+        assert!(settings.apply_display(Layout::default()));
+        assert!(settings.message.unwrap().contains("newer version"));
+        let kept = root.path().join("tray-layout.newer-1.json");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), newer);
     }
 
     #[test]
@@ -1493,14 +1533,8 @@ mod tests {
         let layout = Layout::default();
         let settings = currency::Settings::open(Path::new("nonexistent-benchmark-profile"));
         let display = settings.display();
-        let rows = |totals, pricing| {
-            layout.readouts(
-                RangeUsage { totals, pricing },
-                display,
-                std::iter::empty(),
-                false,
-            )
-        };
+        let rows =
+            |totals, pricing| layout.readouts(RangeUsage { totals, pricing }, display, None, false);
         assert_eq!(
             rows(None, None),
             ["Today · Usage unavailable · Cost unavailable"]

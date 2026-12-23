@@ -7,7 +7,7 @@ use super::{
     Action,
     appearance::{Palette, TextSize},
     currency, dispatch,
-    limit_readings::{Provider, Quota},
+    limit_readings::{self, Provider, Quota},
     limit_settings, profile_json,
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
@@ -15,8 +15,6 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
-use crate::tray_quota::Observation;
-use chrono::Utc;
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
 use items::{Cell, Item};
@@ -286,7 +284,7 @@ impl Dock {
 
     /// The Codex quota, the Claude quota and the live rate, when an item shows it.
     pub(super) fn wants(&self) -> [bool; 3] {
-        let items = if self.enabled() {
+        let items = if self.enabled() && !self.unavailable {
             self.saved.items()
         } else {
             Vec::new()
@@ -334,20 +332,19 @@ impl Dock {
     fn save_layout(&mut self, layout: Layout) -> bool {
         let before_drag = self.before_drag.take();
         self.invalidate();
-        let result = profile_json::save(
+        let result = profile_json::save_items(
             &self.path,
             &layout,
             &mut self.unreadable,
             profile_json::read,
         );
-        let Ok(saved) = result else {
+        let Ok((loaded, message)) = result else {
             if let Some(layout) = before_drag {
                 self.saved = layout;
             }
             self.message = Some(SAVE_FAILED);
             return false;
         };
-        let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
         self.saved = loaded.unwrap_or(layout);
@@ -356,7 +353,7 @@ impl Dock {
     }
 
     /// Returns whether the dock now needs other readings.
-    pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>, quotas: &[Quota]) -> bool {
+    pub(super) fn ui(&mut self, ui: &mut Ui, quotas: &[Quota]) -> bool {
         let wanted = self.wants();
         let mut next = self.saved.clone();
         let mut mode = next.visibility();
@@ -430,16 +427,14 @@ impl Dock {
             ui.label(phrase(ui, "Could not open the Edge Dock window."));
         }
         if self.enabled() {
-            card(ui, "Local Codex quota", |ui| {
-                let mut windows = quota
-                    .iter()
-                    .flat_map(|quota| quota.current(Utc::now()).0)
-                    .peekable();
+            card(ui, "Codex quota", |ui| {
+                let quota = limit_readings::find(quotas, Provider::CODEX);
+                let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
                 if windows.peek().is_none() {
-                    ui.label("No recent local quota reading.");
+                    ui.label("No recent quota reading.");
                 }
                 for window in windows {
-                    ui.label(window.label(limit_settings::show_used(ui.ctx())));
+                    ui.label(window.brief(limit_settings::show_used(ui.ctx())));
                 }
             });
         }
@@ -658,7 +653,7 @@ mod tests {
             dock.saved.size = size;
             dock.saved.detail_size = detail_size;
             let labels = drawn(|ui| {
-                dock.ui(ui, None, &[]);
+                dock.ui(ui, &[]);
             });
             rows.map(|row| labels.contains_key(row))
         };
@@ -703,7 +698,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                dock.ui(ui, None, &[]);
+                dock.ui(ui, &[]);
             });
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
@@ -791,7 +786,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                dock.ui(ui, None, &[]);
+                dock.ui(ui, &[]);
             });
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()

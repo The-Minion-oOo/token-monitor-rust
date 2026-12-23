@@ -26,6 +26,8 @@ The other choices replace the text with a small drawing, 24 DIPs high. The bubbl
 
 Limits come from readings the app already has, so choosing one never starts a provider request. The bubble shows **Σ** until there is a reading. A countdown updates when its minute or hour changes.
 
+Text I type shows up right away and is saved when I pause or leave the page. A cost with unpriced usage shows as dashes because there is no room to mark it as partial. If the settings come from a newer version with items this one doesn't know, the first save, including a drag, copies the original file to `floating-bubble.newer-1.json` in the same folder.
+
 Tools show the first letter of their name in their own colour. Javis draws their logos, can follow the most recent tool, and also offers plugin items, accounts, and a rate for this device only. I left those out. Tests draw every display off screen from 100% to 300% scaling. I haven't compared these displays with Javis on a real desktop yet.
 
 ## Compare with Javis

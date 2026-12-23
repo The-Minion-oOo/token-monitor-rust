@@ -10,7 +10,7 @@ Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen e
 
 The dock uses the same usage and pricing reports as Home. Limits items show readings the app already has from Home, the limits pages, or local Codex and Claude Code files, and drop them once they expire. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
 
-**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest local Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
+**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
 
 ![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
 
@@ -76,7 +76,7 @@ Percentages follow the Used or Remaining choice in AI Tool Limits. Adding a limi
 
 Rows shrink from 58 to 46 DIPs to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
 
-Docks saved before this change keep their three rows and order. I skip items from a newer version that this one doesn't know, and the next edit saves the list without them. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
+Docks saved before this change keep their three rows and order. I skip items from a newer version that this one doesn't know. The next edit saves the list without them and copies the original file beside it with `.newer-1` in its name. Tests cover up to 24 items from 100% to 300% scaling and draw the rail and every card off screen. I haven't scrolled or edited the rail with a pointer on a real desktop yet.
 
 The Javis v0.109.0 reorder function and Rust setting keep unnamed items at the end and skip duplicate and unknown items. On two extended displays at 100%, an earlier generated replay kept Quota, Today, and Sessions in that order while Today refreshed from 400 to 660 with Home hidden. I updated the replay for the item list but haven't run it again. [Focused replay](../benchmarks/windows_edge_dock.py)
 

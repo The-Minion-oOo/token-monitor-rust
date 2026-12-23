@@ -2593,27 +2593,31 @@ impl TrayApp {
         std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
     }
 
-    /// The limits already read by Home, the limits pages or a local file.
+    /// The limits already read by the limits pages or from a local file, in the
+    /// order of the Dashboard's Limits panel when one is set.
     fn limit_readings(&self) -> Vec<Quota> {
         let now = Utc::now();
-        let saved = self.limit_settings.saved();
-        let codex = self
-            .codex_limits
-            .reading(now)
-            .or_else(|| Quota::local_codex(self.quota.as_ref()?, now));
-        let claude = self
-            .claude_limits
-            .reading(now)
-            .or_else(|| self.claude_quota?.quota(now));
+        let codex = self.quota.as_ref();
+        let codex = codex.and_then(|quota| Quota::local_codex(quota, now));
+        let claude = self.claude_quota.and_then(|quota| quota.quota(now));
+        let mut first = [
+            self.codex_limits.choose(codex, now),
+            self.claude_limits.choose(claude, now),
+        ];
+        if self.dashboard_window.preferred_limits() == Some(dashboard_limits::Provider::Claude) {
+            first.reverse();
+        }
         let tools = self.tool_limits.recent().iter();
-        [
-            codex.filter(|_| saved.codex),
-            claude.filter(|_| saved.claude),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(tools.filter(|quota| quota.until > now).cloned())
-        .collect()
+        first
+            .into_iter()
+            .flatten()
+            .chain(tools.filter_map(|quota| quota.current(now)))
+            .collect()
+    }
+
+    /// The Codex limits as every surface shows them.
+    fn codex_quota(&self) -> Option<&Quota> {
+        limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX)
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -2758,6 +2762,8 @@ impl TrayApp {
         self.claude_limits.close();
         self.tool_limits.close();
         self.plugins.close_quota_alert();
+        self.bubble.flush();
+        self.tray.flush();
         self.quitting = true;
         if self.export.in_progress() {
             self.message = Some("Finishing the export before quitting.");
@@ -3368,6 +3374,7 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
+        let codex = limit_readings::find(&self.surface_readings.0, limit_readings::Provider::CODEX);
         let limit_display = self.home_settings.limit_display();
         let active_days_range = self.home_settings.active_days_range();
         let lifetime = dashboard::verified_lifetime_overview(
@@ -3417,7 +3424,7 @@ impl TrayApp {
                     previous = Some(section);
                     match section {
                         home::Section::Limits => {
-                            if home::limits(ui, self.quota, limit_display) {
+                            if home::limits(ui, codex, limit_display) {
                                 destination = Some(Page::CodexLimits);
                             }
                         }
@@ -4573,11 +4580,13 @@ impl eframe::App for TrayApp {
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
-        if self.tray.update(ctx, currency, self.quota, facts) && self.benchmark {
+        if self.tray.update(ctx, currency, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });
         }
+        // A surface can appear or go away with the window mode or the icon.
+        self.sync_quota_demand();
         self.publish_dashboard_window(ctx);
     }
 
@@ -4654,6 +4663,10 @@ impl eframe::App for TrayApp {
                             &mut self.claude_limits
                         };
                         let received = limits.poll(self.benchmark);
+                        if received {
+                            // The other surfaces read it on the next pass.
+                            ui.ctx().request_repaint();
+                        }
                         if page == Page::CodexLimits {
                             let now = Utc::now();
                             let quota = if self.quitting

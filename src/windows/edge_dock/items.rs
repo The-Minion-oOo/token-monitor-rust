@@ -1,12 +1,14 @@
 //! The items on the rail, their settings and what each card shows.
 
 use crate::desktop_locale::Language;
-use crate::desktop_look::rows::{choices, menu, note, switch_row};
+use crate::desktop_look::rows::{choices, note, switch_row};
 use crate::usage::{ByTool, Session, Tool};
 use crate::windows::{
-    Period, RangeUsage, compact_tokens, currency, estimated_cost, format_tokens,
+    Period, RangeUsage, compact_tokens,
+    composition::pick,
+    currency, estimated_cost, format_tokens,
     limit_readings::{self, Choice, Provider, Quota},
-    ordered_rows,
+    limit_settings, ordered_rows,
     sessions::cache_hit_label,
     surface_facts::{self, Facts},
 };
@@ -185,12 +187,7 @@ impl Item {
                 show_usage,
                 show_sessions,
             } => {
-                let current = Choice::ALL.iter().find(|(choice, _)| choice == window);
-                let name = current.map_or("Automatic", |(_, name)| name);
-                let names = Choice::ALL.iter().map(|(_, name)| *name);
-                if let Some(index) = menu(ui, "Quota window", name, names) {
-                    *window = Choice::ALL[index].0;
-                }
+                pick(ui, "Quota window", window, &Choice::ALL);
                 if provider.tool().is_some() {
                     switch_row(ui, "Show token usage in card", show_usage);
                     switch_row(ui, "Show recent sessions in card", show_sessions);
@@ -528,8 +525,8 @@ impl Item {
 }
 
 fn meter(window: &limit_readings::Window, style: &Style) -> Option<Meter> {
+    let (shown, _) = limit_settings::shown(window.used?, style.show_used);
     let left = window.left()?;
-    let shown = if style.show_used { 100.0 - left } else { left };
     Some(Meter { left, shown })
 }
 
@@ -615,6 +612,9 @@ fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> O
             .currency
             .dashboard_cost(Language::English, price.cost_usd);
         row.push_str(&format!(" · {cost}"));
+        if price.unpriced_tokens > 0 {
+            row.push_str(" (partial)");
+        }
     }
     Some(row)
 }
@@ -651,7 +651,10 @@ pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<String> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::windows::{appearance::Palette, surface_facts::tests::with_facts};
+    use crate::windows::{
+        appearance::Palette,
+        surface_facts::tests::{with_facts, with_partial_facts},
+    };
 
     pub(in crate::windows) fn style(show_used: bool, automatic: bool) -> Style {
         let root = tempfile::tempdir().unwrap();
@@ -795,6 +798,16 @@ pub(super) mod tests {
         assert_eq!((active.label, active.value.as_str()), ("TPM", "12.3K"));
         assert_eq!(texts(&active), ["42.5 tok/s", "12.3K TPM"]);
         assert_eq!(expiry, Some(reading.expires));
+    }
+
+    #[test]
+    fn a_partial_cost_says_so_on_the_card() {
+        let row = |facts: &Facts<'_>| {
+            tool_usage(facts, Period::AllTime, Tool::Codex, &style(false, false)).unwrap()
+        };
+        let whole = with_facts(None, row);
+        assert!(whole.contains('$') && !whole.contains("partial"), "{whole}");
+        assert_eq!(with_partial_facts(row), format!("{whole} (partial)"));
     }
 
     #[test]

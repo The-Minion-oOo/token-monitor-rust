@@ -5,7 +5,7 @@ use crate::windows::{
     appearance::Palette,
     limit_readings::tests::quota,
     surface::tests::{handles, picture as canvas},
-    surface_facts::tests::with_facts,
+    surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
 
@@ -62,6 +62,24 @@ fn texts(parts: &[Part]) -> Vec<String> {
 
 fn text(item: Item) -> String {
     texts(&resolved(Drawn::Custom, &[item], false, true, None).parts).remove(0)
+}
+
+#[test]
+fn a_partial_cost_is_not_shown_as_complete() {
+    let root = tempfile::tempdir().unwrap();
+    let mut item = Item::new(Style::Cost);
+    item.rows[0].period = TokenPeriod::AllTime;
+    let cost = |facts: &Facts<'_>| {
+        let reader = Reader {
+            facts,
+            currency: currency::Settings::open(root.path()).display(),
+            show_used: false,
+            now: Utc::now(),
+        };
+        texts(&reader.resolve(Drawn::Custom, &[item.clone()], true).parts).remove(0)
+    };
+    with_facts(None, |facts| assert_eq!(cost(facts), "$12.3"));
+    with_partial_facts(|facts| assert_eq!(cost(facts), "--"));
 }
 
 #[test]
@@ -299,54 +317,159 @@ fn the_editor_lists_the_options_of_each_style() {
     assert!(!labels["Add display item"]);
 }
 
-#[test]
-fn typed_text_is_saved_once_when_the_field_loses_the_focus() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let mut items = vec![Item::new(Style::CustomText)];
-    let mut saves = 0;
-    let mut frame = |events| {
+/// A list of three texts edited with the pointer and the keyboard.
+struct Typed {
+    ctx: egui::Context,
+    items: Vec<Item>,
+}
+
+impl Typed {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let items = ["one", "two", "three"].map(|text| {
+            let mut item = Item::new(Style::CustomText);
+            item.rows[0].text = text.into();
+            item
+        });
+        Self {
+            ctx,
+            items: items.into(),
+        }
+    }
+
+    /// Draws one frame and returns the centers of the nodes that match.
+    fn frame(&mut self, events: Vec<egui::Event>, name: &str) -> Vec<egui::Pos2> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 600.0));
         let input = egui::RawInput {
             events,
             focused: true,
+            screen_rect: Some(screen),
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| {
-            if let Some(edited) = editor(ui, "typed", &items, &[]) {
-                items = edited;
-                saves += 1;
+        let mut output = self.ctx.run_ui(input, |ui| {
+            if let Some(edited) = editor(ui, "typed", &self.items, &[]) {
+                self.items = edited;
             }
         });
         output.textures_delta.clear();
         let tree = output.platform_output.accesskit_update.unwrap();
-        (tree, items[0].rows[0].text.clone(), saves)
-    };
-    let act = |tree: &egui::accesskit::TreeUpdate, action, role, label: Option<&str>| {
-        let matches = |node: &egui::accesskit::Node| {
-            node.role() == role && label.is_none_or(|label| node.label() == Some(label))
+        let field = |node: &egui::accesskit::Node| {
+            name.is_empty() && node.role() == egui::accesskit::Role::TextInput
         };
-        let node = tree.nodes.iter().find(|(_, node)| matches(node)).unwrap();
-        let request = egui::accesskit::ActionRequest {
-            action,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: node.0,
-            data: None,
-        };
-        vec![egui::Event::AccessKitActionRequest(request)]
-    };
-    use egui::accesskit::{Action, Role};
-    let (tree, ..) = frame(vec![]);
-    frame(act(&tree, Action::Click, Role::Button, Some("Custom text")));
-    let (tree, ..) = frame(vec![]);
-    frame(act(&tree, Action::Focus, Role::TextInput, None));
-    for letter in ["a", "b", "c"] {
-        let (_, text, saves) = frame(vec![egui::Event::Text(letter.into())]);
-        assert_eq!((&*text, saves), ("Text", 0));
+        let nodes = tree.nodes.iter().map(|(_, node)| node);
+        let nodes = nodes.filter(|node| field(node) || node.label() == Some(name));
+        let mut centers: Vec<_> = nodes
+            .filter_map(|node| node.bounds())
+            .map(|at| egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0))
+            .collect();
+        centers.sort_by(|a, b| a.y.total_cmp(&b.y));
+        centers
     }
-    ctx.memory_mut(|memory| memory.stop_text_input());
-    let (_, text, saves) = frame(vec![]);
-    assert_eq!(saves, 1);
-    assert!(text.contains("abc"), "{text}");
+
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+            "",
+        );
+        self.frame(vec![egui::Event::PointerMoved(to)], "");
+        self.frame(vec![button(to, false)], "");
+        self.frame(vec![], "");
+    }
+
+    /// Clicks the item, its button or, without a name, the text field.
+    fn click(&mut self, name: &str, index: usize) {
+        self.frame(vec![], name);
+        let at = self.frame(vec![], name)[index];
+        self.drag(at, at);
+    }
+
+    fn type_letter(&mut self, letter: &str) {
+        let end = egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![end, egui::Event::Text(letter.into())], "");
+    }
+
+    fn texts(&self) -> Vec<&str> {
+        self.items.iter().map(|item| &*item.rows[0].text).collect()
+    }
+}
+
+/// A context whose text field has the focus.
+pub(in crate::windows) fn typing() -> egui::Context {
+    let mut list = Typed::new();
+    list.click("Custom text", 0);
+    list.click("", 0);
+    list.ctx
+}
+
+#[test]
+fn typed_text_stays_with_its_item_wherever_the_next_click_lands() {
+    let start = || {
+        let mut list = Typed::new();
+        list.click("Custom text", 1);
+        list.click("", 0);
+        list.type_letter("!");
+        assert_eq!(list.texts(), ["one", "two!", "three"]);
+        list
+    };
+    for index in 0..3 {
+        let mut list = start();
+        list.click("Custom text", index);
+        assert_eq!(list.texts(), ["one", "two!", "three"], "{index}");
+        // The next text starts from its own item.
+        if index != 1 {
+            list.click("", 0);
+            list.type_letter("?");
+            let mut expected = ["one", "two!", "three"].map(String::from);
+            expected[index].push('?');
+            assert_eq!(list.texts(), expected);
+        }
+    }
+    let mut list = start();
+    list.click("Remove Custom text", 1);
+    assert_eq!(list.texts(), ["one", "three"]);
+    list.click("Custom text", 1);
+    list.click("", 0);
+    let undo = egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    list.frame(vec![undo], "");
+    assert_eq!(list.texts(), ["one", "three"], "Undo stays in the item");
+
+    let mut list = start();
+    list.frame(vec![], "");
+    let grips = list.frame(vec![], "Reorder Custom text");
+    list.drag(grips[1], grips[2] + egui::vec2(0.0, 3.0));
+    assert_eq!(list.texts(), ["one", "three", "two!"]);
+}
+
+#[test]
+fn typed_text_is_written_after_a_pause() {
+    let mut pending = Typing::default();
+    let idle = egui::Context::default();
+    assert!(!pending.wait(&idle) && !pending.due(&idle) && !pending.take());
+    let ctx = typing();
+    assert!(pending.wait(&ctx));
+    assert!(!pending.due(&ctx));
+    std::thread::sleep(Duration::from_millis(550));
+    assert!(pending.due(&ctx));
+    assert!(!pending.due(&ctx));
 }
 
 #[test]

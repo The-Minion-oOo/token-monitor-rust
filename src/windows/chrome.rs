@@ -24,7 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WS_THICKFRAME,
+    SetWindowPos, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE,
+    WS_THICKFRAME,
 };
 use winit::platform::windows::WindowExtWindows;
 
@@ -713,7 +714,8 @@ unsafe extern "system" fn frame_hit_test(
     {
         return region as LRESULT;
     }
-    if message == WM_SETTINGCHANGE {
+    // The tray icon also follows the taskbar's colour and scale.
+    if matches!(message, WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
         dashboard_backdrop::settings_changed();
     }
     if message == WM_NCDESTROY {

@@ -2,10 +2,11 @@
 //! floating bubble and the tray. Nothing here starts a request.
 
 use super::{appearance::Palette, limit_settings, tool_limits};
-use crate::tray_quota::{Observation, duration_label};
+use crate::tray_quota::{self, Observation, duration_label};
 use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::cmp::Ordering;
 
 /// A provider whose limits this version can read. Other names don't parse.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +82,17 @@ impl Kind {
             _ => Self::Billing,
         }
     }
+
+    /// Most providers name a window without giving its length.
+    fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "5-hour" | "5h" | "five_hour" | "session" => Self::Session,
+            "daily" => Self::Daily,
+            "weekly" => Self::Weekly,
+            "monthly" => Self::Billing,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// The window an item follows.
@@ -113,8 +125,13 @@ impl Choice {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     pub(super) label: String,
+    /// The length of a Codex or Claude window. Zero for the other providers.
+    pub(super) minutes: u32,
     kind: Kind,
-    /// A pool for one model or feature. It never stands for the whole account.
+    /// It covers everything the account can use. A pool for one model or
+    /// feature doesn't, so an empty one says nothing about the rest.
+    account: bool,
+    /// A pool a provider reports beside the account's own windows.
     extra: bool,
     pub(super) used: Option<f64>,
     /// A balance or another reading without a percentage.
@@ -126,7 +143,9 @@ impl Window {
     pub(super) fn timed(minutes: u32, used: f64, reset: Option<DateTime<Utc>>) -> Self {
         Self {
             label: duration_label(minutes),
+            minutes,
             kind: Kind::from_minutes(minutes.into()),
+            account: true,
             extra: false,
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
@@ -137,6 +156,7 @@ impl Window {
     pub(super) fn pool(mut self, name: Option<&str>) -> Self {
         if let Some(name) = name {
             self.label = format!("{name} {}", self.label);
+            self.account = false;
             self.extra = true;
         }
         self
@@ -149,10 +169,15 @@ impl Window {
         amount: Option<String>,
         reset: Option<DateTime<Utc>>,
     ) -> Self {
+        let (pool, name) = label.rsplit_once(" · ").unwrap_or(("", &label));
+        let named = Kind::from_name(name);
         Self {
+            kind: minutes.map_or(named, Kind::from_minutes),
+            // Factory calls the account's own pool Standard.
+            account: named != Kind::Other && matches!(pool, "" | "Standard"),
+            extra: pool == "Droid Core",
             label,
-            kind: minutes.map_or(Kind::Other, Kind::from_minutes),
-            extra: false,
+            minutes: 0,
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
             reset,
@@ -173,7 +198,7 @@ impl Window {
     }
 
     /// The label and the reading, such as `5h 64% left`.
-    fn brief(&self, show_used: bool) -> String {
+    pub(super) fn brief(&self, show_used: bool) -> String {
         let mut text = format!("{} {}", self.label, self.value(show_used));
         if let Some(used) = self.used {
             text.push(' ');
@@ -202,7 +227,10 @@ impl Window {
 pub(super) struct Quota {
     pub(super) provider: Provider,
     pub(super) windows: Vec<Window>,
-    /// When the reading is too old or one of its windows resets.
+    pub(super) checked: DateTime<Utc>,
+    /// When the reading is too old.
+    expires: DateTime<Utc>,
+    /// When it expires or one of its windows resets.
     pub(super) until: DateTime<Utc>,
 }
 
@@ -215,23 +243,28 @@ impl Quota {
         windows: impl IntoIterator<Item = Window>,
         now: DateTime<Utc>,
     ) -> Option<Self> {
-        let expiry = checked + max_age;
-        if checked > now || now >= expiry {
+        let expires = checked + max_age;
+        Self {
+            provider,
+            windows: windows.into_iter().collect(),
+            checked,
+            expires,
+            until: expires,
+        }
+        .current(now)
+    }
+
+    /// The same reading later, without the windows that have reset.
+    pub(super) fn current(&self, now: DateTime<Utc>) -> Option<Self> {
+        if self.checked > now || now >= self.expires {
             return None;
         }
-        let windows: Vec<_> = windows
-            .into_iter()
-            .filter(|window| window.reset.is_none_or(|reset| reset > now))
-            .collect();
-        let until = windows
-            .iter()
-            .filter_map(|window| window.reset)
-            .fold(expiry, DateTime::min);
-        (!windows.is_empty()).then_some(Self {
-            provider,
-            windows,
-            until,
-        })
+        let mut quota = self.clone();
+        let running = |window: &Window| window.reset.is_none_or(|reset| reset > now);
+        quota.windows.retain(running);
+        let resets = quota.windows.iter().filter_map(|window| window.reset);
+        quota.until = resets.fold(self.expires, DateTime::min);
+        (!quota.windows.is_empty()).then_some(quota)
     }
 
     pub(super) fn local_codex(reading: &Observation, now: DateTime<Utc>) -> Option<Self> {
@@ -245,7 +278,7 @@ impl Quota {
         Self::new(
             Provider::CODEX,
             reading.at(),
-            crate::tray_quota::MAX_AGE,
+            tray_quota::MAX_AGE,
             windows,
             now,
         )
@@ -262,18 +295,37 @@ impl Quota {
         text
     }
 
-    pub(super) fn window(&self, choice: Choice) -> Option<&Window> {
+    /// The account's own windows.
+    pub(super) fn account(&self) -> impl Iterator<Item = &Window> {
+        self.windows.iter().filter(|window| window.account)
+    }
+
+    /// One window of each kind, shortest first and those without a percentage
+    /// last. The account's own window stands for its kind, then the tightest pool.
+    fn ranked(&self) -> Vec<&Window> {
         let mut windows: Vec<_> = self.windows.iter().filter(|window| !window.extra).collect();
-        windows.sort_by_key(|window| (window.used.is_none(), window.kind));
+        let used = |window: &Window| window.used.filter(|_| window.kind != Kind::Other);
+        windows.sort_by(|a, b| {
+            let rank = |window: &Window| (window.kind, !window.account);
+            let tightest = used(b).partial_cmp(&used(a)).unwrap_or(Ordering::Equal);
+            rank(a).cmp(&rank(b)).then(tightest)
+        });
+        windows.dedup_by(|next, kept| next.kind == kept.kind && next.kind != Kind::Other);
+        windows.sort_by_key(|window| window.used.is_none());
+        windows
+    }
+
+    pub(super) fn window(&self, choice: Choice) -> Option<&Window> {
+        let windows = self.ranked();
         let kind = match choice {
             Choice::Primary => {
                 return windows
                     .first()
                     .copied()
-                    .or_else(|| self.lowest(self.windows.iter()));
+                    .or_else(|| lowest(self.windows.iter()));
             }
             Choice::Secondary => return windows.get(1).copied(),
-            Choice::Lowest => return self.lowest(windows.into_iter()),
+            Choice::Lowest => return lowest(windows.into_iter()),
             Choice::Session => Kind::Session,
             Choice::Daily => Kind::Daily,
             Choice::Weekly => Kind::Weekly,
@@ -282,21 +334,19 @@ impl Quota {
         windows.into_iter().find(|window| window.kind == kind)
     }
 
-    fn lowest<'a>(&self, windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
-        windows
-            .filter(|window| window.used.is_some())
-            .min_by(|a, b| b.used.partial_cmp(&a.used).unwrap())
-    }
-
     /// The window for a headline. An account window with nothing left stops
     /// every other one, so it replaces an automatic choice.
     pub(super) fn headline(&self, choice: Choice) -> Option<&Window> {
-        let spent = (choice == Choice::Primary)
-            .then(|| self.window(Choice::Lowest))
-            .flatten()
-            .filter(|window| window.left() == Some(0.0));
+        let mut account = self.account().filter(|_| choice == Choice::Primary);
+        let spent = account.find(|window| window.left() == Some(0.0));
         spent.or_else(|| self.window(choice))
     }
+}
+
+fn lowest<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
+    windows
+        .filter(|window| window.used.is_some())
+        .min_by(|a, b| b.used.partial_cmp(&a.used).unwrap())
 }
 
 pub(super) fn find(quotas: &[Quota], provider: Provider) -> Option<&Quota> {
@@ -357,6 +407,39 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_an_account_window_marks_a_provider_as_spent() {
+        let agy = Provider::find("antigravity").unwrap();
+        let factory = Provider::find("factory").unwrap();
+        let read = |provider, rows: &[(&str, f64)]| {
+            let window = |(label, used): &(&str, f64)| {
+                Window::named((*label).into(), None, Some(*used), None, None)
+            };
+            quota(provider, rows.iter().map(window).collect())
+        };
+        let value =
+            |quota: &Quota, choice| quota.headline(choice).map(|window| window.value(false));
+
+        let pools = read(
+            agy,
+            &[("Gemini Pro · 5h", 30.0), ("Other models · weekly", 100.0)],
+        );
+        assert_eq!(value(&pools, Choice::Primary).unwrap(), "70%");
+        assert_eq!(value(&pools, Choice::Weekly).unwrap(), "0%");
+
+        let rows = [
+            ("Droid Core · Monthly", 100.0),
+            ("Standard · 5-hour", 20.0),
+            ("Standard · Monthly", 40.0),
+        ];
+        let core = read(factory, &rows);
+        assert_eq!(value(&core, Choice::Primary).unwrap(), "80%");
+        assert_eq!(value(&core, Choice::Lowest).unwrap(), "60%");
+        let spent = read(factory, &[rows[1], ("Standard · Monthly", 100.0)]);
+        assert_eq!(value(&spent, Choice::Primary).unwrap(), "0%");
+        assert_eq!(value(&spent, Choice::Session).unwrap(), "80%");
+    }
+
+    #[test]
     fn a_reading_expires_and_drops_windows_that_have_reset() {
         let now = Utc::now();
         let soon = now + TimeDelta::minutes(2);
@@ -368,6 +451,7 @@ pub(super) mod tests {
         };
         let read = |at| Quota::new(Provider::CLAUDE, now, TimeDelta::minutes(5), windows(), at);
         let first = read(now).unwrap();
+        assert_eq!(first.current(soon), read(soon));
         assert_eq!((first.windows.len(), first.until), (2, soon));
         let later = read(soon).unwrap();
         assert_eq!(later.windows.len(), 1);
