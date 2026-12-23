@@ -170,6 +170,8 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
 fn saved_failure(source: Source, error: Error) -> Failure {
     match (error, source) {
         (Error::Unauthorized, _) => Status::Rejected.into(),
+        // An ended web session is sent to the sign-in page.
+        (Error::Redirected, Source::Web(_)) => Status::Rejected.into(),
         // OpenCode answers this way without a Go plan or access to a workspace.
         (Error::Forbidden, Source::OpenCode) => error.into(),
         (Error::Forbidden, Source::Web(web::Provider::OpenCodeConsole)) => {

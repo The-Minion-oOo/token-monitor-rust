@@ -662,6 +662,8 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         (Source::OpenCode, Error::Forbidden, Status::NotSetUp),
         (console, Error::Unauthorized, Status::Rejected),
         (console, Error::Forbidden, Status::Unavailable),
+        (console, Error::Redirected, Status::Rejected),
+        (Source::DeepSeek, Error::Redirected, Status::Unavailable),
         (Source::DeepSeek, Error::Unavailable, Status::Unavailable),
     ] {
         assert_eq!(status(source, error), expected);

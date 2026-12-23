@@ -25,6 +25,8 @@ const AFTER_RESET: Duration = Duration::from_secs(30);
 /// A reset can bring a check forward, but no closer than this to the last one.
 const APART: Duration = Duration::from_secs(60);
 const MIN_AGE: Duration = Duration::from_secs(10 * 60);
+/// After this many failures in a row a check waits for the chosen interval too.
+const QUICK_RETRIES: u32 = 6;
 /// The most that is added to a wait the provider asked for.
 const JITTER: Duration = Duration::from_secs(5);
 
@@ -89,6 +91,7 @@ enum Next {
         reset: Option<Instant>,
     },
     Retry {
+        started: Instant,
         at: Instant,
         limited: bool,
     },
@@ -133,13 +136,14 @@ impl Timing {
             Err(failure) => match failure.status {
                 Status::SignedOut | Status::Rejected => Next::Stopped,
                 status @ (Status::RateLimited | Status::Unavailable) => {
-                    let cap = RETRY * 2u32.pow(self.failures.min(6));
+                    let cap = RETRY * 2u32.pow(self.failures.min(QUICK_RETRIES));
                     self.failures += 1;
                     let wait = match failure.wait {
                         Some(wait) => wait + JITTER.min(wait / 10).mul_f64(random),
                         None => cap.min(RETRY_LIMIT).mul_f64(0.5 + random / 2.0),
                     };
                     Next::Retry {
+                        started,
                         at: now + wait,
                         limited: status == Status::RateLimited,
                     }
@@ -171,6 +175,9 @@ impl Timing {
             Next::Interval { started, reset } => {
                 let timed = started + self.interval(settings);
                 Some(reset.map_or(timed, |reset| timed.min(reset)))
+            }
+            Next::Retry { started, at, .. } if self.failures > QUICK_RETRIES => {
+                Some(at.max(started + self.interval(settings)))
             }
             Next::Retry { at, .. } => Some(at),
             Next::Stopped => None,
@@ -635,7 +642,10 @@ mod tests {
         for expected in [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0] {
             assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(expected));
         }
-        assert_eq!(wait(&mut timing, Status::Unavailable, 0.0), Some(150.0));
+        // Then it is asked no more often than a provider that answers.
+        assert_eq!(wait(&mut timing, Status::Unavailable, 0.0), Some(300.0));
+        let slow = settings(r#"{"refresh_minutes":30}"#);
+        assert_eq!(timing.due(slow, now), Some(now + seconds(1800)));
         timing.refresh();
         assert_eq!(timing.due(saved, now), Some(now));
 

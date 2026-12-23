@@ -257,13 +257,21 @@ async fn exchange(
         if client.protocol_version() != Some(PROTOCOL_VERSION) {
             return Err(Error::CopilotCliVersion);
         }
-        let result = client
-            .rpc()
-            .account()
-            .get_quota()
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        snapshot(result)
+        match client.rpc().account().get_quota().await {
+            Ok(result) => snapshot(result),
+            Err(error) => {
+                // The CLI keeps why it couldn't sign in. This asks GitHub nothing.
+                let auth = client.rpc().account().get_current_auth().await;
+                let reasons = auth.ok().and_then(|auth| auth.auth_errors);
+                let reasons = reasons.unwrap_or_default();
+                let mut reasons = reasons.iter().map(String::as_str).chain(error.message());
+                Err(if reasons.any(refused) {
+                    Error::Unauthorized
+                } else {
+                    Error::Unavailable
+                })
+            }
+        }
     })
     .await;
     if !matches!(
@@ -273,6 +281,15 @@ async fn exchange(
         client.force_stop();
     }
     result
+}
+
+/// Whether the CLI says that GitHub refused the token. It has no code for that, and being
+/// offline fails the sign-in too, so only GitHub's own answer counts.
+fn refused(reason: &str) -> bool {
+    reason
+        .split(|letter: char| !letter.is_ascii_alphanumeric())
+        .any(|word| word == "401")
+        || reason.to_ascii_lowercase().contains("bad credentials")
 }
 
 fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
