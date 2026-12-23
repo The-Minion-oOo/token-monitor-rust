@@ -14,7 +14,7 @@ ClinePass shows the plan windows available to a pasted API key. [ClinePass resul
 
 Zed, Command Code and Mistral Vibe accept a pasted dashboard session. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
-MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. MiMo console takes the Cookie of a signed-in console page and shows the plan, the balance and what was spent. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
+MiMo API balance uses a regular key and shows the reported balance and frozen amount. MiMo Token Plan (CN) takes a separate plan key and shows credits used and the cycle end. MiMo console takes the Cookie of a signed-in console page on `mimo.mi.com` and shows the plan, the balance and what was spent. A Cookie saved before the console moved there is not sent. Its account asks for a new one. [MiMo balance API](https://mimo.mi.com/docs/en-US/api/asset/balance-get) · [MiMo Token Plan API](https://mimo.mi.com/docs/en-US/api/asset/credits-get)
 
 WorkBuddy takes an access token for either CN or International and shows the combined credits of active packages. For an enterprise account, enter the enterprise ID and user ID as `enterprise/user` to see that member’s allowance. [WorkBuddy reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 

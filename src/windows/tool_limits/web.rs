@@ -19,6 +19,8 @@ use super::{
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 
+const MIMO_HOST: &str = "mimo.mi.com";
+const MIMO_SESSION: &str = "mimo-mi-st_serviceToken";
 const VIBE_USAGE: &str = "/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D";
 pub(super) const COMMAND_CODE_CREDITS: &str = "/internal/billing/credits";
 pub(super) const COMMAND_CODE_SUBSCRIPTION: &str = "/internal/billing/subscriptions";
@@ -61,7 +63,7 @@ impl Provider {
             Self::Grok => "cli-chat-proxy.grok.com",
             Self::Hark => "hark.com",
             Self::Manus => "api.manus.im",
-            Self::MimoConsole => "platform.xiaomimimo.com",
+            Self::MimoConsole => MIMO_HOST,
             Self::MistralVibe => "console.mistral.ai",
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
@@ -470,11 +472,8 @@ impl Provider {
                 let headers = [
                     cookie[0],
                     cookie[1],
-                    ("Origin", "https://platform.xiaomimimo.com"),
-                    (
-                        "Referer",
-                        "https://platform.xiaomimimo.com/#/console/balance",
-                    ),
+                    ("Origin", "https://mimo.mi.com"),
+                    ("Referer", "https://mimo.mi.com/platform/console/balance"),
                 ];
                 let mut read = |route| {
                     let body = get(route, http::Method::Get, &headers).map_err(|error| {
@@ -484,14 +483,14 @@ impl Provider {
                     })?;
                     parsers::mimo_body(json(&body)?)
                 };
-                let balance = read("/api/v1/balance")?;
+                let balance = read("/platform/api/v1/balance")?;
                 let mut more = |route| {
                     let left = Instant::now() < deadline;
                     left.then(|| read(route).ok()).flatten().unwrap_or_default()
                 };
-                let detail = more("/api/v1/tokenPlan/detail");
-                let usage = more("/api/v1/tokenPlan/usage");
-                let spend = more("/api/v1/usage");
+                let detail = more("/platform/api/v1/tokenPlan/detail");
+                let usage = more("/platform/api/v1/tokenPlan/usage");
+                let spend = more("/platform/api/v1/usage");
                 let (rows, name) =
                     parsers::mimo_console(&balance, &detail, &usage, &spend, observed)?;
                 plan = Some(name);
@@ -816,6 +815,23 @@ fn cookie_value(value: &str) -> bool {
             .all(|b| matches!(b, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
 }
 
+/// What a pasted Cookie lacks. The MiMo console moved, and one from its old address has a
+/// session cookie of another name.
+pub(super) fn missing_cookies(source: Provider, raw: &str) -> Option<String> {
+    if source != Provider::MimoConsole || raw.trim().is_empty() {
+        return None;
+    }
+    let pairs = cookie_pairs(raw).unwrap_or_default();
+    let has = |name| {
+        pairs
+            .iter()
+            .any(|(key, value)| *key == name && !value.is_empty())
+    };
+    let mut missing = vec![MIMO_SESSION, "userId"];
+    missing.retain(|name| !has(*name));
+    (!missing.is_empty()).then(|| missing.join(", "))
+}
+
 fn cookie_pairs(raw: &str) -> Option<Vec<(&str, &str)>> {
     let input = raw.trim();
     let input = input
@@ -940,19 +956,14 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
                 let mut pairs = pairs.iter();
                 pairs.find(|(key, value)| *key == name && !value.is_empty())
             };
-            find("api-platform_serviceToken")?;
+            find(MIMO_SESSION)?;
             find("userId")?;
-            [
-                "api-platform_ph",
-                "api-platform_serviceToken",
-                "api-platform_slh",
-                "userId",
-            ]
-            .into_iter()
-            .filter_map(find)
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect::<Vec<_>>()
-            .join("; ")
+            ["mimo-mi-st_ph", MIMO_SESSION, "mimo-mi-st_slh", "userId"]
+                .into_iter()
+                .filter_map(find)
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
         }
         Provider::OpenCodeConsole => {
             let name = "__Host-console_session";

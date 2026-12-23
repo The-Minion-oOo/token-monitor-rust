@@ -862,6 +862,12 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     };
     let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
     private_field(ui, ("limit-key", id), label, edit);
+    if let Source::Web(web) = source
+        && let Some(cookies) = web::missing_cookies(web, &credential.key)
+    {
+        let text = "The Cookie value is missing {cookies}. Copy the complete Cookie value from Request Headers and paste it once.";
+        rows::note(ui, fill(ui, text, &[("cookies", &cookies)]));
+    }
     let host = match (source, destination(id, credential)) {
         (Source::ThirdParty(mode), _) => {
             let request = credential.third_party.request(mode);

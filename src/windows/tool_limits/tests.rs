@@ -756,6 +756,78 @@ fn minimax_regions_and_balances_stay_apart() {
     }
 }
 
+/// A Cookie from the old MiMo address stays on this computer. The server here answers one
+/// from the new address.
+#[test]
+fn only_a_cookie_from_the_new_mimo_console_is_sent() {
+    use std::io::{Read, Write};
+    let source = web::Provider::MimoConsole;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let check = |cookie: &str| {
+        let send = |host: &str, route: &str, method: http::Method<'_>, headers: &[(&str, &str)]| {
+            assert_eq!(host, "mimo.mi.com");
+            http::request(
+                "127.0.0.1",
+                port,
+                &format!("/plain{route}"),
+                method,
+                headers,
+                4096,
+            )
+        };
+        let read = source.check_with(cookie, "", &AtomicBool::new(false), send);
+        read.map_err(|error| saved_failure(Source::Web(source), error).status)
+    };
+    let names = |cookie| web::missing_cookies(source, cookie);
+
+    let old = "api-platform_serviceToken=old-session; api-platform_ph=ph; userId=fixture";
+    assert!(matches!(check(old), Err(Status::Rejected)));
+    assert!(server.accept().is_err(), "Nothing is sent");
+    assert_eq!(names(old).as_deref(), Some("mimo-mi-st_serviceToken"));
+    let credential = Credential::new(old.into(), String::new());
+    assert_eq!(destination("mimo-console", &credential), None);
+    let action = credential_action("mimo-console", Status::Rejected);
+    assert_eq!(action, Some("Update credential"));
+
+    server.set_nonblocking(false).unwrap();
+    let answers = std::thread::spawn(move || {
+        let bodies = [
+            json!({"code": 0, "data": {"balance": "12.50", "currency": "USD"}}),
+            json!({}),
+            json!({}),
+            json!({}),
+        ];
+        bodies.map(|body| {
+            let (mut client, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                client.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let body = body.to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", body.len());
+            write!(client, "{head}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            String::from_utf8(request).unwrap()
+        })
+    });
+    let new =
+        format!("Cookie: other=1; mimo-mi-st_serviceToken=new-session; mimo-mi-st_slh=slh; {old}");
+    assert_eq!(names(&new), None);
+    assert_eq!(check(&new).unwrap().rows.len(), 1);
+    let requests = answers.join().unwrap();
+    let routes = ["balance", "tokenPlan/detail", "tokenPlan/usage", "usage"];
+    for (request, route) in requests.iter().zip(routes) {
+        let line = format!("GET /plain/platform/api/v1/{route} HTTP/1.1\r\n");
+        assert!(request.starts_with(&line), "{request}");
+        let cookie = "mimo-mi-st_serviceToken=new-session; mimo-mi-st_slh=slh; userId=fixture\r\n";
+        assert!(request.contains(cookie), "{request}");
+        assert!(!request.contains("api-platform"), "{request}");
+    }
+}
+
 /// The whole way of a saved key, against a server on this computer.
 #[test]
 fn a_saved_key_follows_the_servers_answers() {

@@ -1323,19 +1323,19 @@ fn cursor_refuses_other_cookies_and_stops_at_a_busy_or_signed_out_server() {
 
 #[test]
 fn mimo_console_shows_the_plan_and_balance_of_one_session() {
-    let balance = "GET /api/v1/balance";
-    let detail = "GET /api/v1/tokenPlan/detail";
-    let usage = "GET /api/v1/tokenPlan/usage";
-    let spend = "GET /api/v1/usage";
+    let balance = "GET /platform/api/v1/balance";
+    let detail = "GET /platform/api/v1/tokenPlan/detail";
+    let usage = "GET /platform/api/v1/tokenPlan/usage";
+    let spend = "GET /platform/api/v1/usage";
     let read = |answers: &[(&str, Result<Value, u32>)]| {
         served(
             Provider::MimoConsole,
-            "other=1; userId=fixture-user; api-platform_serviceToken=fixture-token",
+            "other=1; userId=fixture-user; mimo-mi-st_serviceToken=fixture-token",
             "",
             answers,
             |host, headers| {
-                assert_eq!(host, "platform.xiaomimimo.com");
-                let cookie = "api-platform_serviceToken=fixture-token; userId=fixture-user";
+                assert_eq!(host, "mimo.mi.com");
+                let cookie = "mimo-mi-st_serviceToken=fixture-token; userId=fixture-user";
                 assert_eq!(headers[0], ("Cookie", cookie));
             },
         )
