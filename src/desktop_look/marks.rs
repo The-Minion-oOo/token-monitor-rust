@@ -50,9 +50,12 @@ logos! {
 /// The one logo that keeps its own colors.
 const FULL_COLOR: &str = "gemini-cli";
 
+/// Xiaomi's logo is two lines of text, which can't be read below this many pixels.
+const SMALLEST_XIAOMI: f32 = 28.0;
+
 impl Mark<'_> {
-    /// The logo, or the letter shown in its place.
-    pub(crate) fn logo(self) -> Result<Logo, char> {
+    /// The logo at a size in pixels, or the letter shown in its place.
+    pub(crate) fn logo(self, pixels: f32) -> Result<Logo, char> {
         let id = match self {
             Self::Tool(Tool::Gemini) => FULL_COLOR,
             Self::Tool(Tool::Grok) => "xai",
@@ -71,6 +74,7 @@ impl Mark<'_> {
             "zcode" | "zaiteam" => "zai",
             _ => id,
         })
+        .filter(|logo| logo.0 != "xiaomi" || pixels >= SMALLEST_XIAOMI)
         .ok_or_else(|| id.chars().next().map_or('Σ', |c| c.to_ascii_uppercase()))
     }
 }
@@ -86,7 +90,10 @@ pub(crate) fn mark(ui: &mut Ui, mark: Mark<'_>, size: f32) -> egui::Response {
 /// Paints a logo in the largest square around the center of `rect`.
 pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, rect: Rect, color: Color32) {
     let size = rect.width().min(rect.height());
-    let logo = match mark.logo() {
+    // Drawn at the exact number of pixels, so that it stays sharp at every scale.
+    let scale = ui.pixels_per_point();
+    let pixels = (size * scale).round().max(1.0);
+    let logo = match mark.logo(pixels) {
         Ok(logo) => logo,
         Err(letter) => {
             let text = bold(ui, letter).size(size * 1.1).color(color);
@@ -101,9 +108,6 @@ pub(crate) fn paint(ui: &Ui, mark: Mark<'_>, rect: Rect, color: Color32) {
             return;
         }
     };
-    // Drawn at the exact number of pixels, so that it stays sharp at every scale.
-    let scale = ui.pixels_per_point();
-    let pixels = (size * scale).round().max(1.0);
     let corner = rect.center() - Vec2::splat(pixels / scale / 2.0);
     let place = Rect::from_min_size(corner.round_to_pixels(scale), Vec2::splat(pixels / scale));
     let key = Id::unique("logo").with((logo.0, pixels as u16));
@@ -215,7 +219,7 @@ mod tests {
                 assert!((0.1..0.9).contains(&share), "{name} {size} {share}");
             }
         }
-        // The ring of Codex has a hole, and the brackets of a custom API are lines.
+        // The frame of OpenCode has a hole, and the brackets of a custom API are lines.
         let at = |name, x: usize, y: usize| alpha(name, 24)[y * 24 + x];
         assert_eq!(at("opencode", 12, 10), 0);
         assert_eq!(at("opencode", 5, 12), 255);
@@ -245,18 +249,25 @@ mod tests {
 
     #[test]
     fn every_id_has_its_logo_or_a_letter() {
-        let name = |mark: Mark<'_>| mark.logo().map(|logo| logo.0);
+        let name = |mark: Mark<'_>| mark.logo(48.0).map(|logo| logo.0);
         assert_eq!(name(Mark::Tool(Tool::Gemini)), Ok("gemini-cli"));
         assert_eq!(name(Mark::Vendor(Some("gemini"))), Ok("gemini"));
         assert_eq!(name(Mark::Tool(Tool::Grok)), Ok("xai"));
         assert_eq!(name(Mark::Vendor(Some("xai"))), Ok("grok"));
         assert_eq!(name(Mark::Provider("grok")), Ok("grok"));
         assert_eq!(name(Mark::Tool(Tool::Mimo)), Ok("xiaomi"));
+        // Its text can't be read in a list, at any scale of the screen.
+        for (size, scale) in [(10.0, 1.0), (12.0, 1.0), (10.0, 2.0), (12.0, 2.0)] {
+            let at = |mark: Mark<'_>| mark.logo(size * scale).map(|logo| logo.0);
+            assert_eq!(at(Mark::Tool(Tool::Mimo)), Err('M'));
+            assert_eq!(at(Mark::Vendor(Some("xiaomi"))), Err('X'));
+            assert_eq!(at(Mark::Tool(Tool::Codex)), Ok("codex"));
+        }
         assert_eq!(name(Mark::Provider("zed")), Err('Z'));
         assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
         let letters: Vec<_> = Tool::ALL
             .into_iter()
-            .filter(|&tool| Mark::Tool(tool).logo().is_err())
+            .filter(|&tool| Mark::Tool(tool).logo(48.0).is_err())
             .map(Tool::id)
             .collect();
         assert_eq!(
