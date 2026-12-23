@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const ROW_LIMIT: usize = 12;
+/// Live Flow shows more rows than the list.
+pub(super) const KEPT: usize = 40;
 const TOOL_MARKS: usize = 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -68,31 +70,37 @@ impl Data<'_> {
 /// What the rows came from, with each live item's state and whether it finished.
 type Source = (Arc<WorkReport>, Arc<[HomeSession]>, Vec<(State, bool)>);
 
-/// The first rows of the list, matched with live activity.
+/// The first rows of the list and of Live Flow, matched with live activity.
 /// Worked out again only when a report or an activity state changes.
 #[derive(Default)]
 pub(super) struct Rows {
     source: Option<Source>,
-    top: Vec<Row>,
+    /// Goes up each time the rows are worked out.
+    pub(super) version: u64,
+    pub(super) top: Vec<Row>,
     /// How many rows run or wait, which come before the others.
     pub(super) active: usize,
     /// Active rows of each workspace, by its position in the report.
-    active_in: BTreeMap<usize, usize>,
+    pub(super) active_in: BTreeMap<usize, usize>,
     active_workspace: Option<usize>,
     /// The live item of each session, by its position in the report.
     live: BTreeMap<usize, usize>,
 }
 
-struct Row {
-    entry: usize,
-    state: State,
-    finished: bool,
+pub(super) struct Row {
+    /// Position in the report's entries.
+    pub(super) entry: usize,
+    pub(super) state: State,
+    pub(super) finished: bool,
 }
 
 impl Rows {
     pub(super) fn update(&mut self, data: &Data<'_>) {
         let Some(report) = data.report else {
-            *self = Self::default();
+            *self = Self {
+                version: self.version,
+                ..Self::default()
+            };
             return;
         };
         let live = data.live.iter().filter(|_| data.current);
@@ -103,7 +111,10 @@ impl Rows {
             Arc::ptr_eq(old, report) && Arc::ptr_eq(live, data.live) && *seen == states
         });
         if !known {
-            *self = Self::new(report, data.live, states);
+            *self = Self {
+                version: self.version + 1,
+                ..Self::new(report, data.live, states)
+            };
         }
     }
 
@@ -164,8 +175,8 @@ impl Rows {
                 (&first.title, first.session.tool, &first.session.id),
             )
         };
-        if top.len() > ROW_LIMIT {
-            top.select_nth_unstable_by(ROW_LIMIT, |a, b| order(a).cmp(&order(b)));
+        if top.len() > KEPT {
+            top.select_nth_unstable_by(KEPT, |a, b| order(a).cmp(&order(b)));
         }
         // Every active row counts towards its workspace, also one below the limit.
         let running: BTreeSet<_> = live
@@ -197,7 +208,7 @@ impl Rows {
                 *active_in.entry(workspace).or_default() += 1;
             }
         }
-        top.truncate(ROW_LIMIT);
+        top.truncate(KEPT);
         top.sort_unstable_by(|a, b| order(a).cmp(&order(b)));
         let first = top.iter().filter(|row| row.state != State::Idle);
         let active_workspace = first
@@ -210,13 +221,38 @@ impl Rows {
             active_workspace,
             live,
             source: Some((Arc::clone(report), Arc::clone(items), states)),
+            version: 0,
         }
     }
 
-    /// Differs each time the rows are worked out.
-    #[cfg(test)]
-    pub(super) fn identity(&self) -> usize {
-        self.top.as_ptr().addr()
+    /// What a session, by its position in the report, does now.
+    pub(super) fn state(&self, session: usize) -> State {
+        let item = self.live.get(&session).zip(self.source.as_ref());
+        item.map_or(State::Idle, |(&item, (.., states))| states[item].0)
+    }
+
+    /// The live item of a row that is one conversation, and the row's model with its effort.
+    pub(super) fn describe<'a>(
+        &self,
+        ui: &Ui,
+        data: &Data<'a>,
+        report: &WorkReport,
+        entry: &WorkEntry,
+    ) -> (Option<RowLive<'a>>, String) {
+        let usage = report.usage(entry);
+        if !matches!(entry.kind, None | Some(GroupKind::Subagents)) {
+            return (None, model_text(usage, &Setup::default(), data.aliases));
+        }
+        let head = entry.members[0];
+        let item = self.live(data, head);
+        if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
+            ui.ctx().request_repaint_after(wait);
+        }
+        let live = item.map(|item| RowLive::of(item, data.now));
+        let latest = live.and_then(|live| live.setup);
+        let latest = latest.filter(|setup| **setup != Setup::default());
+        let setup = latest.unwrap_or(&report.setups[head]);
+        (live, model_text(usage, setup, data.aliases))
     }
 
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {
@@ -306,7 +342,6 @@ impl Evidence {
 impl View {
     /// Returns the row that was clicked and its control.
     pub(super) fn draw(&mut self, ui: &mut Ui, data: &Data<'_>) -> Option<(Item, egui::Id)> {
-        self.rows.update(data);
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let (heading, empty) = match self.mode {
@@ -336,7 +371,7 @@ impl View {
                 (active, _) => active_text(language, active),
             }
         };
-        ui.horizontal_wrapped(|ui| {
+        controls::strip_row(ui, 10.0, |ui| {
             ui.label(bold(ui, language.text(heading)).size(12.0));
             if !summary.is_empty() {
                 let summary = RichText::new(summary).size(11.0);
@@ -353,6 +388,7 @@ impl View {
             controls::push_right(ui, controls::segments_width(ui, 10.0, names));
             controls::segments(ui, 10.0, &mut self.mode, &options);
         });
+        ui.add_space(6.0);
         if self.mode == Mode::Devices {
             return self.device_row(ui, data);
         }
@@ -381,7 +417,7 @@ impl View {
         }
         let mut open = None;
         let shown = if self.mode == Mode::Running {
-            self.rows.active
+            self.rows.active.min(ROW_LIMIT)
         } else {
             ROW_LIMIT
         };
@@ -404,23 +440,10 @@ impl View {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let entry = &report.entries[row.entry];
-        let head = entry.members[0];
-        let tool = report.sessions[head].session.tool;
+        let tool = report.sessions[entry.members[0]].session.tool;
         let usage = report.usage(entry);
         let title = entry_title(language, report, entry);
-        let conversation = matches!(entry.kind, None | Some(GroupKind::Subagents));
-        let item = self.rows.live(data, head).filter(|_| conversation);
-        if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
-            ui.ctx().request_repaint_after(wait);
-        }
-        let live = item.map(|item| RowLive::of(item, data.now));
-        let latest = live.and_then(|live| live.setup);
-        let latest = latest.filter(|setup| **setup != Setup::default());
-        let model = if conversation {
-            model_text(usage, latest.unwrap_or(&report.setups[head]), data.aliases)
-        } else {
-            model_text(usage, &Setup::default(), data.aliases)
-        };
+        let (live, model) = self.rows.describe(ui, data, report, entry);
         let sub = [report.project(entry).unwrap_or_default(), &model];
         let sub: Vec<_> = sub.into_iter().filter(|part| !part.is_empty()).collect();
         let sub = sub.join(" · ");
@@ -602,18 +625,35 @@ impl View {
     }
 }
 
-const SESSION_ROW: f32 = 46.0;
+const SESSION_ROW: f32 = 47.0;
 
-fn active_text(language: Language, count: usize) -> String {
+pub(super) fn active_text(language: Language, count: usize) -> String {
     let count = language.count(count as u128);
     let text = language.text(Text::DashboardActiveCount);
     text.replace("{count}", &count)
 }
 
+/// A line that fades out at both ends.
 fn divider(ui: &Ui) {
     let row = ui.available_rect_before_wrap();
     let color = Look::of(ui).line(0.075);
-    ui.painter().hline(row.x_range(), row.top(), (1.0, color));
+    let mut line = egui::Mesh::default();
+    for (part, color) in [
+        (0.0, egui::Color32::TRANSPARENT),
+        (0.15, color),
+        (0.85, color),
+        (1.0, egui::Color32::TRANSPARENT),
+    ] {
+        let x = row.left() + row.width() * part;
+        let next = line.vertices.len() as u32;
+        line.colored_vertex(pos2(x, row.top()), color);
+        line.colored_vertex(pos2(x, row.top() + 1.0), color);
+        if next > 0 {
+            line.add_triangle(next - 2, next - 1, next);
+            line.add_triangle(next - 1, next, next + 1);
+        }
+    }
+    ui.painter().add(line);
 }
 
 fn figures(ui: &Ui, data: &Data<'_>, tokens: u64, cost: &SessionCost) -> (String, String) {
@@ -793,7 +833,7 @@ fn ghost_row(ui: &Ui, rect: egui::Rect, ghost: drawer::Ghost) {
     );
 }
 
-pub(super) fn ranked<'a>(
+fn ranked<'a>(
     report: &'a WorkReport,
     live: &[HomeSession],
     now: DateTime<Utc>,

@@ -1,15 +1,46 @@
-use super::graph::{Details, Key, Node};
+use super::super::dashboard_drawer::{self as drawer, Mark};
+use super::super::dashboard_work;
+use super::super::home::session_rows::{state_mark, state_name};
+use super::super::sessions::{RowLive, context_color, paint_status};
+use super::graph::{Details, Graph, Key, Node};
 use super::{Data, Palette, detail_tokens};
-use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{bold_font, font, icons};
-use crate::session_activity::State;
+use crate::desktop_locale::{self, Text, phrase};
+use crate::desktop_look::{Look, bold, bold_font, font, icons};
+use crate::session_history::GroupKind;
 use crate::usage::Tool;
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Stroke, Ui};
+use eframe::egui::{self, Align2, Color32, Rect, Response, RichText, Stroke, Ui, pos2, vec2};
 
 pub(super) const HUB_HEIGHT: f32 = 57.5;
 pub(super) const ENDPOINT_HEIGHT: f32 = 51.0;
-const CARD_PADDING: f32 = 11.0;
-const META_HEIGHT: f32 = 11.0;
+const PADDING: egui::Vec2 = vec2(11.0, 8.0);
+const MARK: f32 = 12.0;
+
+/// The second line of a session card.
+struct Session<'a> {
+    live: Option<RowLive<'a>>,
+    model: String,
+    /// How many sessions share the card.
+    badge: Option<String>,
+    /// A group that no conversation started.
+    automatic: bool,
+}
+
+impl<'a> Session<'a> {
+    fn of(ui: &Ui, node: &Node, data: &Data<'a>) -> Option<Self> {
+        let Details::Session { entry, .. } = node.details else {
+            return None;
+        };
+        let report = data.page.report?;
+        let entry = &report.entries[entry];
+        let (live, model) = data.rows.describe(ui, data.page, report, entry);
+        Some(Self {
+            live,
+            model,
+            badge: dashboard_work::badge(desktop_locale::language(ui), entry),
+            automatic: !matches!(entry.kind, None | Some(GroupKind::Subagents)),
+        })
+    }
+}
 
 pub(super) fn draw(
     ui: &mut Ui,
@@ -22,6 +53,7 @@ pub(super) fn draw(
     let language = desktop_locale::language(ui);
     let units = detail_tokens::Mode::read(ui);
     let palette = Palette::workspace(ui);
+    let look = Look::of(ui);
     let accent = node
         .accent
         .map_or(palette.secondary, |tool| palette.tool_color(tool));
@@ -33,7 +65,7 @@ pub(super) fn draw(
     let cost = priced.map_or_else(
         || "—".to_owned(),
         |amount| {
-            let formatted = data.display.dashboard_cost(language, amount);
+            let formatted = data.page.display.dashboard_cost(language, amount);
             if node.usage.unpriced > 0 {
                 format!("≈{formatted}")
             } else {
@@ -41,52 +73,49 @@ pub(super) fn draw(
             }
         },
     );
-    let active = node.active_count > 0 || (node.key == Key::Device && data.has_output_rate());
-    let active_label = if node.active_count > 0 {
-        language
-            .text(Text::DashboardActiveCount)
-            .replace("{count}", &language.count(node.active_count))
-    } else {
-        String::new()
-    };
-    let mut rate = String::new();
-    let (left, right, marks) = match &node.details {
+    let rate = data
+        .page
+        .rate_text()
+        .filter(|_| matches!(node.details, Details::Device));
+    let active = node.active_count > 0 || rate.is_some();
+    let session = Session::of(ui, node, data);
+    let live = session.as_ref().and_then(|session| session.live);
+    let used = live
+        .and_then(|live| live.context)
+        .map(|context| format!("{}%", 100 - context.percent_left()));
+    let mut strong = false;
+    let mut tools = &[][..];
+    let (left, right) = match &node.details {
         Details::Device => {
-            if let Some(reading) = data.rate.filter(|value| value.tokens_per_second > 0.0) {
-                rate = format!(
-                    "{} tok/s",
-                    language.count(reading.tokens_per_second.round() as u128)
-                );
+            let sessions = active_text(language, node.active_count);
+            strong = rate.is_some();
+            let place = workspace.unwrap_or_default().to_owned();
+            (rate.unwrap_or(place), sessions.unwrap_or_default())
+        }
+        Details::Workspace(amounts) => {
+            tools = amounts;
+            (String::new(), cost)
+        }
+        Details::Session { .. } => match session {
+            Some(session) if session.automatic => {
+                (session.model, session.badge.unwrap_or_default())
             }
-            let description = if rate.is_empty() {
-                workspace.unwrap_or_default()
-            } else {
-                &rate
-            };
-            (description, active_label.as_str(), &[][..])
-        }
-        Details::Workspace(tools) => ("", cost.as_str(), tools.as_slice()),
-        Details::Session { model, .. } => {
-            let name = model.as_ref().map_or_else(
-                || node.accent.map_or("", |tool| tool.name()),
-                |model| {
-                    data.attribution
-                        .models
-                        .iter()
-                        .find_map(|row| match &row.key {
-                            super::dashboard_attribution::Key::Model(id) if id == model => {
-                                Some(row.label.as_str())
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or(model)
-                },
-            );
-            (name, cost.as_str(), &[][..])
-        }
-        Details::Attribution => ("", cost.as_str(), &[][..]),
+            Some(session) => {
+                let model = if session.model.is_empty() {
+                    node.accent.map_or("", |tool| tool.name()).to_owned()
+                } else {
+                    session.model
+                };
+                let parts = [Some(model), session.badge].into_iter().flatten();
+                let left = parts.collect::<Vec<_>>().join(" · ");
+                (left, used.clone().unwrap_or(cost))
+            }
+            None => (String::new(), cost),
+        },
+        Details::Attribution => (String::new(), cost),
     };
-    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    let marks = &tools[..tools.len().min(3)];
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let interactive = node.key != Key::Unclassified;
     let response = ui.interact(
         rect,
@@ -97,26 +126,27 @@ pub(super) fn draw(
             egui::Sense::hover()
         },
     );
-    let status = match node.details {
+    let state = match node.details {
         Details::Session {
-            state: State::Running,
-            ..
-        } => language.text(Text::DashboardWorkRunning),
-        Details::Session {
-            state: State::Waiting,
-            ..
-        } => language.text(Text::DashboardWorkWaiting),
-        _ => "",
+            state, finished, ..
+        } => Some((state, finished)),
+        _ => None,
     };
+    let status = state.and_then(|(state, finished)| state_name(state, finished));
+    let status = status.map_or("", |name| phrase(ui, name));
     response.widget_info(|| {
         let mut label = format!("{} · {count} {}", node.label, language.text(Text::Tokens));
-        for value in [status, left, right] {
+        for value in [status, &left, &right] {
             if !value.is_empty() && value != "—" {
                 label.push_str(" · ");
                 label.push_str(value);
             }
         }
-        for tool in marks {
+        if used.is_some() {
+            label.push(' ');
+            label.push_str(language.text(Text::DashboardFlowContext));
+        }
+        for (tool, _) in marks {
             label.push_str(" · ");
             label.push_str(tool.name());
         }
@@ -134,22 +164,17 @@ pub(super) fn draw(
         };
         egui::WidgetInfo::labeled(role, ui.is_enabled(), label)
     });
-    let overlay = if palette.dark {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
     let border = if response.has_focus() {
         palette.accent
     } else if active {
-        palette.card.lerp_to_gamma(accent, 0.34)
+        palette.panel.lerp_to_gamma(accent, 0.34)
     } else if response.hovered() {
-        overlay.gamma_multiply(0.22)
+        look.line(0.22)
     } else {
-        overlay.gamma_multiply(0.12)
+        look.line(0.085)
     };
     let fill = if response.hovered() {
-        overlay.gamma_multiply(0.042)
+        look.overlay(0.042)
     } else {
         Color32::TRANSPARENT
     };
@@ -161,136 +186,297 @@ pub(super) fn draw(
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
-    let inner = rect.shrink2(egui::vec2(CARD_PADDING, 8.0));
-    let title_center = inner.top() + 7.0;
-    let icon = egui::pos2(inner.left() + 5.0, title_center);
-    let mut title_x = inner.left() + 15.0;
-    match node.key {
-        Key::Device => device_mark(ui, icon, palette.secondary),
-        Key::Workspace(_) => workspace_mark(ui, icon, palette.secondary),
-        _ => {
-            if let Some(tool) = node.accent {
-                super::super::home::tool_mark(ui, icon, tool, accent);
-            } else {
-                painter.circle_filled(icon, 2.4, accent);
-            }
-        }
+    let inner = rect.shrink2(PADDING);
+    let title = inner.top() + 7.0;
+    let mark = match &node.key {
+        Key::Device => Mark::Device,
+        Key::Workspace(_) => Mark::Workspace,
+        Key::Model(model) => Mark::model(model, palette.model_color(model)),
+        _ => node.accent.map_or(Mark::Swatch(accent), Mark::Tool),
+    };
+    let color = match mark {
+        Mark::Device | Mark::Workspace => palette.secondary,
+        _ => palette.text,
+    };
+    mark.paint(ui, pos2(inner.left() + MARK * 0.5, title), color);
+    let mut x = inner.left() + MARK + 6.0;
+    if let Some((state, finished)) = state {
+        state_mark(ui, pos2(x + 5.5, title), state, finished, palette);
+        x += 17.0;
     }
-    if !status.is_empty() {
-        let mark = egui::pos2(title_x + 2.0, title_center);
-        if matches!(
-            node.details,
-            Details::Session {
-                state: State::Waiting,
-                ..
-            }
-        ) {
-            painter.circle_stroke(mark, 2.5, Stroke::new(1.0, accent));
-        } else {
-            painter.circle_filled(mark, 2.5, accent);
-        }
-        title_x += 9.0;
-    }
-    text_pair(
+    let value = drawer::text(
         ui,
-        row(title_x, inner.right(), title_center, 14.0),
-        &node.label,
+        pos2(inner.right(), title),
+        Align2::RIGHT_CENTER,
         &count,
-        (bold_font(ui, 11.5), palette.text),
-        &[],
+        bold_font(ui, 11.0),
+        palette.text.gamma_multiply(0.9),
+        inner.width(),
     );
-    let meta_center = title_center + 17.0;
-    text_pair(
+    drawer::text(
         ui,
-        row(inner.left(), inner.right(), meta_center, META_HEIGHT),
-        left,
-        right,
-        (font(ui, 10.0), palette.secondary),
-        marks,
+        pos2(x, title),
+        Align2::LEFT_CENTER,
+        &node.label,
+        bold_font(ui, 11.5),
+        palette.text,
+        value.left() - 7.0 - x,
+    );
+    let line = title + 17.0;
+    let small = font(ui, 10.0);
+    let status = live.filter(|live| live.context.is_some()).and_then(|live| {
+        let corner = pos2(inner.right(), line - small.size * 0.6);
+        paint_status(ui, corner, &small, live, palette)
+    });
+    let end = status.unwrap_or_else(|| {
+        let color = if state.is_some()
+            && matches!(node.key, Key::Group(kind, ..) if kind != GroupKind::Subagents)
+        {
+            palette.text.gamma_multiply(0.82)
+        } else {
+            palette.secondary
+        };
+        let at = pos2(inner.right(), line);
+        let width = inner.width();
+        drawer::text(
+            ui,
+            at,
+            Align2::RIGHT_CENTER,
+            &right,
+            small.clone(),
+            color,
+            width,
+        )
+    });
+    let mut x = inner.left();
+    for &(tool, _) in marks {
+        Mark::Tool(tool).paint(ui, pos2(x + 5.25, line), palette.secondary);
+        x += 15.0;
+    }
+    if strong {
+        let place = Rect::from_center_size(pos2(x + 5.0, line), vec2(10.0, 10.0));
+        icons::paint(
+            painter,
+            icons::BOLT,
+            place,
+            palette.text.gamma_multiply(0.9),
+        );
+        x += 15.0;
+    }
+    let color = if strong {
+        palette.text.gamma_multiply(0.9)
+    } else {
+        palette.secondary
+    };
+    let width = end.left() - 6.0 - x;
+    drawer::text(
+        ui,
+        pos2(x, line),
+        Align2::LEFT_CENTER,
+        &left,
+        small,
+        color,
+        width,
     );
     if height == HUB_HEIGHT {
-        let track = Rect::from_min_size(
-            egui::pos2(inner.left(), inner.bottom() - 2.5),
-            egui::vec2(inner.width(), 2.5),
-        );
-        painter.rect_filled(track, 2, palette.secondary.gamma_multiply(0.12));
-        if let Some(tokens) = node.usage.tokens.filter(|&amount| amount > 0) {
-            let portion = (tokens as f32 / limit.max(1) as f32).clamp(0.04, 1.0);
-            painter.rect_filled(
-                Rect::from_min_size(
-                    track.min,
-                    egui::vec2(track.width() * portion, track.height()),
-                ),
-                2,
-                accent.gamma_multiply(if active { 0.80 } else { 0.53 }),
-            );
-        }
+        bar(ui, node, tools, inner, limit, (accent, active));
     }
     response
 }
 
-fn row(left: f32, right: f32, center: f32, height: f32) -> Rect {
-    Rect::from_min_max(
-        egui::pos2(left.min(right), center - height * 0.5),
-        egui::pos2(right, center + height * 0.5),
-    )
-}
-
-fn text_pair(
+/// The share of the largest card, split between the tools.
+fn bar(
     ui: &Ui,
-    row: Rect,
-    left: &str,
-    right: &str,
-    style: (FontId, Color32),
-    marks: &[Tool],
+    node: &Node,
+    tools: &[(Tool, u128)],
+    inner: Rect,
+    limit: u128,
+    (accent, active): (Color32, bool),
 ) {
-    // Descenders may reach below a tight row.
-    let painter = ui.painter_at(row.expand2(egui::vec2(0.0, 3.0)));
-    let font = style.0;
-    let right_width = if right.is_empty() {
-        0.0
-    } else {
-        let value = painter.layout_no_wrap(right.to_owned(), font.clone(), style.1);
-        let width = value.size().x;
-        painter.galley(
-            egui::pos2(row.right() - width, row.center().y - value.size().y * 0.5),
-            value,
-            style.1,
-        );
-        width + 7.0
-    };
     let palette = Palette::workspace(ui);
-    let available = row.width() - right_width;
-    let shown_marks = marks.len().min((available.max(0.0) / 12.0) as usize);
-    for (index, &tool) in marks.iter().take(shown_marks).enumerate() {
-        let center = egui::pos2(row.left() + 4.0 + index as f32 * 12.0, row.center().y);
-        super::super::home::tool_mark(ui, center, tool, palette.text);
+    let painter = ui.painter();
+    let track = Rect::from_min_size(
+        pos2(inner.left(), inner.bottom() - 2.5),
+        vec2(inner.width(), 2.5),
+    );
+    painter.rect_filled(track, 2, Look::of(ui).overlay(0.06));
+    let Some(tokens) = node.usage.tokens.filter(|&amount| amount > 0) else {
+        return;
+    };
+    let portion = (tokens as f32 / limit.max(1) as f32).clamp(0.04, 1.0);
+    let mut left = track.left();
+    let mut part = |amount: u128, color: Color32| {
+        let width = track.width() * portion * (amount as f64 / tokens as f64) as f32;
+        let radius = if tools.len() > 1 { 0 } else { 2 };
+        let size = vec2(width, track.height());
+        painter.rect_filled(
+            Rect::from_min_size(pos2(left, track.top()), size),
+            radius,
+            color,
+        );
+        left += width;
+    };
+    if node.key == Key::Device {
+        part(
+            tokens,
+            palette
+                .text
+                .gamma_multiply(if active { 0.56 } else { 0.34 }),
+        );
+    } else if tools.is_empty() {
+        part(tokens, accent);
     }
-    let mark_width = shown_marks as f32 * 12.0;
-    let available = available - mark_width;
-    if !left.is_empty() && available > 0.0 {
-        let mut layout = egui::text::LayoutJob::simple_singleline(left.to_owned(), font, style.1);
-        layout.wrap.max_width = available;
-        layout.wrap.max_rows = 1;
-        layout.wrap.break_anywhere = true;
-        let galley = painter.layout_job(layout);
-        painter.galley(
-            egui::pos2(
-                row.left() + mark_width,
-                row.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            style.1,
+    for &(tool, amount) in tools {
+        part(amount, palette.tool_color(tool));
+    }
+}
+
+fn active_text(language: desktop_locale::Language, count: usize) -> Option<String> {
+    (count > 0).then(|| dashboard_work::active_text(language, count))
+}
+
+/// The outline of a card, for a device with no usage yet.
+pub(super) fn ghost(ui: &mut Ui, height: f32) {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    let color = Palette::workspace(ui).secondary.gamma_multiply(0.14);
+    let painter = ui.painter();
+    painter.rect_stroke(rect, 10, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    let inner = rect.shrink2(PADDING);
+    let bar = |left: f32, center: f32, width: f32, height: f32| {
+        let min = egui::pos2(left, center - height * 0.5);
+        painter.rect_filled(
+            Rect::from_min_size(min, egui::vec2(width, height)),
+            2,
+            color,
+        );
+    };
+    let title = inner.top() + 7.0;
+    let meta = title + 17.0;
+    bar(inner.left(), title, 10.0, 10.0);
+    bar(inner.left() + 15.0, title, inner.width() * 0.42, 6.0);
+    bar(inner.right() - 34.0, title, 34.0, 6.0);
+    bar(inner.left(), meta, inner.width() * 0.3, 6.0);
+    bar(inner.right() - 26.0, meta, 26.0, 6.0);
+    if height == HUB_HEIGHT {
+        bar(inner.left(), inner.bottom() - 1.25, inner.width(), 2.5);
+    }
+}
+
+/// A row with one part on the left and one on the right.
+fn sides(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            right(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), left);
+        });
+    });
+}
+
+pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let small = |text: &str| RichText::new(text).size(11.0);
+    let muted = |text: &str| small(text).color(palette.secondary);
+    ui.set_width(236.0);
+    ui.label(bold(ui, &node.label).size(13.0));
+    let device = Some(graph.device.label.clone());
+    let meta = match &node.details {
+        Details::Device => [graph.device_workspace.clone(), data.page.rate_text()],
+        Details::Workspace(_) => [device, active_text(language, node.active_count)],
+        Details::Session { workspace, .. } => [device, workspace.clone()],
+        Details::Attribution => [device, None],
+    };
+    let meta = meta.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    if !meta.is_empty() {
+        ui.label(muted(&meta));
+    }
+    let total = node.usage.tokens.map_or_else(
+        || "—".to_owned(),
+        |tokens| units.compact_count(tokens, language),
+    );
+    let priced = node.usage.priced();
+    let cost = priced.map_or_else(
+        || language.text(Text::CostUnavailable).to_owned(),
+        |usd| data.page.display.dashboard_cost(language, usd),
+    );
+    sides(
+        ui,
+        |ui| {
+            ui.label(bold(ui, total).size(16.0));
+            ui.label(muted(language.text(Text::DashboardActivityTokens)));
+        },
+        |ui| {
+            ui.label(bold(ui, cost).size(12.0));
+        },
+    );
+    if node.usage.unpriced > 0 && priced.is_some() {
+        ui.label(muted(language.text(Text::DashboardActivityPartial)));
+    }
+    let session = Session::of(ui, node, data);
+    if session.is_none() && node.sources.is_empty() {
+        return;
+    }
+    ui.add_space(3.0);
+    let (_, rule) = ui.allocate_space(vec2(ui.available_width(), 1.0));
+    ui.painter()
+        .hline(rule.x_range(), rule.center().y, (1.0, drawer::line(ui)));
+    ui.add_space(2.0);
+    for source in &node.sources {
+        let color = match &source.key {
+            Key::Tool(tool) => palette.tool_color(*tool),
+            Key::Model(model) => palette.model_color(model),
+            _ => palette.secondary,
+        };
+        sides(
+            ui,
+            |ui| {
+                let (mark, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().rect_filled(mark, 2.0, color);
+                ui.add(egui::Label::new(small(&source.label)).truncate());
+            },
+            |ui| {
+                if let Some(total) = node.usage.tokens.filter(|&total| total > 0) {
+                    let share = source.tokens as f64 * 100.0 / total as f64;
+                    ui.label(muted(&format!("{share:.1}%")));
+                }
+                ui.label(small(&units.compact_count(source.tokens, language)));
+            },
         );
     }
-}
-
-fn device_mark(ui: &Ui, center: Pos2, color: Color32) {
-    let place = Rect::from_center_size(center, egui::Vec2::splat(11.0));
-    icons::paint(ui.painter(), icons::DEVICE, place, color);
-}
-
-fn workspace_mark(ui: &Ui, center: Pos2, color: Color32) {
-    let place = Rect::from_center_size(center, egui::Vec2::splat(11.0));
-    icons::paint(ui.painter(), icons::PROJECTS, place, color);
+    let Some(session) = session else { return };
+    sides(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(small(&session.model)).truncate());
+        },
+        |ui| {
+            if let Some(badge) = &session.badge {
+                ui.label(muted(badge));
+            }
+        },
+    );
+    if let Some(context) = session.live.and_then(|live| live.context) {
+        let left = context.percent_left();
+        let used = 100 - left;
+        let tone = context_color(left, palette);
+        sides(
+            ui,
+            |ui| {
+                ui.label(muted(language.text(Text::DashboardFlowContext)));
+                let size = vec2(ui.available_width(), 3.0);
+                let (track, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let mut fill = track;
+                fill.set_width(track.width() * f32::from(used) / 100.0);
+                let look = Look::of(ui);
+                ui.painter().rect_filled(track, 1, look.overlay(0.18));
+                let color = tone.unwrap_or(look.overlay(0.5));
+                ui.painter().rect_filled(fill, 1, color);
+            },
+            |ui| {
+                ui.label(small(&format!("{used}%")).color(tone.unwrap_or(palette.text)));
+            },
+        );
+    }
 }

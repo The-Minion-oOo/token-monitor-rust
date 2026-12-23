@@ -409,19 +409,10 @@ impl WindowContent {
 
 fn settings_trigger(ui: &mut Ui, name: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
-    let visual = ui.style().interact(&response);
+    let color = super::header::action_background(ui, &response);
     let painter = ui.painter();
-    if response.hovered() || response.has_focus() {
-        painter.rect(
-            rect,
-            5,
-            visual.bg_fill,
-            visual.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
     let center = rect.center();
-    let stroke = egui::Stroke::new(1.0, visual.fg_stroke.color);
+    let stroke = egui::Stroke::new(1.0, color);
     painter.circle_stroke(center, 4.6, stroke);
     painter.circle_stroke(center, 1.9, stroke);
     for step in 0..8 {

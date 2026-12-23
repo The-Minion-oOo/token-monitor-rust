@@ -2,8 +2,7 @@ use crate::windows::data_card_frame;
 use eframe::egui::{self, Rect, Ui, pos2, vec2};
 use serde::Serialize;
 
-const GAP: f32 = 14.0;
-const MINIMUM_CONTENT_HEIGHT: f32 = 288.0;
+pub(super) const GAP: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(in crate::windows) struct LayoutEvidence {
@@ -25,30 +24,44 @@ pub(super) fn centered(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// The space between two bands of cards.
+pub(super) fn gap(ui: &mut Ui) {
+    ui.add_space(GAP - ui.spacing().item_spacing.y);
+}
+
+pub(super) struct Pair {
+    pub(super) names: [&'static str; 2],
+    /// The part of the width that the first card takes, or `None` for one above the other.
+    pub(super) beside: Option<f32>,
+    pub(super) least_height: f32,
+}
+
+/// Two cards of the same height beside each other, or one above the other.
 pub(super) fn draw(
     ui: &mut Ui,
+    pair: Pair,
     work: impl FnOnce(&mut Ui),
     attribution: impl FnOnce(&mut Ui),
 ) -> [Rect; 2] {
     let top = ui.available_rect_before_wrap().min;
-    let side_by_side = ui.ctx().viewport_rect().width() > 960.0;
     let full_width = ui.available_width();
-    let width = if side_by_side {
-        (full_width - GAP) * 0.5
-    } else {
-        full_width
-    };
+    let width = pair
+        .beside
+        .map_or(full_width, |ratio| (full_width - GAP) * ratio);
     let mut first = panel_scope(
         ui,
-        "work",
+        pair.names[0],
         Rect::from_min_size(top, vec2(width, ui.available_height())),
     );
-    let mut work_panel = start(&mut first, work);
-    let areas = if side_by_side {
+    let mut work_panel = start(&mut first, pair.least_height, work);
+    let areas = if pair.beside.is_some() {
         let start_at = top + vec2(width + GAP, 0.0);
-        let right_bounds = Rect::from_min_size(start_at, vec2(width, ui.available_height()));
-        let mut second = panel_scope(ui, "attribution", right_bounds);
-        let mut attribution_panel = start(&mut second, attribution);
+        let right_bounds = Rect::from_min_size(
+            start_at,
+            vec2(full_width - GAP - width, ui.available_height()),
+        );
+        let mut second = panel_scope(ui, pair.names[1], right_bounds);
+        let mut attribution_panel = start(&mut second, pair.least_height, attribution);
         let bottom = work_panel
             .content_ui
             .min_rect()
@@ -67,10 +80,12 @@ pub(super) fn draw(
             start_at,
             pos2(top.x + width, ui.max_rect().bottom().max(start_at.y)),
         );
-        let mut second = panel_scope(ui, "attribution", below);
+        let mut second = panel_scope(ui, pair.names[1], below);
         [
             first_rect,
-            start(&mut second, attribution).end(&mut second).rect,
+            start(&mut second, pair.least_height, attribution)
+                .end(&mut second)
+                .rect,
         ]
     };
     ui.advance_cursor_after_rect(areas[0].union(areas[1]));
@@ -86,13 +101,17 @@ fn panel_scope(ui: &mut Ui, name: &'static str, bounds: Rect) -> Ui {
     )
 }
 
-fn start(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) -> egui::containers::frame::Prepared {
+fn start(
+    ui: &mut Ui,
+    height: f32,
+    draw: impl FnOnce(&mut Ui),
+) -> egui::containers::frame::Prepared {
     let frame = data_card_frame(ui);
     let mut panel = frame.begin(ui);
     panel
         .content_ui
         .set_min_width(panel.content_ui.available_width());
-    panel.content_ui.set_min_height(MINIMUM_CONTENT_HEIGHT);
+    panel.content_ui.set_min_height(height);
     draw(&mut panel.content_ui);
     panel
 }
@@ -140,6 +159,11 @@ mod tests {
                 let mut attribution_id = egui::Id::NULL;
                 let rects = draw(
                     ui,
+                    Pair {
+                        names: ["work", "attribution"],
+                        beside: (width > 960.0).then_some(0.5),
+                        least_height: 288.0,
+                    },
                     |ui| {
                         work_id = ui.button("Open workspace").id;
                         ui.add_space(320.0);

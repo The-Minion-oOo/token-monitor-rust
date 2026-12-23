@@ -319,8 +319,9 @@ impl BarRow<'_> {
         &self,
         ui: &mut Ui,
         id: impl std::hash::Hash + std::fmt::Debug,
+        height: f32,
     ) -> egui::Response {
-        let row = click_row(ui, id, BAR_ROW, &self.name());
+        let row = click_row(ui, id, height, &self.name());
         self.paint(ui, row.rect.shrink2(INSET), row.id);
         row
     }

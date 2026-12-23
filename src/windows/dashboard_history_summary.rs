@@ -2,7 +2,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, icons, rows};
+use crate::desktop_look::{self, Look, bold, icons};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -49,7 +49,6 @@ impl Summary {
         let palette = Palette::workspace(ui);
         let tokens = detail_tokens::Mode::read(ui);
         let compact = |count| tokens.compact_count(count, language);
-        ui.small(language.text(Text::DashboardHistoryScope));
         let rows = [
             (Text::DashboardHistoryTokens, self.tokens.map(compact)),
             (
@@ -76,95 +75,110 @@ impl Summary {
                 self.messages.map(|value| compact(u128::from(value))),
             ),
         ];
-        let available = ui.available_width();
-        let minimum_width = rows
+        let widest = rows
             .iter()
             .map(|(label, _)| {
-                ui.painter()
-                    .layout_no_wrap(
-                        language.text(*label).to_owned(),
-                        desktop_look::font(ui, 10.0),
-                        palette.secondary,
-                    )
-                    .size()
-                    .x
-                    + 14.0
+                let name = language.text(*label).to_owned();
+                let font = desktop_look::font(ui, 10.5);
+                let name = ui.painter().layout_no_wrap(name, font, palette.secondary);
+                name.size().x + 14.0
             })
             .fold(92.0, f32::max);
-        let columns = ((available + 8.0) / (minimum_width + 8.0))
-            .floor()
-            .clamp(1.0, 8.0) as usize;
-        let width = (available - 8.0 * (columns - 1) as f32) / columns as f32;
-        egui::Grid::new("dashboard-history-summary")
-            .num_columns(columns)
-            .spacing([8.0, 8.0])
-            .show(ui, |ui| {
-                for (index, (label, value)) in rows.into_iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        let name = language.text(label);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(name).size(10.0).color(palette.secondary),
-                            )
-                            .wrap(),
-                        );
-                        let value = value.as_deref().unwrap_or("—");
-                        ui.horizontal(|ui| {
-                            if matches!(label, Text::DashboardHistoryCost) && self.unpriced > 0 {
-                                let reason = if self.usd.is_some() {
-                                    Text::DashboardActivityPartial
-                                } else {
-                                    Text::NoPricing
-                                };
-                                let missing = format!(
-                                    "{} · {} {}",
-                                    language.text(reason),
-                                    language.count(self.unpriced),
-                                    language.text(Text::Tokens)
-                                );
-                                let info = rows::named_icon_button(ui, icons::INFO, &missing);
-                                if info.clicked() {
-                                    info.request_focus();
-                                }
-                                if info.has_focus() {
-                                    egui::Tooltip::for_widget(&info).show(|ui| {
-                                        ui.label(missing);
-                                    });
-                                } else {
-                                    info.on_hover_text(missing);
-                                }
-                            }
-                            let exact = match label {
-                                Text::DashboardHistoryTokens => self.tokens,
-                                Text::DashboardHistoryPeak => self.peak,
-                                Text::DashboardHistoryDays => {
-                                    self.active_days.map(|days| days as u128)
-                                }
-                                Text::DashboardHistoryStreak => {
-                                    self.streak.map(|days| days as u128)
-                                }
-                                Text::DashboardHistoryMessages => self.messages.map(u128::from),
-                                _ => None,
-                            };
-                            let response =
-                                ui.add(egui::Label::new(RichText::new(value).strong()).truncate());
-                            if let Some(exact) = exact {
-                                response.on_hover_text(language.count(exact));
-                            } else if matches!(label, Text::DashboardHistoryCost)
-                                && let Some(amount) = self.usd
-                            {
-                                response.on_hover_text(display.dashboard_cost(language, amount));
-                            } else {
-                                response.on_hover_text(value);
-                            }
-                        });
+        let columns = (ui.available_width() / widest).floor().clamp(1.0, 8.0) as usize;
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 10.0);
+        for rows in rows.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (index, (ui, (label, value))) in cells.iter_mut().zip(rows).enumerate() {
+                    let cell = ui.max_rect();
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    self.value(ui, *label, value.as_deref().unwrap_or("—"), display);
+                    ui.vertical_centered(|ui| {
+                        let name = RichText::new(language.text(*label)).size(10.5);
+                        ui.add(egui::Label::new(name.color(palette.secondary)).truncate());
                     });
-                    if (index + 1).is_multiple_of(columns) {
-                        ui.end_row();
+                    if index > 0 {
+                        let middle = (cell.top() + ui.min_rect().bottom()) * 0.5;
+                        ui.painter().vline(
+                            cell.left(),
+                            middle - 14.0..=middle + 14.0,
+                            (1.0, Look::of(ui).line(0.075)),
+                        );
                     }
                 }
             });
+        }
+    }
+
+    fn value(&self, ui: &mut Ui, label: Text, value: &str, display: currency::Display) {
+        let language = desktop_locale::language(ui);
+        let is_cost = matches!(label, Text::DashboardHistoryCost);
+        let missing = (is_cost && self.unpriced > 0).then(|| {
+            let reason = if self.usd.is_some() {
+                Text::DashboardActivityPartial
+            } else {
+                Text::NoPricing
+            };
+            format!(
+                "{} · {} {}",
+                language.text(reason),
+                language.count(self.unpriced),
+                language.text(Text::Tokens)
+            )
+        });
+        let exact = match label {
+            Text::DashboardHistoryTokens => self.tokens,
+            Text::DashboardHistoryPeak => self.peak,
+            Text::DashboardHistoryDays => self.active_days.map(|days| days as u128),
+            Text::DashboardHistoryStreak => self.streak.map(|days| days as u128),
+            Text::DashboardHistoryMessages => self.messages.map(u128::from),
+            _ => None,
+        };
+        let hover = if let Some(exact) = exact {
+            language.count(exact)
+        } else if let Some(usd) = self.usd.filter(|_| is_cost) {
+            display.dashboard_cost(language, usd)
+        } else {
+            value.to_owned()
+        };
+        let mark = if missing.is_some() { 18.0 } else { 0.0 };
+        let size = egui::vec2(ui.available_width(), 21.0);
+        let (cell, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let text = egui::WidgetText::from(bold(ui, value).size(17.0)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (cell.width() - mark - 8.0).max(0.0),
+            egui::TextStyle::Body,
+        );
+        let area = egui::Rect::from_min_size(
+            cell.center_top() - egui::vec2((text.size().x + mark) * 0.5, 0.0),
+            egui::vec2(text.size().x, cell.height()),
+        );
+        ui.put(area, egui::Label::new(text)).on_hover_text(hover);
+        let Some(missing) = missing else { return };
+        let area = egui::Rect::from_min_size(
+            area.right_top() + egui::vec2(4.0, 0.0),
+            egui::vec2(mark - 4.0, cell.height()),
+        );
+        let info = ui.interact(area, ui.scope_id().with("cost-info"), egui::Sense::click());
+        let palette = Palette::workspace(ui);
+        let color = if info.hovered() || info.has_focus() {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        let mark = egui::Rect::from_center_size(area.center(), egui::Vec2::splat(12.0));
+        icons::paint(ui.painter(), icons::INFO, mark, color);
+        info.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &missing));
+        if info.clicked() {
+            info.request_focus();
+        }
+        if info.has_focus() {
+            egui::Tooltip::for_widget(&info).show(|ui| {
+                ui.label(missing);
+            });
+        } else {
+            info.on_hover_text(missing);
+        }
     }
 }
 

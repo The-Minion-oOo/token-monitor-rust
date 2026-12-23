@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::detail_tokens;
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{self, bold, bold_font};
+use crate::desktop_look::{self, bold, bold_font, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, RichText, Ui};
@@ -200,6 +200,27 @@ impl Ribbon {
         let Some([input, read, write, output, unclassified]) = self.parts else {
             return;
         };
+        let units = detail_tokens::Mode::read(ui);
+        let size = |text: RichText| {
+            if self.standalone {
+                text.size(11.0)
+            } else {
+                text.small()
+            }
+        };
+        let item = |ui: &mut Ui, label: &str, value: String| {
+            if self.standalone {
+                ui.label(size(RichText::new(label)).color(palette.secondary));
+                ui.label(size(bold(ui, value)))
+            } else {
+                ui.small(format!("{label} {value}"))
+            }
+        };
+        let gap = if self.standalone {
+            14.0
+        } else {
+            ui.spacing().item_spacing.x
+        };
         let labels = |ui: &mut Ui| {
             for (part, amount) in
                 TokenPart::ALL
@@ -209,39 +230,54 @@ impl Ribbon {
                 if amount == 0 && (self.standalone || part == TokenPart::Unclassified) {
                     continue;
                 }
+                ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                 ui.painter()
                     .rect_filled(dot, 2.0, part.color(dark, self.standalone, palette));
-                let labels = if self.standalone {
-                    language
+                let (labels, value) = if self.standalone {
+                    (language, units.compact_count(amount, language))
                 } else {
-                    Language::English
+                    (Language::English, compact_tokens(amount))
                 };
-                ui.small(format!(
-                    "{} {}",
-                    labels.text(part.label()),
-                    compact_tokens(amount)
-                ))
-                .on_hover_text(language.count(amount));
+                item(ui, labels.text(part.label()), value).on_hover_text(language.count(amount));
+                ui.add_space(gap - 5.0);
             }
         };
         let cache = |ui: &mut Ui| {
-            let (label, value) = if self.standalone {
-                (
-                    language.text(Text::RibbonCacheHit),
-                    cache_hit(language, input, read, write),
-                )
-            } else {
-                (
-                    "Cache hit",
-                    cache_share([input, read, write, output]).map(|value| format!("{value}%")),
-                )
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if !self.standalone {
+                let share = cache_share([input, read, write, output]);
+                if let Some(value) = share {
+                    let text = format!("Cache hit {value}%");
+                    ui.small(RichText::new(text).color(palette.secondary));
+                }
+                return;
+            }
+            let Some(value) = cache_hit(language, input, read, write) else {
+                return;
             };
-            if let Some(value) = value {
-                ui.small(RichText::new(format!("{label} {value}")).color(palette.secondary));
+            let label = language.text(Text::RibbonCacheHit);
+            let icon = |ui: &mut Ui| {
+                let (mark, _) =
+                    ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+                icons::paint(ui.painter(), icons::BOLT, mark, palette.secondary);
+            };
+            let label = size(RichText::new(label)).color(palette.secondary);
+            let value = size(bold(ui, value));
+            if ui.layout().prefer_right_to_left() {
+                ui.label(value);
+                ui.label(label);
+                icon(ui);
+            } else {
+                icon(ui);
+                ui.label(label);
+                ui.label(value);
             }
         };
-        let single_row = if self.standalone { 630.0 } else { 510.0 };
+        if self.standalone {
+            ui.add_space(8.0);
+        }
+        let single_row = if self.standalone { 560.0 } else { 510.0 };
         let anatomy = if ui.available_width() > single_row {
             ui.horizontal(|ui| {
                 labels(ui);

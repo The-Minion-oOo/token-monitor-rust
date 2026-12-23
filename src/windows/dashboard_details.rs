@@ -641,7 +641,10 @@ fn shared(
                 value: &units.compact_count(other.usage.tokens, language),
                 share: &share_text(Some(share)),
             };
-            if bar.button(ui, ("drawer-linked", other.key.id())).clicked() {
+            if bar
+                .button(ui, ("drawer-linked", other.key.id()), drawer::BAR_ROW)
+                .clicked()
+            {
                 next = Some(Next::Open(other.key.item()));
             }
         }
@@ -852,6 +855,7 @@ mod tests {
                     display: self.display,
                     now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
                 };
+                self.work.rows.update(&data);
                 let work = self.work.draw(ui, &data);
                 let counts = report.as_ref().map(|report| &report.conversations);
                 let shared = self.attribution.draw(ui, &self.frame, counts, self.display);
@@ -1038,9 +1042,9 @@ mod tests {
             page.draw(Vec::new());
         }
         assert_eq!(page.repaint, Duration::MAX);
-        let built = page.work.rows.identity();
+        let built = page.work.rows.version;
         page.draw(Vec::new());
-        assert_eq!(page.work.rows.identity(), built);
+        assert_eq!(page.work.rows.version, built);
 
         let split = report.sessions.iter().find(|row| row.session.id == "split");
         let mut live = HomeSession::fixture(
@@ -1063,11 +1067,11 @@ mod tests {
             "docs · Waiting for you · docs · 2 models · 25% · 1.6K · $0.50",
         );
         assert!(page.shows("1 active"));
-        let changed = page.work.rows.identity();
+        let changed = page.work.rows.version;
         assert_ne!(changed, built);
         assert!(page.repaint < Duration::MAX);
         page.draw(Vec::new());
-        assert_eq!(page.work.rows.identity(), changed);
+        assert_eq!(page.work.rows.version, changed);
     }
 
     #[test]

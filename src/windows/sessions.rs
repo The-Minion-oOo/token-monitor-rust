@@ -1816,7 +1816,7 @@ fn you_color(palette: Palette) -> egui::Color32 {
 }
 
 /// The caution and low colours of the context meter.
-fn context_color(left: u8, palette: Palette) -> Option<egui::Color32> {
+pub(super) fn context_color(left: u8, palette: Palette) -> Option<egui::Color32> {
     match left {
         0..=10 => Some(palette.warning),
         11..=30 => Some(palette.caution()),
