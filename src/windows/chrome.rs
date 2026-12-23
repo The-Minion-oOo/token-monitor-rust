@@ -3,6 +3,7 @@ use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Pres
 pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::settings_rows::{menu, note, switch_row};
+use super::tray::Presence;
 use crate::desktop_locale::{self, Language, Text};
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
@@ -71,7 +72,7 @@ pub(super) struct Chrome {
     window_mode: WindowMode,
     window_path: PathBuf,
     window_error: Option<&'static str>,
-    tray: super::tray::Presence,
+    tray: Presence,
     hide_taskbar: bool,
     taskbar_path: PathBuf,
     taskbar_error: Option<&'static str>,
@@ -170,8 +171,8 @@ impl Chrome {
             self.save_taskbar_visibility(hidden);
             ui.ctx().request_repaint();
         }
-        if let Some(error) = self.taskbar_error {
-            ui.small(error);
+        if self.taskbar_error.is_some() {
+            self.taskbar_error_ui(ui);
         } else if self.hide_taskbar
             && self.next_taskbar_check.is_some()
             && !self.applied_hide_taskbar
@@ -185,10 +186,29 @@ impl Chrome {
         }
     }
 
-    /// Without a tray icon, the taskbar is the only place left to find the window.
-    pub(super) fn show_taskbar_icon(&mut self) {
-        if self.hide_taskbar {
+    pub(super) fn taskbar_error_ui(&self, ui: &mut Ui) {
+        if let Some(error) = self.taskbar_error {
+            ui.small(error);
+        }
+    }
+
+    fn apply_presence(&mut self, ctx: &Context, presence: Presence, new_window: bool) {
+        if new_window || presence.tray_only != self.tray.tray_only {
+            // The tray window takes its size from its last use, so it can't be
+            // maximized with a double-click, a snap or Win+Up either.
+            ctx.send_viewport_cmd(ViewportCommand::EnableButtons {
+                close: true,
+                minimized: true,
+                maximize: !presence.tray_only,
+            });
+            self.next_taskbar_check = None;
+        }
+        self.tray = presence;
+        if !presence.show_icon && self.hide_taskbar {
+            // Without a tray icon, the taskbar is the only place left to find the
+            // window, even if this can't be saved.
             self.save_taskbar_visibility(false);
+            self.hide_taskbar = false;
         }
     }
 
@@ -221,7 +241,7 @@ impl Chrome {
             install_frame(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         }
-        self.tray = tray.presence();
+        self.apply_presence(ctx, tray.presence(), new_window);
         self.sync_taskbar(ctx, frame, window, tray);
         let backdrop = self.native_backdrop.sync_window(
             window,
@@ -444,7 +464,12 @@ impl Chrome {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
         if control(ui, Control::Minimize, "Minimize", false, visible).clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+            // The tray window has no taskbar button to minimize to.
+            ui.ctx().send_viewport_cmd(if self.tray.tray_only {
+                ViewportCommand::Close
+            } else {
+                ViewportCommand::Minimized(true)
+            });
         }
         let can_maximize = self.window_mode.can_maximize() && !self.tray.tray_only;
         if can_maximize
@@ -719,6 +744,60 @@ pub(super) fn resize_hit_region(x: i32, y: i32, width: i32, height: i32, dpi: u3
 mod tests {
     use super::*;
     use egui::WindowLevel;
+
+    #[test]
+    fn tray_only_mode_blocks_maximizing_and_updates_the_taskbar_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        let mut apply = |tray_only| {
+            chrome.next_taskbar_check = Some(Instant::now() + Duration::from_secs(5));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let presence = Presence {
+                    tray_only,
+                    ..Presence::default()
+                };
+                chrome.apply_presence(ui.ctx(), presence, false);
+            });
+            output.textures_delta.clear();
+            let maximize: Vec<_> = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    ViewportCommand::EnableButtons { maximize, .. } => Some(*maximize),
+                    _ => None,
+                })
+                .collect();
+            (maximize, chrome.next_taskbar_check.is_some())
+        };
+        assert_eq!(apply(true), (vec![false], false));
+        assert_eq!(apply(true), (vec![], true));
+        assert_eq!(apply(false), (vec![true], false));
+    }
+
+    #[test]
+    fn hiding_the_tray_icon_always_brings_back_the_taskbar_icon() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let hidden = Presence {
+            show_icon: false,
+            tray_only: false,
+        };
+        let path = root.path().join("hide-taskbar.json");
+        std::fs::write(&path, "true").unwrap();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        chrome.apply_presence(&ctx, Presence::default(), true);
+        assert!(chrome.hide_taskbar);
+        chrome.apply_presence(&ctx, hidden, false);
+        assert!(!chrome.hide_taskbar && chrome.taskbar_error.is_none());
+        assert!(!Chrome::open(root.path(), &ctx).hide_taskbar);
+
+        std::fs::write(&path, "true").unwrap();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        chrome.taskbar_path = root.path().to_owned();
+        chrome.apply_presence(&ctx, hidden, true);
+        assert!(!chrome.hide_taskbar && chrome.taskbar_error.is_some());
+    }
 
     #[test]
     fn resize_regions_scale_with_monitor_dpi() {

@@ -6,7 +6,7 @@ use super::{
     Action,
     appearance::TextSize,
     compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json,
-    settings_rows::{card, choices, hero, menu, surface, switch_row},
+    settings_rows::{RELOADED, card, choices, hero, menu, surface, switch_row},
     snapshot_totals,
     surface::{Display, Rect, displays},
 };
@@ -102,7 +102,8 @@ impl Size {
     }
 }
 
-fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) {
+/// Returns whether the pointer still holds the slider.
+fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) -> bool {
     ui.horizontal(|ui| {
         let title = ui.label(label);
         ui.add(
@@ -110,8 +111,10 @@ fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) {
                 .step_by(5.0)
                 .suffix("%"),
         )
-        .labelled_by(title.id);
-    });
+        .labelled_by(title.id)
+        .dragged()
+    })
+    .inner
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +267,8 @@ pub(super) struct Dock {
     unreadable: bool,
     message: Option<&'static str>,
     unavailable: bool,
+    /// The saved settings while a slider previews another size.
+    before_drag: Option<Layout>,
     displays: Option<Vec<Display>>,
     window: Option<native::Window>,
     sender: Sender<Action>,
@@ -286,6 +291,7 @@ impl Dock {
             unreadable,
             message: None,
             unavailable: false,
+            before_drag: None,
             displays: None,
             window: None,
             sender,
@@ -333,22 +339,34 @@ impl Dock {
     }
 
     fn save_layout(&mut self, layout: Layout) -> bool {
-        if profile_json::write(&self.path, &layout).is_err() {
+        let before_drag = self.before_drag.take();
+        self.invalidate();
+        let saved = profile_json::replace(
+            &self.path,
+            &layout,
+            &mut self.unreadable,
+            profile_json::read,
+        );
+        let Ok(current) = saved else {
+            if let Some(layout) = before_drag {
+                self.saved = layout;
+            }
             self.message = Some(SAVE_FAILED);
             return false;
-        }
-        self.saved = layout;
-        self.unreadable = false;
+        };
+        let written = current.is_none();
+        self.message = (!written).then_some(RELOADED);
+        self.saved = current.unwrap_or(layout);
         self.unavailable = false;
-        self.message = None;
-        self.invalidate();
-        true
+        written
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui, quota: Option<Observation>) -> bool {
         let enabled = self.enabled();
         let mut next = self.saved.clone();
         let mut mode = next.visibility();
+        let mut chosen = false;
+        let mut dragging = false;
         let title = desktop_locale::text(ui, Text::EdgeDock);
         hero(
             ui,
@@ -360,18 +378,18 @@ impl Dock {
         surface(ui, next.enabled, |ui| {
             card(ui, "Visibility & position", |ui| {
                 let modes = Visibility::ALL.map(|mode| (mode, mode.label()));
-                choices(ui, "Visibility", &mut mode, &modes);
+                chosen |= choices(ui, "Visibility", &mut mode, &modes);
                 next.set_visibility(mode);
                 if mode != Visibility::Always {
                     let ranges = [
                         (TriggerRange::Rail, "Dock span"),
                         (TriggerRange::Handle, "Near the handle only"),
                     ];
-                    choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
+                    chosen |= choices(ui, "Reveal trigger area", &mut next.trigger_range, &ranges);
                 }
                 let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
-                choices(ui, "Screen edge", &mut next.edge, &edges);
-                self.display_menu(ui, &mut next.display);
+                chosen |= choices(ui, "Screen edge", &mut next.edge, &edges);
+                chosen |= self.display_menu(ui, &mut next.display);
                 if mode != Visibility::AlwaysExceptFullScreen {
                     switch_row(ui, "Hide during fullscreen", &mut next.hide_on_fullscreen);
                 }
@@ -384,19 +402,27 @@ impl Dock {
                 switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
             });
             card(ui, "Size & appearance", |ui| {
-                choices(ui, "Size", &mut next.size, &Size::ALL);
+                chosen |= choices(ui, "Size", &mut next.size, &Size::ALL);
                 if next.size == Size::Custom {
-                    scale_row(ui, "Custom size", &mut next.custom_scale);
+                    dragging |= scale_row(ui, "Custom size", &mut next.custom_scale);
                 }
                 let mut sizes = vec![(None, "Follow sidebar")];
                 sizes.extend(Size::ALL.map(|(size, name)| (Some(size), name)));
-                choices(ui, "Detail window size", &mut next.detail_size, &sizes);
+                chosen |= choices(ui, "Detail window size", &mut next.detail_size, &sizes);
                 if next.detail_size == Some(Size::Custom) {
-                    scale_row(ui, "Custom detail size", &mut next.detail_custom_scale);
+                    dragging |= scale_row(ui, "Custom detail size", &mut next.detail_custom_scale);
                 }
             });
         });
-        if next != self.saved {
+        let changed = next != self.saved || (self.unreadable && chosen);
+        if dragging {
+            if changed {
+                let saved = std::mem::replace(&mut self.saved, next);
+                self.before_drag.get_or_insert(saved);
+                self.invalidate();
+                ui.ctx().request_repaint();
+            }
+        } else if changed || self.before_drag.is_some() {
             self.save_layout(next);
             ui.ctx().request_repaint();
         }
@@ -423,7 +449,7 @@ impl Dock {
         self.enabled() != enabled
     }
 
-    fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) {
+    fn display_menu(&mut self, ui: &mut Ui, selected: &mut Option<String>) -> bool {
         let monitors = self.displays.get_or_insert_with(displays);
         let name = selected.as_deref().map_or_else(
             || "Primary display".into(),
@@ -440,11 +466,13 @@ impl Dock {
             names.extend(monitors.iter().map(Display::label));
             names
         });
-        if let Some(index) = menu(ui, "Display", &name, names.flatten()) {
+        let index = menu(ui, "Display", &name, names.flatten());
+        if let Some(index) = index {
             *selected = index
                 .checked_sub(1)
                 .map(|index| monitors[index].preferred_id().to_owned());
         }
+        index.is_some()
     }
 
     pub(super) fn update<'a>(
@@ -667,6 +695,142 @@ mod tests {
         );
         assert_eq!(dock.message, None);
         assert!(!dock.path.exists());
+    }
+
+    #[test]
+    fn a_size_slider_saves_once_on_release_and_on_each_key() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        dock.displays = Some(Vec::new());
+        dock.saved.size = Size::Custom;
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let frame = |dock: &mut Dock, events| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(700.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                dock.ui(ui, None);
+            });
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::accesskit::Role::Slider)
+                .unwrap();
+            let bounds = node.bounds().unwrap();
+            let y = (bounds.y0 + bounds.y1) as f32 / 2.0;
+            (*id, pos2(bounds.x0 as f32, y))
+        };
+        let (slider, left) = frame(&mut dock, vec![]);
+        let start = left + egui::vec2(50.0, 0.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut dock,
+            vec![Event::PointerMoved(start), button(start, true)],
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 1..=4 {
+            let at = start + egui::vec2(8.0 * step as f32, 0.0);
+            frame(&mut dock, vec![Event::PointerMoved(at)]);
+            seen.insert(dock.saved.custom_scale);
+            assert!(!dock.path.exists());
+        }
+        assert!(seen.len() > 1, "the dock previews {seen:?}");
+        let end = start + egui::vec2(32.0, 0.0);
+        frame(&mut dock, vec![button(end, false)]);
+        let reopened =
+            |sender: &Sender<Action>| Dock::open(root.path(), sender.clone(), true).saved;
+        assert_eq!(reopened(&sender), dock.saved);
+        assert!(dock.before_drag.is_none());
+
+        let dragged = dock.saved.custom_scale;
+        let key = Event::Key {
+            key: Key::ArrowLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut dock,
+            vec![Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: slider,
+                    data: None,
+                },
+            )],
+        );
+        frame(&mut dock, vec![key]);
+        assert_eq!(dock.saved.custom_scale, dragged - 5);
+        assert_eq!(reopened(&sender), dock.saved);
+
+        let saved = dock.saved.clone();
+        dock.before_drag = Some(saved.clone());
+        dock.saved.custom_scale = 75;
+        dock.path = root.path().to_owned();
+        assert!(!dock.save_layout(dock.saved.clone()));
+        assert_eq!((&dock.saved, dock.message), (&saved, Some(SAVE_FAILED)));
+    }
+
+    #[test]
+    fn choosing_the_default_replaces_an_unreadable_file() {
+        use egui::accesskit::{Action as Press, ActionRequest, TreeId};
+
+        let root = tempfile::tempdir().unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        std::fs::write(root.path().join("edge-dock.json"), "{damaged").unwrap();
+        let mut dock = Dock::open(root.path(), sender, true);
+        dock.displays = Some(Vec::new());
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                dock.ui(ui, None);
+            });
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(vec![]);
+        let target = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Auto-hide"))
+            .unwrap()
+            .0;
+        assert!(root.path().join("edge-dock.json").exists());
+        frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Press::Click,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: None,
+        })]);
+        assert!(!dock.unreadable && dock.message.is_none());
+        assert_eq!(dock.saved, Layout::default());
+        let kept = root.path().join("edge-dock.unreadable-1.json");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{damaged");
+        let saved: Layout = profile_json::read(&dock.path).unwrap();
+        assert_eq!(saved, Layout::default());
     }
 
     #[test]

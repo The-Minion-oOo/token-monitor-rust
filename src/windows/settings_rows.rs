@@ -30,16 +30,12 @@ fn frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// Shown when an unreadable settings file turned out to be readable after all.
+pub(super) const RELOADED: &str = "Loaded the saved settings. Choose again.";
+
 /// The title card of an optional surface. The introduction moves to the help
-/// mark while the surface is on. Returns whether the switch changed.
-pub(super) fn hero(
-    ui: &mut Ui,
-    title: &str,
-    intro: &str,
-    summary: &str,
-    enabled: &mut bool,
-) -> bool {
-    let mut changed = false;
+/// mark while the surface is on.
+pub(super) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {
     frame(ui, |ui| {
         ui.horizontal(|ui| {
             ui.strong(title);
@@ -47,12 +43,11 @@ pub(super) fn hero(
                 ui.small("ℹ").on_hover_text(intro);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                changed = switch(ui, title, enabled);
+                switch(ui, title, enabled);
             });
         });
         note(ui, if *enabled { summary } else { intro });
     });
-    changed
 }
 
 /// Dims the cards of a surface that is off. Its settings stay editable.
@@ -117,13 +112,13 @@ pub(super) fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
 }
 
 /// One option from a short list. The options move below the label when they
-/// don't fit beside it.
+/// don't fit beside it. Returns whether one was chosen, even the current one.
 pub(super) fn choices<T: Copy + PartialEq>(
     ui: &mut Ui,
     label: &str,
     value: &mut T,
     options: &[(T, &str)],
-) {
+) -> bool {
     let font = TextStyle::Button.resolve(ui.style());
     let spacing = ui.spacing().item_spacing.x;
     let padding = 2.0 * ui.spacing().button_padding.x + spacing;
@@ -145,10 +140,13 @@ pub(super) fn choices<T: Copy + PartialEq>(
         } else {
             ui.end_row();
         }
+        let mut chosen = false;
         for (option, name) in options {
-            ui.selectable_value(value, *option, *name);
+            chosen |= ui.selectable_value(value, *option, *name).clicked();
         }
-    });
+        chosen
+    })
+    .inner
 }
 
 /// A menu for longer lists. The options are only read while it is open.

@@ -2,7 +2,7 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
     chrome::{Chrome, WindowMode},
     currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
-    settings_rows::{card, choices, hero, menu, note, surface, switch_row},
+    settings_rows::{RELOADED, card, choices, hero, menu, note, surface, switch_row},
     surface::Rect,
 };
 use crate::edge_geometry::Edge;
@@ -12,6 +12,7 @@ use chrono::Utc;
 use eframe::egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant};
@@ -215,22 +216,32 @@ impl Layout {
     }
 }
 
+fn read_layout(path: &Path) -> io::Result<Layout> {
+    let layout: Layout = profile_json::read(path)?;
+    PERIODS
+        .contains(&layout.period)
+        .then_some(layout)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
 pub(super) struct Settings {
     path: PathBuf,
     pub(super) saved: Layout,
     composing: bool,
+    unreadable: bool,
     message: Option<&'static str>,
     presence_path: PathBuf,
     presence: Presence,
+    presence_unreadable: bool,
     presence_message: Option<&'static str>,
 }
 
 impl Settings {
     pub(super) fn open(root: &Path) -> Self {
         let path = root.join("tray-layout.json");
-        let (saved, message) = match profile_json::read::<Layout>(&path) {
-            Ok(layout) if PERIODS.contains(&layout.period) => (layout, None),
-            _ => (Layout::default(), Some("Could not read saved tray layout.")),
+        let (saved, message) = match read_layout(&path) {
+            Ok(layout) => (layout, None),
+            Err(_) => (Layout::default(), Some("Could not read saved tray layout.")),
         };
         let presence_path = root.join("tray-presence.json");
         let (presence, presence_message) = match profile_json::read::<Presence>(&presence_path) {
@@ -244,22 +255,34 @@ impl Settings {
             path,
             saved,
             composing: false,
+            unreadable: message.is_some(),
             message,
             presence_path,
             presence,
+            presence_unreadable: presence_message.is_some(),
             presence_message,
         }
     }
 
     fn save_presence(&mut self, presence: Presence) -> bool {
         let presence = presence.normalized();
-        if profile_json::write(&self.presence_path, &presence).is_err() {
+        if presence == self.presence && !self.presence_unreadable {
+            return true;
+        }
+        let unreadable = &mut self.presence_unreadable;
+        let saved = profile_json::replace(
+            &self.presence_path,
+            &presence,
+            unreadable,
+            profile_json::read,
+        );
+        let Ok(current) = saved else {
             self.presence_message = Some("Could not save the tray icon settings.");
             return false;
-        }
-        self.presence = presence;
-        self.presence_message = None;
-        true
+        };
+        self.presence_message = current.is_some().then_some(RELOADED);
+        self.presence = current.map_or(presence, Presence::normalized);
+        current.is_none()
     }
 
     fn label(&self) -> &'static str {
@@ -268,21 +291,24 @@ impl Settings {
     }
 
     fn ui(&mut self, ui: &mut Ui, rows: &[String]) -> bool {
-        let mut next = self.saved;
+        let previous = self.saved;
+        let mut next = previous;
+        let mut chosen = false;
         if let Some(index) = menu(ui, "Tray text", self.label(), DISPLAY_LABELS.into_iter()) {
             let preset = DISPLAY_PRESETS.get(index);
             self.composing = preset.is_none();
+            chosen = true;
             next = preset.map_or(next, |(_, layout)| *layout);
         }
         self.composing |= next.display_preset().is_none();
         if self.composing {
             let periods = PERIODS.map(|period| (period, period.label()));
-            choices(ui, "Usage range", &mut next.period, &periods);
+            chosen |= choices(ui, "Usage range", &mut next.period, &periods);
             switch_row(ui, "Show tokens", &mut next.tokens);
             switch_row(ui, "Show estimated cost", &mut next.cost);
             ui.add_enabled_ui(next.shows_usage(), |ui| {
                 let layouts = [(false, "Combined"), (true, "By tool")];
-                choices(ui, "Usage layout", &mut next.by_tool, &layouts);
+                chosen |= choices(ui, "Usage layout", &mut next.by_tool, &layouts);
             });
             switch_row(ui, "Show Codex quota from local sessions", &mut next.quota);
             if next.quota {
@@ -292,7 +318,9 @@ impl Settings {
                 );
             }
         }
-        let changed = next != self.saved && self.save(next);
+        if next != previous || (self.unreadable && chosen) {
+            self.save(next);
+        }
         if let Some(message) = self.message {
             ui.label(message);
         }
@@ -307,26 +335,27 @@ impl Settings {
             ui,
             "Hover over the tray icon for a quick view. Right-click it for every row.",
         );
-        changed
+        self.saved != previous
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        if profile_json::write(&self.path, &layout).is_err() {
+        let saved = profile_json::replace(&self.path, &layout, &mut self.unreadable, read_layout);
+        let Ok(current) = saved else {
             self.message = Some("Could not save the tray layout.");
             return false;
-        }
-        self.saved = layout;
-        self.message = None;
-        true
+        };
+        self.message = current.is_some().then_some(RELOADED);
+        self.saved = current.unwrap_or(layout);
+        current.is_none()
     }
 
     fn apply_display(&mut self, layout: Layout) -> bool {
         let previous = self.saved;
-        if previous.display_preset() == layout.display_preset() || !self.save(layout) {
-            return false;
+        let current = previous.display_preset() == layout.display_preset();
+        if self.unreadable || !current {
+            self.composing &= !self.save(layout);
         }
-        self.composing = false;
-        true
+        self.saved != previous
     }
 }
 
@@ -568,13 +597,12 @@ impl Surface {
 
     pub(super) fn set_presence(&mut self, presence: Presence) -> bool {
         let shown = self.presence().show_icon;
-        if !self.settings.save_presence(presence) {
-            return false;
+        let saved = self.settings.save_presence(presence);
+        let show = self.presence().show_icon;
+        if show != shown {
+            let _ = self.icon.set_visible(show);
         }
-        if presence.show_icon != shown {
-            let _ = self.icon.set_visible(presence.show_icon);
-        }
-        true
+        saved
     }
 
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
@@ -603,8 +631,8 @@ impl Surface {
                 window_settings(ui, &mut presence, chrome);
             });
         });
-        if presence != self.presence() && self.set_presence(presence) && !presence.show_icon {
-            chrome.show_taskbar_icon();
+        if presence != self.presence() {
+            self.set_presence(presence);
         }
         if let Some(message) = self.settings.presence_message {
             ui.label(message);
@@ -745,6 +773,8 @@ fn window_settings(ui: &mut Ui, presence: &mut Presence, chrome: &mut Chrome) {
         );
     } else if presence.show_icon {
         chrome.taskbar_settings(ui);
+    } else {
+        chrome.taskbar_error_ui(ui);
     }
 }
 
@@ -1107,6 +1137,25 @@ mod tests {
         assert!(!settings.save_presence(tray_only));
         assert_eq!(settings.presence, hidden);
         assert!(settings.presence_message.is_some());
+    }
+
+    #[test]
+    fn choosing_the_default_replaces_unreadable_tray_settings() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["tray-layout.json", "tray-presence.json"] {
+            std::fs::write(root.path().join(name), "{damaged").unwrap();
+        }
+        let mut settings = Settings::open(root.path());
+        assert!(settings.message.is_some() && settings.presence_message.is_some());
+        assert!(!settings.apply_display(Layout::default()));
+        assert!(settings.save_presence(Presence::default()));
+        assert_eq!((settings.message, settings.presence_message), (None, None));
+        let reopened = Settings::open(root.path());
+        assert_eq!((reopened.message, reopened.presence_message), (None, None));
+        for name in ["tray-layout", "tray-presence"] {
+            let kept = root.path().join(format!("{name}.unreadable-1.json"));
+            assert_eq!(std::fs::read(kept).unwrap(), b"{damaged");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ mod native;
 use super::{
     Action, BenchmarkEvent, Period, UsageView, compact_tokens, currency, dispatch, emit_benchmark,
     profile_json,
-    settings_rows::{card, choices, hero, menu, surface},
+    settings_rows::{RELOADED, card, choices, hero, menu, surface},
     surface::{Rect, px},
     tray::DISPLAY_LABELS,
 };
@@ -257,13 +257,14 @@ impl Bubble {
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        match profile_json::write(&self.path, &layout) {
-            Ok(()) => {
-                self.saved = layout;
-                self.unreadable = false;
+        let unreadable = &mut self.unreadable;
+        match profile_json::replace(&self.path, &layout, unreadable, profile_json::read) {
+            Ok(current) => {
+                let written = current.is_none();
+                self.message = (!written).then_some(RELOADED);
+                self.saved = current.unwrap_or(layout);
                 self.unavailable = false;
-                self.message = None;
-                true
+                written
             }
             Err(_) => {
                 self.message = Some("Could not save floating bubble settings.");
@@ -290,6 +291,7 @@ impl Bubble {
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
         let mut next = self.saved.clone();
+        let mut chosen = false;
         let label = DISPLAY_LABELS[next.display()];
         let title = desktop_locale::text(ui, Text::FloatingBubble);
         hero(
@@ -302,9 +304,10 @@ impl Bubble {
         surface(ui, next.enabled, |ui| {
             card(ui, "Display & trigger", |ui| {
                 let triggers = [Trigger::Click, Trigger::Hover].map(|item| (item, item.label()));
-                choices(ui, "Open on", &mut next.trigger, &triggers);
+                chosen |= choices(ui, "Open on", &mut next.trigger, &triggers);
                 let displays = DISPLAYS.map(|index| DISPLAY_LABELS[index]);
                 if let Some(index) = menu(ui, "Bubble display", label, displays.into_iter()) {
+                    chosen = true;
                     next.set_display(DISPLAYS[index]);
                 }
                 if ui
@@ -315,7 +318,7 @@ impl Bubble {
                 }
             });
         });
-        if next != self.saved {
+        if next != self.saved || (self.unreadable && chosen) {
             self.save(next);
             ui.ctx().request_repaint();
         }

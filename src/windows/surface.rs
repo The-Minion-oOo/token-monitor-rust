@@ -44,7 +44,7 @@ impl Rect {
 }
 
 impl Rect {
-    fn from_native(bounds: RECT) -> Self {
+    pub fn from_native(bounds: RECT) -> Self {
         Self {
             x: bounds.left,
             y: bounds.top,

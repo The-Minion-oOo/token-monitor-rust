@@ -41,7 +41,7 @@ The Today card lists up to seven tools and grows to keep the cost above the hint
 
 ### Size, trigger area and colours
 
-**Size** scales the rail to 85%, 100%, or 125%. **Custom** goes from 75% to 150% in steps of 5. **Detail window size** scales the cards and follows the rail until I choose another size. A large rail stops growing when it fills the usable screen height.
+**Size** scales the rail to 85%, 100%, or 125%. **Custom** goes from 75% to 150% in steps of 5. **Detail window size** scales the cards and follows the rail until I choose another size. A large rail stops growing when it fills the usable screen height. The dock follows a slider while I drag it and the size is saved when I let go.
 
 **Reveal trigger area** sets where the pointer opens a hidden dock. **Dock span** uses the screen edge beside the whole rail, and **Near the handle only** uses the handle. **Highlight low limits in colour** is off by default. It marks the Quota value at 25% remaining and again at 10%.
 

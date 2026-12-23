@@ -2,7 +2,7 @@
 
 From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for per-tool rows and local Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app.
 
-In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, closing the main window quits the app unless the Edge Dock is on. [Tray-only mode](#window-presentation)
+In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, the taskbar icon always shows and closing the main window quits the app, even with the Edge Dock on. An open Dashboard keeps it running until that closes too. [Tray-only mode](#window-presentation)
 
 Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
@@ -60,7 +60,7 @@ I compared the shared labels, checkmarks, and callbacks with the Javis Windows m
 
 The Windows tray can switch between **Tray Popover**, **Floating Above Apps**, **Normal Window**, and **Desktop Pinned**. Settings, the caption pin, and the tray share the saved selection. Choosing the current mode brings the window forward.
 
-**Tray Popover** is the same choice as **Tray-only mode** in Settings. The main window hides and leaves the taskbar. Clicking the tray icon opens it beside the icon, and it closes when it loses focus. Leaving the mode puts the window back where it was. **Desktop Pinned** keeps the window behind other apps at a fixed place and size.
+**Tray Popover** is the same choice as **Tray-only mode** in Settings. The main window hides and leaves the taskbar. Clicking the tray icon opens it beside the icon, and it closes when it loses focus. Unfinished subscription and top-up entries stay, but a typed API key is cleared. The window can't be maximized in this mode. Leaving the mode puts the window back where it was, maximized if it was before. **Desktop Pinned** keeps the window behind other apps at a fixed place and size.
 
 The menu choices and order match Javis. The Windows tests rebuild the native menu, check the saved selection after reopening, and check popover placement on each side of the taskbar. Clicking the tray icon, focus changes, and direct keyboard delivery on a real taskbar remain open.
 

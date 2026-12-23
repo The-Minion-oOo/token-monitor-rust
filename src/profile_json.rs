@@ -57,6 +57,31 @@ pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, kept)
 }
 
+/// Writes settings and clears `unreadable`. When the previous file could not be
+/// read, damaged contents are kept beside the new file. If the file can be read
+/// again by now, it stays and is returned instead.
+#[cfg(windows)]
+pub(crate) fn replace<T: Serialize>(
+    path: &Path,
+    value: &T,
+    unreadable: &mut bool,
+    read: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let mut current = None;
+    if *unreadable && path.try_exists()? {
+        match read(path) {
+            Ok(saved) => current = Some(saved),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => set_aside(path)?,
+            Err(error) => return Err(error),
+        }
+    }
+    if current.is_none() {
+        write(path, value)?;
+    }
+    *unreadable = false;
+    Ok(current)
+}
+
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     if bytes.len() as u64 > FILE_LIMIT {
@@ -83,6 +108,37 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn replacing_unreadable_settings_keeps_the_damaged_file_and_never_a_good_one() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.json");
+        let kept = root.path().join("fixture.unreadable-1.json");
+        fs::write(&path, "{damaged").unwrap();
+        let mut unreadable = true;
+        assert_eq!(
+            replace(&path, &1, &mut unreadable, read::<u8>).unwrap(),
+            None
+        );
+        assert!(!unreadable);
+        assert_eq!(fs::read(&kept).unwrap(), b"{damaged");
+        assert_eq!(read::<u8>(&path).unwrap(), 1);
+
+        unreadable = true;
+        assert_eq!(
+            replace(&path, &2, &mut unreadable, read::<u8>).unwrap(),
+            Some(1)
+        );
+        assert!(!unreadable);
+        assert_eq!(read::<u8>(&path).unwrap(), 1);
+
+        unreadable = true;
+        let locked = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(replace(&path, &2, &mut unreadable, locked).is_err());
+        assert!(unreadable);
+        assert_eq!(read::<u8>(&path).unwrap(), 1);
+    }
 
     #[test]
     fn a_held_profile_lock_reports_would_block_until_released() {

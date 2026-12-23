@@ -69,18 +69,6 @@ impl Navigation {
         self.scroll_to = self.section;
     }
 
-    pub(super) fn open_main_window(&mut self) {
-        self.open_window(WindowSection::Main);
-    }
-
-    pub(super) fn open_tray(&mut self) {
-        self.open_window(WindowSection::Tray);
-    }
-
-    pub(super) fn open_edge_dock(&mut self) {
-        self.open_window(WindowSection::EdgeDock);
-    }
-
     pub(super) fn open_window(&mut self, window: WindowSection) {
         self.window = window;
         self.section = Some(Section::Window);
@@ -747,13 +735,13 @@ mod tests {
             ..Default::default()
         };
         assert!(navigation.shows_shortcut());
-        navigation.open_tray();
+        navigation.open_window(WindowSection::Tray);
         assert_eq!(navigation.window, WindowSection::Tray);
         assert!(!navigation.shows_shortcut());
-        navigation.open_edge_dock();
+        navigation.open_window(WindowSection::EdgeDock);
         assert_eq!(navigation.window, WindowSection::EdgeDock);
         assert!(!navigation.shows_shortcut());
-        navigation.open_main_window();
+        navigation.open_window(WindowSection::Main);
         assert!(navigation.shows_shortcut());
     }
 
