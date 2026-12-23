@@ -254,17 +254,28 @@ impl Composer<'_> {
 
     fn heading(&self, ui: &mut Ui) -> bool {
         let look = Look::of(ui);
-        ui.horizontal(|ui| {
-            ui.label(phrase(ui, self.title));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let pressed = self.reset && small_button(ui, "Reset", look.accent);
-                let hint = RichText::new(phrase(ui, self.hint));
-                ui.add(egui::Label::new(hint.small().color(look.muted)).truncate());
-                pressed
+        let hint = RichText::new(phrase(ui, self.hint)).small();
+        let hint = egui::WidgetText::from(hint.color(look.muted));
+        let wrap = Some(egui::TextWrapMode::Extend);
+        let hint = hint.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Small);
+        let (pressed, fits) = ui
+            .horizontal(|ui| {
+                ui.label(phrase(ui, self.title));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let pressed = self.reset && small_button(ui, "Reset", look.accent);
+                    let fits = hint.size().x <= ui.available_width();
+                    if fits {
+                        ui.label(hint);
+                    }
+                    (pressed, fits)
+                })
+                .inner
             })
-            .inner
-        })
-        .inner
+            .inner;
+        if !fits {
+            rows::note(ui, self.hint);
+        }
+        pressed
     }
 
     /// The name of the chosen item. Returns whether Remove was pressed.
