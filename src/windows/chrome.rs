@@ -29,7 +29,7 @@ use winit::platform::windows::WindowExtWindows;
 
 /// Four buttons and the gaps between them.
 const CONTROLS_WIDTH: f32 = 4.0 * CONTROL.x + 3.0 * CONTROL_GAP;
-const CAPTION_HEIGHT: f32 = 42.0;
+pub(super) const CAPTION_HEIGHT: f32 = 42.0;
 const CAPTION_MARK_WIDTH: f32 = 18.0;
 const CONTROL: egui::Vec2 = egui::vec2(34.0, 28.0);
 /// Used beside the date tabs when the window is too narrow for the full size.
@@ -354,54 +354,13 @@ impl Chrome {
         });
     }
 
-    pub(super) fn dashboard_header(&mut self, ui: &mut Ui, layout: impl FnOnce(&mut Ui)) {
-        let right = ui.ctx().viewport_rect().right();
-        let start = ui
-            .horizontal(|ui| {
-                self.mark(ui, CAPTION_MARK_WIDTH);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.window_buttons(ui, true, CONTROL);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 24.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add_space((ui.available_width() - 650.0).max(0.0));
-                            let start = ui.next_widget_position().x;
-                            layout(ui);
-                            start
-                        },
-                    )
-                    .inner
-                })
-                .inner
-            })
-            .inner;
-        self.caption_controls(ui.ctx(), right - start);
-    }
-
+    /// The title bar with the date tabs, which move below it in a narrow window.
     pub(super) fn home_header(
         &mut self,
         ui: &mut Ui,
         date_width: f32,
         dates: impl FnOnce(&mut Ui),
     ) {
-        self.header_with_date_rail(ui, date_width, dates);
-    }
-
-    pub(super) fn projects_header(
-        &mut self,
-        ui: &mut Ui,
-        date_width: f32,
-        dates: impl FnOnce(&mut Ui),
-    ) {
-        ui.scope(|ui| {
-            let spacing = &mut ui.spacing_mut().item_spacing.x;
-            *spacing = spacing.min(6.0);
-            self.header_with_date_rail(ui, date_width, dates);
-        });
-    }
-
-    fn header_with_date_rail(&mut self, ui: &mut Ui, date_width: f32, dates: impl FnOnce(&mut Ui)) {
         let inline_width = |control: egui::Vec2| {
             let gaps = 2.0 * ui.spacing().item_spacing.x + 3.0 * CONTROL_GAP;
             CAPTION_MARK_WIDTH + 4.0 * control.x + gaps + date_width
@@ -952,103 +911,5 @@ mod tests {
             ..zoomed
         };
         assert!(CaptionPixels::unpack(locked.pack()) == locked);
-    }
-
-    #[test]
-    fn six_date_tabs_fit_narrow_and_wide_windows_at_larger_text() {
-        use super::super::Period::*;
-        use egui::epaint::Shape;
-
-        let order = [Week, Last7, Today, Last30, AllTime, Month];
-        for preference in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
-            for width in [212.5, 340.0, 900.0] {
-                let ctx = Context::default();
-                ctx.set_theme(preference);
-                let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
-                let mut chrome = Chrome::default();
-                let mut selected = Month;
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(viewport),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        for font in ui.style_mut().text_styles.values_mut() {
-                            font.size *= 1.2;
-                        }
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(15, 9))
-                            .show(ui, |ui| {
-                                let date_width = super::super::custom_date_tabs_width(ui, &order);
-                                chrome.home_header(ui, date_width, |ui| {
-                                    if width < 400.0 {
-                                        assert!(ui.next_widget_position().y >= CAPTION_HEIGHT);
-                                    }
-                                    super::super::custom_date_tabs(ui, &mut selected, &order);
-                                });
-                            });
-                    },
-                );
-                output.textures_delta.clear();
-                for label in ["WEEK", "7D", "DAY", "30D", "TOTAL", "MONTH"] {
-                    let visible = output.shapes.iter().any(|draw| {
-                        if let Shape::Text(text) = &draw.shape {
-                            let bounds = text.galley.rect.translate(text.pos.to_vec2());
-                            text.galley.text() == label
-                                && viewport
-                                    .intersect(draw.clip_rect)
-                                    .expand(0.5)
-                                    .contains_rect(bounds)
-                        } else {
-                            false
-                        }
-                    });
-                    assert!(
-                        visible,
-                        "{preference:?}, {width}: {label} is missing or clipped"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn narrow_home_dates_fit_below_the_caption_at_larger_zoom() {
-        let context = Context::default();
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
-            context.style_mut_of(theme, |style| {
-                for font in style.text_styles.values_mut() {
-                    font.size *= 1.2;
-                }
-            });
-        }
-        let mut chrome = Chrome::default();
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(212.5, 400.0),
-            )),
-            ..egui::RawInput::default()
-        };
-        let mut selected = super::super::Period::Today;
-        let mut rendered = false;
-        let mut output = context.run_ui(input, |ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(15, 9))
-                .show(ui, |ui| {
-                    let right = ui.max_rect().right();
-                    let width = super::super::home_dates_width(ui);
-                    chrome.home_header(ui, width, |ui| {
-                        let response = ui
-                            .scope(|ui| super::super::home_dates(ui, &mut selected))
-                            .response;
-                        assert!(response.rect.top() >= CAPTION_HEIGHT);
-                        assert!(response.rect.right() <= right + 0.5, "{:?}", response.rect);
-                        rendered = true;
-                    });
-                });
-        });
-        output.textures_delta.clear();
-        assert!(rendered);
     }
 }

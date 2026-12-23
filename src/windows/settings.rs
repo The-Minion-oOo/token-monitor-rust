@@ -114,11 +114,6 @@ impl Navigation {
 
 impl TrayApp {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let return_to = self.workspace_views.return_view(self.settings.return_to);
-        self.workspace_navigation(ui, return_to);
-        if self.page != Page::Settings {
-            return;
-        }
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         let previous = self.settings.section;
@@ -252,7 +247,7 @@ impl TrayApp {
             });
         if ui.available_height() > 90.0 {
             ui.add_space(8.0);
-            self.workspace_total(ui);
+            self.headline_ui(ui, self.shown_view());
         }
         if self.settings.section != previous {
             if previous == Some(Section::Plugins) {

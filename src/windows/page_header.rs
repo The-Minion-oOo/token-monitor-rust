@@ -1,0 +1,715 @@
+//! The title bar, total and cost that every view shares.
+
+use super::currency;
+use super::date_control::DateControl;
+use super::*;
+use crate::desktop_locale::phrase;
+use crate::desktop_look::display;
+
+const SAVE_ERROR: &str = "Could not remember the date range.";
+
+/// The number and price above a view, for the same usage as the view itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Headline {
+    pub(super) tokens: Option<u128>,
+    /// An estimate in USD with the tokens it leaves out, or why there is none.
+    pub(super) cost: Result<(f64, u128), &'static str>,
+}
+
+impl Headline {
+    pub(super) fn new(usage: &RangeUsage<'_>, no_cost: &'static str) -> Self {
+        Self {
+            tokens: usage.totals.map(|totals| totals.into_iter().sum()),
+            cost: usage
+                .pricing
+                .map(ModelReport::pricing_totals)
+                .ok_or(no_cost),
+        }
+    }
+
+    pub(super) fn cost_text(
+        self,
+        currency: currency::Display,
+        language: Language,
+    ) -> Option<String> {
+        let (usd, unpriced) = self.cost.ok()?;
+        Some(currency.localized_cost(language, usd, self.tokens?, unpriced))
+    }
+
+    /// `compact` is the short form beside the number. `actions` are the view's own
+    /// buttons, from the right edge of the price.
+    pub(super) fn show<R>(
+        self,
+        ui: &mut Ui,
+        compact: Option<&str>,
+        currency: currency::Display,
+        actions: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let look = Look::of(ui);
+        let language = desktop_locale::language(ui);
+        let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 0));
+        frame
+            .show(ui, |ui| {
+                let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+                ui.label(RichText::new(language.text(Text::TotalTokens)).color(look.muted));
+                ui.add_space(6.5);
+                self.number(ui, compact, language);
+                ui.add_space(4.5);
+                // Buttons are taller than the price, and reach over the space around it.
+                let line = ui.available_rect_before_wrap();
+                let line = line.with_max_y(line.top() + cost_size(ui).max(14.0));
+                let area = egui::UiBuilder::new()
+                    .scope_id(egui::Id::unique("headline-actions"))
+                    .max_rect(
+                        line.expand2(egui::vec2(0.0, 7.0))
+                            .translate(egui::vec2(0.0, 3.0)),
+                    )
+                    .layout(egui::Layout::right_to_left(egui::Align::Center));
+                let mut area = ui.new_child(area);
+                area.spacing_mut().item_spacing.x = 0.0;
+                let result = actions(&mut area);
+                let used = area.min_rect().width();
+                let room = line.width() - if used > 0.0 { used + 8.0 } else { 0.0 };
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.spacing_mut().item_spacing.y = spacing;
+                    self.price(ui, currency, language);
+                });
+                ui.add_space(12.0);
+                result
+            })
+            .inner
+    }
+
+    /// The exact total, as large as the window allows.
+    fn number(self, ui: &mut Ui, compact: Option<&str>, language: Language) {
+        let look = Look::of(ui);
+        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let room = ui.available_width();
+        let size = body * ((room + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
+        let text = self
+            .tokens
+            .map_or("—".into(), |tokens| language.count(tokens));
+        let layout = |ui: &Ui, size: f32| {
+            let text = display(ui, &text).size(size).line_height(Some(size * 1.05));
+            egui::WidgetText::from(text.color(look.text)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+        };
+        let mut size = size;
+        let mut number = layout(ui, size);
+        if number.size().x > room {
+            size = (size * room / number.size().x).floor();
+            number = layout(ui, size);
+        }
+        let row = ui.label(number).rect;
+        let Some(compact) = compact else { return };
+        // Beside the number, on its baseline, or below it when there is no room.
+        let text = RichText::new(format!("≈ {compact}")).size(body * 13.0 / 11.0);
+        let text = egui::WidgetText::from(text.color(look.muted)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        if row.width() + 8.0 + text.size().x > room {
+            ui.add_space(2.0);
+            ui.label(text);
+            return;
+        }
+        let drop = size * 0.2 - body * 0.2;
+        let corner = row.right_bottom() + egui::vec2(8.0, -drop - text.size().y);
+        ui.put(
+            egui::Rect::from_min_size(corner, text.size()),
+            egui::Label::new(text),
+        );
+    }
+
+    fn price(self, ui: &mut Ui, currency: currency::Display, language: Language) {
+        match (self.cost, self.cost_text(currency, language)) {
+            (Ok((usd, unpriced)), Some(text)) => {
+                show_cost_metric(ui, (&text, usd, unpriced, currency))
+            }
+            (Err(reason), _) if self.tokens.is_some() => {
+                let reason = RichText::new(phrase(ui, reason)).size(cost_size(ui));
+                ui.label(reason.color(Look::of(ui).readable()));
+            }
+            _ => {
+                ui.label(RichText::new("—").size(cost_size(ui)));
+            }
+        }
+    }
+}
+
+/// A view with its own report uses that report's total once it's there.
+fn headline(
+    view: Page,
+    today: NaiveDate,
+    sessions: &SessionView,
+    projects: &ProjectView,
+    usage: impl FnOnce() -> Headline,
+) -> Headline {
+    match view {
+        Page::Sessions => sessions.headline(),
+        Page::Projects => projects.headline(today),
+        _ => None,
+    }
+    .unwrap_or_else(usage)
+}
+
+impl TrayApp {
+    /// The view on screen, or the one behind Settings.
+    pub(super) fn shown_view(&self) -> Page {
+        if self.page == Page::Settings {
+            self.workspace_views.return_view(self.settings.return_to)
+        } else {
+            self.page
+        }
+    }
+
+    /// Whether the shared total describes this view. Plugins have their own pages, and
+    /// sessions read from a Hub have their own range.
+    fn has_headline(&self, view: Page) -> bool {
+        view != Page::Plugins && !(view == Page::Sessions && self.hub_receiver.remote_sessions())
+    }
+
+    /// The date range that a view shows.
+    fn view_period(&self, view: Page) -> Period {
+        if view == Page::Sessions {
+            self.session_view.selected_period()
+        } else {
+            self.period
+        }
+    }
+
+    /// Changes the date range everywhere.
+    pub(super) fn set_period(&mut self, period: Period) {
+        self.period = period;
+        self.project_view.range = period.into();
+        self.session_view.set_range(period.session_range());
+    }
+
+    pub(super) fn title_bar(&mut self, ui: &mut Ui) {
+        if self.page == Page::Settings || !self.has_headline(self.page) {
+            self.chrome.header(ui);
+            ui.add_space(5.0);
+            return;
+        }
+        let mut period = self.view_period(self.page);
+        if self.page != Page::Sessions {
+            period = self.home_settings.visible_range(period);
+        }
+        let mut chosen = period;
+        let dates = DateControl::new(
+            self.home_settings.date_tabs(),
+            period,
+            self.home_settings.middle_range(),
+        );
+        let width = dates.width(ui);
+        let mut remembered = None;
+        self.chrome.home_header(ui, width, |ui| {
+            remembered = dates.show(ui, &mut chosen);
+        });
+        if chosen != period || self.page != Page::Sessions {
+            self.set_period(chosen);
+        }
+        if let Some(period) = remembered {
+            if self.home_settings.remember_middle_range(period).is_err() {
+                self.message = Some(SAVE_ERROR);
+            } else if self.message == Some(SAVE_ERROR) {
+                self.message = None;
+            }
+        }
+        ui.add_space(15.0);
+    }
+
+    fn period_headline(&self, period: Period) -> Headline {
+        let usage = self.current_usage().detail_for_period(
+            period,
+            self.usage_freshness(),
+            &self.retained_history_days,
+        );
+        let reading = self.recent_models.is_none() && period != Period::AllTime;
+        let no_cost = if let Some(error) = self.recent_models_error {
+            error
+        } else if reading {
+            "Reading model usage…"
+        } else {
+            Language::English.text(Text::CostUnavailable)
+        };
+        Headline::new(&usage, no_cost)
+    }
+
+    fn headline(&self, view: Page) -> Headline {
+        let usage = || self.period_headline(self.view_period(view));
+        headline(
+            view,
+            Local::now().date_naive(),
+            &self.session_view,
+            &self.project_view,
+            usage,
+        )
+    }
+
+    pub(super) fn headline_ui(&mut self, ui: &mut Ui, view: Page) {
+        if !self.has_headline(view) {
+            return;
+        }
+        let headline = self.headline(view);
+        let language = desktop_locale::language(ui);
+        let compact = headline
+            .tokens
+            .and_then(|tokens| self.appearance.compact_token_total(tokens, language));
+        let currency = self.currency.display();
+        let on_screen = self.page == view;
+        headline.show(ui, compact.as_deref(), currency, |ui| match view {
+            Page::Sessions if on_screen => self.session_view.actions(ui),
+            Page::Projects if on_screen => self.project_view.actions(ui),
+            _ => {}
+        });
+        if on_screen {
+            self.usage_notes(ui, view, headline);
+            self.report_headline(ui, view, headline);
+        }
+    }
+
+    /// The way back after opening a view from Home. Returns true once Home is on screen.
+    pub(super) fn back_row(&mut self, ui: &mut Ui) -> bool {
+        if !self.opened_from_home || self.page == Page::Usage {
+            return false;
+        }
+        ui.add_space(-6.0);
+        let back = back_button(ui);
+        ui.add_space(4.0);
+        if !back.clicked() {
+            return false;
+        }
+        self.set_page(Page::Usage, ui.ctx());
+        true
+    }
+
+    /// What is missing from the total, or still on its way.
+    fn usage_notes(&self, ui: &mut Ui, view: Page, headline: Headline) {
+        if matches!(view, Page::Sessions | Page::Projects) {
+            return;
+        }
+        let saved = self.snapshot_saved && self.snapshot.is_some();
+        let range_error = match self.period {
+            Period::Today => None,
+            Period::AllTime => self.lifetime_error,
+            _ => self.history_error,
+        };
+        let mut notes: Vec<_> = [self.message, range_error]
+            .into_iter()
+            .flatten()
+            .map(|note| phrase(ui, note).to_owned())
+            .collect();
+        if saved && self.period != Period::Yesterday {
+            notes.insert(0, phrase(ui, "Showing saved usage for today.").to_owned());
+        }
+        if headline.tokens.is_none() && range_error.is_none() {
+            let usage = self.current_usage();
+            let missing = usage.history.map(|_| {
+                let days = usage.days(self.period);
+                days.iter().filter(|day| day.tokens.is_none()).count()
+            });
+            notes.push(match (self.period, missing) {
+                (Period::Today, _) => phrase(ui, "Reading local usage…").to_owned(),
+                (Period::AllTime, _) => phrase(ui, "Reading All Time usage…").to_owned(),
+                (_, None) => phrase(ui, "Reading daily history…").to_owned(),
+                (_, Some(count)) => {
+                    format!("Range total unavailable. Missing daily totals: {count}.")
+                }
+            });
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let color = Look::of(ui).muted;
+        for note in notes {
+            ui.label(RichText::new(note).color(color));
+        }
+        ui.add_space(6.0);
+    }
+
+    fn report_headline(&mut self, ui: &Ui, view: Page, headline: Headline) {
+        if !self.benchmark || view != Page::Usage {
+            return;
+        }
+        if self.period == Period::Today
+            && let Some(total) = headline.tokens
+        {
+            let dark = ui.visuals().dark_mode;
+            let text_size = self.appearance.text_size();
+            let zoom = (ui.ctx().zoom_factor() * 100.0).round() as u8;
+            let tools = self.appearance.tool_rows();
+            let state = (dark, text_size, zoom, tools, total);
+            if self.reported_appearance != Some(state) {
+                self.reported_appearance = Some(state);
+                emit_benchmark(BenchmarkEvent::Appearance {
+                    dark,
+                    text_size,
+                    zoom,
+                    tools: tools.visible().collect(),
+                    total,
+                });
+            }
+        }
+        let currency = self.currency.display();
+        if currency.is_converted()
+            && let Some(amount) = headline.cost_text(currency, desktop_locale::language(ui))
+            && self.reported_currency.as_ref() != Some(&amount)
+        {
+            self.reported_currency = Some(amount.clone());
+            emit_benchmark(BenchmarkEvent::Currency { amount });
+        }
+    }
+}
+
+fn back_button(ui: &mut Ui) -> egui::Response {
+    const HEIGHT: f32 = 26.0;
+    let look = Look::of(ui);
+    let name = phrase(ui, "Back to Home");
+    let text = egui::WidgetText::from(RichText::new(name).color(egui::Color32::PLACEHOLDER));
+    let text = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        ui.available_width() - 24.0,
+        egui::TextStyle::Body,
+    );
+    let size = egui::vec2(12.0 + 6.0 + text.size().x + 6.0, HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let lit = response.hovered() || response.has_focus();
+    let color = if lit { look.text } else { look.muted };
+    let mark = rect.left_center() + egui::vec2(4.0, 0.0);
+    let mark = egui::Rect::from_center_size(mark, egui::Vec2::splat(12.0));
+    paint(ui.painter(), icons::ARROW_LEFT, mark, color);
+    let at = rect.left_center() + egui::vec2(18.0, -text.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    if response.has_focus() {
+        let ring = egui::Stroke::new(1.5, look.accent);
+        ui.painter()
+            .rect_stroke(rect, 6, ring, egui::StrokeKind::Outside);
+    }
+    response
+}
+
+/// A quiet button beside the total.
+pub(super) fn action_button(
+    ui: &mut Ui,
+    icon: icons::Icon,
+    text: Option<&str>,
+    name: &str,
+    active: bool,
+) -> egui::Response {
+    const ICON: f32 = 13.0;
+    let look = Look::of(ui);
+    let text = text.map(|text| {
+        egui::WidgetText::from(RichText::new(text).color(egui::Color32::PLACEHOLDER)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+    });
+    let width = text
+        .as_ref()
+        .map_or(28.0, |text| 14.0 + ICON + 4.0 + text.size().x.ceil());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let lit = response.hovered() || response.has_focus();
+    let color = if active {
+        look.accent
+    } else if lit {
+        look.text
+    } else {
+        look.muted
+    };
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 7, look.overlay(0.08));
+    }
+    if response.has_focus() {
+        let ring = egui::Stroke::new(1.5, look.accent);
+        painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);
+    }
+    let left = if text.is_some() {
+        rect.left() + 7.0 + ICON / 2.0
+    } else {
+        rect.center().x
+    };
+    let mark = egui::pos2(left, rect.center().y);
+    let mark = egui::Rect::from_center_size(mark, egui::Vec2::splat(ICON));
+    paint(painter, icon, mark, color);
+    if let Some(text) = text {
+        let at = egui::pos2(mark.right() + 4.0, rect.center().y - text.size().y / 2.0);
+        painter.galley_with_override_text_color(at, text, color);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::DailyTotal;
+    use crate::projects::Project;
+    use crate::session_history::SessionIndex;
+    use crate::usage::{ModelUsage, OverviewDay, Session, SessionCost, Tokens, core_counts};
+    use chrono::{Datelike, TimeZone};
+
+    const DAY: u32 = 13;
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2027, 1, day).unwrap()
+    }
+
+    /// A different amount for every day, so that no two ranges share a total.
+    fn tokens(day: u32) -> u64 {
+        1_000 << day
+    }
+
+    fn input(input: u64) -> Tokens {
+        Tokens {
+            input,
+            ..Default::default()
+        }
+    }
+
+    fn range_tokens(range: SessionRange) -> u64 {
+        let (from, to) = range.bounds(date(DAY)).unwrap_or((date(1), date(DAY)));
+        (1..=DAY)
+            .filter(|&day| (from..=to).contains(&date(day)))
+            .map(tokens)
+            .sum()
+    }
+
+    fn report(range: SessionRange) -> ModelReport {
+        let total = range_tokens(range);
+        let usage = ModelUsage {
+            tokens: input(total),
+            cost_usd: total as f64 / 1e6,
+            unpriced_tokens: 0,
+        };
+        ModelReport {
+            day: date(DAY),
+            tools: [(Tool::Codex, usage)].into(),
+            models: [(Tool::Codex, [("model".to_owned(), usage)].into())].into(),
+        }
+    }
+
+    #[test]
+    fn the_total_above_every_view_is_the_total_of_that_view() {
+        const PERIODS: [Period; 7] = [
+            Period::Today,
+            Period::Yesterday,
+            Period::Week,
+            Period::Last7,
+            Period::Month,
+            Period::Last30,
+            Period::AllTime,
+        ];
+        let today = date(DAY);
+        let snapshot = Snapshot {
+            day: today,
+            total: tokens(DAY),
+            tools: [(Tool::Codex, input(tokens(DAY)))].into(),
+            sessions: Vec::new(),
+        };
+        let start = today - Days::new(40);
+        let history = History {
+            through: today,
+            days: start
+                .iter_days()
+                .take_while(|&day| day <= today)
+                .map(|day| {
+                    let used = day >= date(1);
+                    let used = if used { tokens(day.day()) } else { 0 };
+                    DailyTotal::new(day, core_counts(used, 0))
+                })
+                .collect(),
+        };
+        let recent = RecentModelReports {
+            today: report(SessionRange::Today),
+            month: report(SessionRange::ThisMonth),
+            overview: (1..=DAY)
+                .map(|day| {
+                    let row = OverviewDay {
+                        parts: [0; 4],
+                        tokens: core_counts(tokens(day), 0),
+                        counts: Default::default(),
+                    };
+                    (date(day), row)
+                })
+                .collect(),
+            ranges: PERIODS
+                .into_iter()
+                .filter_map(Period::recent_detail_range)
+                .map(|range| (range, report(range)))
+                .collect(),
+            dashboard_week: None,
+            graph_matched: true,
+        };
+        let lifetime = report(SessionRange::AllDates);
+        let usage = UsageView::current(
+            today,
+            Some(&snapshot),
+            Some(&history),
+            Some(&recent),
+            Some(&lifetime),
+        );
+        let fresh = export::Freshness {
+            snapshot: true,
+            history: true,
+            recent: true,
+            lifetime: true,
+        };
+        let session = |day: u32| Session {
+            tool: Tool::Codex,
+            id: format!("session-{day}"),
+            last_active_ms: Some(
+                Local
+                    .from_local_datetime(&date(day).and_hms_opt(12, 0, 0).unwrap())
+                    .single()
+                    .unwrap()
+                    .timestamp_millis(),
+            ),
+            tokens: input(tokens(day)),
+            models: Default::default(),
+            projects: Default::default(),
+            local_cost: SessionCost {
+                usd: tokens(day) as f64 / 1e6,
+                unpriced: 0,
+            },
+            native_total: None,
+            recorded_calls: None,
+        };
+        let index = SessionIndex::new((1..=DAY).map(session).collect(), Default::default());
+        let mut sessions = SessionView {
+            index: Some(index),
+            ..Default::default()
+        };
+
+        for period in PERIODS {
+            let range = period.session_range();
+            let expected = u128::from(range_tokens(range));
+            let shared = usage.detail_for_period(period, fresh, &[]);
+            sessions.set_range(range);
+            sessions.sync_period(today, 0);
+            let mut project = Project::new(None, "Project".into());
+            project.tokens = input(range_tokens(range));
+            project.cost.usd = expected as f64 / 1e6;
+            let projects = ProjectView {
+                range: period.into(),
+                report: Some(Arc::new(ProjectReport::new(
+                    today,
+                    period.into(),
+                    vec![project],
+                    core_counts(range_tokens(range), 0).map(u128::from),
+                ))),
+                ..Default::default()
+            };
+
+            // What each view adds up from its own rows.
+            let sum = |totals: Option<ByTool<u128>>| totals.unwrap().into_iter().sum::<u128>();
+            let models = shared.pricing.unwrap().models.values();
+            let models = models
+                .flat_map(|models| models.values())
+                .map(|usage| u128::from(usage.tokens.total()))
+                .sum();
+            let listed = sessions.index.as_ref().unwrap().rows.iter();
+            let listed = listed
+                .filter_map(|row| row.coverage(range, today))
+                .map(|(_, tokens)| u128::from(tokens))
+                .sum();
+            let listed_projects = projects.report.as_ref().unwrap().rows.iter();
+            let listed_projects = listed_projects
+                .map(|project| u128::from(project.tokens.total()))
+                .sum();
+            let views = [
+                (Page::Usage, sum(usage.for_period(period).totals)),
+                (Page::Tools, sum(shared.totals)),
+                (Page::Models, models),
+                (Page::Dashboard, sum(usage.selected_range(period).1.totals)),
+                (Page::Sessions, listed),
+                (Page::Projects, listed_projects),
+            ];
+            for (page, total) in views {
+                let headline = headline(page, today, &sessions, &projects, || {
+                    Headline::new(&shared, "Cost unavailable")
+                });
+                assert_eq!(headline.tokens, Some(total), "{page:?}, {period:?}");
+                assert_eq!(total, expected, "{page:?}, {period:?}");
+                let (usd, unpriced) = headline.cost.unwrap();
+                assert!(
+                    (usd - expected as f64 / 1e6).abs() < 1e-6,
+                    "{page:?}, {period:?}"
+                );
+                assert_eq!(unpriced, 0);
+            }
+        }
+
+        // A report for another range or day never stands under the selected one.
+        let stale = Headline {
+            tokens: Some(7),
+            cost: Err("Cost unavailable"),
+        };
+        sessions.range = SessionRange::Today;
+        let projects = ProjectView::default();
+        for page in [Page::Sessions, Page::Projects] {
+            assert_eq!(headline(page, today, &sessions, &projects, || stale), stale);
+        }
+    }
+
+    #[test]
+    fn the_exact_total_and_its_price_fit_every_window() {
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        let headline = Headline {
+            tokens: Some(987_654_321_098),
+            cost: Ok((1_234_567.89, 1_234_567)),
+        };
+        for language in Language::CHOICES {
+            for (width, zoom) in [(212.5, 1.2), (320.0, 1.2), (320.0, 1.0), (900.0, 1.0)] {
+                let ctx = egui::Context::default();
+                desktop_locale::Settings::open(root.path(), &ctx, true).choose(language, &ctx);
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 400.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    for font in ui.style_mut().text_styles.values_mut() {
+                        font.size *= zoom;
+                    }
+                    headline.show(ui, Some("987.7B"), currency, |ui| {
+                        action_button(ui, icons::SEARCH, None, "Search", false);
+                    });
+                    assert!(ui.min_rect().right() <= width, "{language:?}, {width}");
+                });
+                output.textures_delta.clear();
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        let right = text.galley.rect.translate(text.pos.to_vec2()).right();
+                        assert!(
+                            right <= width,
+                            "{language:?}, {width}: {}",
+                            text.galley.text()
+                        );
+                    }
+                }
+                let exact = language.count(987_654_321_098_u128);
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Text(text) if text.galley.text() == exact && !text.galley.elided
+                )));
+            }
+        }
+    }
+}

@@ -1,10 +1,9 @@
 use super::appearance::Palette;
 use super::{
-    BenchmarkEvent, Page, Period, RangeUsage, TrayApp, emit_benchmark, model_settings, muted,
+    BenchmarkEvent, Period, RangeUsage, TrayApp, emit_benchmark, model_settings, muted,
     show_cost_metric, usage_bar,
 };
 use crate::desktop_locale;
-use crate::desktop_locale::phrase;
 use crate::scanner_report::ModelUsage;
 use crate::usage::Tool;
 use eframe::egui::{self, RichText, Ui};
@@ -82,38 +81,13 @@ fn report_tools(
 
 impl TrayApp {
     pub(super) fn tools_usage_ui(&mut self, ui: &mut Ui) {
-        self.workspace_navigation(ui, Page::Tools);
-        if self.page != Page::Tools {
-            return;
-        }
         let period = self.period;
         let usage = self.current_usage().detail_for_period(
             period,
             self.usage_freshness(),
             &self.retained_history_days,
         );
-        self.show_period_total(ui, &usage, true);
-        if !matches!(period, Period::Today | Period::Month | Period::AllTime) {
-            ui.small(desktop_locale::text(ui, period.title()));
-        }
-        if period != Period::Yesterday && self.snapshot_saved && self.snapshot.is_some() {
-            ui.small("Showing saved usage for today.");
-        }
-        let range_error = match period {
-            Period::Today => None,
-            Period::AllTime => self.lifetime_error,
-            _ => self.history_error,
-        };
-        for message in [self.message, range_error, self.price_message]
-            .into_iter()
-            .flatten()
-        {
-            ui.small(phrase(ui, message));
-        }
         let Some(totals) = usage.totals else {
-            if range_error.is_none() && self.message.is_none() {
-                ui.small("Reading tool usage…");
-            }
             return;
         };
         let mut tools: Vec<_> = Tool::ALL

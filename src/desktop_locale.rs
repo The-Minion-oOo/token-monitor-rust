@@ -34,7 +34,7 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    const CHOICES: [Self; 8] = [
+    pub(crate) const CHOICES: [Self; 8] = [
         Self::System,
         Self::English,
         Self::TraditionalChinese,

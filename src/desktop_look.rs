@@ -55,6 +55,14 @@ impl Look {
         Color32::from_rgba_unmultiplied(red, green, blue, (strength * 255.0).round() as u8)
     }
 
+    /// Muted text that stands on its own, such as a price or a second line.
+    pub(crate) fn readable(self) -> Color32 {
+        let mix = |muted: u8, text: u8| (f32::from(muted) * 0.78 + f32::from(text) * 0.22).round();
+        let [red, green, blue] = [0, 1, 2]
+            .map(|part| mix(self.muted.to_array()[part], self.text.to_array()[part]) as u8);
+        Color32::from_rgb(red, green, blue)
+    }
+
     pub(crate) fn overlay(self, strength: f32) -> Color32 {
         self.tint(self.overlay, strength)
     }

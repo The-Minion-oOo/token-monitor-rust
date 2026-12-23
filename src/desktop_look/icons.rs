@@ -117,6 +117,9 @@ pub(crate) const HIDE: Icon = line(
     "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
 );
 pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
+pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
+pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
+pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
 pub(crate) const CHEVRON_LEFT: Icon = line("m15 6-6 6 6 6");
 pub(crate) const CHEVRON_RIGHT: Icon = line("m9 6 6 6-6 6");
 /// The bell of the Quota alerts plugin.
@@ -329,6 +332,9 @@ mod tests {
             HIDE,
             MORE,
             BELL,
+            ARROW_LEFT,
+            SORT,
+            SEARCH,
             CHEVRON_LEFT,
             CHEVRON_RIGHT,
             CIRCLE,

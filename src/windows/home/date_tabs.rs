@@ -1,4 +1,4 @@
-use super::super::{Period, date_tab_label};
+use super::super::{Period, date_control};
 use crate::desktop_locale;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{Look, rows::note};
@@ -153,8 +153,11 @@ pub(super) fn edit(
                 let chip = ui
                     .push_id(period.label(), |ui| {
                         ui.add(
-                            egui::Button::selectable(visible, date_tab_label(period, language))
-                                .sense(egui::Sense::click_and_drag()),
+                            egui::Button::selectable(
+                                visible,
+                                date_control::label(period, language),
+                            )
+                            .sense(egui::Sense::click_and_drag()),
                         )
                         .on_hover_text(language.text(period.title()))
                     })

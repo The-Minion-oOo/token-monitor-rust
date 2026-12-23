@@ -1,11 +1,10 @@
 use super::appearance::Palette;
 use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
-use super::{
-    Period, SessionView, chrome, detail_tokens, format_tokens, home, home_dates, home_dates_width,
-    scroll_offset_for_row,
-};
+use super::page_header::{Headline, action_button};
+use super::{Period, SessionView, detail_tokens, format_tokens, home, scroll_offset_for_row};
 use crate::desktop_locale;
+use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::session_history::{IndexedSession, SessionRange};
 use crate::transcripts::{Turn, Turns, is_conversation_uuid};
@@ -158,18 +157,14 @@ impl SessionView {
         }
     }
 
-    pub(super) fn date_header(&mut self, ui: &mut Ui, chrome: &mut chrome::Chrome) {
-        let mut period = self.selected_period();
-        let width = home_dates_width(ui);
-        chrome.home_header(ui, width, |ui| home_dates(ui, &mut period));
-        let range = period.session_range();
+    pub(super) fn set_range(&mut self, range: SessionRange) {
         if self.range != range {
             self.range = range;
             self.invalidate_results();
         }
     }
 
-    fn sync_period(&mut self, today: NaiveDate, now_ms: i64) {
+    pub(super) fn sync_period(&mut self, today: NaiveDate, now_ms: i64) {
         if let Some(index) = &self.index
             && !self
                 .period
@@ -194,103 +189,48 @@ impl SessionView {
         }
     }
 
-    fn heading(&self, ui: &mut Ui) {
-        let palette = Palette::workspace(ui);
-        ui.label(
-            RichText::new("TOTAL TOKENS")
-                .small()
-                .monospace()
-                .color(palette.secondary),
-        );
-        let amount = self
-            .period
-            .as_ref()
-            .filter(|(_, _, report)| {
-                report.total.has_known_usage || !report.total.has_missing_usage
-            })
-            .map_or_else(
-                || "—".into(),
-                |(_, _, report)| format_tokens(report.total.tokens),
-            );
-        ui.label(
-            RichText::new(amount)
-                .size(ui.text_style_height(&egui::TextStyle::Body) * 3.2)
-                .strong(),
-        );
+    /// The total and estimated cost of the sessions in the selected range.
+    pub(super) fn headline(&self) -> Option<Headline> {
+        let (_, range, report) = self.period.as_ref()?;
+        let total = &report.total;
+        let known = total.has_known_usage || !total.has_missing_usage;
+        (*range == self.range).then_some(Headline {
+            tokens: known.then_some(total.tokens),
+            cost: Ok((total.cost_usd, total.unpriced)),
+        })
     }
 
-    fn search_controls(&mut self, ui: &mut Ui, price: Option<&str>) {
-        let palette = Palette::workspace(ui);
+    /// The order and search buttons beside the total.
+    pub(super) fn actions(&mut self, ui: &mut Ui) {
+        if self.in_details() {
+            return;
+        }
+        let cleared = self.search.button(ui, "Search sessions");
         let label = if self.by_tokens {
             "Most tokens"
         } else {
             "Newest"
         };
-        let font = egui::TextStyle::Small.resolve(ui.style());
-        let measure = |text: &str| {
-            ui.painter().layout_no_wrap(
-                text.to_owned(),
-                egui::FontId::monospace(font.size),
-                egui::Color32::PLACEHOLDER,
-            )
-        };
-        let sort_text = measure(&format!("⇅ {label}"));
-        let sort_width = sort_text.size().x.ceil() + 14.0;
-        let button_height = (font.size + 10.0).max(28.0);
-        let spacing = ui.spacing().item_spacing.x;
-        let actions_width = sort_width + 28.0 + spacing;
-        let price_fits = price.is_none_or(|price| {
-            measure(price).size().x + actions_width + spacing <= ui.available_width()
-        });
-        let price_label = |ui: &mut Ui, price: &str| {
-            ui.small(RichText::new(price).monospace().color(palette.secondary));
-        };
-        if !price_fits && let Some(price) = price {
-            price_label(ui, price);
+        let sort = action_button(ui, icons::SORT, Some(label), label, false);
+        if sort.clicked() {
+            self.by_tokens = !self.by_tokens;
         }
-        let actions_id = ui.make_persistent_id("session-search-actions");
-        let (search, toggle_changed) = ui
-            .horizontal(|ui| {
-                if price_fits && let Some(price) = price {
-                    price_label(ui, price);
-                }
-                let spacer = (ui.available_width() - actions_width - spacing).floor();
-                if spacer > 0.0 {
-                    ui.add_space(spacer);
-                }
-                ui.scope_builder(egui::UiBuilder::new().scope_id(actions_id), |ui| {
-                    let sort = ui.add_sized(
-                        [sort_width, button_height],
-                        egui::Button::new("").frame_when_inactive(false),
-                    );
-                    ui.painter().galley(
-                        sort.rect.center() - sort_text.size() * 0.5,
-                        sort_text,
-                        ui.style().interact(&sort).fg_stroke.color,
-                    );
-                    sort.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                    if sort.clicked() {
-                        self.by_tokens = !self.by_tokens;
-                        self.invalidate_results();
-                    }
-                    self.search
-                        .icon_button(ui, "Search sessions", button_height)
-                })
-                .inner
-            })
-            .inner;
+        if cleared || sort.clicked() {
+            self.invalidate_results();
+        }
+    }
+
+    fn search_controls(&mut self, ui: &mut Ui) {
         if self
             .search
-            .input(ui, search, "Search sessions", "session-search-input")
-            || toggle_changed
+            .input(ui, "Search sessions", "session-search-input")
         {
             self.invalidate_results();
         }
-        ui.ctx()
-            .accesskit_node_builder(search, |node| node.set_expanded(self.search.open));
         if let Some(error) = self.error {
             ui.label(error);
             if self.index.is_some() {
+                let palette = Palette::workspace(ui);
                 ui.label(
                     RichText::new("Showing the last session results.").color(palette.secondary),
                 );
@@ -333,21 +273,11 @@ impl SessionView {
             }
         }
         if !self.in_details() {
-            self.heading(ui);
+            self.search_controls(ui);
             let total = self.period.as_ref().map(|(_, _, report)| report.total);
-            let price = total.and_then(|total| {
-                cost_text(currency, total.cost_usd, total.tokens, total.unpriced)
-            });
-            self.search_controls(ui, price.as_deref());
             if total.is_some_and(|total| total.has_missing_usage) {
                 ui.small("Some sessions have unavailable usage.");
             }
-        }
-        if !matches!(
-            self.range,
-            SessionRange::Today | SessionRange::ThisMonth | SessionRange::AllDates
-        ) {
-            ui.small(self.range.label());
         }
         if !self.in_details()
             && let Some((_, _, report)) = &self.period
@@ -2911,8 +2841,7 @@ mod tests {
             assert_eq!(
                 view.pending_claude(day, now.timestamp_millis()).count(),
                 expected,
-                "{}",
-                range.label()
+                "{range:?}"
             );
         }
 
@@ -3278,6 +3207,17 @@ mod tests {
         );
     }
 
+    fn controls(ui: &mut Ui, view: &mut SessionView) {
+        let headline = Headline {
+            tokens: Some(123_456_789_012),
+            cost: Ok((123_456.123_456, 1)),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        headline.show(ui, None, currency, |ui| view.actions(ui));
+        view.search_controls(ui);
+    }
+
     #[test]
     fn search_and_sort_stay_named_and_available_when_price_wraps() {
         use egui::accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate};
@@ -3299,7 +3239,7 @@ mod tests {
                     for font in ui.style_mut().text_styles.values_mut() {
                         font.size *= 1.2;
                     }
-                    view.search_controls(ui, Some("€123,456.123456 EUR partial"));
+                    controls(ui, &mut view);
                 },
             );
             output.textures_delta.clear();
@@ -3356,7 +3296,7 @@ mod tests {
             ..Default::default()
         };
         let frame = |view: &mut SessionView, raw| {
-            let mut output = ctx.run_ui(raw, |ui| view.search_controls(ui, None));
+            let mut output = ctx.run_ui(raw, |ui| controls(ui, view));
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap()
         };

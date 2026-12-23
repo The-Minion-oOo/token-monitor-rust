@@ -30,7 +30,6 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisp
     let small = egui::TextStyle::Small.resolve(ui.style()).size;
     let font = egui::FontId::monospace(small);
     let panel = ui.vertical(|ui| {
-        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(bold(ui, "LIMITS").color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
