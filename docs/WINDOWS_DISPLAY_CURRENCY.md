@@ -14,7 +14,7 @@ If the saved currency file can’t be read, rate refreshes leave it alone. **Sav
 
 ## Compare with Javis
 
-I ran Javis v0.108.0 and the Rust build with the same generated Codex and Claude Code logs. Each app counted 400 tokens and reported $3.00 through the Hub. The Windows estimates matched before and after restart.
+I ran Javis v0.108.0 and the Rust build with the same generated Codex and Claude Code logs. Each app counted 400 tokens and reported $3.00 through the Hub. The Windows estimates matched before and after restart. At the time, Rust also added the currency code. Estimates now show only the symbol, as in Javis.
 
 | Rate | Javis v0.108.0 | Rust |
 | --- | ---: | ---: |

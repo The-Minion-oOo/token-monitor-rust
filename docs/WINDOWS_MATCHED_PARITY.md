@@ -21,7 +21,7 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. Search, filter placement and the session row still differ. |
 | Session detail, Day, same reply expanded | [Window capture](assets/windows-matched/replies-javis.jpg) | [Window capture](assets/windows-matched/replies-rust.jpg) | Both show 130 tokens for the expanded reply, including 20 cache tokens. Rust displays the cache split as 12 read and 8 write. The layout and per-reply estimates differ. |
-| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | Section density, icons, and controls differ. Subscriptions and Plugins have separate Javis sections. |
+| Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
 
@@ -1525,7 +1525,7 @@ These parts are still different:
 - Javis picks the account from the signed-in tools. In Rust you type its name, for Codex and Claude Code.
 - Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
 - Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
-- Dates use YYYY-MM-DD in Rust, and amounts include the currency code.
+- Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
 - The Rust text in this section is in English for every language setting.
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
@@ -1558,3 +1558,28 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
+
+## Windows Settings look
+
+I compared Settings and the main window with the Javis v0.108.0 styles and with captures of Javis v0.109.0. Both apps used the same generated usage in isolated profiles, at 480 × 900 with the text at the same size. The Rust window had **Glass** at 100, so the background was opaque.
+
+| Theme | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Light | ![Javis General settings in Light mode](assets/windows-matched/look-general-javis.jpg) | ![Rust General settings in Light mode](assets/windows-matched/look-general-rust.jpg) |
+| Dark | ![Javis Appearance settings in Dark mode](assets/windows-matched/look-appearance-javis.jpg) | ![Rust Appearance settings in Dark mode](assets/windows-matched/look-appearance-rust.jpg) |
+
+- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, the app uses the fonts it had before. No font files were added.
+- Icons are drawn from the same open icon sets as Javis. Their licenses are in the app’s third-party notices.
+- Each section uses the same cards, switches, segmented choices, menus, and muted notes. **Models and pricing** is now part of **Collection**. The Discord application ID is under **Application ID and details**.
+- **Main Window**, **Edge**, **Bubble**, and **Tray** share one row, and the dot shows which surface is on.
+- Estimated costs use four decimals below $10 and no currency code, as in Javis. Exports and the prices you enter for plans and top-ups are unchanged.
+- **Refresh** appears beside the Settings button when the pointer or keyboard focus reaches it, and stays there while Settings is open.
+
+These parts are still different:
+
+- Collection has no per-tool **Track** list, search, or health summary, and AI Tool Limits lists only Codex and Claude Code.
+- Main has 13 views, where Javis has 10 in another order. Home sections have no options of their own or vendor colors.
+- Appearance has no interface or display font choice.
+- General has no automatic download or update status, and About has no star button.
+- **Status** and **Import** are separate sections in Rust, and the window has a maximize button.
+- Multi-device Sync and Plugins have the new section headers. Their contents still use the earlier layout.
