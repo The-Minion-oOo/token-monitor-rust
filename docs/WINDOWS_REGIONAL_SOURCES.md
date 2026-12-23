@@ -2,7 +2,7 @@
 
 Windows usage includes CodeBuddy, WorkBuddy, Qoder, Qoder CN, Proma, CatPaw and ZCode. CodeBuddy and WorkBuddy can show replies from their local transcripts. CodeBuddy also opens an extension request by its trace ID.
 
-CatPaw collection is off by default. It can be enabled under Collection in Windows Settings. Turning it off removes CatPaw from active usage and leaves its retained local history available after re-enabling collection. [Coverage matrix](PROVIDER_COVERAGE.md)
+CatPaw collection is off by default. Turn on **Track** for CatPaw in the tool list under **Settings → Collection**. Turning it off removes CatPaw from active usage and leaves its retained local history available after re-enabling collection. [Coverage matrix](PROVIDER_COVERAGE.md)
 
 ## Windows replay
 

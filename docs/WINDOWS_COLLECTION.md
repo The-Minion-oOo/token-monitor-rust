@@ -1,6 +1,8 @@
 # Collection and retention on Windows
 
-Open **Settings → Collection → Sources and export**. Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders.
+Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
+
+Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders.
 
 ![Current Collection section and source controls.](assets/windows-settings-collection.jpg)
 
