@@ -398,6 +398,8 @@ impl HomeSessions {
                 || row.state(now) != State::Idle
                 || row.finished(now)
                 || row.cache_minutes(now).is_some()
+                // The Sessions list takes the model and effort that were just read.
+                || self.readings.contains_key(&row.key)
         });
         let preview = SessionPreviews {
             recorded: rows,
@@ -625,6 +627,60 @@ mod tests {
 
         row.lease = Some(claude_activity::Lease::new(State::Running, now_ms));
         assert!(!row.finished(now), "a running process is not finished");
+    }
+
+    #[test]
+    fn a_quiet_session_past_the_row_limit_keeps_the_effort_read_from_its_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.codex_home.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = Utc::now();
+        let session = |number: i64, minutes| {
+            let id =
+                format!("rollout-2026-12-14T00-00-00-00000000-0000-4000-8000-00000000000{number}");
+            let at = now - chrono::TimeDelta::minutes(minutes);
+            let line = |kind, payload| {
+                serde_json::json!({"timestamp": at, "type": kind, "payload": payload}).to_string()
+            };
+            let lines = [
+                line(
+                    "turn_context",
+                    serde_json::json!({"model": "gpt-5.4", "effort": "high"}),
+                ),
+                line("event_msg", serde_json::json!({"type": "task_complete"})),
+            ];
+            std::fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+            Session {
+                tool: Tool::Codex,
+                id,
+                last_active_ms: Some(at.timestamp_millis()),
+                tokens: Tokens {
+                    input: 10,
+                    ..Tokens::default()
+                },
+                models: BTreeMap::new(),
+                projects: Default::default(),
+                local_cost: Default::default(),
+                native_total: None,
+                recorded_calls: None,
+                metadata: Default::default(),
+            }
+        };
+        let mut home = HomeSessions::default();
+        home.today(&Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![session(1, 1), session(2, 28), session(3, 61)],
+        });
+        let shown = home.update(&config, now, 1, || false).unwrap().recorded;
+        let efforts: Vec<_> = shown
+            .iter()
+            .map(|row| (row.state(now), row.setup.effort.as_deref()))
+            .collect();
+        // The third was last used too long ago for its transcript to be read.
+        assert_eq!(efforts, [(State::Idle, Some("high")); 2]);
     }
 
     #[test]
