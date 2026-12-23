@@ -16,6 +16,9 @@ use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
 use snapshots::Snapshot;
+// The Collection settings panel will call this.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod detection;
 mod merge;
 mod minimax;
 mod snapshots;

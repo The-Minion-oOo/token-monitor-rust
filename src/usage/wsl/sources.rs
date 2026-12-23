@@ -24,6 +24,11 @@ impl Source {
         self.shared = true;
         self
     }
+
+    /// Whether the folder itself shows that the tool is installed.
+    pub(super) fn only_sessions(&self) -> bool {
+        !self.shared && self.depth == ANY
+    }
 }
 
 const ANY: usize = 16;

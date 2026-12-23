@@ -65,6 +65,10 @@ impl Snapshot {
         &self.home
     }
 
+    pub(super) fn tools(&self) -> &[Tool] {
+        &self.tools
+    }
+
     /// Whether every database was copied from its current contents.
     pub(super) fn complete(&self) -> bool {
         self.complete
