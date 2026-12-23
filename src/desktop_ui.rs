@@ -4,6 +4,8 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
+// Windows Appearance has its own presets.
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ThemeChoice {
@@ -13,6 +15,7 @@ pub(crate) enum ThemeChoice {
     System,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl ThemeChoice {
     pub(crate) const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 

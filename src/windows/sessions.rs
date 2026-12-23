@@ -1230,7 +1230,7 @@ fn claude_process_row(
         ui.painter().rect_stroke(
             area.shrink(1.0),
             8,
-            egui::Stroke::new(1.0, palette.claude),
+            egui::Stroke::new(1.0, palette.warning),
             egui::StrokeKind::Inside,
         );
     }

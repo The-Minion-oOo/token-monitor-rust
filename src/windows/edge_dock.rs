@@ -4,9 +4,9 @@ mod native;
 
 use super::{
     Action,
-    appearance::TextSize,
+    appearance::{Palette, TextSize},
     compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json,
-    settings_rows::{RELOADED, card, choices, hero, menu, surface, switch_row},
+    settings_rows::{card, choices, hero, menu, surface, switch_row},
     snapshot_totals,
     surface::{Display, Rect, displays},
 };
@@ -217,7 +217,7 @@ struct Readouts {
     rail: [String; 3],
     cards: [Vec<String>; 3],
     quota_left: Option<f64>,
-    dark: bool,
+    palette: Palette,
     text_size: TextSize,
 }
 
@@ -272,7 +272,7 @@ pub(super) struct Dock {
     displays: Option<Vec<Display>>,
     window: Option<native::Window>,
     sender: Sender<Action>,
-    last_style: Option<(bool, TextSize, currency::Display)>,
+    last_style: Option<(Palette, TextSize, currency::Display)>,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -341,22 +341,23 @@ impl Dock {
     fn save_layout(&mut self, layout: Layout) -> bool {
         let before_drag = self.before_drag.take();
         self.invalidate();
-        let saved = profile_json::replace(
+        let result = profile_json::save(
             &self.path,
             &layout,
             &mut self.unreadable,
             profile_json::read,
         );
-        let Ok(current) = saved else {
+        let Ok(saved) = result else {
             if let Some(layout) = before_drag {
                 self.saved = layout;
             }
             self.message = Some(SAVE_FAILED);
             return false;
         };
-        let written = current.is_none();
-        self.message = (!written).then_some(RELOADED);
-        self.saved = current.unwrap_or(layout);
+        let (loaded, message) = saved.outcome();
+        let written = loaded.is_none();
+        self.message = message;
+        self.saved = loaded.unwrap_or(layout);
         self.unavailable = false;
         written
     }
@@ -488,8 +489,8 @@ impl Dock {
             return;
         }
         let now = Instant::now();
-        let dark = ctx.theme() == egui::Theme::Dark;
-        let style = (dark, text_size, currency);
+        let palette = Palette::active(ctx);
+        let style = (palette, text_size, currency);
         if !self.dirty
             && self.last_style == Some(style)
             && self.expiry.is_none_or(|when| now < when)
@@ -578,7 +579,7 @@ impl Dock {
                     rail,
                     cards,
                     quota_left: lowest,
-                    dark,
+                    palette,
                     text_size,
                 },
             );
@@ -590,6 +591,38 @@ impl Dock {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn saving_after_a_failed_read_keeps_the_original_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("edge-dock.json");
+        let saved = br#"{"enabled":true}"#;
+        std::fs::write(&path, saved).unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut dock = Dock::open(root.path(), sender.clone(), true);
+        assert!(!dock.save_layout(Layout::default()));
+        drop(locked);
+        assert!(!dock.save_layout(Layout::default()));
+        assert!(dock.saved.enabled);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        std::fs::write(&path, "{").unwrap();
+        let mut dock = Dock::open(root.path(), sender, true);
+        assert!(dock.save_layout(Layout::default()));
+        let kept = root.path().join("edge-dock.unreadable-1.json");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{");
+        assert_eq!(
+            profile_json::read::<Layout>(&path).unwrap(),
+            Layout::default()
+        );
+    }
 
     #[test]
     fn tray_shortcut_keeps_the_saved_display_and_fullscreen_choice() {
@@ -825,7 +858,7 @@ mod tests {
             target_node: target,
             data: None,
         })]);
-        assert!(!dock.unreadable && dock.message.is_none());
+        assert!(!dock.unreadable && dock.message.unwrap().contains("was kept"));
         assert_eq!(dock.saved, Layout::default());
         let kept = root.path().join("edge-dock.unreadable-1.json");
         assert_eq!(std::fs::read(kept).unwrap(), b"{damaged");

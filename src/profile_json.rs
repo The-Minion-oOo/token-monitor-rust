@@ -57,29 +57,62 @@ pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, kept)
 }
 
-/// Writes settings and clears `unreadable`. When the previous file could not be
-/// read, damaged contents are kept beside the new file. If the file can be read
-/// again by now, it stays and is returned instead.
+/// How `save` left the file.
 #[cfg(windows)]
-pub(crate) fn replace<T: Serialize>(
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Saved<T> {
+    Written,
+    /// A damaged file was kept beside the new one.
+    Replaced,
+    /// The file can be read again, so it was not written.
+    Loaded(T),
+}
+
+#[cfg(windows)]
+impl<T> Saved<T> {
+    /// The value that was loaded instead of saving, and what to tell the user.
+    pub(crate) fn outcome(self) -> (Option<T>, Option<&'static str>) {
+        match self {
+            Self::Written => (None, None),
+            Self::Replaced => (
+                None,
+                Some("Saved. The unreadable settings file was kept beside the new one."),
+            ),
+            Self::Loaded(value) => (
+                Some(value),
+                Some("Loaded the saved settings. Check them and try again."),
+            ),
+        }
+    }
+}
+
+/// Writes `value`. While `unreadable` is set because the first read failed, the file is tried
+/// again first. An error leaves it in place.
+#[cfg(windows)]
+pub(crate) fn save<T: Serialize>(
     path: &Path,
     value: &T,
     unreadable: &mut bool,
-    read: impl FnOnce(&Path) -> io::Result<T>,
-) -> io::Result<Option<T>> {
-    let mut current = None;
+    load: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Saved<T>> {
+    let mut saved = Saved::Written;
     if *unreadable && path.try_exists()? {
-        match read(path) {
-            Ok(saved) => current = Some(saved),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => set_aside(path)?,
+        match load(path) {
+            Ok(loaded) => {
+                *unreadable = false;
+                return Ok(Saved::Loaded(loaded));
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                set_aside(path)?;
+                *unreadable = false;
+                saved = Saved::Replaced;
+            }
             Err(error) => return Err(error),
         }
     }
-    if current.is_none() {
-        write(path, value)?;
-    }
+    write(path, value)?;
     *unreadable = false;
-    Ok(current)
+    Ok(saved)
 }
 
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -109,37 +142,6 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn replacing_unreadable_settings_keeps_the_damaged_file_and_never_a_good_one() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("fixture.json");
-        let kept = root.path().join("fixture.unreadable-1.json");
-        fs::write(&path, "{damaged").unwrap();
-        let mut unreadable = true;
-        assert_eq!(
-            replace(&path, &1, &mut unreadable, read::<u8>).unwrap(),
-            None
-        );
-        assert!(!unreadable);
-        assert_eq!(fs::read(&kept).unwrap(), b"{damaged");
-        assert_eq!(read::<u8>(&path).unwrap(), 1);
-
-        unreadable = true;
-        assert_eq!(
-            replace(&path, &2, &mut unreadable, read::<u8>).unwrap(),
-            Some(1)
-        );
-        assert!(!unreadable);
-        assert_eq!(read::<u8>(&path).unwrap(), 1);
-
-        unreadable = true;
-        let locked = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
-        assert!(replace(&path, &2, &mut unreadable, locked).is_err());
-        assert!(unreadable);
-        assert_eq!(read::<u8>(&path).unwrap(), 1);
-    }
-
     #[test]
     fn a_held_profile_lock_reports_would_block_until_released() {
         let root = tempfile::tempdir().unwrap();
@@ -148,5 +150,46 @@ mod tests {
         assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
         drop(first);
         lock_directory(root.path(), "app.lock").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_after_a_failed_read_keeps_or_loads_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("numbers.json");
+        let mut unreadable = false;
+        let try_save = |value, unreadable: &mut bool| {
+            save::<Vec<u8>>(&path, &vec![value], unreadable, read).map_err(|error| error.kind())
+        };
+        assert_eq!(try_save(1, &mut unreadable), Ok(Saved::Written));
+
+        let locked = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        unreadable = true;
+        assert!(try_save(2, &mut unreadable).is_err());
+        assert!(unreadable);
+        drop(locked);
+        assert_eq!(try_save(2, &mut unreadable), Ok(Saved::Loaded(vec![1])));
+        assert!(!unreadable);
+        assert_eq!(read::<Vec<u8>>(&path).unwrap(), [1]);
+
+        fs::write(&path, "{").unwrap();
+        unreadable = true;
+        assert_eq!(try_save(3, &mut unreadable), Ok(Saved::Replaced));
+        assert!(!unreadable);
+        assert_eq!(read::<Vec<u8>>(&path).unwrap(), [3]);
+        let kept = root.path().join("numbers.unreadable-1.json");
+        assert_eq!(fs::read(kept).unwrap(), b"{");
+
+        // A file that has gone since the failed read has nothing to keep or load.
+        fs::remove_file(&path).unwrap();
+        unreadable = true;
+        assert_eq!(try_save(4, &mut unreadable), Ok(Saved::Written));
+        assert!(!unreadable);
     }
 }

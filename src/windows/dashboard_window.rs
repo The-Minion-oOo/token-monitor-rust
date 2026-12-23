@@ -1398,7 +1398,7 @@ impl Window {
         let Some(root) = root.filter(|_| self.native_viewport && !self.minimized) else {
             return;
         };
-        let dark = ctx.theme() == egui::Theme::Dark;
+        let dark = Palette::active(ctx).dark;
         let presentation = self.background_native.sync(
             root,
             self.preferences.background,

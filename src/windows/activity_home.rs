@@ -11,7 +11,6 @@ pub(super) const TILE: f32 = 9.0;
 const PITCH: f32 = 12.0;
 const GRID_HEIGHT: f32 = 7.0 * PITCH - (PITCH - TILE);
 const TREND_DAYS: usize = 45;
-const BLUE: Color32 = Color32::from_rgb(115, 189, 245);
 
 #[derive(Clone, Copy)]
 pub(super) enum CalendarMetric<'a> {
@@ -93,7 +92,7 @@ impl HomeActivity {
             });
         });
         if let Some(warning) = self.warning {
-            ui.small(RichText::new(warning).color(palette.claude));
+            ui.small(RichText::new(warning).color(palette.warning));
         }
         if !self.ready && !self.loading && self.peak == 0 {
             ui.small("No recorded usage");
@@ -186,20 +185,6 @@ pub(super) fn cost_tile_level(cost: f64, peak: f64) -> usize {
     }
 }
 
-pub(super) fn tile_color(level: usize, palette: Palette) -> Color32 {
-    const COLORS: [(u8, u8, u8, u8); 4] = [
-        (90, 170, 255, 46),
-        (120, 190, 255, 115),
-        (150, 210, 255, 204),
-        (180, 230, 255, 255),
-    ];
-    if level == 0 {
-        return palette.text.gamma_multiply(0.03);
-    }
-    let (r, g, b, a) = COLORS[level - 1];
-    Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
 fn draw_grid(
     ui: &mut Ui,
     days: &[ChartDay],
@@ -284,7 +269,7 @@ fn draw_grid(
                     CalendarMetric::Tokens => tile_level(total, peak_tokens),
                     CalendarMetric::Cost(_) => cost_tile_level(metric.cost(day), peak_cost),
                 };
-                let color = tile_color(level, palette);
+                let color = palette.activity(level);
                 paint.rect_filled(cell, 2.0, color);
                 if clicked_at.is_some_and(|pos| cell.contains(pos)) {
                     selected = Some(day.date);
@@ -448,11 +433,15 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
         })
         .collect();
     let paint = ui.painter_at(outer);
-    paint_line(&paint, &points, chart.bottom());
+    paint_line(&paint, &points, chart.bottom(), palette.chart);
     if let Some(index) = active {
         let marker = points[index];
-        paint.vline(marker.x, chart.y_range(), (1.0, BLUE.gamma_multiply(0.5)));
-        paint.circle(marker, 3.5, BLUE, (1.0, palette.panel));
+        paint.vline(
+            marker.x,
+            chart.y_range(),
+            (1.0, palette.chart.gamma_multiply(0.5)),
+        );
+        paint.circle(marker, 3.5, palette.chart, (1.0, palette.panel));
         let (date, total) = days[index];
         if focused {
             paint.text(
@@ -484,7 +473,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     opened
 }
 
-fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
+fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Color32) {
     if points.len() < 2 {
         return;
     }
@@ -516,7 +505,7 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
         let y = point.y.min(baseline);
         fill.colored_vertex(
             egui::pos2(point.x, y),
-            BLUE.gamma_multiply(0.22 * (baseline - y) / height),
+            color.gamma_multiply(0.22 * (baseline - y) / height),
         );
         fill.colored_vertex(egui::pos2(point.x, baseline), Color32::TRANSPARENT);
         if index != 0 {
@@ -526,7 +515,7 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32) {
         }
     }
     painter.add(egui::Shape::mesh(fill));
-    painter.add(egui::Shape::line(line, egui::Stroke::new(2.0, BLUE)));
+    painter.add(egui::Shape::line(line, egui::Stroke::new(2.0, color)));
 }
 
 #[cfg(test)]

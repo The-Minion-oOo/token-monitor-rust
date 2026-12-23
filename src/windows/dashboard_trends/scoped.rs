@@ -463,7 +463,8 @@ mod tests {
             .iter()
             .map(|(&name, row)| (name, row.tokens))
             .collect();
-        let chart = ModelChart::from_tool_series(vec![counts], Palette::DARK, vec![false]);
+        let chart =
+            ModelChart::from_tool_series(vec![counts], Palette::for_dark(true), vec![false]);
         assert_eq!(chart.segments(0).count(), 6);
         assert_eq!(
             chart.segments(0).map(|(_, _, tokens)| tokens).sum::<u128>(),

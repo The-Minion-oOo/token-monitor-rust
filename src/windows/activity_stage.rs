@@ -1,4 +1,4 @@
-use super::activity_home::{TILE, cost_tile_level, tile_color, tile_level};
+use super::activity_home::{TILE, cost_tile_level, tile_level};
 use super::appearance::Palette;
 use super::{BenchmarkEvent, ChartDay, currency, emit_benchmark};
 use crate::calendar::{home_activity_month, home_activity_start};
@@ -317,8 +317,7 @@ impl View {
             for level in 0..=4 {
                 let (tile, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(TILE), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(tile, 2.0, tile_color(level, palette));
+                ui.painter().rect_filled(tile, 2.0, palette.activity(level));
             }
             ui.small(desktop_locale::text(ui, Text::DashboardActivityMore));
             if frame.active > 0 {
@@ -450,11 +449,8 @@ impl View {
                             palette.secondary,
                         );
                     }
-                    ui.painter().rect_filled(
-                        cell,
-                        2.0,
-                        tile_color(frame.level(day, metric), palette),
-                    );
+                    ui.painter()
+                        .rect_filled(cell, 2.0, palette.activity(frame.level(day, metric)));
                     if pressed.is_some_and(|pos| cell.contains(pos)) && day.total.is_some() {
                         self.focus = Some(day.day);
                         index = Some(offset);

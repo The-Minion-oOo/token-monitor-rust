@@ -1,14 +1,15 @@
 mod native;
 
 use super::{
-    Action, BenchmarkEvent, Period, UsageView, compact_tokens, currency, dispatch, emit_benchmark,
-    profile_json,
-    settings_rows::{RELOADED, card, choices, hero, menu, surface},
+    Action, BenchmarkEvent, Period, UsageView,
+    appearance::Palette,
+    compact_tokens, currency, dispatch, emit_benchmark, profile_json,
+    settings_rows::{card, choices, hero, menu, surface},
     surface::{Rect, px},
     tray::DISPLAY_LABELS,
 };
 use crate::desktop_locale::{self, Text};
-use eframe::egui::{Button, Context, Theme, Ui};
+use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -188,7 +189,7 @@ fn placement(
 
 #[derive(PartialEq)]
 struct Readout {
-    dark: bool,
+    palette: Palette,
     period: Option<Period>,
     tokens: Option<u128>,
     cost: Option<CostReadout>,
@@ -257,20 +258,22 @@ impl Bubble {
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        let unreadable = &mut self.unreadable;
-        match profile_json::replace(&self.path, &layout, unreadable, profile_json::read) {
-            Ok(current) => {
-                let written = current.is_none();
-                self.message = (!written).then_some(RELOADED);
-                self.saved = current.unwrap_or(layout);
-                self.unavailable = false;
-                written
-            }
-            Err(_) => {
-                self.message = Some("Could not save floating bubble settings.");
-                false
-            }
-        }
+        let result = profile_json::save(
+            &self.path,
+            &layout,
+            &mut self.unreadable,
+            profile_json::read,
+        );
+        let Ok(saved) = result else {
+            self.message = Some("Could not save floating bubble settings.");
+            return false;
+        };
+        let (loaded, message) = saved.outcome();
+        let written = loaded.is_none();
+        self.message = message;
+        self.saved = loaded.unwrap_or(layout);
+        self.unavailable = false;
+        written
     }
 
     pub(super) fn move_to(&mut self, position: Position) {
@@ -377,7 +380,7 @@ impl Bubble {
             window.update(
                 &self.saved,
                 Readout {
-                    dark: ctx.theme() == Theme::Dark,
+                    palette: Palette::active(ctx),
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     cost,
@@ -392,13 +395,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saving_after_a_failed_read_keeps_the_original_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("floating-bubble.json");
+        let saved = br#"{"enabled":true}"#;
+        std::fs::write(&path, saved).unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut bubble = Bubble::open(root.path(), sender.clone(), true);
+        assert!(!bubble.save(Layout::default()));
+        drop(locked);
+        assert!(!bubble.save(Layout::default()));
+        assert!(bubble.saved.enabled);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        std::fs::write(&path, "{").unwrap();
+        let mut bubble = Bubble::open(root.path(), sender, true);
+        assert!(bubble.save(Layout::default()));
+        let kept = root.path().join("floating-bubble.unreadable-1.json");
+        assert_eq!(std::fs::read(kept).unwrap(), b"{");
+        assert_eq!(
+            profile_json::read::<Layout>(&path).unwrap(),
+            Layout::default()
+        );
+    }
+
+    #[test]
     fn combined_bubble_keeps_tokens_visible_while_cost_reconciles() {
         let raw = r#"{"enabled":true,"showTokens":true,"content":"both","period":"month"}"#;
         let layout: Layout = serde_json::from_str(raw).unwrap();
         assert_eq!(layout.content(), Content::Both);
         assert_eq!(layout.period, TokenPeriod::Month);
         let reading = Readout {
-            dark: false,
+            palette: Palette::for_dark(false),
             period: Some(Period::Month),
             tokens: Some(660),
             cost: None,

@@ -207,7 +207,7 @@ impl ActivityView {
         let incomplete = (saved && self.retained_active_dates.is_none())
             .then_some("Some saved days could not be read. Older counts may be incomplete.");
         if let Some(warning) = self.warning.or(incomplete) {
-            ui.label(RichText::new(warning).color(palette.claude));
+            ui.label(RichText::new(warning).color(palette.warning));
         }
         if self.loading {
             ui.label(RichText::new("Checking activity…").color(muted(ui)));
@@ -216,7 +216,7 @@ impl ActivityView {
         activity_grid(ui, &days, &mut selected, scale);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Less").small().color(muted(ui)));
-            for color in palette.activity {
+            for color in (0..5).map(|level| palette.activity(level)) {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, color);
             }
@@ -374,7 +374,7 @@ fn activity_grid(ui: &mut Ui, days: &[ChartDay], selected: &mut NaiveDate, scale
             (4 * total).div_ceil(peak) as usize
         };
         let tile = cell.shrink(1.0);
-        ui.painter().rect_filled(tile, 2.0, palette.activity[level]);
+        ui.painter().rect_filled(tile, 2.0, palette.activity(level));
         if selected_day || response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_stroke(tile, 2.0, (1.25, palette.text), egui::StrokeKind::Inside);

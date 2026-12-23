@@ -133,7 +133,7 @@ pub(super) fn draw(
         };
         egui::WidgetInfo::labeled(role, ui.is_enabled(), label)
     });
-    let overlay = if ui.visuals().dark_mode {
+    let overlay = if palette.dark {
         Color32::WHITE
     } else {
         Color32::BLACK

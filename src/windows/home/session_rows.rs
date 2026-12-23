@@ -253,7 +253,7 @@ fn session_row(
                         state_marker + egui::vec2(x, -2.9),
                         state_marker + egui::vec2(x, 2.9),
                     ],
-                    egui::Stroke::new(1.0, palette.claude),
+                    egui::Stroke::new(1.0, palette.warning),
                 );
             }
         }

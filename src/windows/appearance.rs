@@ -1,203 +1,142 @@
 use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
-use super::{detail_tokens, ordered_rows, profile_json};
+use super::profile_json::{self, Saved};
+use super::theme::{self, Choice};
+use super::{color_picker, detail_tokens, ordered_rows};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_ui::ThemeChoice;
 use crate::usage::Tool;
-use eframe::egui::{self, Color32, Context, Theme, Ui};
+use eframe::egui::{self, Color32, Context, RichText, Theme, ThemePreference, Ui};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::HWND;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Palette {
     pub(super) accent: Color32,
+    pub(super) chart: Color32,
+    pub(super) chart_bar: Color32,
     pub(super) card: Color32,
     pub(super) text: Color32,
     pub(super) secondary: Color32,
-    pub(super) claude: Color32,
+    pub(super) warning: Color32,
+    pub(super) error: Color32,
     pub(super) extra_model: Color32,
-    pub(super) model_colors: [Color32; 4],
-    ide_colors: [Color32; 6],
-    pub(super) activity: [Color32; 5],
     pub(super) panel: Color32,
+    /// Activity shades 1 to 4 before their opacity.
+    pub(super) heat: [Color32; 4],
+    surface: Color32,
+    overlay: Color32,
+    line: Color32,
+    sunken: Color32,
     selection: Color32,
+    pub(super) dark: bool,
+    vendors: [Color32; theme::VENDOR_COUNT],
+    models: [Color32; theme::FALLBACK_MODELS.len()],
+    gemini_cli: Color32,
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
-    Color32::from_rgb(r, g, b)
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    let [red, green, blue, _] = color.to_array();
+    Color32::from_rgba_unmultiplied(red, green, blue, alpha)
 }
 
-const DARK_ACCENT: Color32 = rgb(132, 227, 175);
-const DARK_CLAUDE: Color32 = rgb(222, 163, 102);
-const LIGHT_ACCENT: Color32 = rgb(26, 108, 73);
-const LIGHT_CLAUDE: Color32 = rgb(151, 78, 29);
+fn palette_id(theme: Theme) -> egui::Id {
+    egui::Id::unique("windows-palette").with(theme)
+}
 
 impl Palette {
+    fn new(colors: theme::Colors, vendors: [Color32; theme::VENDOR_COUNT]) -> Self {
+        let background = colors[theme::BACKGROUND];
+        let accent = colors[theme::ACCENT];
+        let chart = colors[theme::CHART];
+        let [overlay, line, surface, sunken] = theme::surfaces(background);
+        let dark = !theme::is_light(background);
+        Self {
+            accent,
+            chart,
+            chart_bar: if chart == theme::DEFAULT_CHART {
+                theme::hex(0x6ab4f0)
+            } else {
+                chart
+            },
+            card: background.lerp_to_gamma(overlay, 0.049),
+            text: colors[theme::TEXT],
+            secondary: colors[theme::MUTED],
+            warning: theme::hex(if dark { 0xf4a073 } else { 0x934126 }),
+            error: theme::hex(if dark { 0xf47788 } else { 0xb3263c }),
+            extra_model: theme::hex(if dark { 0x9ea5b0 } else { 0x535966 }),
+            panel: background,
+            heat: theme::heat(chart),
+            surface,
+            overlay,
+            line,
+            sunken: background.lerp_to_gamma(sunken, 0.48),
+            selection: background.lerp_to_gamma(accent, 0.16),
+            dark,
+            vendors: vendors.map(|color| theme::readable(color, colors)),
+            models: theme::FALLBACK_MODELS.map(|rgb| theme::readable(theme::hex(rgb), colors)),
+            gemini_cli: theme::readable(theme::hex(0x1e1e2e), colors),
+        }
+    }
+
     pub(super) fn panel_fill(self, alpha: u8) -> Color32 {
-        let [red, green, blue, _] = self.panel.to_array();
-        Color32::from_rgba_unmultiplied(red, green, blue, alpha)
+        with_alpha(self.panel, alpha)
+    }
+
+    pub(super) fn surface_fill(self, alpha: u8) -> Color32 {
+        with_alpha(self.surface, alpha)
+    }
+
+    /// Activity shades from 0, which has no use, to 4.
+    pub(super) fn activity(self, level: usize) -> Color32 {
+        match level {
+            0 => with_alpha(self.overlay, 8),
+            _ => with_alpha(self.heat[level - 1], [46, 115, 204, 255][level - 1]),
+        }
     }
 
     pub(super) fn tool_color(self, tool: Tool) -> Color32 {
-        match tool {
-            Tool::Codex => self.accent,
-            Tool::Claude => self.claude,
-            Tool::OpenCode => self.model_colors[1],
-            Tool::Hermes => self.model_colors[2],
-            Tool::Goose => self.model_colors[3],
-            Tool::Cursor => self.model_colors[0],
-            Tool::Copilot => self.ide_colors[0],
-            Tool::Cline => self.ide_colors[1],
-            Tool::Kilo => self.ide_colors[2],
-            Tool::Zed => self.ide_colors[3],
-            Tool::Kiro => self.ide_colors[4],
-            Tool::Antigravity => self.ide_colors[5],
-            Tool::Gemini => self.model_colors[2],
-            Tool::Amp => self.extra_model,
-            Tool::Droid => self.ide_colors[3],
-            Tool::Kimi => self.ide_colors[0],
-            Tool::Qwen => self.ide_colors[4],
-            Tool::Grok => self.secondary,
-            Tool::Pi => self.model_colors[1],
-            Tool::Omp => self.ide_colors[2],
-            Tool::Senpi => self.ide_colors[5],
-            Tool::OpenClaw => self.claude,
-            Tool::CherryStudio => self.model_colors[2],
-            Tool::LmStudio => self.ide_colors[1],
-            Tool::Mimo => self.model_colors[0],
-            Tool::Muse => self.ide_colors[4],
-            Tool::Unsloth => self.extra_model,
-            Tool::CodeBuddy => self.ide_colors[0],
-            Tool::WorkBuddy => self.ide_colors[5],
-            Tool::Qoder => self.model_colors[0],
-            Tool::QoderCn => self.model_colors[1],
-            Tool::Proma => self.model_colors[3],
-            Tool::CatPaw => self.claude,
-            Tool::Zcode => self.ide_colors[2],
-            Tool::CommandCode => self.model_colors[2],
-            Tool::Reasonix => self.ide_colors[5],
-            Tool::Dsh => self.accent,
-            Tool::Devin => self.model_colors[0],
-            Tool::Fx => self.secondary,
-            Tool::Mcode => self.model_colors[3],
-            Tool::Mistral => self.claude,
-            Tool::PrimeAgent => self.ide_colors[4],
-            Tool::Jcode => self.ide_colors[1],
-            Tool::Junie => self.ide_colors[5],
-            Tool::OpenCodeReview => self.ide_colors[2],
+        // Gemini CLI has its own mark. The Gemini vendor colour covers its models.
+        if tool == Tool::Gemini {
+            self.gemini_cli
+        } else {
+            self.vendor(tool.id())
         }
     }
 
-    pub(super) const DARK: Self = Self {
-        accent: DARK_ACCENT,
-        card: rgb(27, 35, 40),
-        text: rgb(235, 242, 239),
-        secondary: rgb(163, 180, 180),
-        claude: DARK_CLAUDE,
-        extra_model: rgb(89, 141, 147),
-        model_colors: [
-            DARK_ACCENT,
-            DARK_CLAUDE,
-            rgb(130, 190, 228),
-            rgb(182, 157, 224),
-        ],
-        ide_colors: [
-            rgb(180, 196, 255),
-            rgb(139, 227, 215),
-            rgb(240, 208, 126),
-            rgb(219, 173, 139),
-            rgb(220, 160, 213),
-            rgb(152, 221, 143),
-        ],
-        activity: [
-            rgb(43, 54, 62),
-            rgb(36, 94, 77),
-            rgb(41, 130, 96),
-            rgb(66, 174, 125),
-            DARK_ACCENT,
-        ],
-        panel: rgb(18, 24, 28),
-        selection: rgb(41, 80, 64),
-    };
+    /// The colour for a tool's display name. Rust may not know a tool from another device.
+    pub(super) fn named_tool_color(self, name: &str) -> Color32 {
+        Tool::ALL
+            .into_iter()
+            .find(|tool| tool.name() == name)
+            .map_or_else(|| self.vendor("default"), |tool| self.tool_color(tool))
+    }
 
-    const LIGHT: Self = Self {
-        accent: LIGHT_ACCENT,
-        card: rgb(233, 240, 236),
-        text: rgb(28, 41, 37),
-        secondary: rgb(72, 93, 88),
-        claude: LIGHT_CLAUDE,
-        extra_model: rgb(32, 102, 107),
-        model_colors: [
-            LIGHT_ACCENT,
-            LIGHT_CLAUDE,
-            rgb(39, 94, 150),
-            rgb(105, 72, 144),
-        ],
-        ide_colors: [
-            rgb(60, 78, 153),
-            rgb(31, 111, 106),
-            rgb(119, 87, 24),
-            rgb(134, 74, 47),
-            rgb(132, 63, 124),
-            rgb(52, 105, 47),
-        ],
-        activity: [
-            rgb(218, 228, 225),
-            rgb(160, 203, 178),
-            rgb(113, 175, 141),
-            rgb(68, 143, 103),
-            LIGHT_ACCENT,
-        ],
-        panel: rgb(248, 251, 249),
-        selection: rgb(198, 228, 211),
-    };
+    pub(super) fn vendor(self, id: &str) -> Color32 {
+        self.vendors[theme::vendor_index(id)]
+    }
 
-    pub(super) fn of(ui: &Ui) -> Self {
-        Self::for_dark(ui.visuals().dark_mode)
+    pub(super) fn model_color(self, model: &str) -> Color32 {
+        theme::model_vendor(model).map_or_else(
+            || self.models[theme::model_hash(model)],
+            |vendor| self.vendor(vendor),
+        )
+    }
+
+    pub(super) fn for_dark(dark: bool) -> Self {
+        let preset = if dark { Choice::Dark } else { Choice::Light };
+        Self::new(preset.colors(), theme::Settings::default().vendors())
+    }
+
+    pub(super) fn active(ctx: &Context) -> Self {
+        let theme = ctx.theme();
+        ctx.data(|data| data.get_temp(palette_id(theme)))
+            .unwrap_or_else(|| Self::for_dark(theme == Theme::Dark))
     }
 
     pub(super) fn workspace(ui: &Ui) -> Self {
-        let mut palette = Self::of(ui);
-        if ui.visuals().dark_mode {
-            palette.panel = rgb(42, 42, 44);
-            palette.card = rgb(52, 52, 55);
-            palette.text = rgb(239, 239, 242);
-            palette.secondary = rgb(189, 189, 194);
-            palette.accent = rgb(108, 192, 211);
-            palette.claude = rgb(222, 141, 110);
-            palette.extra_model = rgb(158, 165, 176);
-            palette.model_colors[2] = rgb(148, 208, 134);
-            palette.selection = rgb(64, 71, 76);
-            palette.activity = [
-                rgb(59, 59, 62),
-                rgb(51, 89, 110),
-                rgb(61, 119, 151),
-                rgb(84, 158, 188),
-                palette.accent,
-            ];
-        } else {
-            palette.panel = rgb(245, 245, 247);
-            palette.card = rgb(251, 251, 252);
-            palette.text = rgb(37, 37, 43);
-            palette.secondary = rgb(79, 79, 88);
-            palette.accent = rgb(26, 105, 127);
-            palette.claude = rgb(147, 65, 38);
-            palette.extra_model = rgb(83, 89, 102);
-            palette.model_colors[2] = rgb(42, 117, 64);
-            palette.selection = rgb(218, 227, 234);
-            palette.activity = [
-                rgb(224, 226, 231),
-                rgb(188, 213, 226),
-                rgb(147, 191, 211),
-                rgb(85, 148, 183),
-                palette.accent,
-            ];
-        }
-        palette.model_colors[0] = palette.accent;
-        palette.model_colors[1] = palette.claude;
-        palette
+        Self::active(ui.ctx())
     }
 
     pub(super) fn workspace_style(self, ui: &mut Ui, controls_follow_depth: bool) {
@@ -206,18 +145,11 @@ impl Palette {
             .data(|data| data.get_temp::<u8>(depth_id()))
             .unwrap_or(0);
         let amount = f32::from(depth) / 100.0;
-        let (line, overlay) = if ui.visuals().dark_mode {
-            (rgb(232, 238, 244), Color32::WHITE)
-        } else {
-            (rgb(24, 28, 36), rgb(15, 18, 24))
-        };
-        let tint = |color: Color32, opacity: f32| {
-            let [red, green, blue, _] = color.to_array();
-            Color32::from_rgba_unmultiplied(red, green, blue, (opacity * 255.0).round() as u8)
-        };
-        let divider = tint(line, 0.10 + amount * 0.09);
+        let tint =
+            |color: Color32, opacity: f32| with_alpha(color, (opacity * 255.0).round() as u8);
+        let divider = tint(self.line, 0.10 + amount * 0.09);
         let control = if controls_follow_depth {
-            tint(overlay, 0.03 + amount * 0.045)
+            tint(self.overlay, 0.03 + amount * 0.045)
         } else {
             self.card
         };
@@ -228,36 +160,33 @@ impl Palette {
         visuals.widgets.noninteractive.bg_stroke.color = divider;
         if controls_follow_depth {
             visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, divider);
-            visuals.widgets.hovered.bg_stroke.color = tint(line, 0.18 + amount * 0.14);
+            visuals.widgets.hovered.bg_stroke.color = tint(self.line, 0.18 + amount * 0.14);
         }
         visuals.widgets.inactive.bg_fill = control;
         visuals.widgets.inactive.weak_bg_fill = control;
         visuals.widgets.hovered.weak_bg_fill = self.selection;
     }
 
-    pub(super) fn for_dark(dark: bool) -> Self {
-        if dark { Self::DARK } else { Self::LIGHT }
-    }
-
-    pub(super) fn configure(ctx: &Context) {
-        for (theme, palette, mut visuals) in [
-            (Theme::Dark, Self::DARK, egui::Visuals::dark()),
-            (Theme::Light, Self::LIGHT, egui::Visuals::light()),
-        ] {
-            visuals.panel_fill = palette.panel;
-            visuals.override_text_color = Some(palette.text);
-            visuals.selection.bg_fill = palette.selection;
-            if theme == Theme::Light {
-                visuals.window_fill = palette.panel;
-                visuals.selection.stroke.color = palette.accent;
-            }
-            ctx.set_visuals_of(theme, visuals);
-        }
+    fn visuals(self) -> egui::Visuals {
+        let mut visuals = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        visuals.panel_fill = self.panel;
+        visuals.window_fill = self.panel;
+        visuals.extreme_bg_color = self.sunken;
+        visuals.override_text_color = Some(self.text);
+        visuals.selection.bg_fill = self.selection;
+        visuals.selection.stroke.color = self.accent;
+        // egui takes strong text from here.
+        visuals.widgets.active.fg_stroke.color = self.text;
+        visuals
     }
 }
 
 pub(super) fn muted(ui: &Ui) -> Color32 {
-    Palette::of(ui).secondary
+    Palette::workspace(ui).secondary
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -272,11 +201,11 @@ pub(super) enum TextSize {
 impl TextSize {
     const CHOICES: [Self; 3] = [Self::Standard, Self::Larger, Self::Largest];
 
-    fn name(self) -> &'static str {
+    fn label(self) -> Text {
         match self {
-            Self::Standard => "Standard",
-            Self::Larger => "Larger",
-            Self::Largest => "Largest",
+            Self::Standard => Text::FontSizeStandard,
+            Self::Larger => Text::FontSizeLarger,
+            Self::Largest => Text::FontSizeLargest,
         }
     }
 
@@ -345,7 +274,8 @@ fn depth_id() -> egui::Id {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Profile {
-    theme: ThemeChoice,
+    #[serde(flatten)]
+    theme: theme::Settings,
     text_size: TextSize,
     zoom: Zoom,
     tool_rows: ToolRows,
@@ -362,7 +292,7 @@ struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::default(),
+            theme: theme::Settings::default(),
             text_size: TextSize::default(),
             zoom: Zoom::default(),
             tool_rows: ToolRows::default(),
@@ -402,6 +332,7 @@ impl Profile {
         if profile.tool_rows.order[0] == profile.tool_rows.order[1] {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        profile.theme.migrate();
         profile.zoom = Zoom::bounded(profile.zoom.0);
         profile.glass_style = profile.glass_style.main_style();
         profile.glass_opacity = profile.glass_opacity.min(100);
@@ -410,10 +341,24 @@ impl Profile {
         Ok(profile)
     }
 
-    fn apply(self, ctx: &Context) {
-        ctx.set_theme(self.theme.preference());
+    /// Shows everything except zoom, which waits for a save. Rescaling the window under a dragged
+    /// slider would move the slider away from the pointer.
+    fn preview(&self, ctx: &Context, system: Option<Theme>) {
+        let vendors = self.theme.vendors();
+        for theme in [Theme::Dark, Theme::Light] {
+            let colors = self.theme.colors(system.map(|_| theme));
+            let palette = Palette::new(colors, vendors);
+            ctx.set_visuals_of(theme, palette.visuals());
+            ctx.data_mut(|data| data.insert_temp(palette_id(theme), palette));
+        }
+        ctx.set_theme(if self.theme.theme == Choice::System {
+            ThemePreference::System
+        } else if theme::is_light(self.theme.colors(system)[theme::BACKGROUND]) {
+            ThemePreference::Light
+        } else {
+            ThemePreference::Dark
+        });
         self.text_size.apply(ctx);
-        ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
         ctx.data_mut(|data| data.insert_temp(depth_id(), self.glass_depth));
         detail_tokens::configure(
             ctx,
@@ -423,15 +368,37 @@ impl Profile {
         ctx.request_repaint();
         ctx.request_repaint_of(super::dashboard_window::id());
     }
+
+    fn apply(&self, ctx: &Context, system: Option<Theme>) {
+        self.preview(ctx, system);
+        ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
+    }
 }
+
+const SAVE_FAILED: &str = "Could not save appearance. Try again.";
+const READ_FAILED: &str = "Could not read saved appearance settings.";
 
 pub(super) struct Settings {
     path: PathBuf,
     background_image: BackgroundImage,
     saved: Profile,
+    /// What the app shows. It differs from `saved` only while a control is being dragged.
     draft: Profile,
+    system: Option<Theme>,
     unreadable: bool,
     message: Option<&'static str>,
+    code: ThemeCode,
+    /// Opens both color groups for a capture. True also scrolls to Vendor Colors.
+    show_colors: Option<bool>,
+}
+
+/// The theme code field, which shows the current palette until it is edited.
+#[derive(Default)]
+struct ThemeCode {
+    edited: Option<String>,
+    status: Option<(Text, bool)>,
+    /// Frames left for the clipboard text to arrive after Paste and apply.
+    pasting: u8,
 }
 
 impl Settings {
@@ -441,17 +408,36 @@ impl Settings {
             Ok(profile) => (profile, false),
             Err(_) => (Profile::default(), true),
         };
-        Palette::configure(ctx);
+        let system = ctx.system_theme();
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
-        saved.apply(ctx);
+        saved.apply(ctx, system);
         Self {
             path,
             background_image: BackgroundImage::new(root),
             saved,
             draft: saved,
+            system,
             unreadable,
             message: None,
+            code: ThemeCode::default(),
+            show_colors: None,
         }
+    }
+
+    pub(super) fn show_colors(&mut self, vendors: bool) {
+        self.show_colors = Some(vendors);
+    }
+
+    pub(super) fn poll(&mut self, ctx: &Context) {
+        let system = ctx.system_theme();
+        if self.system != system {
+            self.system = system;
+            self.code = ThemeCode::default();
+            // An open picker would carry its color into the other theme.
+            egui::Popup::close_all(ctx);
+            self.draft.preview(ctx, system);
+        }
+        self.settle(ctx);
     }
 
     pub(super) fn poll_background(&mut self, ctx: &Context) {
@@ -463,58 +449,94 @@ impl Settings {
             ui.painter(),
             rect,
             palette,
-            self.saved.background_image_opacity,
+            self.draft.background_image_opacity,
         );
     }
 
     pub(super) fn background(&self) -> Background {
-        if self.saved.system_glass {
-            self.saved.glass_style
+        if self.draft.system_glass {
+            self.draft.glass_style
         } else {
             Background::Transparent
         }
     }
 
     pub(super) fn glass_tint_alpha(&self) -> u8 {
-        ((u16::from(self.saved.glass_opacity) * 255 + 50) / 100) as u8
+        ((u16::from(self.draft.glass_opacity) * 255 + 50) / 100) as u8
     }
 
     pub(super) fn compact_token_total(&self, tokens: u128, language: Language) -> Option<String> {
-        if !self.saved.show_compact_token_total {
+        if !self.draft.show_compact_token_total {
             return None;
         }
-        detail_tokens::compact_amount(tokens as f64, self.saved.compact_token_units, language)
+        detail_tokens::compact_amount(tokens as f64, self.draft.compact_token_units, language)
     }
 
     pub(super) fn tool_rows(&self) -> ToolRows {
-        self.saved.tool_rows
+        self.draft.tool_rows
     }
 
     pub(super) fn text_size(&self) -> TextSize {
-        self.saved.text_size
+        self.draft.text_size
     }
 
-    pub(super) fn theme_name(&self, language: Language) -> &'static str {
-        self.saved.theme.translated(language, "Follow Windows")
+    pub(super) fn summary(&self, language: Language) -> String {
+        let theme = &self.draft.theme;
+        let name = language.text(match Choice::matching(theme.colors(self.system)) {
+            Some(preset) => choice_label(preset),
+            None => Text::ThemeCustom,
+        });
+        match theme.vendor_colors.iter().flatten().count() {
+            0 => name.to_owned(),
+            count => language
+                .text(Text::AppearanceSummary)
+                .replace("{theme}", name)
+                .replace("{vendors}", &count.to_string()),
+        }
     }
 
-    fn save(&mut self, ctx: &Context) -> io::Result<()> {
-        self.save_profile(self.draft, ctx)
-    }
+    /// Saves a finished edit. A control that is still held only previews its value.
+    fn settle(&mut self, ctx: &Context) {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
 
-    fn save_profile(&mut self, profile: Profile, ctx: &Context) -> io::Result<()> {
-        profile_json::write(&self.path, &profile)?;
-        self.saved = profile;
-        self.unreadable = false;
-        self.saved.apply(ctx);
-        Ok(())
+        let held = [ArrowLeft, ArrowRight, ArrowUp, ArrowDown];
+        if self.draft == self.saved
+            || ctx.egui_is_using_pointer()
+            || ctx.input(|input| held.into_iter().any(|key| input.key_down(key)))
+        {
+            return;
+        }
+        let result =
+            profile_json::save(&self.path, &self.draft, &mut self.unreadable, Profile::load);
+        self.message = match result {
+            Ok(Saved::Written) => {
+                self.saved = self.draft;
+                None
+            }
+            Ok(Saved::Replaced) => {
+                self.saved = self.draft;
+                Some("The unreadable settings file was kept beside the new one.")
+            }
+            Ok(Saved::Loaded(loaded)) => {
+                self.saved = loaded;
+                Some("Loaded the saved appearance settings. Make the change again.")
+            }
+            Err(_) if self.unreadable => Some(READ_FAILED),
+            Err(_) => Some(SAVE_FAILED),
+        };
+        if self.draft != self.saved {
+            self.draft = self.saved;
+            // The theme code it reported is no longer in use.
+            self.code.status.take_if(|(_, success)| *success);
+        }
+        self.draft.apply(ctx, self.system);
     }
 
     pub(super) fn zoom_shortcuts(&mut self, ctx: &Context, recording: bool) {
         if self.unreadable || recording {
             return;
         }
-        let current = self.saved.zoom;
+        let current = self.draft.zoom;
         let pressed = ctx.input_mut(|input| {
             use egui::{Event, Key};
             let mut zoom = None;
@@ -548,171 +570,595 @@ impl Settings {
         let Some(zoom) = pressed else {
             return;
         };
-        let profile = Profile { zoom, ..self.saved };
-        if self.save_profile(profile, ctx).is_err() {
-            self.message = Some("Could not save appearance. Try again.");
-        } else if self.draft.zoom == current {
-            self.draft.zoom = zoom;
-        }
+        self.draft.zoom = zoom;
+        self.settle(ctx);
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
         let previous = self.draft;
         let language = desktop_locale::language(ui);
-        ui.strong(if language == Language::English {
-            "Interface theme"
-        } else {
-            language.text(Text::Theme)
-        });
-        ui.horizontal_wrapped(|ui| {
-            for theme in ThemeChoice::CHOICES {
-                ui.selectable_value(
-                    &mut self.draft.theme,
-                    theme,
-                    theme.translated(language, "Follow Windows"),
-                );
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Text size");
-            for size in TextSize::CHOICES {
-                ui.selectable_value(&mut self.draft.text_size, size, size.name());
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Zoom");
-            ui.add(
-                egui::Slider::new(&mut self.draft.zoom.0, Zoom::RANGE)
-                    .step_by(5.0)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix("%"),
+        let palette = Palette::workspace(ui);
+        card(ui, palette, |ui| self.theme_ui(ui, language));
+        card(ui, palette, |ui| self.glass_ui(ui, language, owner));
+        card(ui, palette, |ui| {
+            ui.strong(language.text(Text::AppearanceType));
+            let draft = &mut self.draft;
+            let title = language.text(Text::FontSize);
+            choice(
+                ui,
+                title,
+                &mut draft.text_size,
+                TextSize::CHOICES.map(|size| (size, language.text(size.label()))),
             );
-            if ui.button("Reset zoom").clicked() {
-                self.draft.zoom = Zoom::default();
-            }
-        });
-        ui.add_space(10.0);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(language.text(Text::GlassBackdrop));
-            ui.selectable_value(
-                &mut self.draft.system_glass,
-                true,
-                language.text(Text::GlassBackdropSystem),
-            );
-            ui.selectable_value(
-                &mut self.draft.system_glass,
-                false,
-                language.text(Text::GlassBackdropTransparent),
+            note(ui, language.text(Text::FontSizeNote));
+            slider(
+                ui,
+                [Text::Zoom, Text::ResetZoom],
+                &mut draft.zoom.0,
+                Zoom::RANGE,
+                5.0,
+                Zoom::default().0,
             );
         });
-        if self.draft.system_glass {
-            egui::ComboBox::from_label(language.text(Text::WindowsGlassStyle))
-                .selected_text(language.text(self.draft.glass_style.label()))
-                .show_ui(ui, |ui| {
-                    for style in Background::MAIN_STYLES {
-                        ui.selectable_value(
-                            &mut self.draft.glass_style,
-                            style,
-                            language.text(style.label()),
-                        );
-                    }
-                });
+        card(ui, palette, |ui| self.usage_ui(ui, language));
+        card(ui, palette, |ui| {
+            ui.strong("Tool rows");
+            note(
+                ui,
+                "Choose which tools appear in Home and Dashboard summaries.",
+            );
+            self.draft.tool_rows.ui(ui);
+        });
+        card(ui, palette, |ui| self.vendor_ui(ui, language));
+        if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
+            ui.colored_label(palette.secondary, message);
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Slider::new(&mut self.draft.glass_opacity, 0..=100)
-                    .text(language.text(Text::GlassTint))
-                    .suffix("%"),
-            );
-            if ui.button(language.text(Text::ResetGlassTint)).clicked() {
-                self.draft.glass_opacity = DEFAULT_GLASS_OPACITY;
+        if previous != self.draft {
+            self.message = None;
+            self.draft.preview(ui.ctx(), self.system);
+            self.settle(ui.ctx());
+        }
+    }
+
+    fn theme_ui(&mut self, ui: &mut Ui, language: Language) {
+        let system = self.system;
+        let colors = self.draft.theme.colors(system);
+        let base = self.draft.theme.base(system);
+        ui.horizontal(|ui| {
+            ui.strong(language.text(Text::InterfaceTheme));
+            if colors != base && reset(ui, language.text(Text::ResetAll)) {
+                self.draft.theme.set_colors(system, base);
             }
         });
+        let active = if self.draft.theme.theme == Choice::System {
+            Some(Choice::System)
+        } else {
+            Choice::matching(colors)
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Slider::new(&mut self.draft.glass_depth, 0..=100)
-                    .text(language.text(Text::GlassDepth))
-                    .suffix("%"),
-            );
-            if ui.button(language.text(Text::ResetGlassDepth)).clicked() {
-                self.draft.glass_depth = 0;
+            for preset in Choice::ALL {
+                if chip(ui, preset, language, active == Some(preset)) {
+                    self.draft.theme.choose(preset);
+                }
             }
         });
+        let mut applied = false;
+        egui::CollapsingHeader::new(group_title(ui, language.text(Text::CustomizeTheme)))
+            .id_salt("custom-colors")
+            .open(self.show_colors.map(|_| true))
+            .show_unindented(ui, |ui| {
+                for (index, label) in [
+                    (theme::BACKGROUND, Text::ColorBackground),
+                    (theme::TEXT, Text::ColorForeground),
+                    (theme::MUTED, Text::ColorMuted),
+                    (theme::ACCENT, Text::ColorAccent),
+                    (theme::CHART, Text::ColorChart),
+                ] {
+                    let color = colors[index];
+                    let undo = (color != base[index]).then(|| language.text(Text::ResetColor));
+                    if let Some(color) =
+                        color_row(ui, language.text(label), color, base[index], undo)
+                    {
+                        let mut colors = colors;
+                        colors[index] = color;
+                        self.draft.theme.set_colors(system, colors);
+                    }
+                }
+                applied = self.code_ui(ui, language, colors);
+            });
+        // Any other color change replaces the code, so its last message no longer applies.
+        if !applied && self.draft.theme.colors(system) != colors {
+            self.code = ThemeCode::default();
+        }
+    }
+
+    /// Returns whether a code was applied.
+    fn code_ui(&mut self, ui: &mut Ui, language: Language, colors: theme::Colors) -> bool {
+        ui.add_space(4.0);
+        let label = ui.label(language.text(Text::ThemeCode));
+        let mut code = self
+            .code
+            .edited
+            .clone()
+            .unwrap_or_else(|| theme::encode(colors));
+        let mut submitted = false;
+        ui.horizontal(|ui| {
+            let copy = language.text(Text::ThemeCodeCopy);
+            let paste = language.text(Text::ThemeCodeApply);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let pasted = icon_button(ui, paste, |painter, center, color| {
+                    paint_sheet(painter, center + egui::vec2(-1.0, 1.0), color);
+                    let line = egui::vec2(6.0, 0.0);
+                    painter.arrow(center + egui::vec2(-2.0, 1.0), line, (1.2, color));
+                });
+                if pasted {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    self.code.pasting = 3;
+                }
+                let copied = icon_button(ui, copy, |painter, center, color| {
+                    paint_sheet(painter, center + egui::vec2(1.5, -1.5), color);
+                    paint_sheet(painter, center + egui::vec2(-1.5, 1.5), color);
+                });
+                if copied {
+                    ui.ctx().copy_text(code.clone());
+                    self.code.status = Some((Text::ThemeCodeCopied, true));
+                }
+                let field = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut code)
+                            .char_limit(64)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text(language.text(Text::ThemeCodePlaceholder))
+                            .desired_width(ui.available_width()),
+                    )
+                    .labelled_by(label.id);
+                if field.changed() {
+                    self.code.edited = Some(code.clone());
+                    self.code.status = None;
+                }
+                submitted =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            });
+        });
+        if self.code.pasting > 0 {
+            let pasted = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(text) = pasted {
+                code = text;
+                submitted = true;
+                self.code.pasting = 0;
+            } else {
+                self.code.pasting -= 1;
+                if self.code.pasting == 0 {
+                    self.code.status = Some((Text::ThemeCodePasteFailed, false));
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        if submitted {
+            self.apply_code(&code);
+        }
+        note(ui, language.text(Text::ThemeCodeNote));
+        if let Some((status, success)) = self.code.status {
+            let palette = Palette::workspace(ui);
+            let color = if success {
+                palette.accent
+            } else {
+                palette.error
+            };
+            ui.label(RichText::new(language.text(status)).small().color(color));
+        }
+        submitted && self.code.edited.is_none()
+    }
+
+    fn apply_code(&mut self, code: &str) {
+        let status = match theme::decode(code) {
+            Ok(colors) => {
+                self.draft.theme.set_colors(self.system, colors);
+                self.code.edited = None;
+                (Text::ThemeCodeApplied, true)
+            }
+            Err(error) => {
+                self.code.edited = Some(code.chars().take(64).collect());
+                (
+                    match error {
+                        theme::CodeError::Invalid => Text::ThemeCodeInvalid,
+                        theme::CodeError::Unsupported => Text::ThemeCodeUnsupported,
+                    },
+                    false,
+                )
+            }
+        };
+        self.code.status = Some(status);
+    }
+
+    fn glass_ui(&mut self, ui: &mut Ui, language: Language, owner: HWND) {
+        let draft = &mut self.draft;
+        ui.strong(language.text(Text::AppearanceMaterial));
+        let title = language.text(Text::GlassBackdrop);
+        let undo = reset_label(language, title, !draft.system_glass);
+        if item(ui, title, undo.as_deref(), 170.0, |ui| {
+            // The row runs right to left.
+            for (value, label) in [
+                (false, Text::GlassBackdropTransparent),
+                (true, Text::GlassBackdropSystem),
+            ] {
+                ui.radio_value(&mut draft.system_glass, value, language.text(label));
+            }
+        }) {
+            draft.system_glass = true;
+        }
+        if draft.system_glass {
+            let title = language.text(Text::WindowsGlassStyle);
+            choice(
+                ui,
+                title,
+                &mut draft.glass_style,
+                Background::MAIN_STYLES.map(|style| (style, language.text(style.label()))),
+            );
+        }
+        slider(
+            ui,
+            [Text::GlassTint, Text::ResetGlassTint],
+            &mut draft.glass_opacity,
+            0..=100,
+            1.0,
+            DEFAULT_GLASS_OPACITY,
+        );
+        slider(
+            ui,
+            [Text::GlassDepth, Text::ResetGlassDepth],
+            &mut draft.glass_depth,
+            0..=100,
+            1.0,
+            0,
+        );
         self.background_image.settings(ui, owner);
         if self.background_image.active() {
+            slider(
+                ui,
+                [
+                    Text::BackgroundImageOpacity,
+                    Text::ResetBackgroundImageOpacity,
+                ],
+                &mut draft.background_image_opacity,
+                0..=100,
+                1.0,
+                DEFAULT_BACKGROUND_IMAGE_OPACITY,
+            );
+        }
+    }
+
+    fn usage_ui(&mut self, ui: &mut Ui, language: Language) {
+        let draft = &mut self.draft;
+        ui.strong(language.text(Text::AppearanceUsage));
+        for (value, label) in [
+            (
+                &mut draft.show_compact_token_total,
+                Text::CompactTotalTokens,
+            ),
+            (
+                &mut draft.detail_tokens_use_compact_units,
+                Text::DetailCompactTokens,
+            ),
+        ] {
+            let title = language.text(label);
+            let undo = reset_label(language, title, *value);
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.draft.background_image_opacity, 0..=100)
-                        .text(language.text(Text::BackgroundImageOpacity))
-                        .suffix("%"),
-                );
-                if ui
-                    .button(language.text(Text::ResetBackgroundImageOpacity))
-                    .clicked()
-                {
-                    self.draft.background_image_opacity = DEFAULT_BACKGROUND_IMAGE_OPACITY;
+                ui.checkbox(value, title);
+                if undo.is_some_and(|label| reset(ui, &label)) {
+                    *value = false;
                 }
             });
         }
-        ui.checkbox(
-            &mut self.draft.show_compact_token_total,
-            "Show compact token total",
-        );
-        ui.checkbox(
-            &mut self.draft.detail_tokens_use_compact_units,
-            "Compact detail tokens",
-        );
-        ui.small("Click any detail count to switch between compact and exact numbers.");
-        if let Some([small, large]) = detail_tokens::Units::localized_suffixes(language) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Compact token units");
-                ui.radio_value(
-                    &mut self.draft.compact_token_units,
-                    detail_tokens::Units::Western,
-                    "International (K/M/B)",
-                );
-                ui.radio_value(
-                    &mut self.draft.compact_token_units,
-                    detail_tokens::Units::Localized,
-                    format!("East Asian ({small}/{large})"),
-                );
-            });
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Tool rows");
-        ui.label("Choose which tools appear in Home and Dashboard summaries.");
-        self.draft.tool_rows.ui(ui);
-        if previous != self.draft {
-            self.message = None;
-        }
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.draft != self.saved || self.unreadable,
-                    egui::Button::new("Save appearance"),
-                )
-                .clicked()
-            {
-                self.message = Some(match self.save(ui.ctx()) {
-                    Ok(()) => "Appearance saved.",
-                    Err(_) => "Could not save appearance. Try again.",
-                });
-            }
-            if ui.button("Reset defaults").clicked() {
-                self.draft = Profile::default();
-                self.message = None;
-            }
-        });
-        if let Some(message) = self.message.or(self
-            .unreadable
-            .then_some("Could not read saved appearance settings."))
-        {
-            ui.label(egui::RichText::new(message).color(muted(ui)));
+        note(ui, language.text(Text::DetailCompactTokensNote));
+        if detail_tokens::Units::localized_suffixes(language).is_some() {
+            choice(
+                ui,
+                language.text(Text::CompactTokenUnits),
+                &mut draft.compact_token_units,
+                [
+                    (
+                        detail_tokens::Units::Western,
+                        language.text(Text::CompactUnitsWestern),
+                    ),
+                    (
+                        detail_tokens::Units::Localized,
+                        language.text(Text::CompactUnitsLocalized),
+                    ),
+                ],
+            );
         }
     }
+
+    fn vendor_ui(&mut self, ui: &mut Ui, language: Language) {
+        let overrides = &mut self.draft.theme.vendor_colors;
+        let shown = self.show_colors.take();
+        let group = egui::CollapsingHeader::new(group_title(ui, language.text(Text::VendorColors)))
+            .id_salt("vendor-colors")
+            .open(shown.map(|_| true))
+            .show_unindented(ui, |ui| {
+                note(ui, language.text(Text::VendorColorsNote));
+                let label = language.text(Text::ResetBrand);
+                if overrides.iter().any(Option::is_some) && reset(ui, label) {
+                    *overrides = [None; theme::VENDOR_COUNT];
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("vendor-color-list")
+                    .max_height(196.0)
+                    // egui would shrink it to 64 points inside the page scroll area.
+                    .min_scrolled_height(196.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for ((id, name, brand), saved) in theme::VENDORS.into_iter().zip(overrides)
+                        {
+                            let name = if name.is_empty() {
+                                language.text(Text::VendorOther)
+                            } else {
+                                name
+                            };
+                            let brand = theme::hex(brand);
+                            let undo = saved.is_some().then_some(label);
+                            let color = saved.unwrap_or(brand);
+                            ui.push_id(id, |ui| {
+                                if let Some(color) = color_row(ui, name, color, brand, undo) {
+                                    *saved = (color != brand).then_some(color);
+                                }
+                            });
+                        }
+                    });
+            });
+        let header = group.header_response;
+        if shown.is_some() && (header.changed() || group.openness < 1.0) {
+            // The scroll waits until the open groups have their full height.
+            self.show_colors = shown;
+            ui.ctx().request_repaint();
+        } else if shown == Some(true) {
+            header.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+}
+
+fn choice_label(choice: Choice) -> Text {
+    match choice {
+        Choice::System => Text::ThemeSystem,
+        Choice::Light => Text::Light,
+        Choice::Dark => Text::Dark,
+        Choice::Classic => Text::ThemeClassic,
+    }
+}
+
+fn card(ui: &mut Ui, palette: Palette, contents: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(palette.surface_fill(56))
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(muted(ui)));
+}
+
+fn icon_button(
+    ui: &mut Ui,
+    label: &str,
+    paint: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+) -> bool {
+    let button = egui::Button::new("").min_size(egui::vec2(24.0, 20.0));
+    let response = ui.add(button).on_hover_text(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let color = ui.style().interact(&response).text_color();
+    paint(ui.painter(), response.rect.center(), color);
+    response.clicked()
+}
+
+fn reset(ui: &mut Ui, label: &str) -> bool {
+    icon_button(ui, label, |painter, center, color| {
+        // The monospace font has this arrow. The proportional one does not.
+        let font = egui::FontId::monospace(14.0);
+        painter.text(center, egui::Align2::CENTER_CENTER, "↺", font, color);
+    })
+}
+
+fn paint_sheet(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let rect = egui::Rect::from_center_size(center, egui::vec2(7.0, 8.0));
+    painter.rect_stroke(rect, 1, (1.2, color), egui::StrokeKind::Middle);
+}
+
+fn reset_label(language: Language, setting: &str, changed: bool) -> Option<String> {
+    changed.then(|| {
+        language
+            .text(Text::ResetSetting)
+            .replace("{setting}", setting)
+    })
+}
+
+fn title_width(ui: &Ui, title: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(title.to_owned(), font, Color32::PLACEHOLDER);
+    galley.size().x
+}
+
+/// Collapsing headers never wrap, so a long title takes the small text size.
+fn group_title(ui: &Ui, title: &str) -> RichText {
+    let text = RichText::new(title);
+    if title_width(ui, title) + ui.spacing().indent + 8.0 > ui.available_width() {
+        text.small()
+    } else {
+        text
+    }
+}
+
+/// A setting with its control at the right, or underneath when both do not fit. Returns whether
+/// its reset was pressed. The control's contents run right to left.
+fn item(
+    ui: &mut Ui,
+    title: &str,
+    undo: Option<&str>,
+    width: f32,
+    control: impl FnOnce(&mut Ui),
+) -> bool {
+    // The control keeps its place and its id when the reset button appears during a drag.
+    let builder = egui::UiBuilder::new().scope_id(ui.scope_id().with(title));
+    let control = |ui: &mut Ui| {
+        ui.scope_builder(builder.layout(*ui.layout()), control);
+    };
+    let title_width = title_width(ui, title) + 24.0 + 2.0 * ui.spacing().item_spacing.x;
+    let heading = |ui: &mut Ui| {
+        ui.label(title);
+        undo.is_some_and(|label| reset(ui, label))
+    };
+    if title_width + width > ui.available_width() {
+        let pressed = ui.horizontal_wrapped(heading).inner;
+        ui.horizontal_wrapped(control);
+        return pressed;
+    }
+    ui.horizontal(|ui| {
+        let pressed = heading(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+        pressed
+    })
+    .inner
+}
+
+fn choice<T: Copy + Default + PartialEq, const N: usize>(
+    ui: &mut Ui,
+    title: &str,
+    value: &mut T,
+    choices: [(T, &str); N],
+) {
+    let language = desktop_locale::language(ui);
+    let undo = reset_label(language, title, *value != T::default());
+    let selected = choices
+        .iter()
+        .find(|(choice, _)| choice == value)
+        .map_or("", |(_, label)| label);
+    let width = 160.0;
+    if item(ui, title, undo.as_deref(), width, |ui| {
+        let response = egui::ComboBox::from_id_salt(title)
+            .width(width)
+            .truncate()
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for (choice, label) in choices {
+                    ui.selectable_value(value, choice, label);
+                }
+            })
+            .response;
+        let name = format!("{title}: {selected}");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+    }) {
+        *value = T::default();
+    }
+}
+
+fn slider(
+    ui: &mut Ui,
+    [title, undo]: [Text; 2],
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    step: f64,
+    default: u8,
+) {
+    let language = desktop_locale::language(ui);
+    let title = language.text(title);
+    let undo = (*value != default).then(|| language.text(undo));
+    let spacing = ui.spacing();
+    let width = spacing.slider_width + spacing.interact_size.x + 2.0 * spacing.item_spacing.x;
+    if item(ui, title, undo, width, |ui| {
+        let slider = egui::Slider::new(value, range)
+            .step_by(step)
+            .clamping(egui::SliderClamping::Edits)
+            .update_while_editing(false)
+            .suffix("%");
+        let response = ui.add(slider);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_label(title));
+    }) {
+        *value = default;
+    }
+}
+
+/// Returns the edited or restored colour.
+fn color_row(
+    ui: &mut Ui,
+    name: &str,
+    color: Color32,
+    base: Color32,
+    undo: Option<&str>,
+) -> Option<Color32> {
+    let mut edited = None;
+    let pressed = item(ui, name, undo, 32.0, |ui| {
+        edited = color_picker::swatch(ui, name, color);
+    });
+    if pressed { Some(base) } else { edited }
+}
+
+fn chip(ui: &mut Ui, preset: Choice, language: Language, active: bool) -> bool {
+    let palette = Palette::workspace(ui);
+    let dot = egui::IdSalt::new("theme-dot");
+    let label = language.text(choice_label(preset));
+    let (text, stroke, fill) = if active {
+        (
+            palette.accent,
+            egui::Stroke::new(1.0, with_alpha(palette.accent, 148)),
+            with_alpha(palette.accent, 20),
+        )
+    } else {
+        let visuals = &ui.visuals().widgets;
+        (
+            palette.secondary,
+            visuals.noninteractive.bg_stroke,
+            visuals.inactive.weak_bg_fill,
+        )
+    };
+    let chip = egui::Button::new((
+        egui::Atom::custom(dot, egui::vec2(12.0, 12.0)),
+        RichText::new(label).color(text),
+    ))
+    .corner_radius(255)
+    .stroke(stroke)
+    .fill(fill)
+    .atom_ui(ui);
+    if let Some(rect) = chip.rect(dot) {
+        let (center, painter) = (rect.center(), ui.painter());
+        if preset == Choice::System {
+            // A half-filled circle stands for the light and dark pair.
+            painter.circle_stroke(center, 5.0, egui::Stroke::new(1.0, text));
+            let half = (0..=16).map(|step| {
+                let angle = std::f32::consts::PI * (step as f32 / 16.0 - 0.5);
+                center + 5.0 * egui::Vec2::angled(angle)
+            });
+            painter.add(egui::Shape::convex_polygon(
+                half.collect(),
+                text,
+                egui::Stroke::NONE,
+            ));
+        } else {
+            let index = if preset == Choice::Classic {
+                theme::ACCENT
+            } else {
+                theme::BACKGROUND
+            };
+            let edge = egui::Stroke::new(1.0, Color32::from_black_alpha(64));
+            painter.circle(center, 5.0, preset.colors()[index], edge);
+        }
+    }
+    chip.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
+    chip.response.clicked()
 }
 
 #[cfg(test)]
@@ -758,8 +1204,7 @@ mod tests {
         assert_eq!(sample(&ctx, true), (26, 46, 8));
         let dashboard_before = sample(&ctx, false);
         settings.draft.glass_depth = 100;
-        assert_eq!(sample(&ctx, true), (26, 46, 8));
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
         assert_eq!(sample(&ctx, true), (48, 82, 19));
         assert_eq!(
             sample(&ctx, false),
@@ -781,12 +1226,12 @@ mod tests {
         let mut settings = Settings::open(root.path(), &ctx);
         assert_eq!(settings.glass_tint_alpha(), 89);
         settings.draft.glass_opacity = 70;
-        assert_eq!(settings.glass_tint_alpha(), 89);
-        settings.save(&ctx).unwrap();
+        assert_eq!(settings.glass_tint_alpha(), 179);
+        settings.settle(&ctx);
         let mut reopened = Settings::open(root.path(), &ctx);
         assert_eq!(reopened.glass_tint_alpha(), 179);
         reopened.draft.system_glass = false;
-        reopened.save(&ctx).unwrap();
+        reopened.settle(&ctx);
         let transparent = Settings::open(root.path(), &ctx);
         assert_eq!(transparent.background(), Background::Transparent);
         assert_eq!(transparent.glass_tint_alpha(), 179);
@@ -804,14 +1249,13 @@ mod tests {
         let mut settings = Settings::open(root.path(), &ctx);
         assert_eq!(settings.background(), Background::Accent);
         settings.draft.system_glass = false;
-        assert_eq!(settings.background(), Background::Accent);
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
 
         let mut restarted = Settings::open(root.path(), &ctx);
         assert_eq!(restarted.background(), Background::Transparent);
         assert_eq!(restarted.saved.glass_style, Background::Accent);
         restarted.draft.system_glass = true;
-        restarted.save(&ctx).unwrap();
+        restarted.settle(&ctx);
         assert_eq!(
             Settings::open(root.path(), &ctx).background(),
             Background::Accent
@@ -819,7 +1263,7 @@ mod tests {
     }
 
     #[test]
-    fn main_glass_style_defaults_to_acrylic_and_takes_effect_only_after_save() {
+    fn main_glass_style_defaults_to_acrylic_and_a_failed_save_restores_it() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
         profile_json::write(&path, &serde_json::json!({ "theme": "light" })).unwrap();
@@ -827,16 +1271,16 @@ mod tests {
         let mut settings = Settings::open(root.path(), &ctx);
         assert_eq!(settings.background(), Background::Acrylic);
         settings.draft.glass_style = Background::MicaAlt;
-        assert_eq!(settings.background(), Background::Acrylic);
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
 
         let mut reopened = Settings::open(root.path(), &ctx);
         assert_eq!(reopened.background(), Background::MicaAlt);
-        assert_eq!(reopened.saved.theme, ThemeChoice::Light);
+        assert_eq!(reopened.saved.theme.theme, Choice::Light);
         let failed_save = tempfile::tempdir().unwrap();
         reopened.path = failed_save.path().to_owned();
         reopened.draft.glass_style = Background::Accent;
-        assert!(reopened.save(&ctx).is_err());
+        reopened.settle(&ctx);
+        assert_eq!(reopened.message, Some(SAVE_FAILED));
         assert_eq!(reopened.background(), Background::MicaAlt);
         assert_eq!(
             Settings::open(root.path(), &ctx).background(),
@@ -867,7 +1311,7 @@ mod tests {
         settings.draft.show_compact_token_total = true;
         settings.draft.detail_tokens_use_compact_units = false;
         settings.draft.compact_token_units = detail_tokens::Units::Localized;
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
         let reopened = Settings::open(root.path(), &ctx);
         assert!(!reopened.saved.detail_tokens_use_compact_units);
         assert_eq!(reopened.compact_token_total(999, Language::English), None);
@@ -909,14 +1353,13 @@ mod tests {
     }
 
     #[test]
-    fn zoom_saves_separately_from_text_size_and_keeps_other_draft_changes() {
+    fn zoom_and_text_size_stay_separate_in_both_themes() {
         let root = tempfile::tempdir().unwrap();
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
-        let initial_theme = settings.saved.theme;
         settings.draft.text_size = TextSize::Larger;
         settings.draft.zoom = Zoom(125);
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| ());
         output.textures_delta.clear();
         assert_eq!(ctx.zoom_factor(), 1.25);
@@ -929,7 +1372,7 @@ mod tests {
         assert_eq!(Zoom::bounded(20).0, 70);
         assert_eq!(Zoom::bounded(220).0, 160);
 
-        settings.draft.theme = ThemeChoice::Light;
+        settings.draft.theme.choose(Choice::Light);
         let input = egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::Plus,
@@ -944,8 +1387,13 @@ mod tests {
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 135);
         assert_eq!(settings.saved.text_size, TextSize::Larger);
-        assert_eq!(settings.saved.theme, initial_theme);
-        assert_eq!(settings.draft.theme, ThemeChoice::Light);
+        assert_eq!(settings.saved.theme.theme, Choice::Light);
+        settings.draft.theme.choose(Choice::Dark);
+        settings.settle(&ctx);
+        assert_eq!(
+            (settings.saved.zoom, settings.saved.text_size),
+            (Zoom(135), TextSize::Larger)
+        );
         assert_eq!(Settings::open(root.path(), &ctx).saved.zoom.0, 135);
 
         let corrupt = b"{";
@@ -964,7 +1412,7 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
         settings.draft.zoom = Zoom(125);
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
 
         let mut check = |key, modifiers, recording, keep_event, expected_zoom| {
             let event = Event::Key {
@@ -1025,13 +1473,13 @@ mod tests {
             settings.tool_rows().visible().collect::<Vec<_>>(),
             [Tool::Codex, Tool::Claude]
         );
-        settings.draft.theme = ThemeChoice::Light;
+        settings.draft.theme.choose(Choice::Light);
         settings.draft.text_size = TextSize::Largest;
         settings.draft.tool_rows = ToolRows {
             order: [Tool::Claude, Tool::Codex],
             hidden: [false, true],
         };
-        settings.save(&ctx).unwrap();
+        settings.settle(&ctx);
         let reopened = Settings::open(&root, &ctx);
         assert_eq!(reopened.saved, settings.draft);
         assert_eq!(
@@ -1057,13 +1505,11 @@ mod tests {
     #[test]
     fn system_theme_switches_palettes_without_rescaling_text() {
         let ctx = Context::default();
-        Palette::configure(&ctx);
         Profile {
-            theme: ThemeChoice::System,
             text_size: TextSize::Largest,
             ..Profile::default()
         }
-        .apply(&ctx);
+        .apply(&ctx, Some(Theme::Dark));
         let expected = egui::Style::default().text_styles[&egui::TextStyle::Body].size * 1.2;
         for theme in [Theme::Dark, Theme::Light, Theme::Dark] {
             let mut output = ctx.run_ui(
@@ -1073,7 +1519,8 @@ mod tests {
                 },
                 |ui| {
                     assert_eq!(ui.visuals().dark_mode, theme == Theme::Dark);
-                    let palette = Palette::of(ui);
+                    let palette = Palette::workspace(ui);
+                    assert_eq!(palette.dark, theme == Theme::Dark);
                     assert_eq!(ui.visuals().panel_fill, palette.panel);
                     assert_eq!(
                         ui.style().text_styles[&egui::TextStyle::Body].size,
@@ -1088,5 +1535,484 @@ mod tests {
             ctx.global_style().text_styles,
             egui::Style::default().text_styles
         );
+    }
+
+    #[test]
+    fn a_missing_system_theme_uses_the_manual_palette_until_windows_reports_one() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        assert_eq!(settings.saved.theme.theme, Choice::System);
+        assert_eq!(settings.summary(Language::English), "Classic");
+        for (theme, background, label) in [
+            (Some(Theme::Light), 0xffffff, "Light"),
+            (Some(Theme::Dark), 0x121212, "Dark"),
+            (None, 0x303438, "Classic"),
+        ] {
+            let input = egui::RawInput {
+                system_theme: theme,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |_| settings.poll(&ctx));
+            output.textures_delta.clear();
+            assert_eq!(Palette::active(&ctx).panel, theme::hex(background));
+            assert_eq!(settings.summary(Language::English), label);
+        }
+        assert!(!settings.path.exists());
+    }
+
+    #[test]
+    fn a_manual_palette_picks_controls_that_suit_its_background() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.draft.theme.choose(Choice::Dark);
+        let mut colors = settings.draft.theme.colors(None);
+        colors[theme::BACKGROUND] = theme::hex(0xf0f0e0);
+        settings.draft.theme.set_colors(None, colors);
+        settings.draft.theme.vendor_colors[0] = Some(theme::hex(0x010203));
+        settings.settle(&ctx);
+        assert_eq!(ctx.theme(), Theme::Light);
+        assert!(!Palette::active(&ctx).dark);
+        assert_eq!(settings.summary(Language::English), "Custom · 1 custom");
+        assert_eq!(Settings::open(root.path(), &ctx).saved, settings.saved);
+    }
+
+    #[test]
+    fn theme_codes_apply_and_bad_codes_keep_the_palette() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.draft.theme.choose(Choice::Dark);
+        for (code, status) in [
+            ("TM1-12", Text::ThemeCodeInvalid),
+            ("TM9-1", Text::ThemeCodeUnsupported),
+        ] {
+            settings.apply_code(code);
+            assert!(matches!(settings.code.status, Some((shown, false))
+                if shown as usize == status as usize));
+            assert_eq!(settings.draft.theme.theme, Choice::Dark);
+        }
+        settings.apply_code("tm1-1f1e1c-ffffff-1f1e1c-54524e");
+        assert_eq!(settings.draft.theme.theme, Choice::Light);
+        assert!(settings.code.edited.is_none());
+    }
+
+    #[test]
+    fn a_held_control_previews_without_saving() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let button = |pressed| egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(10.0, 10.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(10.0, 10.0),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut frame = |input, glass| {
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.allocate_response(ui.available_size(), egui::Sense::drag());
+                settings.draft.glass_opacity = glass;
+                settings.settle(&ctx);
+            });
+            output.textures_delta.clear();
+            (settings.glass_tint_alpha(), settings.saved.glass_opacity)
+        };
+        frame(egui::RawInput::default(), DEFAULT_GLASS_OPACITY);
+        assert_eq!(frame(button(true), 80), (204, DEFAULT_GLASS_OPACITY));
+        assert_eq!(frame(button(false), 80), (204, 80));
+    }
+
+    #[test]
+    fn a_failed_read_never_loses_the_saved_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        let ctx = Context::default();
+        let saved = br#"{"theme":"light","zoom":125}"#;
+        fs::write(&path, saved).unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut settings = Settings::open(root.path(), &ctx);
+        assert!(settings.unreadable);
+        settings.draft.glass_opacity = 70;
+        settings.settle(&ctx);
+        assert_eq!(settings.message, Some(READ_FAILED));
+        assert_eq!(settings.draft, settings.saved);
+        drop(locked);
+
+        settings.draft.glass_opacity = 70;
+        settings.settle(&ctx);
+        assert!(!settings.unreadable);
+        assert_eq!(settings.draft.zoom, Zoom(125));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        fs::write(&path, "{").unwrap();
+        let mut damaged = Settings::open(root.path(), &ctx);
+        damaged.draft.glass_opacity = 70;
+        damaged.settle(&ctx);
+        assert_eq!(
+            fs::read(root.path().join("appearance.unreadable-1.json")).unwrap(),
+            b"{"
+        );
+        assert_eq!(Settings::open(root.path(), &ctx).saved.glass_opacity, 70);
+    }
+
+    #[test]
+    fn appearance_fits_a_narrow_window_in_every_language_and_text_size() {
+        use egui::epaint::Shape;
+
+        let root = tempfile::tempdir().unwrap();
+        for language in [
+            Language::English,
+            Language::TraditionalChinese,
+            Language::SimplifiedChinese,
+            Language::Korean,
+            Language::Japanese,
+            Language::Portuguese,
+            Language::Spanish,
+        ] {
+            for size in TextSize::CHOICES {
+                for theme in [Choice::Light, Choice::Dark] {
+                    let ctx = Context::default();
+                    let mut locale = desktop_locale::Settings::open(root.path(), &ctx, true);
+                    assert!(locale.choose(language, &ctx));
+                    let mut settings = Settings::open(root.path(), &ctx);
+                    settings.draft.theme.choose(theme);
+                    settings.draft.text_size = size;
+                    settings.draft.glass_opacity = 1;
+                    settings.draft.glass_depth = 1;
+                    settings.draft.preview(&ctx, None);
+                    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2000.0));
+                    let mut frame = |events| {
+                        let mut width = 0.0;
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let mono = egui::FontId::monospace(14.0);
+                                assert!(ui.fonts_mut(|fonts| fonts.has_glyph(&mono, '↺')));
+                                settings.ui(ui, std::ptr::null_mut());
+                                width = ui.min_rect().right();
+                            },
+                        );
+                        output.textures_delta.clear();
+                        assert!(width <= 320.5, "{language:?} {size:?} {width}");
+                        let mut labels = Vec::new();
+                        for shape in &output.shapes {
+                            let Shape::Text(text) = &shape.shape else {
+                                continue;
+                            };
+                            let rect = shape.shape.visual_bounding_rect();
+                            if rect.is_finite() {
+                                let text = text.galley.job.text.clone();
+                                // The code field scrolls its own text.
+                                assert!(
+                                    text.starts_with("TM1-")
+                                        || rect.right() <= shape.clip_rect.right() + 0.5,
+                                    "{language:?} {size:?} {text:?} {rect:?}"
+                                );
+                                labels.push((text, rect));
+                            }
+                        }
+                        labels
+                    };
+                    let mut labels = frame(Vec::new());
+                    // Open the lower group first so the upper one stays in place.
+                    for (group, row) in [
+                        (Text::VendorColors, Text::VendorColorsNote),
+                        (Text::CustomizeTheme, Text::ColorMuted),
+                    ] {
+                        let find = |labels: &[(String, egui::Rect)], text| {
+                            let text = language.text(text);
+                            labels
+                                .iter()
+                                .find(|label| label.0 == text)
+                                .map(|label| label.1)
+                        };
+                        let pos = find(&labels, group).unwrap().center();
+                        for pressed in [true, false] {
+                            frame(vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ]);
+                        }
+                        for _ in 0..2 {
+                            labels = frame(Vec::new());
+                        }
+                        assert!(find(&labels, row).is_some(), "{language:?} {size:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_continues_after_the_reset_button_appears() {
+        let ctx = Context::default();
+        let mut value = 35;
+        let mut frame = |x: f32, pressed: Option<bool>| {
+            let pos = egui::pos2(x, 10.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(320.0);
+                let labels = [Text::GlassTint, Text::ResetGlassTint];
+                slider(ui, labels, &mut value, 0..=100, 1.0, 35);
+            });
+            output.textures_delta.clear();
+            value
+        };
+        frame(230.0, None);
+        let pressed = frame(230.0, Some(true));
+        let moved = frame(240.0, None);
+        let last = frame(250.0, None);
+        assert_ne!(pressed, 35);
+        assert!(pressed < moved && moved < last, "{pressed} {moved} {last}");
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// Draws one frame and returns its text with the positions.
+    fn draw(
+        ctx: &Context,
+        system_theme: Option<Theme>,
+        events: Vec<egui::Event>,
+        contents: impl FnMut(&mut Ui),
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 2000.0),
+            )),
+            system_theme,
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, contents);
+        output.textures_delta.clear();
+        let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.job.text.clone(),
+                shape.shape.visual_bounding_rect(),
+            )),
+            _ => None,
+        };
+        output.shapes.iter().filter_map(text).collect()
+    }
+
+    fn find(labels: &[(String, egui::Rect)], text: &str) -> Option<egui::Rect> {
+        labels
+            .iter()
+            .find(|label| label.0 == text)
+            .map(|label| label.1)
+    }
+
+    #[test]
+    fn strong_and_error_text_stay_readable_in_every_preset() {
+        for preset in [Choice::Light, Choice::Dark, Choice::Classic] {
+            let palette = Palette::new(preset.colors(), theme::Settings::default().vendors());
+            let visuals = palette.visuals();
+            assert_eq!(visuals.strong_text_color(), palette.text);
+            let pressed = visuals.widgets.active;
+            for (text, background) in [
+                (pressed.fg_stroke.color, pressed.weak_bg_fill),
+                (pressed.fg_stroke.color, pressed.bg_fill),
+                (palette.error, palette.panel),
+            ] {
+                let contrast = theme::contrast(text, background);
+                assert!(
+                    contrast >= 4.5,
+                    "{preset:?} {text:?} {background:?} {contrast}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_percentage_applies_on_enter_or_focus_loss() {
+        let ctx = Context::default();
+        let mut value = 100;
+        let mut frame = |events| {
+            let labels = draw(&ctx, None, events, |ui| {
+                ui.set_width(320.0);
+                let labels = [Text::Zoom, Text::ResetZoom];
+                slider(ui, labels, &mut value, Zoom::RANGE, 5.0, 100);
+            });
+            (value, labels)
+        };
+        let number = find(&frame(Vec::new()).1, "100").unwrap().center();
+        for (typed, finish, applied) in [
+            (["1", "2", "5"], vec![key(egui::Key::Enter, true)], 125),
+            (["0", "8", "0"], pointer(egui::pos2(10.0, 400.0), true), 80),
+        ] {
+            frame(pointer(number, true));
+            frame(pointer(number, false));
+            let before = frame(Vec::new()).0;
+            for digit in typed {
+                assert_eq!(frame(vec![egui::Event::Text(digit.into())]).0, before);
+            }
+            frame(finish);
+            frame(pointer(egui::pos2(10.0, 400.0), false));
+            assert_eq!(frame(Vec::new()).0, applied);
+        }
+    }
+
+    #[test]
+    fn a_theme_switch_during_a_drag_leaves_the_other_theme_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.show_colors(false);
+        let mut frame = |system, events| {
+            draw(&ctx, Some(system), events, |ui| {
+                settings.poll(ui.ctx());
+                settings.ui(ui, std::ptr::null_mut());
+            })
+        };
+        frame(Theme::Dark, Vec::new());
+        let labels = frame(Theme::Dark, Vec::new());
+        assert!(find(&labels, Language::English.text(Text::VendorColorsNote)).is_some());
+        let row = find(&labels, Language::English.text(Text::ColorAccent)).unwrap();
+        let swatch = egui::pos2(370.0, row.center().y);
+        frame(Theme::Dark, pointer(swatch, true));
+        frame(Theme::Dark, pointer(swatch, false));
+        frame(Theme::Dark, Vec::new());
+        let hex = find(&frame(Theme::Dark, Vec::new()), "HEX").unwrap();
+        let plane = hex.min + egui::vec2(40.0, -70.0);
+        frame(Theme::Dark, pointer(plane, true));
+        frame(Theme::Light, vec![egui::Event::PointerMoved(plane)]);
+        let labels = frame(
+            Theme::Light,
+            vec![egui::Event::PointerMoved(plane + egui::vec2(9.0, 9.0))],
+        );
+        assert!(find(&labels, "HEX").is_none());
+        frame(Theme::Light, pointer(plane, false));
+        frame(Theme::Light, Vec::new());
+        let saved = settings.saved.theme;
+        assert_ne!(saved.colors(Some(Theme::Dark)), Choice::Dark.colors());
+        assert_eq!(saved.colors(Some(Theme::Light)), Choice::Light.colors());
+    }
+
+    #[test]
+    fn a_capture_opens_both_color_groups_and_reaches_vendor_colors() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        settings.show_colors(true);
+        let mut page = |height| {
+            draw(&ctx, None, Vec::new(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .show(ui, |ui| settings.ui(ui, std::ptr::null_mut()));
+            })
+        };
+        for _ in 0..90 {
+            page(300.0);
+        }
+        let labels = page(300.0);
+        let title = find(&labels, Language::English.text(Text::VendorColors)).unwrap();
+        assert!((0.0..100.0).contains(&title.top()), "{title:?}");
+        // The scroll position returns to the top after one frame.
+        page(2000.0);
+        let labels = page(2000.0);
+        assert!(find(&labels, Language::English.text(Text::ColorMuted)).is_some());
+        // The list keeps its height inside the page's own scroll area.
+        assert!(find(&labels, "Hermes Agent").is_some());
+        assert!(settings.show_colors.is_none());
+    }
+
+    #[test]
+    fn a_held_arrow_key_saves_after_release() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        for depth in 1..=3 {
+            settings.draft.glass_depth = depth;
+            draw(&ctx, None, vec![key(egui::Key::ArrowRight, true)], |ui| {
+                settings.poll(ui.ctx());
+            });
+            assert!(!settings.path.exists());
+        }
+        draw(&ctx, None, vec![key(egui::Key::ArrowRight, false)], |ui| {
+            settings.poll(ui.ctx());
+        });
+        assert_eq!(Settings::open(root.path(), &ctx).saved.glass_depth, 3);
+    }
+
+    #[test]
+    fn a_theme_code_is_not_reported_as_applied_after_a_failed_save_or_reload() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut settings = Settings::open(root.path(), &ctx);
+        let path = std::mem::replace(&mut settings.path, root.path().to_owned());
+        let code = theme::encode(Choice::Light.colors());
+        settings.apply_code(&code);
+        settings.settle(&ctx);
+        assert_eq!(settings.message, Some(SAVE_FAILED));
+        assert!(settings.code.status.is_none());
+
+        fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        settings.path = path;
+        settings.unreadable = true;
+        settings.apply_code(&code);
+        settings.settle(&ctx);
+        assert_eq!(settings.draft.theme.theme, Choice::Dark);
+        assert!(settings.code.status.is_none());
+
+        settings.apply_code(&code);
+        settings.settle(&ctx);
+        assert_eq!(settings.saved.theme.theme, Choice::Light);
+        assert!(matches!(settings.code.status, Some((_, true))));
     }
 }

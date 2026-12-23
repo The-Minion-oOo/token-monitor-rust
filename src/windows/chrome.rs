@@ -231,7 +231,7 @@ impl Chrome {
         tint_alpha: u8,
     ) -> Option<Presentation> {
         let window = super::frame_window(frame)?;
-        let dark = ctx.theme() == egui::Theme::Dark;
+        let dark = Palette::active(ctx).dark;
         let new_window = self.window != Some(window);
         if new_window {
             self.window = Some(window);

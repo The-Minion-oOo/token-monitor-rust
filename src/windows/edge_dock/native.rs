@@ -1,15 +1,13 @@
 use super::hover::{Change, Hover, Pointer, View};
 use super::{Card, Layout, Readouts, TriggerRange, Visibility, geometry::Geometry};
 use crate::windows::{
-    BenchmarkEvent,
-    appearance::Palette,
-    emit_benchmark,
+    BenchmarkEvent, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
         paint, popup_message, px, rect, select_display, text,
     },
 };
-use eframe::egui::{Color32, Visuals};
+use eframe::egui::Color32;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -373,20 +371,15 @@ unsafe extern "system" fn window_proc(
 }
 
 fn quota_color(data: &Readouts) -> Option<Color32> {
-    let visuals = if data.dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
     match data.quota_left? {
-        left if left <= 10.0 => Some(visuals.error_fg_color),
-        left if left <= 25.0 => Some(visuals.warn_fg_color),
+        left if left <= 10.0 => Some(data.palette.error),
+        left if left <= 25.0 => Some(data.palette.warning),
         _ => None,
     }
 }
 
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
-    let palette = Palette::for_dark(data.dark);
+    let palette = data.palette;
     let scale = |points| px(points, geometry.scales.rail);
     if state.hover.view == View::Peek {
         fill(dc, rect(geometry.rail), palette.accent);
@@ -520,19 +513,19 @@ mod tests {
 
     #[test]
     fn low_quota_changes_colour_at_25_and_10_percent() {
+        let palette = crate::windows::appearance::Palette::for_dark(true);
         let color = |quota_left| {
             quota_color(&Readouts {
                 rail: Default::default(),
                 cards: Default::default(),
                 quota_left,
-                dark: true,
+                palette,
                 text_size: Default::default(),
             })
         };
-        let visuals = Visuals::dark();
         assert_eq!(color(None), None);
         assert_eq!(color(Some(25.1)), None);
-        assert_eq!(color(Some(25.0)), Some(visuals.warn_fg_color));
-        assert_eq!(color(Some(10.0)), Some(visuals.error_fg_color));
+        assert_eq!(color(Some(25.0)), Some(palette.warning));
+        assert_eq!(color(Some(10.0)), Some(palette.error));
     }
 }
