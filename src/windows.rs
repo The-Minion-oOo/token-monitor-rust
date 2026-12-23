@@ -38,6 +38,7 @@ mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
 mod proxy;
+mod release_check;
 mod search_field;
 mod sessions;
 mod settings;
@@ -2146,6 +2147,7 @@ struct TrayApp {
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
+    release_check: release_check::Settings,
     workspace_views: workspace_views::Settings,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
@@ -2292,6 +2294,7 @@ impl TrayApp {
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
+            release_check: release_check::Settings::open(&state_root, options.benchmark),
             workspace_views: workspace_views::Settings::open(&state_root),
             billing: Arc::clone(&billing),
             page: Page::Usage,
@@ -3900,6 +3903,7 @@ impl eframe::App for TrayApp {
             });
         }
         self.currency.poll(ctx);
+        self.release_check.poll();
         if let Some(result) = self.export.poll()
             && self.benchmark
         {

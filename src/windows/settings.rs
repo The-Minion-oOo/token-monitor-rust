@@ -286,6 +286,7 @@ impl TrayApp {
                 ui.separator();
                 ui.heading(language.text(Text::About));
                 ui.label(concat!("Token Monitor Rust v", env!("CARGO_PKG_VERSION")));
+                self.release_check.ui(ui);
                 ui.horizontal_wrapped(|ui| {
                     ui.hyperlink_to(
                         "GitHub",
