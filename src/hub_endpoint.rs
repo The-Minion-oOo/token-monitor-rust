@@ -1,7 +1,7 @@
 use reqwest::{Url, header::HeaderValue};
 use serde::de::DeserializeOwned;
 #[cfg(windows)]
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[cfg_attr(windows, derive(Clone))]
@@ -30,6 +30,24 @@ impl Endpoint {
             .parse()
             .ok()?;
         Some(SocketAddr::new(host, self.stream.port_or_known_default()?))
+    }
+
+    /// The kind of network and transport, for support reports.
+    #[cfg(windows)]
+    pub(crate) fn route(&self) -> [&'static str; 2] {
+        let host = self.stream.host_str().unwrap_or_default();
+        let target = match self.socket() {
+            Some(address) => network(address.ip()),
+            None if host == "localhost" => "loopback",
+            None if host.ends_with(".local") => "lan",
+            None => "remote",
+        };
+        let transport = if self.stream.scheme() == "https" {
+            "https"
+        } else {
+            "http"
+        };
+        [target, transport]
     }
 
     pub fn address(address: &str) -> Result<Url, &'static str> {
@@ -84,6 +102,19 @@ impl Endpoint {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn network(ip: IpAddr) -> &'static str {
+    let lan = match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    match (ip.is_loopback(), lan) {
+        (true, _) => "loopback",
+        (_, true) => "lan",
+        _ => "remote",
+    }
+}
+
 fn private_http(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -113,4 +144,25 @@ pub(crate) async fn read_json<T: DeserializeOwned>(
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| "The Hub report was invalid.")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_names_the_network_without_the_address() {
+        for (address, route) in [
+            ("http://localhost:17321", ["loopback", "http"]),
+            ("https://localhost", ["loopback", "https"]),
+            ("https://[::1]:17321", ["loopback", "https"]),
+            ("http://192.168.1.20:17321", ["lan", "http"]),
+            ("https://[fd00::1]", ["lan", "https"]),
+            ("https://hub.local", ["lan", "https"]),
+            ("http://100.64.1.5:17321", ["remote", "http"]),
+            ("https://10.example.com", ["remote", "https"]),
+        ] {
+            assert_eq!(Endpoint::new(address, "token").ok().unwrap().route(), route);
+        }
+    }
 }

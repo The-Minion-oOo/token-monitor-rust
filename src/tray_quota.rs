@@ -108,6 +108,10 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn at(self) -> DateTime<Utc> {
+        self.at
+    }
+
     pub fn current(
         &self,
         now: DateTime<Utc>,

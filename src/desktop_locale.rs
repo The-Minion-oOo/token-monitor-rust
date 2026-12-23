@@ -391,6 +391,12 @@ impl Settings {
         changed
     }
 
+    /// The saved choice and the language it resolves to.
+    #[cfg(windows)]
+    pub(crate) fn tags(&self) -> [&'static str; 2] {
+        [self.choice, self.active].map(Language::tag)
+    }
+
     pub(crate) fn evidence(&self) -> Option<&Value> {
         self.report.as_ref()
     }

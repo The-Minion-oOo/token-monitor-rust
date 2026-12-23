@@ -1379,3 +1379,25 @@ I compared Rust with Javis v0.109.0 on the same generated usage at 760 × 760, 1
 | ![Windows Advanced shows Tokscale 4.25.0 and profile controls](assets/windows-matched/advanced-general-rust.jpg) | ![Windows Advanced shows that the installed version is unavailable](assets/windows-matched/advanced-unavailable-rust.jpg) |
 
 [Issue #466](https://github.com/The-Minion-oOo/token-monitor-rust/issues/466)
+
+## Windows General support diagnostics
+
+Open **Settings → General → About → Diagnostics**, then choose **Generate report**. The report opens in a preview under the buttons. **Copy report** puts the same text on the clipboard, and **Regenerate** reads everything again. The app does not send or save the report.
+
+I compared the panel with the Javis v0.108.0 source. The link placement, wording, button states, and preview match. Rust has its own report fields:
+
+| Section | What it lists |
+| --- | --- |
+| Environment | App, Tokscale and Windows versions, architecture, language, and uptime |
+| Configuration | Deleted usage, CatPaw and WSL switches, and whether a proxy is set |
+| Hub Runtime and Hub Devices | Hub mode, network type, transport, connection state, and device counts |
+| Collector, Clients and Limits | Collection mode, last success, failure codes, sources found, and whether each tool has usage |
+| Findings and Resources | Detected problems, then CPU and memory use |
+
+The report accepts only fixed words, switches, numbers, times, and version numbers. Error messages become fixed codes. Names, paths, addresses, secrets, accounts, projects, sessions, and token totals have no field. Javis also prints token totals per tool, the time zone name, its iCloud folder, and version text from other devices. I left those out of Rust.
+
+One test fills the app state with private-looking values and checks that none reach the report. To repeat the check in the app with a generated profile, run:
+
+```powershell
+python benchmarks/windows_support_report.py --exe target/debug/token-monitor-rust.exe --scanner path/to/tokscale.exe
+```

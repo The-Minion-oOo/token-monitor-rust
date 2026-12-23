@@ -79,6 +79,7 @@ pub(super) struct Receiver {
     connection: Option<Connection>,
     endpoint: Option<Endpoint>,
     state: State,
+    route: [&'static str; 2],
     reported: (State, Option<u64>),
     remote_removal: Option<String>,
     hosted_removal: Option<String>,
@@ -119,6 +120,7 @@ impl Receiver {
             connection: None,
             endpoint: None,
             state: State::default(),
+            route: ["none"; 2],
             reported: (State::default(), None),
             remote_removal: None,
             hosted_removal: None,
@@ -139,6 +141,14 @@ impl Receiver {
             Err(error) => receiver.error = Some(error),
         }
         receiver
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub(super) fn route(&self) -> [&'static str; 2] {
+        self.route
     }
 
     pub(super) fn summary(&self, hosting: bool) -> &'static str {
@@ -914,6 +924,7 @@ impl Receiver {
     fn start(&mut self, endpoint: Endpoint, profile: Option<u64>, ctx: &Context) {
         self.stop();
         self.active = profile;
+        self.route = endpoint.route();
         self.outbound_connection = uuid::Uuid::new_v4();
         self.accounts
             .select(profile.and_then(|id| self.profiles.presentation_scope(id)));

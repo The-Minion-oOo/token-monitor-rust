@@ -47,6 +47,7 @@ mod settings;
 mod shortcuts;
 mod startup;
 mod subscriptions;
+mod support_report;
 mod surface;
 mod tool_limits;
 mod tools_usage;
@@ -106,6 +107,7 @@ enum Action {
     Settings,
     SettingsGeneral,
     SettingsTray,
+    SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
     TrayWindow(chrome::WindowMode),
@@ -472,6 +474,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
                 "settings-tray" => Action::SettingsTray,
+                "support-report" => Action::SupportReport,
                 "sessions" => Action::Sessions,
                 "inspect-session-activity" => Action::InspectSessionActivity,
                 "tools" => Action::Tools,
@@ -996,6 +999,9 @@ enum BenchmarkEvent {
     },
     DesktopLanguage {
         status: serde_json::Value,
+    },
+    SupportReport {
+        report: String,
     },
     HubSharedSettings {
         kind: crate::hub::shared_settings::Kind,
@@ -2151,6 +2157,7 @@ struct TrayApp {
     settings: settings::Navigation,
     advanced_settings: advanced_settings::Settings,
     release_check: release_check::Settings,
+    support_report: support_report::Panel,
     workspace_views: workspace_views::Settings,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
@@ -2169,6 +2176,7 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     hub_stale: bool,
+    collection_error: Option<&'static str>,
     hub_usage_version: u64,
     hub_session_days: Option<(NaiveDate, Result<Vec<SessionDay>, SessionDayError>)>,
     hub_title_owner: Option<Arc<str>>,
@@ -2303,6 +2311,7 @@ impl TrayApp {
             settings: settings::Navigation::default(),
             advanced_settings,
             release_check: release_check::Settings::open(&state_root, options.benchmark),
+            support_report: support_report::Panel::default(),
             workspace_views: workspace_views::Settings::open(&state_root),
             billing: Arc::clone(&billing),
             page: Page::Usage,
@@ -2326,6 +2335,7 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             hub_stale: false,
+            collection_error: None,
             hub_usage_version: 0,
             hub_session_days: None,
             hub_title_owner: None,
@@ -3827,6 +3837,7 @@ impl TrayApp {
         self.live_rate = live_rate::Tracker::default();
         self.hub_observed_at = None;
         self.hub_stale = false;
+        self.collection_error = None;
         self.hub_session_days = None;
         self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
         self.hub_title_names = None;
@@ -4012,6 +4023,7 @@ impl eframe::App for TrayApp {
                     }
                     self.hub_observed_at = Some(Utc::now());
                     self.hub_stale = false;
+                    self.collection_error = None;
                     publish_hub = true;
                     let archived = archived.map(|day| *day);
                     self.snapshot = Some(snapshot);
@@ -4213,6 +4225,7 @@ impl eframe::App for TrayApp {
                 }
                 Update::Error(message) => {
                     self.message = Some(message);
+                    self.collection_error = Some(message);
                     if !self.hub_stale && self.hub_observed_at.is_some() {
                         self.dashboard_window.invalidate_activity_frame();
                         self.hub_stale = true;
@@ -4221,6 +4234,7 @@ impl eframe::App for TrayApp {
                 }
             }
         }
+        self.poll_support_report();
         if let Some(settings) = &mut self.android_sync {
             publish_hub |= settings.poll(ctx, &mut self.hub);
         }
@@ -4343,6 +4357,12 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Plugins, ctx);
                     self.set_visible(ctx, true);
                     self.report_plugins_after_draw = true;
+                }
+                Action::SupportReport => {
+                    self.settings.open_general();
+                    self.set_page(Page::Settings, ctx);
+                    self.support_report
+                        .generate(ctx, self.collection_settings.config());
                 }
                 Action::Language(choice) if self.benchmark => {
                     self.settings.open_general();
