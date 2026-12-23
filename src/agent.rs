@@ -218,6 +218,16 @@ impl Scan {
     }
 }
 
+/// Sending a scan again is cheap. A failed scan has to read all the logs again.
+fn next_retry(last: Duration, scanned: bool, interval: Duration) -> Duration {
+    let longest = if scanned {
+        Duration::from_secs(30)
+    } else {
+        interval
+    };
+    (last * 2).min(longest)
+}
+
 async fn share(
     mut collect: impl AsyncFnMut() -> io::Result<Value>,
     mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
@@ -267,7 +277,7 @@ async fn share(
             Err(error) => {
                 eprintln!("{error} Retrying.");
                 let delay = retry;
-                retry = (retry * 2).min(Duration::from_secs(30));
+                retry = next_retry(retry, waiting.is_some(), interval);
                 delay.min(interval)
             }
         };
@@ -380,6 +390,18 @@ mod tests {
         assert!(scan.is_current(interval, at, today));
         assert!(!scan.is_current(interval, at + interval, today));
         assert!(!scan.is_current(interval, at, today.succ_opt().unwrap()));
+    }
+
+    #[test]
+    fn a_scan_that_keeps_failing_waits_for_the_interval() {
+        let interval = Duration::from_secs(300);
+        let longest = |scanned| {
+            (0..20).fold(Duration::from_secs(1), |last, _| {
+                next_retry(last, scanned, interval)
+            })
+        };
+        assert_eq!(longest(true), Duration::from_secs(30));
+        assert_eq!(longest(false), interval);
     }
 
     #[test]

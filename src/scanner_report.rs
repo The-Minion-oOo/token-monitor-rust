@@ -9,6 +9,18 @@ use std::collections::BTreeMap;
 ))]
 use std::path::{Path, PathBuf};
 
+/// How long to wait after a number of failures in a row. The wait doubles up to 64 times
+/// the first one, because a report in an unknown format fails the same way every time.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn retry_after(first: std::time::Duration, failures: u32) -> std::time::Duration {
+    first * (1 << failures.saturating_sub(1).min(6))
+}
+
 /// The folders with the logs that Codex and Claude write.
 #[cfg(any(
     windows,

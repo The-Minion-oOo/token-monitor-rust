@@ -7,7 +7,7 @@ pub(crate) use crate::scanner_report::{
 use crate::scanner_report::{
     Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
     WindowBatch, add_cost, read_matched_model_report, read_model_report,
-    read_model_report_with_coverage, scanner_tool,
+    read_model_report_with_coverage, retry_after, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -1608,6 +1608,7 @@ struct DetailDemand {
     explicit: bool,
     /// When the view first missed usage written since its last scan.
     behind: Option<Instant>,
+    failures: u32,
 }
 
 impl DetailDemand {
@@ -1618,6 +1619,7 @@ impl DetailDemand {
             due: view.map(|_| now),
             explicit: view.is_some(),
             behind: None,
+            failures: 0,
         };
     }
 
@@ -2138,6 +2140,8 @@ impl Collector {
                 let mut models_current = ModelWatch::Off as u8;
                 let mut published_prices = [None; 2];
                 let mut unmatched_scans = [0_u8; 2];
+                let mut today_failures = 0;
+                let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_shared_titles = None;
                 let mut titles = TitleCache::default();
@@ -2312,6 +2316,7 @@ impl Collector {
                                 models,
                                 counters,
                             }) => {
+                                today_failures = 0;
                                 models_current = ModelWatch::Off as u8;
                                 let rate = enabled.then_some(RateReport {
                                     counters,
@@ -2385,7 +2390,9 @@ impl Collector {
                                 if let Some(outcome) = full_scan.fail() {
                                     send(Update::FullScan(outcome));
                                 }
-                                next_today = Instant::now() + RETRY;
+                                today_failures += 1;
+                                let wait = retry_after(RETRY, today_failures);
+                                next_today = Instant::now() + wait.min(interval);
                                 force_today = true;
                             }
                         }
@@ -2570,7 +2577,7 @@ impl Collector {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
                             details[index].behind = None;
-                            let delay = match &result {
+                            let failed = match &result {
                                 Err(_)
                                 | Ok(DetailReport::Activity(ActivityReport {
                                     warning: Some(_),
@@ -2582,19 +2589,23 @@ impl Collector {
                                             warning: Some(_), ..
                                         }),
                                     ..
-                                }) => Some(HISTORY_RETRY),
-                                Ok(DetailReport::ModelTrends { report, .. })
-                                    if report.pricing_error.is_some() =>
-                                {
-                                    Some(HISTORY_RETRY)
+                                }) => true,
+                                Ok(DetailReport::ModelTrends { report, .. }) => {
+                                    report.pricing_error.is_some()
                                 }
+                                Ok(_) => false,
+                            };
+                            let failures = &mut details[index].failures;
+                            *failures = if failed { *failures + 1 } else { 0 };
+                            let delay = match &result {
+                                _ if failed => Some(retry_after(HISTORY_RETRY, *failures)),
                                 Ok(DetailReport::Sessions(index)) if index.more_titles => {
                                     Some(HISTORY_QUIET)
                                 }
                                 Ok(DetailReport::DashboardWork(report)) if report.more_titles => {
                                     Some(HISTORY_QUIET)
                                 }
-                                Ok(_) => (!smart).then_some(interval),
+                                _ => (!smart).then_some(interval),
                             };
                             send(Update::Detail {
                                 surface,
@@ -2682,8 +2693,10 @@ impl Collector {
                             models_scanned = Some(Instant::now());
                             let delay = if succeeded && settled {
                                 (!smart).then_some(interval)
-                            } else {
+                            } else if succeeded {
                                 Some(HISTORY_RETRY)
+                            } else {
+                                Some(retry_after(HISTORY_RETRY, (*misses).into()))
                             };
                             delay.map(|delay| Instant::now() + delay)
                         };
@@ -2787,18 +2800,16 @@ impl Collector {
                                         ));
                                     }
                                     complete = saved;
-                                    let delay = if saved {
-                                        (!smart).then_some(config.trend_interval.max(interval))
-                                    } else {
-                                        Some(HISTORY_RETRY)
-                                    };
-                                    next_history = delay.map(|delay| Instant::now() + delay);
                                 }
-                                Err(message) => {
-                                    send(Update::HistoryError(message));
-                                    next_history = Some(Instant::now() + HISTORY_RETRY);
-                                }
+                                Err(message) => send(Update::HistoryError(message)),
                             }
+                            history_failures = if complete { 0 } else { history_failures + 1 };
+                            let delay = if complete {
+                                (!smart).then_some(config.trend_interval.max(interval))
+                            } else {
+                                Some(retry_after(HISTORY_RETRY, history_failures))
+                            };
+                            next_history = delay.map(|delay| Instant::now() + delay);
                             let outcome = if complete {
                                 FullScan::Done
                             } else {
@@ -3450,6 +3461,15 @@ mod tests {
         detail.select(None, 2, start);
         detail.changed(start, start);
         assert!(detail.due.is_none());
+    }
+
+    #[test]
+    fn a_scan_that_keeps_failing_is_repeated_less_and_less() {
+        let waits = [1, 2, 3, 7, 8, u32::MAX].map(|count| retry_after(HISTORY_RETRY, count));
+        assert_eq!(
+            waits.map(|wait| wait.as_secs()),
+            [30, 60, 120, 1920, 1920, 1920]
+        );
     }
 
     #[test]

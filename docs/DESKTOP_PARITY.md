@@ -17,7 +17,7 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 
 ## Collection on macOS and Linux
 
-Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes.
+Both apps check the Codex and Claude Code logs every 60 seconds. The check compares file names, sizes and times without opening the files. The scanner runs when something changed, on a new day, after Refresh, and at least every 30 minutes. A scan that keeps failing is repeated less often each time.
 
 ## Codex account switching
 

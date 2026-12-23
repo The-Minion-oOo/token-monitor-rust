@@ -1,5 +1,5 @@
 use crate::hub_wire::local_zone;
-use crate::scanner_report::{Tool, transcript_roots};
+use crate::scanner_report::{Tool, retry_after, transcript_roots};
 use chrono::{Local, NaiveDate};
 use std::ffi::OsString;
 use std::fs;
@@ -25,10 +25,10 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
-    /// Whether a scan now would report the same usage as the one after `self`.
-    pub(crate) fn covers(&self, now: &Self) -> bool {
+    /// Whether a scan now would end like the one after `self`, which counts for `valid`.
+    pub(crate) fn covers(&self, now: &Self, valid: Duration) -> bool {
         (self.day, &self.zone, self.files) == (now.day, &now.zone, now.files)
-            && now.at.saturating_duration_since(self.at) < LONGEST_SKIP
+            && now.at.saturating_duration_since(self.at) < valid
     }
 }
 
@@ -106,8 +106,9 @@ fn folder(path: &Path) -> u64 {
 }
 
 /// Checks the sources at every interval and scans them when they changed or a refresh is asked
-/// for. `scan` also tells whether its result is complete. `publish` receives nothing for a check
-/// without a change, and returns false once nobody listens.
+/// for. `scan` also tells whether its result is complete. If it is not, the next scans of the
+/// same files wait longer each time. `publish` receives nothing for a check that confirms the
+/// last usage, and returns false once nobody listens.
 pub(crate) async fn collect<T>(
     sources: &Sources,
     mut scan: impl AsyncFnMut() -> io::Result<(T, bool)>,
@@ -115,18 +116,31 @@ pub(crate) async fn collect<T>(
     mut publish: impl FnMut(io::Result<Option<T>>) -> bool,
     interval: Duration,
 ) {
-    let mut scanned: Option<Stamp> = None;
+    let mut scanned: Option<(Stamp, Duration)> = None;
+    let mut failures = 0;
+    let mut failed = false;
     loop {
         // Read before the scan, so usage written during it counts as a change.
         let stamp = sources.stamp();
-        let update = if scanned.as_ref().is_some_and(|last| last.covers(&stamp)) {
-            Ok(None)
+        let known = scanned
+            .as_ref()
+            .is_some_and(|(last, valid)| last.covers(&stamp, *valid));
+        let update = if known {
+            (!failed).then_some(Ok(None))
         } else {
             let result = scan().await;
-            scanned = matches!(result, Ok((_, true))).then_some(stamp);
-            result.map(|(usage, _)| Some(usage))
+            failed = result.is_err();
+            let valid = if matches!(result, Ok((_, true))) {
+                failures = 0;
+                LONGEST_SKIP
+            } else {
+                failures += 1;
+                retry_after(interval, failures).min(LONGEST_SKIP)
+            };
+            scanned = Some((stamp, valid));
+            Some(result.map(|(usage, _)| Some(usage)))
         };
-        if !publish(update) {
+        if update.is_some_and(|update| !publish(update)) {
             return;
         }
         tokio::select! {
@@ -152,13 +166,13 @@ mod tests {
             _ => None,
         });
         let empty = sources.stamp();
-        assert!(empty.covers(&sources.stamp()));
+        assert!(empty.covers(&sources.stamp(), LONGEST_SKIP));
 
         let mut known = empty;
         let mut changed = |step: &str| {
             let next = sources.stamp();
-            assert!(!known.covers(&next), "{step}");
-            assert!(next.covers(&sources.stamp()), "{step}");
+            assert!(!known.covers(&next, LONGEST_SKIP), "{step}");
+            assert!(next.covers(&sources.stamp(), LONGEST_SKIP), "{step}");
             known = next;
         };
         for file in [
@@ -195,7 +209,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "{}\n").unwrap();
         }
-        assert!(known.covers(&sources.stamp()));
+        assert!(known.covers(&sources.stamp(), LONGEST_SKIP));
     }
 
     #[test]
@@ -210,7 +224,7 @@ mod tests {
         let scan = async || {
             scans += 1;
             match scans {
-                // Without prices the next check tries again, and so it does after a failure.
+                // Without prices a check tries again soon, and so it does after a failure.
                 1 => Ok((scans, false)),
                 2 => Err(io::Error::other("generated failure")),
                 _ => Ok((scans, true)),
@@ -255,12 +269,37 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_that_keeps_failing_is_repeated_less_and_less() {
+        let (_ask, refresh) = mpsc::channel(1);
+        let interval = Duration::from_millis(20);
+        let started = Instant::now();
+        let mut failures = 0;
+        let publish = |update: io::Result<Option<()>>| {
+            assert!(update.is_err());
+            failures += 1;
+            failures < 4
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(collect(
+                &Sources(Vec::new()),
+                async || Err(io::Error::other("generated format")),
+                refresh,
+                publish,
+                interval,
+            ));
+        assert!(started.elapsed() >= interval * (1 + 2 + 4));
+    }
+
+    #[test]
     fn a_new_day_a_new_zone_or_a_long_wait_needs_a_scan() {
         let known = Sources(Vec::new()).stamp();
         let later = |change: fn(&mut Stamp)| {
             let mut now = known.clone();
             change(&mut now);
-            known.covers(&now)
+            known.covers(&now, LONGEST_SKIP)
         };
         assert!(later(|now| now.at += LONGEST_SKIP - Duration::from_secs(1)));
         assert!(!later(|now| now.at += LONGEST_SKIP));
