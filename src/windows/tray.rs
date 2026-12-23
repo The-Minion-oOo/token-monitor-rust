@@ -3,8 +3,9 @@ use super::{
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Mark, Part, Reader},
-    currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings,
-    profile_json,
+    currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels,
+    limit_readings::Quota,
+    limit_settings, profile_json,
     surface::Rect,
     surface_facts::Facts,
 };
@@ -258,18 +259,31 @@ impl Layout {
     }
 }
 
-fn read_layout(path: &Path) -> io::Result<Layout> {
-    let layout: Layout = profile_json::read(path)?;
+/// What `tray-layout.json` holds. `items` is the custom icon.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct Saved {
+    #[serde(flatten)]
+    layout: Layout,
+    #[serde(
+        default,
+        deserialize_with = "composition::read_items",
+        skip_serializing_if = "Option::is_none"
+    )]
+    items: Option<Vec<composition::Item>>,
+}
+
+fn read_layout(path: &Path) -> io::Result<Saved> {
+    let saved: Saved = profile_json::read(path)?;
     PERIODS
-        .contains(&layout.period)
-        .then_some(layout)
+        .contains(&saved.layout.period)
+        .then_some(saved)
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 pub(super) struct Settings {
     path: PathBuf,
     pub(super) saved: Layout,
-    composing: bool,
+    items: Option<Vec<composition::Item>>,
     unreadable: bool,
     message: Option<&'static str>,
     presence_path: PathBuf,
@@ -283,7 +297,7 @@ impl Settings {
         let path = root.join("tray-layout.json");
         let (saved, message) = match read_layout(&path) {
             Ok(layout) => (layout, None),
-            Err(_) => (Layout::default(), Some("Could not read saved tray layout.")),
+            Err(_) => (Saved::default(), Some("Could not read saved tray layout.")),
         };
         let presence_path = root.join("tray-presence.json");
         let (presence, presence_message) = match profile_json::read::<Presence>(&presence_path) {
@@ -295,8 +309,8 @@ impl Settings {
         };
         Self {
             path,
-            saved,
-            composing: false,
+            saved: saved.layout,
+            items: saved.items,
             unreadable: message.is_some(),
             message,
             presence_path,
@@ -330,22 +344,37 @@ impl Settings {
     }
 
     fn label(&self) -> &'static str {
-        let preset = self.saved.display_preset().filter(|_| !self.composing);
+        let preset = self.saved.display_preset();
         DISPLAY_LABELS[preset.unwrap_or(DISPLAY_PRESETS.len())]
     }
 
-    fn ui(&mut self, ui: &mut Ui, rows: &[String], parts: &[Part]) -> bool {
-        let previous = self.saved;
-        let mut next = previous;
+    fn items(&self) -> Vec<composition::Item> {
+        self.items.clone().unwrap_or_else(composition::first_items)
+    }
+
+    fn ui(&mut self, ui: &mut Ui, rows: &[String], parts: &[Part], quotas: &[Quota]) -> bool {
+        let previous = (self.saved, self.items.clone());
+        let (mut next, mut items) = previous.clone();
         let mut chosen = false;
         if let Some(index) = menu(ui, "Tray text", self.label(), DISPLAY_LABELS.into_iter()) {
-            let preset = DISPLAY_PRESETS.get(index);
-            self.composing = preset.is_none();
             chosen = true;
-            next = preset.map_or(next, |(_, layout)| *layout);
+            next = DISPLAY_PRESETS.get(index).map_or(
+                Layout {
+                    drawn: Some(Drawn::Custom),
+                    ..next
+                },
+                |(_, layout)| *layout,
+            );
         }
-        self.composing |= next.display_preset().is_none();
-        if self.composing {
+        if next.display_preset().is_none() {
+            if let Some(edited) = composition::editor(ui, "tray-items", &self.items(), quotas) {
+                items = Some(edited);
+            }
+            note(
+                ui,
+                "The tray icon is small, so one to three items work best.",
+            );
+            ui.strong("Tooltip and menu");
             let periods = PERIODS.map(|period| (period, period.label()));
             chosen |= choices(ui, "Usage range", &mut next.period, &periods);
             switch_row(ui, "Show tokens", &mut next.tokens);
@@ -361,9 +390,13 @@ impl Settings {
                     "Shows recent limits recorded by Codex. Values expire after 15 minutes or when the limit window resets.",
                 );
             }
+            if (next, &items) != (previous.0, &previous.1) {
+                // An edited layout stays custom when its rows match a preset.
+                next.drawn = Some(Drawn::Custom);
+            }
         }
-        if next != previous || (self.unreadable && chosen) {
-            self.save(next);
+        if (next, &items) != (previous.0, &previous.1) || (self.unreadable && chosen) {
+            self.save_with(next, items);
         }
         if let Some(message) = self.message {
             ui.label(phrase(ui, message));
@@ -373,7 +406,7 @@ impl Settings {
         } else {
             ui.label(phrase(ui, "Live preview"));
         }
-        if rows.is_empty() {
+        if rows.is_empty() && self.saved.drawn.is_none() {
             ui.monospace(phrase(ui, "Icon only"));
         }
         for row in rows {
@@ -383,10 +416,15 @@ impl Settings {
             ui,
             "Hover over the tray icon for a quick view. Right-click it for every row.",
         );
-        self.saved != previous
+        (self.saved, &self.items) != (previous.0, &previous.1)
     }
 
     fn save(&mut self, layout: Layout) -> bool {
+        self.save_with(layout, self.items.clone())
+    }
+
+    fn save_with(&mut self, layout: Layout, items: Option<Vec<composition::Item>>) -> bool {
+        let layout = Saved { layout, items };
         let result = profile_json::save(&self.path, &layout, &mut self.unreadable, read_layout);
         let Ok(saved) = result else {
             self.message = Some("Could not save the tray layout.");
@@ -395,7 +433,8 @@ impl Settings {
         let (loaded, message) = saved.outcome();
         let written = loaded.is_none();
         self.message = message;
-        self.saved = loaded.unwrap_or(layout);
+        let saved = loaded.unwrap_or(layout);
+        (self.saved, self.items) = (saved.layout, saved.items);
         written
     }
 
@@ -403,7 +442,7 @@ impl Settings {
         let previous = self.saved;
         let current = previous.display_preset() == layout.display_preset();
         if self.unreadable || !current {
-            self.composing &= !self.save(layout);
+            self.save(layout);
         }
         self.saved != previous
     }
@@ -728,7 +767,13 @@ impl Surface {
         saved
     }
 
-    pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
+    /// Returns whether the tray now needs other readings.
+    pub(super) fn settings_ui(
+        &mut self,
+        ui: &mut Ui,
+        chrome: &mut Chrome,
+        quotas: &[Quota],
+    ) -> bool {
         let wanted = self.wants();
         let mut presence = self.presence();
         let mut summary = String::from(phrase(ui, self.settings.label()));
@@ -744,7 +789,7 @@ impl Surface {
         );
         surface(ui, presence.show_icon, |ui| {
             card(ui, "Content", |ui| {
-                if self.settings.ui(ui, &self.rows, &self.parts) {
+                if self.settings.ui(ui, &self.rows, &self.parts, quotas) {
                     self.commands.sync_display(self.settings.saved);
                     self.invalidate();
                     ui.ctx().request_repaint();
@@ -788,7 +833,9 @@ impl Surface {
     /// The Codex quota, the Claude quota and the live rate, when it shows them.
     pub(super) fn wants(&self) -> [bool; 3] {
         let layout = self.settings.saved;
-        let mut wanted = layout.drawn.map_or([false; 3], |drawn| drawn.wants(&[]));
+        let mut wanted = layout
+            .drawn
+            .map_or([false; 3], |drawn| drawn.wants(&self.settings.items()));
         wanted[0] |= layout.quota;
         wanted
     }
@@ -837,7 +884,7 @@ impl Surface {
                 show_used: style.show_used,
                 now: Utc::now(),
             };
-            reader.resolve(drawn, &[], false)
+            reader.resolve(drawn, &self.settings.items(), false)
         });
         let (windows, expiry) =
             quota
@@ -1323,8 +1370,44 @@ mod tests {
         let layout = read(old);
         assert_eq!(layout.drawn, None);
         assert_eq!(serde_json::to_string(&layout).unwrap(), old);
+        let newer = read(
+            r#"{"period":"today","drawn":"custom","items":[{"style":"hologram"},{"style":"dot"}]}"#,
+        );
+        assert_eq!(newer.display_preset(), None);
+        assert_eq!(Settings::open(root.path()).items().len(), 1);
         let newer = read(r#"{"period":"month","tokens":true,"cost":false,"drawn":"hologram"}"#);
         assert_eq!(newer, Layout::combined(Period::Month, true, false));
+    }
+
+    #[test]
+    fn a_custom_icon_keeps_its_items_and_older_custom_rows_keep_the_app_icon() {
+        use crate::desktop_look::rows::drawn;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tray-layout.json");
+        let old = r#"{"period":"today","tokens":true,"cost":false,"byTool":true,"quota":false}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut settings = Settings::open(root.path());
+        assert_eq!(settings.label(), "Custom…");
+        assert_eq!(settings.items(), composition::first_items());
+        let labels = drawn(|ui| assert!(!settings.ui(ui, &[], &[], &[])));
+        for label in ["Token Monitor icon", "Add display item", "Usage range"] {
+            assert!(labels.contains_key(label), "{label}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+        let items = composition::tests::every_style()[..12].to_vec();
+        let custom = Layout {
+            drawn: Some(Drawn::Custom),
+            ..Layout::combined(Period::Today, true, false)
+        };
+        assert!(settings.save_with(custom, Some(items.clone())));
+        let mut reopened = Settings::open(root.path());
+        assert_eq!((reopened.saved, reopened.items()), (custom, items.clone()));
+        assert_eq!(reopened.label(), "Custom…");
+        // Another choice keeps the items for the next time.
+        assert!(reopened.apply_display(Layout::default()));
+        assert_eq!(Settings::open(root.path()).items(), items);
     }
 
     #[test]

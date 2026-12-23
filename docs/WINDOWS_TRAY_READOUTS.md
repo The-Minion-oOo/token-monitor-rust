@@ -1,6 +1,6 @@
 # Windows tray readouts
 
-From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for per-tool rows and local Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app.
+From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for [my own icon](#custom-icon), per-tool rows, and local Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app.
 
 In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, the taskbar icon always shows and closing the main window quits the app, even with the Edge Dock on. An open Dashboard keeps it running until that closes too. [Tray-only mode](#window-presentation)
 
@@ -58,6 +58,12 @@ Six more choices draw the icon itself with the readings:
 The tooltip and menu say the same in words. Percentages follow Used or Remaining in AI Tool Limits. The text and bars are black or white to match the taskbar. The icon changes only when its content, colours, or size changes, and Windows gets the old one back each time. Without a reading the app icon returns.
 
 Limits come from readings the app already has, so a drawn icon never starts a provider request. Javis also puts the tool's logo beside the bars. A Windows tray icon is square, so I use the whole square for the readings. Tests draw each icon off screen from 16 to 48 pixels and count the Windows handles after 300 changes. I haven't checked it on a real taskbar yet. At 100% scaling the live rate's unit is hard to read.
+
+## Custom icon
+
+**Custom…** in **Tray text** and **Bubble display** opens the same editor. The tray and the bubble each keep their own items, and picking another display keeps them for later. [Items and options](WINDOWS_FLOATING_BUBBLE.md#drawn-displays)
+
+The tray wraps the items over up to three lines and scales them to the icon, so one to three work best. **Tooltip and menu** below the editor holds the text rows. Custom rows saved before this change load as they were and keep the app icon until I add items.
 
 ## Edge Dock from the tray
 

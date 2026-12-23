@@ -22,7 +22,7 @@ The other choices replace the text with a small drawing, 24 DIPs high. The bubbl
 | Limit bars: first two tools | One bar for each tool |
 | Custom… | Up to 12 items in my order |
 
-**Custom…** offers the app or tool icon, one or two bars, percentages, reset times, tokens, cost, the live rate, my own text, spacers, and a dot. Click an item to pick the tool, quota window, range, format, or font. The percentages follow Used or Remaining in AI Tool Limits unless an item picks its own. Text without a reading shows as faint dashes.
+**Custom…** offers the app or tool icon, one or two bars, percentages, reset times, tokens, cost, the live rate, my own text, spacers, and a dot. Click an item to pick the tool, quota window, range, format, or font. The percentages follow Used or Remaining in AI Tool Limits unless an item picks its own. Text without a reading shows as faint dashes. The tray icon uses [the same editor](WINDOWS_TRAY_READOUTS.md#custom-icon) with its own items.
 
 Limits come from readings the app already has, so choosing one never starts a provider request. The bubble shows **Σ** until there is a reading. A countdown updates when its minute or hour changes.
 
