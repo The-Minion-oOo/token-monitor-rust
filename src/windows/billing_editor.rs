@@ -2,6 +2,7 @@
 //! form. Whatever holds it draws the frame around it and carries out the [`Outcome`].
 
 use super::appearance::Palette;
+use super::billing_calendar;
 use super::billing_cards as cards;
 use super::billing_services::{self as services, Account, CUSTOM, SERVICES};
 use super::billing_summary::Data;
@@ -19,6 +20,7 @@ use chrono::NaiveDate;
 use eframe::egui::{
     self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 /// Closing the editor, as a way out of it. The others are named by the record they open.
@@ -290,7 +292,15 @@ impl Plan {
                     .labelled_by(title);
             });
         }
-        field(ui, "First charge", &mut self.start, DATE);
+        let start = &mut self.start;
+        date_field(
+            ui,
+            "First charge",
+            start,
+            None,
+            NaiveDate::MIN..=today,
+            today,
+        );
         if latest {
             let mut renewing = self.renewing;
             let states = [(true, "Renewing"), (false, "Cancelled")];
@@ -320,12 +330,19 @@ impl Plan {
             }
         } else {
             let auto = automatic.then_some((icons::UNDO, "Auto"));
-            if field_with(ui, label, &mut self.date, DATE, auto) {
+            let first = date(&self.start).and_then(|start| start.succ_opt());
+            let days = first.unwrap_or(NaiveDate::MIN)..=NaiveDate::MAX;
+            let typed = !self.date.is_empty();
+            let pressed = date_field(ui, label, &mut self.date, auto, days, today);
+            if pressed {
                 self.date.clear();
                 self.dated = false;
-                if renews {
-                    self.moved = None;
-                }
+            } else if typed && self.date.is_empty() {
+                // Emptied by hand, so the field stays for another date.
+                self.dated = true;
+            }
+            if typed && self.date.is_empty() && renews {
+                self.moved = None;
             }
         }
     }
@@ -1223,7 +1240,8 @@ impl Editor {
         }
         let entry = &mut self.entry;
         rows::sheet(ui, |ui| {
-            field(ui, "Date", &mut entry.date, DATE);
+            let day = &mut entry.date;
+            date_field(ui, "Date", day, None, NaiveDate::MIN..=today, today);
             field(ui, "Paid", &mut entry.paid, "0.00");
             let currency = &mut entry.credit_currency;
             money_field(ui, "Credited", &mut entry.credit, "Optional", currency);
@@ -1628,16 +1646,22 @@ fn edit(ui: &mut Ui, value: &mut String, hint: &str, width: f32, title: egui::Id
 }
 
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
-    field_with(ui, label, value, hint, None);
+    let taken = rows::text_width(ui, phrase(ui, label)) + 34.0;
+    let width = (ui.available_width() - taken).max(150.0);
+    rows::row(ui, label, None, width, |ui, title| {
+        edit(ui, value, hint, width, title);
+    });
 }
 
-/// A row that ends in a field and maybe a link. Returns true when the link is pressed.
-fn field_with(
+/// A row with a date that is typed or picked from a month, and maybe a link. Returns true when
+/// the link is pressed.
+fn date_field(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
-    hint: &str,
     action: Option<(Icon, &str)>,
+    days: RangeInclusive<NaiveDate>,
+    today: NaiveDate,
 ) -> bool {
     let link_width = action.map_or(0.0, |(_, name)| {
         rows::text_width(ui, phrase(ui, name)) + 34.0
@@ -1647,7 +1671,12 @@ fn field_with(
     let mut pressed = false;
     rows::row(ui, label, None, width, |ui, title| {
         pressed = action.is_some_and(|(icon, name)| link(ui, icon, name).clicked());
-        edit(ui, value, hint, width - link_width, title);
+        let chosen = date(value);
+        if let Some(day) = billing_calendar::pick(ui, chosen, days, today) {
+            *value = day.to_string();
+        }
+        let gap = ui.spacing().item_spacing.x;
+        edit(ui, value, DATE, width - link_width - 20.0 - gap, title);
     });
     pressed
 }

@@ -308,3 +308,85 @@ fn an_account_holds_one_record_of_each_kind() {
     // The record itself does not stand in its own way.
     assert!(build(&mut edit(&records[0]), &records, &accounts).is_ok());
 }
+
+#[test]
+fn a_date_is_picked_from_a_month_and_clearing_it_means_auto() {
+    let today = day(TODAY);
+    let saved = plan(json!({"nextRenewalOverride": "2026-02-20"}));
+    let mut editor = edit(&saved);
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let draw = |editor: &mut Editor, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(420.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| editor.plans[0].ui(ui, true, today));
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap().nodes
+    };
+    let act = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str, action| {
+        let mut named = nodes.iter().filter(|(_, node)| node.label() == Some(name));
+        let (target, node) = named.next_back().unwrap_or_else(|| panic!("no {name}"));
+        assert!(!node.is_disabled(), "{name}");
+        vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: *target,
+                data: None,
+            },
+        )]
+    };
+    let click = egui::accesskit::Action::Click;
+    draw(&mut editor, Vec::new());
+    let nodes = draw(&mut editor, Vec::new());
+    // The last one belongs to the next charge.
+    draw(&mut editor, act(&nodes, "Pick a date", click));
+    let nodes = draw(&mut editor, Vec::new());
+    let next = Language::English.date(day("2026-02-23"));
+    draw(&mut editor, act(&nodes, &next, click));
+    assert_eq!(editor.plans[0].date, "2026-02-23");
+    let picked = save(&mut editor).unwrap();
+    assert_eq!(picked.next_renewal(today), Some(day("2026-02-23")));
+
+    let nodes = draw(&mut editor, Vec::new());
+    assert!(!nodes.iter().any(|(_, node)| node.label() == Some(&next)));
+    let field = nodes.iter().filter(|(_, node)| {
+        node.role() == egui::accesskit::Role::TextInput && node.value() == Some("2026-02-23")
+    });
+    let field = field.map(|(id, _)| *id).next().unwrap();
+    let focus = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Focus,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: field,
+        data: None,
+    };
+    draw(
+        &mut editor,
+        vec![egui::Event::AccessKitActionRequest(focus)],
+    );
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    draw(
+        &mut editor,
+        vec![
+            key(egui::Key::A, egui::Modifiers::COMMAND),
+            key(egui::Key::Backspace, egui::Modifiers::NONE),
+        ],
+    );
+    let plan = &editor.plans[0];
+    assert_eq!(
+        (plan.date.as_str(), plan.dated, plan.moved),
+        ("", true, None)
+    );
+    let cleared = save(&mut editor).unwrap();
+    assert_eq!(cleared.periods[0].terms.next_renewal_override, None);
+    assert_eq!(cleared.next_renewal(today), Some(day("2026-02-28")));
+}

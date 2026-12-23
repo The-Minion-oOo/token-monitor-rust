@@ -9,6 +9,7 @@ use crate::desktop_look::{Look, bold, font, icons, rows};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use serde::Serialize;
+use std::ops::RangeInclusive;
 
 const ROW: f32 = 47.0;
 
@@ -82,16 +83,8 @@ impl Calendar {
                 let shown = self.start(today);
                 ui.label(bold(ui, language.month(shown)).size(13.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (icon, name, control) in [
-                        (icons::CHEVRON_RIGHT, "Next month", Control::Later),
-                        (icons::CHEVRON_LEFT, "Previous month", Control::Earlier),
-                    ] {
-                        let there = adjacent(shown, matches!(control, Control::Later)).is_some();
-                        let button =
-                            ui.add_enabled_ui(there, |ui| rows::icon_button(ui, icon, name));
-                        if button.inner.clicked() {
-                            self.apply(today, control);
-                        }
+                    if let Some(month) = month_buttons(ui, shown) {
+                        self.move_to(month);
                     }
                 });
             });
@@ -284,6 +277,106 @@ fn month_grid(
         });
     }
     picked
+}
+
+/// A button that opens a month to pick one of `days` from. Returns the picked one.
+pub(super) fn pick(
+    ui: &mut Ui,
+    chosen: Option<NaiveDate>,
+    days: RangeInclusive<NaiveDate>,
+    today: NaiveDate,
+) -> Option<NaiveDate> {
+    const CELL: f32 = 26.0;
+    let button = rows::icon_button(ui, icons::CALENDAR, "Pick a date");
+    let id = button.id.with("month");
+    if button.clicked() {
+        let month = first_of_month(chosen.unwrap_or(today));
+        ui.data_mut(|data| data.insert_temp(id, month));
+    }
+    let popup = egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(7.0 * CELL);
+    let shown = popup.show(|ui| {
+        let language = desktop_locale::language(ui);
+        let look = Look::of(ui);
+        let mut month = ui
+            .data(|data| data.get_temp(id))
+            .unwrap_or_else(|| first_of_month(today));
+        ui.set_width(7.0 * CELL);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.horizontal(|ui| {
+            ui.set_min_height(24.0);
+            ui.add_space(6.0);
+            ui.label(bold(ui, language.month(month)).size(12.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(next) = month_buttons(ui, month) {
+                    month = next;
+                    ui.data_mut(|data| data.insert_temp(id, next));
+                }
+            });
+        });
+        let start_pad = month.weekday().num_days_from_monday();
+        let (_, area) = ui.allocate_space(vec2(7.0 * CELL, 7.0 * CELL));
+        let place = |row: u32, column: u32| {
+            let from = area.min + CELL * vec2(column as f32, row as f32);
+            Rect::from_min_size(from, Vec2::splat(CELL))
+        };
+        let text = |ui: &Ui, rect: Rect, text: &str, color| {
+            let (at, small) = (Align2::CENTER_CENTER, font(ui, 11.0));
+            ui.painter().text(rect.center(), at, text, small, color);
+        };
+        for (column, name) in language.phrase("M T W T F S S").split(' ').enumerate() {
+            text(ui, place(0, column as u32), name, look.muted);
+        }
+        let mut picked = None;
+        for (offset, day) in month.iter_days().enumerate() {
+            if day.month() != month.month() {
+                break;
+            }
+            let index = start_pad + offset as u32;
+            let cell = place(1 + index / 7, index % 7).shrink(1.0);
+            let open = days.contains(&day);
+            let sense = if open { Sense::click() } else { Sense::hover() };
+            let response = ui.interact(cell, id.with(offset), sense);
+            let selected = Some(day) == chosen;
+            response.widget_info(|| {
+                let role = egui::Role::Button;
+                egui::WidgetInfo::selected(role, open, selected, language.date(day))
+            });
+            if selected {
+                ui.painter().rect_filled(cell, 6, look.overlay(0.14));
+            }
+            drawer::row_background(ui, &response, 6.0);
+            if day == today {
+                let line = Stroke::new(1.0, look.line(0.5));
+                ui.painter().rect_stroke(cell, 6, line, StrokeKind::Inside);
+            }
+            let color = if open { look.text } else { look.line(0.3) };
+            text(ui, cell, &day.day().to_string(), color);
+            if response.clicked() {
+                picked = Some(day);
+                ui.close();
+            }
+        }
+        picked
+    });
+    shown.and_then(|shown| shown.inner)
+}
+
+/// The buttons to the months beside `shown`, from right to left. Returns the pressed one.
+fn month_buttons(ui: &mut Ui, shown: NaiveDate) -> Option<NaiveDate> {
+    let mut pressed = None;
+    for (icon, name, later) in [
+        (icons::CHEVRON_RIGHT, "Next month", true),
+        (icons::CHEVRON_LEFT, "Previous month", false),
+    ] {
+        let month = adjacent(shown, later);
+        let button = ui.add_enabled_ui(month.is_some(), |ui| rows::icon_button(ui, icon, name));
+        if button.inner.clicked() {
+            pressed = month;
+        }
+    }
+    pressed
 }
 
 fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data<'_>) -> bool {
