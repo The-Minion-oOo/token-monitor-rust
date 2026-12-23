@@ -68,7 +68,6 @@ impl SessionView {
             .and_then(|process| process.state(now.timestamp_millis()));
         if let Some(state) = lease {
             live.state = state;
-            live.finished = false;
             live.context = live.context.filter(|_| state != State::Idle);
         }
         (live, item.and_then(|item| item.changes_after(now)))
@@ -98,7 +97,6 @@ impl SessionView {
                 live.state = other.state;
             }
         }
-        live.finished &= live.state == State::Idle;
         (live, changes)
     }
 
@@ -1476,7 +1474,6 @@ enum Opened {
 #[derive(Clone, Copy, Default)]
 struct RowLive<'a> {
     state: State,
-    finished: bool,
     context: Option<Context>,
     /// The last context size, which the cache note still names.
     size: Option<Context>,
@@ -1488,7 +1485,6 @@ impl<'a> RowLive<'a> {
     fn of(item: &'a HomeSession, now: DateTime<Utc>) -> Self {
         Self {
             state: item.state(now),
-            finished: item.finished(now),
             context: item.context(now),
             size: item.last_context(),
             cache_minutes: item.cache_minutes(now),
@@ -1498,7 +1494,7 @@ impl<'a> RowLive<'a> {
 
     fn name(self) -> Option<&'static str> {
         match self.state {
-            State::Idle => self.finished.then_some("Finished"),
+            State::Idle => None,
             state => Some(activity_name(state)),
         }
     }
@@ -1789,7 +1785,7 @@ fn context_color(left: u8, palette: Palette) -> Option<egui::Color32> {
     }
 }
 
-/// Marks a running, waiting or finished session on the corner of its tool's mark.
+/// Marks a running or waiting session on the corner of its tool's mark.
 fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palette) {
     let center = tool_mark + egui::vec2(4.0, 4.0);
     let paint = ui.painter();
@@ -1805,10 +1801,6 @@ fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palet
             let stroke = egui::Stroke::new(1.2, palette.panel);
             paint.vline(center.x, center.y - 2.2..=center.y + 0.5, stroke);
             paint.circle_filled(center + egui::vec2(0.0, 1.9), 0.7, palette.panel);
-        }
-        State::Idle if live.finished => {
-            let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-            icons::paint(paint, icons::CHECK, mark, palette.success());
         }
         State::Idle => {}
     }
@@ -3704,6 +3696,9 @@ mod tests {
         asked.projects = ["harbor-web".into()].into();
         let mut old = sample(Tool::Pi, "old", 3, &[("glm-5", 70)]);
         old.metadata.title = Some("Count the crates".into());
+        let mut ended = sample(Tool::Codex, "ended", 0, &[("gpt-5.5", 40)]);
+        ended.last_active_ms = busy.last_active_ms;
+        ended.metadata.title = Some("Paint the gate".into());
         let live = |state, tokens| crate::session_activity::Live {
             state,
             context: Some(Context {
@@ -3725,8 +3720,16 @@ mod tests {
                 setup("gpt-5.5", "low"),
                 live(State::Waiting, 60_000),
             ),
+            HomeSession::fixture(
+                &ended,
+                Setup::default(),
+                crate::session_activity::Live {
+                    finished: true,
+                    ..live(State::Idle, 20_000)
+                },
+            ),
         ];
-        let mut page = Page::new(vec![busy, asked, old], Default::default());
+        let mut page = Page::new(vec![busy, asked, old, ended], Default::default());
         page.recent = recent.into();
         let busy = page.name("Sort the shelves");
         assert!(
@@ -3736,6 +3739,10 @@ mod tests {
         assert!(busy.contains("6 calls · 300 tok/s"), "{busy}");
         assert!(busy.contains("75% of context used"), "{busy}");
         assert!(page.name("harbor-web").contains("Waiting for you"));
+        // A finished turn keeps its context here. Only Home marks it.
+        let ended = page.name("Paint the gate");
+        assert!(ended.contains("10% of context used"), "{ended}");
+        assert!(!ended.contains("Finished"), "{ended}");
         let texts = page.texts();
         for label in [
             "claude-haiku-4-5 +1 · high",
