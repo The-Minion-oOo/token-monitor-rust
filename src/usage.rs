@@ -1606,6 +1606,8 @@ struct DetailDemand {
     revision: u64,
     due: Option<Instant>,
     explicit: bool,
+    /// When the view first missed usage written since its last scan.
+    behind: Option<Instant>,
 }
 
 impl DetailDemand {
@@ -1615,11 +1617,23 @@ impl DetailDemand {
             revision,
             due: view.map(|_| now),
             explicit: view.is_some(),
+            behind: None,
         };
     }
 
     fn schedule(&mut self, due: Instant) {
         self.due = self.view.map(|_| due);
+    }
+
+    /// Waits for a pause in writing, but only for a bounded time.
+    fn changed(&mut self, due: Instant, now: Instant) {
+        let limit = *self.behind.get_or_insert(now) + BACKGROUND_WAIT;
+        self.schedule(due.min(limit));
+    }
+
+    fn overdue(&self, now: Instant) -> bool {
+        self.behind
+            .is_some_and(|since| now.duration_since(since) >= BACKGROUND_WAIT)
     }
 
     fn wake_if_idle(&mut self, due: Instant) {
@@ -2470,8 +2484,9 @@ impl Collector {
                             let index = surface.index();
                             let detail = details[index];
                             let due = detail.due.filter(|due| now >= *due)?;
-                            let can_scan =
-                                detail.explicit || (event_limit.is_none() && !interrupted());
+                            let can_scan = detail.explicit
+                                || (event_limit.is_none()
+                                    && (detail.overdue(now) || !interrupted()));
                             (can_scan && !detail_changed(index)).then_some((
                                 surface,
                                 detail.view?,
@@ -2483,8 +2498,10 @@ impl Collector {
                         let index = surface.index();
                         // Opening or refreshing the view gets one bounded attempt
                         // even during source activity. A queued change schedules a
-                        // follow-up scan after Today catches up.
-                        let explicit = std::mem::take(&mut details[index].explicit);
+                        // follow-up scan after Today catches up. A view that waited
+                        // long enough gets the same.
+                        let explicit = std::mem::take(&mut details[index].explicit)
+                            || details[index].overdue(now);
                         let cancelled = || {
                             stop_worker.load(Ordering::Relaxed)
                                 || detail_changed(index)
@@ -2552,6 +2569,7 @@ impl Collector {
                         details[index].due = if cancelled() {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
+                            details[index].behind = None;
                             let delay = match &result {
                                 Err(_)
                                 | Ok(DetailReport::Activity(ActivityReport {
@@ -2895,7 +2913,7 @@ impl Collector {
                             let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
                             next_today = (now + DEBOUNCE).min(limit);
                             for detail in &mut details {
-                                detail.schedule(next_today + HISTORY_QUIET);
+                                detail.changed(next_today + HISTORY_QUIET, now);
                             }
                         }
                         Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -3411,6 +3429,27 @@ mod tests {
         assert_eq!(spaced(Some(start), later), start + MODEL_SPACING);
         let quiet = start + MODEL_SPACING * 2;
         assert_eq!(spaced(Some(start), quiet), quiet);
+    }
+
+    #[test]
+    fn steady_writes_delay_an_open_view_only_for_a_bounded_time() {
+        let start = Instant::now();
+        let mut detail = DetailDemand::default();
+        detail.select(Some(DetailView::Sessions), 1, start);
+        for second in 0..60 {
+            let now = start + Duration::from_secs(second);
+            detail.changed(now + DEBOUNCE + HISTORY_QUIET, now);
+            if detail.due.is_some_and(|due| now >= due) {
+                break;
+            }
+        }
+        assert_eq!(detail.due, Some(start + BACKGROUND_WAIT));
+        assert!(detail.overdue(start + BACKGROUND_WAIT));
+
+        // A closed view stays idle.
+        detail.select(None, 2, start);
+        detail.changed(start, start);
+        assert!(detail.due.is_none());
     }
 
     #[test]
