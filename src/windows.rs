@@ -510,6 +510,22 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     }
 }
 
+/// Saves the next frame of the main window as a PNG. It reads the app's own frame, so
+/// the window needs neither focus nor a place on the active desktop.
+fn capture(ctx: &Context, path: PathBuf) {
+    let save = egui::ScreenshotCallback::new(move |frame| {
+        let size = [frame.width() as u32, frame.height() as u32];
+        let color = image::ExtendedColorType::Rgba8;
+        let saved = image::save_buffer(&path, frame.as_raw(), size[0], size[1], color);
+        emit_benchmark(BenchmarkEvent::Captured {
+            size: saved.is_ok().then_some(size),
+        });
+    });
+    let root = egui::ViewportId::ROOT;
+    ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Screenshot(save));
+    ctx.request_repaint_of(root);
+}
+
 fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -535,6 +551,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-main" => Action::SettingsSection(settings::Section::Main),
                 "settings-status" => Action::SettingsSection(settings::Section::Status),
                 "settings-import" => Action::SettingsSection(settings::Section::Import),
+                "settings-appearance" => Action::SettingsSection(settings::Section::Appearance),
                 "settings-appearance-colors" => Action::SettingsColors(false),
                 "settings-appearance-vendors" => Action::SettingsColors(true),
                 "settings-collection" => Action::SettingsSection(settings::Section::Collection),
@@ -924,6 +941,10 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     };
                     Action::Export(request)
                 }
+                line if line.starts_with("capture ") => {
+                    capture(&ctx, line["capture ".len()..].into());
+                    continue;
+                }
                 _ => {
                     let Some(query) = line.strip_prefix("search ") else {
                         continue;
@@ -944,6 +965,10 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    /// The size of a saved frame, or nothing when it could not be written.
+    Captured {
+        size: Option<[u32; 2]>,
+    },
     FullScan {
         outcome: FullScan,
     },
