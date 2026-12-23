@@ -1,5 +1,5 @@
 use crate::hub_wire::local_zone;
-use crate::scanner_report::{Tool, retry_after, transcript_roots};
+use crate::scanner_report::{Tool, claude_desktop_roots, retry_after, transcript_roots};
 use chrono::{Local, NaiveDate};
 use std::ffi::OsString;
 use std::fs;
@@ -52,21 +52,7 @@ impl Sources {
         for app in [".config", "Library/Application Support"] {
             roots.push(home.join(app).join("tokscale/headless/codex"));
         }
-        for app in [
-            "Library/Application Support/Claude",
-            "AppData/Roaming/Claude",
-            ".config/Claude",
-        ] {
-            roots.extend(
-                [
-                    "local-agent-mode-sessions",
-                    "claude-code-sessions",
-                    "IndexedDB/https_claude.ai_0.indexeddb.leveldb",
-                    "IndexedDB/https_claude.ai_0.indexeddb.blob",
-                ]
-                .map(|name| home.join(app).join(name)),
-            );
-        }
+        roots.extend(claude_desktop_roots(&home));
         Self(roots)
     }
 

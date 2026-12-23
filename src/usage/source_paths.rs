@@ -1,4 +1,5 @@
 use super::Tool;
+use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, claude_desktop_roots};
 use std::env;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
@@ -127,6 +128,7 @@ pub(super) fn watch_roots(home: &Path, catpaw: bool) -> Vec<PathBuf> {
     roots.extend(desktop_roots(home, &xdg));
     roots.extend(regional_roots(home, catpaw));
     roots.extend(cli_archive_roots(home, &xdg));
+    roots.extend(claude_desktop_roots(home));
     roots
         .into_iter()
         .filter_map(|p| std::path::absolute(p).ok())
@@ -617,6 +619,18 @@ pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
                 .iter()
                 .any(|part| part.eq_ignore_ascii_case("Tencent-Cloud.coding-copilot"));
     }
+    if CLAUDE_DESKTOP_SESSIONS
+        .iter()
+        .any(|name| root.ends_with(Path::new("Claude").join(name)))
+    {
+        let mut parts = relative
+            .iter()
+            .skip_while(|part| *part != ".claude")
+            .skip(1);
+        return parts
+            .next()
+            .is_some_and(|part| part == "projects" || part == "transcripts");
+    }
     if root.ends_with("catpaw-moon") || root.ends_with("catpaw-overseas") {
         return relative.components().count() == 1
             && relative
@@ -675,4 +689,36 @@ pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_desktop_changes_count_only_where_the_scanner_reads() {
+        let home = Path::new("C:/generated");
+        let roots = watch_roots(home, false);
+        let relevant = |path: &str| {
+            let path = home.join("AppData/Roaming/Claude").join(path);
+            roots.iter().any(|root| relevant_change(root, &path))
+        };
+        for path in [
+            "local-agent-mode-sessions/a/b/.claude/projects/p/session.jsonl",
+            "claude-code-sessions/a/.claude/transcripts/session.jsonl",
+            "IndexedDB/https_claude.ai_0.indexeddb.leveldb/000003.log",
+            "IndexedDB/https_claude.ai_0.indexeddb.blob/1/00/1",
+        ] {
+            assert!(relevant(path), "{path}");
+        }
+        for path in [
+            "claude-code-sessions/a/b/local_1.json",
+            "claude-code-sessions/a/.claude/settings.json",
+            "IndexedDB/another-site.indexeddb.leveldb/000003.log",
+            "Preferences",
+            "logs/main.log",
+        ] {
+            assert!(!relevant(path), "{path}");
+        }
+    }
 }

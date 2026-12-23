@@ -37,6 +37,41 @@ pub(crate) fn transcript_roots(codex_home: &Path, claude_home: &Path) -> [(Tool,
     ]
 }
 
+/// The scanner looks for Claude Desktop in these folders of the home on every system.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn claude_desktop_roots(home: &Path) -> impl Iterator<Item = PathBuf> {
+    [
+        "Library/Application Support/Claude",
+        "AppData/Roaming/Claude",
+        ".config/Claude",
+    ]
+    .into_iter()
+    .flat_map(move |app| {
+        CLAUDE_DESKTOP_SESSIONS
+            .into_iter()
+            .chain([
+                "IndexedDB/https_claude.ai_0.indexeddb.leveldb",
+                "IndexedDB/https_claude.ai_0.indexeddb.blob",
+            ])
+            .map(move |name| home.join(app).join(name))
+    })
+}
+
+/// Below these, the scanner reads only the `projects` and `transcripts` of a `.claude` folder.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) const CLAUDE_DESKTOP_SESSIONS: [&str; 2] =
+    ["local-agent-mode-sessions", "claude-code-sessions"];
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {

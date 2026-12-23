@@ -6,7 +6,7 @@ Open **Settings → Collection → Sources and export**. Every control saves as 
 
 [Original test capture](assets/windows-collection.jpg)
 
-**Live watch** picks up file changes and also checks every five minutes. **Smart** checks for activity at ten-minute intervals and skips scans when its file watches report no changes. Choose **Every 5, 15, or 30 minutes** for timed collection. **Refresh** still works in every mode.
+**Live watch** picks up file changes and also checks every five minutes. **Smart** checks for activity at ten-minute intervals and skips scans when its file watches report no changes. Both watch the folders where Claude Desktop keeps its sessions. Choose **Every 5, 15, or 30 minutes** for timed collection. **Refresh** still works in every mode.
 
 **Trend scan interval** sets how often the daily history behind This Month and the trend views is scanned again. It can be 5, 10, 15, 30, or 60 minutes and starts at 15. Today still follows the collection frequency.
 
