@@ -3303,9 +3303,16 @@ impl TrayApp {
             && freshness.lifetime
             && sessions_ready
             && titles_ready;
+        let summary = if complete {
+            hub_receiver::Summary::Complete
+        } else if self.history_reconciled && self.lifetime.is_some() {
+            hub_receiver::Summary::Partial
+        } else {
+            hub_receiver::Summary::TodayOnly
+        };
         self.hub_receiver.offer_usage(
             observed.map(|_| self.hub_usage_version),
-            complete,
+            summary,
             own_hub,
             |id, share_sessions, connection| {
                 let (snapshot, stamp) = observed?;

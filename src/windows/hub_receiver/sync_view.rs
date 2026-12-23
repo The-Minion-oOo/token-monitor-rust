@@ -701,6 +701,7 @@ mod tests {
     use crate::hub::HubSettings;
     use crate::hub_client::{Offer, Sessions};
     use crate::usage::Snapshot;
+    use crate::windows::hub_receiver::Summary;
     use chrono::TimeDelta;
     use eframe::egui::Context;
     use serde_json::json;
@@ -916,7 +917,12 @@ mod tests {
     /// Whether a summary was built and handed to the sender.
     fn offer(receiver: &mut Receiver, version: Option<u64>, complete: bool) -> bool {
         let mut sent = false;
-        receiver.offer_usage(version, complete, None, |device, _, _| {
+        let summary = if complete {
+            Summary::Complete
+        } else {
+            Summary::TodayOnly
+        };
+        receiver.offer_usage(version, summary, None, |device, _, _| {
             sent = true;
             Offer::new(
                 device,
@@ -930,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_scans_delay_the_first_upload_briefly_and_never_use_up_a_slot() {
+    fn missing_scans_leave_the_totals_on_the_hub_for_a_moment_and_never_use_up_a_slot() {
         let hub = hub();
         let root = tempfile::tempdir().unwrap();
         let (mut receiver, ctx) = open(root.path());
@@ -951,7 +957,7 @@ mod tests {
         let restart = |receiver: &mut Receiver| {
             receiver.outbound = None;
             receiver.uploaded = None;
-            receiver.first_upload_by = None;
+            receiver.totals_due = None;
         };
         let id = receiver.local_device().unwrap().to_owned();
         let rows = DeviceSummary::read(&json!([row(&id, true, 60)]), Utc::now());
@@ -963,16 +969,22 @@ mod tests {
 
         restart(&mut receiver);
         assert!(!offer(&mut receiver, Some(9), false));
-        let until = receiver.first_upload_by.unwrap();
-        assert!(until <= Instant::now() + super::super::FIRST_UPLOAD_WAIT);
-        receiver.first_upload_by = Some(Instant::now());
+        let until = receiver.totals_due.unwrap();
+        assert!(until <= Instant::now() + super::super::TOTALS_WAIT);
+        receiver.totals_due = Some(Instant::now());
         assert!(offer(&mut receiver, Some(9), false));
         assert!(offer(&mut receiver, Some(10), true));
+
+        // New prices or sources start the scans again while the app runs.
+        receiver.set_upload_minutes(0);
+        assert!(!offer(&mut receiver, Some(11), false));
+        assert!(offer(&mut receiver, Some(12), true));
+        assert!(receiver.totals_due.is_none());
 
         // Turning a sharing choice off is never held back.
         restart(&mut receiver);
         receiver.cancel_upload();
-        assert!(offer(&mut receiver, Some(11), false));
+        assert!(offer(&mut receiver, Some(13), false));
     }
 
     #[test]

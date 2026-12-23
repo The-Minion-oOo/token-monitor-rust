@@ -10,7 +10,7 @@ The receiver clears the old usage when a switch succeeds. Removing a Hub connect
 
 Connect to a saved Hub and turn on **Share local usage with this Hub**. The option starts off for each saved Hub. It sends the available Today, This Month and All Time totals collected on this computer. Changing the saved address or secret turns sharing off for that profile.
 
-**Sync upload frequency** starts on **Live**, which sends each change. With 10, 20 or 30 minutes, the first summary goes out at once and later changes wait for the next slot. A new connection or a different sharing choice is sent right away. Only a summary with every total counts for the slot, so an early one without This Month or All Time is replaced as soon as those scans finish. If the Hub already has a summary from this computer, the first upload after a start waits up to 30 seconds for them. A summary the Hub rejects is tried again with growing pauses of up to a minute.
+**Sync upload frequency** starts on **Live**, which sends each change. With 10, 20 or 30 minutes, the first summary goes out at once and later changes wait for the next slot. A new connection or a different sharing choice is sent right away. Only a summary with every total counts for the slot, so an early one without This Month or All Time is replaced as soon as those scans finish. If the Hub already has a summary from this computer, the first upload after a start, a price change or a source change waits up to 90 seconds for them. A summary the Hub rejects is tried again with growing pauses of up to a minute.
 
 Disable the option to stop uploads. Usage already shared stays on the Hub until it removes the device. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
