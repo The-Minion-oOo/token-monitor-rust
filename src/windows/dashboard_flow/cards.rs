@@ -75,7 +75,7 @@ pub(super) fn draw(
     );
     let rate = data
         .page
-        .rate_text()
+        .rate_text(ui)
         .filter(|_| matches!(node.details, Details::Device));
     let active = node.active_count > 0 || rate.is_some();
     let session = Session::of(ui, node, data);
@@ -383,7 +383,7 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     ui.label(bold(ui, &node.label).size(13.0));
     let device = Some(graph.device.label.clone());
     let meta = match &node.details {
-        Details::Device => [graph.device_workspace.clone(), data.page.rate_text()],
+        Details::Device => [graph.device_workspace.clone(), data.page.rate_text(ui)],
         Details::Workspace(_) => [device, active_text(language, node.active_count)],
         Details::Session { workspace, .. } => [device, workspace.clone()],
         Details::Attribution => [device, None],

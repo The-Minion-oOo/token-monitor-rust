@@ -37,6 +37,10 @@ pub(crate) struct Entry {
 }
 
 impl WorkReport {
+    pub(crate) fn conversation_count(&self) -> usize {
+        self.conversations.iter().sum()
+    }
+
     pub(crate) fn new(
         projects: ProjectReport,
         sessions: Vec<Session>,
@@ -335,6 +339,7 @@ mod tests {
         // Reviews ran in the background, so they aren't conversations.
         assert_eq!(report.conversations[Tool::Codex.index()], 1);
         assert_eq!(report.conversations[Tool::Claude.index()], 1);
+        assert_eq!((report.entries.len(), report.conversation_count()), (3, 2));
         // The parent's folder speaks for its subagents. Reviews of two folders have none.
         let projects = report.entries.iter().map(|entry| report.project(entry));
         let mut projects: Vec<_> = projects.collect();

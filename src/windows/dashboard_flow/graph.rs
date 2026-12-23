@@ -181,7 +181,7 @@ impl Graph {
     ) -> Self {
         let projects = &report.projects.rows;
         let mut graph = Self::empty(Kind::Sessions, label, usage, rows.active);
-        graph.conversations = Some(report.conversations.iter().sum());
+        graph.conversations = Some(report.conversation_count());
         let sessions = || {
             let sessions = report.sessions.iter().enumerate();
             sessions.map(|(index, row)| {

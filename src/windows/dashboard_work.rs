@@ -5,7 +5,7 @@ use super::dashboard_drawer::{self as drawer, Mark};
 use super::home::session_rows::{state_mark, state_name};
 use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
-use super::{currency, detail_tokens};
+use super::{currency, detail_tokens, token_rate};
 use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, rows as controls};
 use crate::projects::Project;
@@ -61,9 +61,9 @@ impl Data<'_> {
         self.totals.map(|rows| rows.into_iter().sum())
     }
 
-    pub(super) fn rate_text(&self) -> Option<String> {
+    pub(super) fn rate_text(&self, ui: &Ui) -> Option<String> {
         let rate = self.rate.filter(|rate| *rate > 0.0)?;
-        Some(format!("{rate:.0} tok/s"))
+        Some(format!("{} tok/s", token_rate::amount(ui, rate)))
     }
 }
 
@@ -366,8 +366,8 @@ impl View {
         } else {
             match (self.rows.active, data.report) {
                 (_, None) => String::new(),
-                (0, Some(report)) if report.entries.is_empty() => String::new(),
-                (0, Some(report)) => language.count(report.entries.len() as u128),
+                (0, Some(report)) if report.conversation_count() == 0 => String::new(),
+                (0, Some(report)) => language.count(report.conversation_count() as u128),
                 (active, _) => active_text(language, active),
             }
         };
@@ -572,7 +572,7 @@ impl View {
             .map(|(report, place)| report.projects.rows[place].name.as_str());
         let parts = [
             (active > 0).then(|| active_text(language, active)),
-            data.rate_text(),
+            data.rate_text(ui),
             Some(workspace.unwrap_or("Windows").to_owned()),
         ];
         let sub = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");

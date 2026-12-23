@@ -708,8 +708,8 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
         .range_cost
         .is_some_and(|(_, tokens, unpriced)| unpriced > 0 && unpriced < tokens);
     let report = data.report;
-    let sessions = report.map(|report| language.count(report.entries.len() as u128));
-    let activity = data.rate_text().map_or_else(
+    let sessions = report.map(|report| language.count(report.conversation_count() as u128));
+    let activity = data.rate_text(ui).map_or_else(
         || {
             let active = report.map(|_| language.count(rows.active as u128));
             (Text::DashboardWorkRunning, active)
