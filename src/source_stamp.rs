@@ -4,16 +4,24 @@ use chrono::{Local, NaiveDate};
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, oneshot};
 
 /// A scan is due after this long, in case a source outside the known folders changed.
 const LONGEST_SKIP: Duration = Duration::from_secs(30 * 60);
 
+const CC_MIRROR_VARIANTS: usize = 64;
+const VARIANT_FILE_LIMIT: u64 = 64 * 1024;
+
 /// The folders the scanner reads for Codex and Claude.
-pub(crate) struct Sources(Vec<PathBuf>);
+#[derive(Clone, Default)]
+pub(crate) struct Sources {
+    roots: Vec<PathBuf>,
+    home: PathBuf,
+}
 
 /// The state of every source file before a scan.
 #[derive(Clone)]
@@ -48,26 +56,53 @@ impl Sources {
             .into_iter()
             .map(|(_, root): (Tool, PathBuf)| root)
             .collect();
-        roots.push(home.join(".cc-mirror"));
         for app in [".config", "Library/Application Support"] {
             roots.push(home.join(app).join("tokscale/headless/codex"));
         }
         roots.extend(claude_desktop_roots(&home));
-        Self(roots)
+        Self { roots, home }
     }
 
-    /// Reads names, sizes and times only. No file is opened.
+    /// Reads names, sizes and times. Only the small files that name cc-mirror's folders are
+    /// opened.
     pub(crate) fn stamp(&self) -> Stamp {
         Stamp {
             at: Instant::now(),
             day: Local::now().date_naive(),
             zone: local_zone(),
             files: self
-                .0
+                .roots
                 .iter()
-                .fold(0, |sum, root| sum.wrapping_add(folder(root))),
+                .map(|root| folder(root))
+                .chain(cc_mirror(&self.home))
+                .fold(0, u64::wrapping_add),
         }
     }
+}
+
+/// Every cc-mirror variant has a file that can name a Claude folder anywhere.
+fn cc_mirror(home: &Path) -> impl Iterator<Item = u64> {
+    let variants = fs::read_dir(home.join(".cc-mirror"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    variants.take(CC_MIRROR_VARIANTS).filter_map(move |entry| {
+        let variant = entry.path();
+        let settings = variant.join("variant.json");
+        // A pipe or a device could block the read.
+        let known = fs::metadata(&settings).is_ok_and(|meta| meta.is_file());
+        let mut text = Vec::new();
+        let open = known.then(|| fs::File::open(&settings))?.ok()?;
+        open.take(VARIANT_FILE_LIMIT).read_to_end(&mut text).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
+        let named = value["configDir"].as_str().unwrap_or_default().trim();
+        let config = match named.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if named.is_empty() => variant.join("config"),
+            None => variant.join(named),
+        };
+        Some(file(&settings).wrapping_add(folder(&config.join("projects"))))
+    })
 }
 
 /// Adds up one hash per file, so the order the system lists them in does not matter.
@@ -81,14 +116,30 @@ fn folder(path: &Path) -> u64 {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             return sum.wrapping_add(folder(&path));
         }
-        let state = fs::metadata(&path).ok();
-        let mut hash = DefaultHasher::new();
-        path.hash(&mut hash);
-        state
-            .map(|meta| (meta.len(), meta.modified().ok()))
-            .hash(&mut hash);
-        sum.wrapping_add(hash.finish())
+        sum.wrapping_add(file(&path))
     })
+}
+
+fn file(path: &Path) -> u64 {
+    let state = fs::metadata(path).ok();
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    state
+        .map(|meta| (meta.len(), meta.modified().ok()))
+        .hash(&mut hash);
+    hash.finish()
+}
+
+/// Ends as soon as `closing` does, even while a check waits for a folder that does not answer.
+pub(crate) fn run(runtime: Runtime, closing: oneshot::Receiver<()>, work: impl Future) {
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = closing => {},
+            _ = work => {},
+        }
+    });
+    runtime.shutdown_background();
 }
 
 /// Checks the sources at every interval and scans them when they changed or a refresh is asked
@@ -96,7 +147,7 @@ fn folder(path: &Path) -> u64 {
 /// same files wait longer each time. `publish` receives nothing for a check that confirms the
 /// last usage, and returns false once nobody listens.
 pub(crate) async fn collect<T>(
-    sources: &Sources,
+    stamp: impl Fn() -> Stamp + Clone + Send + 'static,
     mut scan: impl AsyncFnMut() -> io::Result<(T, bool)>,
     mut refresh: mpsc::Receiver<()>,
     mut publish: impl FnMut(io::Result<Option<T>>) -> bool,
@@ -107,7 +158,9 @@ pub(crate) async fn collect<T>(
     let mut failed = false;
     loop {
         // Read before the scan, so usage written during it counts as a change.
-        let stamp = sources.stamp();
+        let Ok(stamp) = tokio::task::spawn_blocking(stamp.clone()).await else {
+            return;
+        };
         let known = scanned
             .as_ref()
             .is_some_and(|(last, valid)| last.covers(&stamp, *valid));
@@ -151,6 +204,20 @@ mod tests {
             "CODEX_HOME" => Some(codex.clone().into()),
             _ => None,
         });
+        let elsewhere = home.path().join("cc mirror elsewhere");
+        for (variant, settings) in [
+            ("plain", serde_json::json!({"provider": "generated"})),
+            ("beside", serde_json::json!({"configDir": "own"})),
+            (
+                "home",
+                serde_json::json!({"configDir": "~/cc mirror at home"}),
+            ),
+            ("elsewhere", serde_json::json!({"configDir": elsewhere})),
+        ] {
+            let folder = home.path().join(".cc-mirror").join(variant);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("variant.json"), settings.to_string()).unwrap();
+        }
         let empty = sources.stamp();
         assert!(empty.covers(&sources.stamp(), LONGEST_SKIP));
 
@@ -166,7 +233,10 @@ mod tests {
             "other codex/archived_sessions/rollout-b.jsonl",
             ".claude/projects/generated/session.jsonl",
             ".claude/transcripts/session.jsonl",
-            ".cc-mirror/generated/config/projects/generated/session.jsonl",
+            ".cc-mirror/plain/config/projects/generated/session.jsonl",
+            ".cc-mirror/beside/own/projects/generated/session.jsonl",
+            "cc mirror at home/projects/generated/session.jsonl",
+            "cc mirror elsewhere/projects/generated/session.jsonl",
             ".config/tokscale/headless/codex/run.jsonl",
             "Library/Application Support/Claude/local-agent-mode-sessions/a/b.jsonl",
             ".config/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb/000003.log",
@@ -187,6 +257,8 @@ mod tests {
         changed("a removal");
 
         for file in [
+            ".cc-mirror/elsewhere/config/projects/generated/session.jsonl",
+            ".cc-mirror/unknown/config/projects/generated/session.jsonl",
             ".codex/sessions/unused.jsonl",
             ".claude/history.jsonl",
             "notes.txt",
@@ -225,17 +297,14 @@ mod tests {
             }
             seen.len() < 10
         };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(collect(
-                &sources,
-                scan,
-                refresh,
-                publish,
-                Duration::from_millis(1),
-            ));
+        let stamp = move || sources.stamp();
+        runtime().block_on(collect(
+            stamp,
+            scan,
+            refresh,
+            publish,
+            Duration::from_millis(1),
+        ));
         let quiet = None;
         assert_eq!(
             seen,
@@ -265,23 +334,66 @@ mod tests {
             failures += 1;
             failures < 4
         };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(collect(
-                &Sources(Vec::new()),
-                async || Err(io::Error::other("generated format")),
-                refresh,
-                publish,
-                interval,
-            ));
+        runtime().block_on(collect(
+            || Sources::default().stamp(),
+            async || Err(io::Error::other("generated format")),
+            refresh,
+            publish,
+            interval,
+        ));
         assert!(started.elapsed() >= interval * (1 + 2 + 4));
     }
 
     #[test]
+    fn closing_does_not_wait_for_a_folder_that_never_answers() {
+        let (_answer, silence) = std::sync::mpsc::channel::<()>();
+        let silence = std::sync::Arc::new(std::sync::Mutex::new(silence));
+        let (checking, started) = std::sync::mpsc::channel();
+        let stamp = move || {
+            checking.send(()).unwrap();
+            let _ = silence.lock().unwrap().recv();
+            Sources::default().stamp()
+        };
+        let (_ask, refresh) = mpsc::channel(1);
+        let (close, closing) = oneshot::channel();
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let scan = async || Ok(((), true));
+            let work = collect(stamp, scan, refresh, |_| true, Duration::from_secs(60));
+            run(runtime(), closing, work);
+            ended.send(()).unwrap();
+        });
+        started.recv().unwrap();
+        close.send(()).unwrap();
+        end.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cc_mirror_variant_is_checked_as_well() {
+        let home = tempfile::tempdir().unwrap();
+        let variant = home.path().join("variant");
+        let logs = variant.join("config/projects/generated");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(variant.join("variant.json"), "{}").unwrap();
+        fs::create_dir(home.path().join(".cc-mirror")).unwrap();
+        std::os::unix::fs::symlink(&variant, home.path().join(".cc-mirror/linked")).unwrap();
+        let sources = Sources::from_env(|key| (key == "HOME").then(|| home.path().into()));
+        let before = sources.stamp();
+        fs::write(logs.join("session.jsonl"), "{}\n").unwrap();
+        assert!(!before.covers(&sources.stamp(), LONGEST_SKIP));
+    }
+
+    fn runtime() -> Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
     fn a_new_day_a_new_zone_or_a_long_wait_needs_a_scan() {
-        let known = Sources(Vec::new()).stamp();
+        let known = Sources::default().stamp();
         let later = |change: fn(&mut Stamp)| {
             let mut now = known.clone();
             change(&mut now);

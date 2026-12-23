@@ -84,7 +84,7 @@ impl Collector {
         let worker = thread::Builder::new()
             .name("usage collection".into())
             .spawn(move || {
-                runtime.block_on(async {
+                let collect = async {
                     let clients = [Tool::Codex, Tool::Claude].map(|tool| ScannerClient {
                         tool,
                         id: tool.scanner_id(),
@@ -98,18 +98,16 @@ impl Collector {
                         }
                     };
                     let sources = Sources::from_env(|key| std::env::var_os(key));
+                    let stamp = move || sources.stamp();
                     let publish = |update| {
                         let sent = send.send(update).is_ok();
                         ctx.request_repaint();
                         sent
                     };
                     let scan = async || scanner.reports().await;
-                    tokio::select! {
-                        biased;
-                        _ = closing => {},
-                        _ = source_stamp::collect(&sources, scan, commands, publish, REFRESH) => {},
-                    }
-                });
+                    source_stamp::collect(stamp, scan, commands, publish, REFRESH).await;
+                };
+                source_stamp::run(runtime, closing, collect);
             })?;
         Ok(Self {
             refresh,
