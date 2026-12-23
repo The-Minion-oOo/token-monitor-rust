@@ -4,7 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Registry::{
@@ -20,6 +20,7 @@ mod minimax;
 mod snapshots;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
+const STAGING: &str = "wsl-staging";
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_LIMIT: u64 = 16_384;
 const MAX_DISTROS: usize = 24;
@@ -95,6 +96,7 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
 #[derive(Default)]
 pub(crate) struct Sources {
     cache: Mutex<Option<Discovery>>,
+    cleaned: OnceLock<()>,
 }
 
 struct Discovery {
@@ -107,12 +109,14 @@ struct Discovery {
 pub(super) struct Roots {
     pub roots: Vec<(Tool, PathBuf)>,
     pub snapshots: Arc<Snapshots>,
-    pub minimax: Option<Arc<tempfile::TempDir>>,
+    pub minimax: Option<Arc<minimax::Projection>>,
 }
 
 impl Sources {
     pub(super) fn read(&self, cache_path: &Path, cancelled: &impl Fn() -> bool) -> Roots {
         let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        self.cleaned
+            .get_or_init(|| clean_leftovers(&cache_path.join(STAGING)));
         // Recheck the running set before reusing any UNC path. A cached path
         // can outlive its distribution even within the discovery interval.
         let distributions = running_distros();
@@ -148,8 +152,17 @@ impl Sources {
                 }
             }
         }
-        roots.snapshots = Arc::new(Snapshots::stage(cache_path, &published, cancelled));
-        roots.minimax = minimax::stage(cache_path, &profiles, cancelled).map(Arc::new);
+        let previous = cache.as_ref().map(|cached| &cached.roots);
+        roots.snapshots = previous
+            .map(|roots| roots.snapshots.clone())
+            .filter(|snapshots| snapshots.current(&published))
+            .unwrap_or_else(|| Arc::new(Snapshots::stage(cache_path, &published, cancelled)));
+        roots.minimax = minimax::stage(
+            cache_path,
+            &profiles,
+            previous.and_then(|roots| roots.minimax.clone()),
+            cancelled,
+        );
         if cancelled() {
             return Roots::default();
         }
@@ -163,6 +176,37 @@ impl Sources {
 
     pub(super) fn invalidate(&self) {
         *self.cache.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+}
+
+/// Removes copies a crashed run left behind. Each profile has one running app, and only
+/// the files and folders staging creates are named, so anything else stays in place.
+fn clean_leftovers(staging: &Path) {
+    if !safe_ancestors(staging) {
+        return;
+    }
+    let own = std::process::id().to_string();
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    for folder in child_directories(staging.read_dir().into_iter().flatten(), usize::MAX) {
+        let Some(name) = folder.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Some(name) = name.strip_prefix(minimax::PREFIX) {
+            let (process, suffix) = name.split_once('-').unwrap_or(("0", name));
+            if number(process)
+                && process != own
+                && suffix.len() == 6
+                && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            {
+                minimax::clean(&folder);
+            }
+        } else if let Some((process, stage)) = name.split_once('-')
+            && number(process)
+            && number(stage)
+            && process != own
+        {
+            snapshots::clean(&folder);
+        }
     }
 }
 
@@ -440,6 +484,46 @@ mod tests {
         assert_eq!(parse_distros(&wide), expected);
         assert!(parse_distros(&[0xff, 0xfe, 0]).is_empty());
         assert!(parse_distros(b"").is_empty());
+    }
+
+    #[test]
+    fn leftover_staging_is_removed_without_touching_other_files() {
+        let cache = tempfile::tempdir().unwrap();
+        let staging = cache.path().join(STAGING);
+        let session = "v2/sessions/0000/00/00/00000";
+        let own = std::process::id();
+        let write = |path: String| {
+            let path = staging.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"fixture").unwrap();
+            path
+        };
+        for path in [
+            "0-0/0/state.db".to_owned(),
+            "0-0/1/state.db-wal".to_owned(),
+            format!("minimax-aB3dE6/{session}/messages.jsonl"),
+            format!("minimax-0-aB3dE6/{session}/manifest.json"),
+        ] {
+            write(path);
+        }
+        fs::create_dir(staging.join("0-1")).unwrap();
+        let kept = [
+            "0-2/0/notes.txt".to_owned(),
+            "0-2/state.db".to_owned(),
+            "0-2/keep/state.db".to_owned(),
+            "backup/0/state.db".to_owned(),
+            "state.db".to_owned(),
+            format!("{own}-0/0/state.db"),
+            format!("minimax-{own}-aB3dE6/{session}/manifest.json"),
+            format!("minimax-0-fF3dE6/{session}/notes.txt"),
+            format!("minimax-notes/{session}/manifest.json"),
+        ]
+        .map(write);
+        clean_leftovers(&staging);
+        assert!(kept.iter().all(|path| path.is_file()));
+        for gone in ["0-0", "0-1", "minimax-aB3dE6", "minimax-0-aB3dE6"] {
+            assert!(!staging.join(gone).exists(), "{gone}");
+        }
     }
 
     #[test]

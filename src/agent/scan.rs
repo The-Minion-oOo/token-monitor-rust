@@ -1,4 +1,4 @@
-use crate::hub_wire::{model_period, period_windows};
+use crate::hub_wire::{local_zone, model_period, period_windows};
 use crate::scanner_report::{
     Graph, ModelReport, ScannerClient, ScannerModelReport, Tool, WindowBatch, read_model_report,
 };
@@ -149,13 +149,8 @@ impl<'a> Scanner<'a> {
     pub(crate) async fn reports(&self) -> io::Result<[ModelReport; 3]> {
         let day = Local::now().date_naive();
         let first = day.with_day(1).expect("every month has a first day");
-        let zone = std::env::var("TZ")
-            .ok()
-            .filter(|zone| !zone.is_empty())
-            .or_else(|| iana_time_zone::get_timezone().ok())
-            .unwrap_or_else(|| "UTC".to_owned());
-        let zone = zone.strip_prefix(':').unwrap_or(&zone);
-        let mut command = self.command(zone);
+        let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
+        let mut command = self.command(&zone);
         command
             .args(["--json", "--group-by", "client,model"])
             .arg("--window")
@@ -172,7 +167,7 @@ impl<'a> Scanner<'a> {
                 "Tokscale returned incomplete usage ranges.",
             ));
         }
-        let graph = self.read_graph(zone).await;
+        let graph = self.read_graph(&zone).await;
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
         let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
             let report = windows
@@ -302,6 +297,11 @@ async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
+    // Dropping the job also ends anything a scanner wrapper started.
+    #[cfg(windows)]
+    let _job = child
+        .raw_handle()
+        .and_then(crate::windows::child_job::ChildJob::attach);
     let mut stdout = child
         .stdout
         .take()

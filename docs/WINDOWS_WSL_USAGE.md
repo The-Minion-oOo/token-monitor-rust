@@ -20,7 +20,7 @@ The Windows scanner reads a closed Hermes export from its local staging folder. 
 )
 ```
 
-Rust accepts closed exports up to 128 MiB and removes its staged files after a normal exit. Other live SQLite databases will need separate checks. Javis documents a Linux headless agent for SQLite collection in WSL. [Javis’s WSL SQLite guide](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/wsl-sqlite-setup.md)
+Rust accepts closed exports up to 128 MiB. It copies an export again only after the file changes or you select **Refresh**, and does the same for MiniMax Code sessions. Staged files are removed on a normal exit. After a crash, the next run with WSL collection on removes the copies that were left behind. Other live SQLite databases will need separate checks. Javis documents a Linux headless agent for SQLite collection in WSL. [Javis’s WSL SQLite guide](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/wsl-sqlite-setup.md)
 
 ### Closed Hermes database after restart
 

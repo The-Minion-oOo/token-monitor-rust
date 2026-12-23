@@ -2,8 +2,9 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
-use super::safe_dir;
+use super::{STAGING, safe_dir};
 use crate::transcripts::ordinary;
 use crate::usage::Tool;
 
@@ -35,9 +36,30 @@ fn metadata(path: &Path) -> Option<Metadata> {
 pub(in crate::usage) struct Snapshots {
     folder: Option<PathBuf>,
     roots: Vec<PathBuf>,
+    stamps: Vec<Stamp>,
+}
+
+type Stamp = (PathBuf, u64, SystemTime);
+
+fn stamps(sources: &[PathBuf]) -> Option<Vec<Stamp>> {
+    sources
+        .iter()
+        .take(MAX_SNAPSHOTS)
+        .map(|path| {
+            let meta = metadata(path).filter(|_| closed(path))?;
+            Some((path.clone(), meta.len(), meta.modified().ok()?))
+        })
+        .collect()
 }
 
 impl Snapshots {
+    /// Whether every export is unchanged since these copies were made.
+    pub(super) fn current(&self, sources: &[PathBuf]) -> bool {
+        !self.stamps.is_empty()
+            && stamps(sources).is_some_and(|stamps| stamps == self.stamps)
+            && self.roots.iter().all(|root| root.join(NAME).is_file())
+    }
+
     pub(in crate::usage) fn stage(
         cache: &Path,
         sources: &[PathBuf],
@@ -47,7 +69,8 @@ impl Snapshots {
         if sources.is_empty() || cancelled() {
             return staged;
         }
-        let parent = cache.join("wsl-staging");
+        let before = stamps(sources);
+        let parent = cache.join(STAGING);
         if fs::create_dir_all(&parent).is_err() || !safe_dir(&parent) {
             return staged;
         }
@@ -74,6 +97,12 @@ impl Snapshots {
                 clean_slot(&directory);
             }
         }
+        // A copy that failed is tried again on the next scan.
+        if let Some(before) = before
+            && staged.roots.len() == before.len()
+        {
+            staged.stamps = before;
+        }
         staged
     }
 
@@ -91,6 +120,16 @@ impl Drop for Snapshots {
             let _ = fs::remove_dir(root);
         }
     }
+}
+
+pub(super) fn clean(folder: &Path) {
+    for index in 0..MAX_SNAPSHOTS {
+        let slot = folder.join(index.to_string());
+        if safe_dir(&slot) {
+            clean_slot(&slot);
+        }
+    }
+    let _ = fs::remove_dir(folder);
 }
 
 fn clean_slot(root: &Path) {
@@ -186,8 +225,24 @@ mod tests {
             fs::read(output[0].1.join(NAME)).unwrap(),
             fs::read(&closed).unwrap()
         );
+        // Two of the three sources failed, so this stage is never reused.
+        assert!(!staged.current(&[closed.clone(), wal.clone(), journal.clone()]));
         drop(staged);
         assert!(!output[0].1.exists());
+
+        let sources = [closed.clone()];
+        let staged = Snapshots::stage(&base, &sources, || false);
+        assert!(staged.current(&sources));
+        assert!(!staged.current(&[]));
+        assert!(!staged.current(&[closed.clone(), journal.clone()]));
+        let sidecar = base.join("closed.db-wal");
+        fs::write(&sidecar, b"open").unwrap();
+        assert!(!staged.current(&sources));
+        fs::remove_file(sidecar).unwrap();
+        assert!(staged.current(&sources));
+        fs::write(&closed, [&header[..], b"changed"].concat()).unwrap();
+        assert!(!staged.current(&sources));
+        drop(staged);
         fs::remove_file(closed).unwrap();
         fs::remove_file(wal).unwrap();
         fs::remove_file(journal).unwrap();

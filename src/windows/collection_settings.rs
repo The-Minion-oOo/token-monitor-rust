@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 const MAX_FOLDERS_PER_TOOL: usize = 16;
@@ -299,12 +299,24 @@ impl Settings {
 }
 
 fn clean_path(path: &Path) -> Result<PathBuf, &'static str> {
+    clean_path_with(path, |path| path.canonicalize())
+}
+
+fn clean_path_with(
+    path: &Path,
+    resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> Result<PathBuf, &'static str> {
     let value = path.to_str().ok_or("Use a folder path with valid text.")?;
     if !path.is_absolute() || value.len() > 4096 || value.contains([',', '\0', '\r', '\n']) {
         return Err("Enter a full Windows folder path without commas.");
     }
     let absolute = std::path::absolute(path).map_err(|_| "Could not read the folder path.")?;
-    let resolved = absolute.canonicalize().unwrap_or(absolute);
+    // A share can be offline for a while, and this runs while the window opens.
+    let resolved = if on_network(&absolute) {
+        absolute
+    } else {
+        resolve(&absolute).unwrap_or(absolute)
+    };
     let text = resolved
         .to_str()
         .ok_or("Use a folder path with valid text.")?;
@@ -325,6 +337,11 @@ fn clean_path(path: &Path) -> Result<PathBuf, &'static str> {
         return Err("Enter a full Windows folder path without commas.");
     }
     Ok(path)
+}
+
+fn on_network(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
 }
 
 fn path_key(path: &Path) -> PathBuf {
@@ -354,6 +371,26 @@ fn remove_children(folders: &mut Vec<PathBuf>, parent: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_folders_are_cleaned_without_opening_the_share() {
+        for (saved, clean) in [
+            (
+                r"\\server\share\logs\..\sessions",
+                r"\\server\share\sessions",
+            ),
+            (r"\\?\UNC\server\share\sessions", r"\\server\share\sessions"),
+        ] {
+            let path = clean_path_with(Path::new(saved), |_| panic!("opened the share"));
+            assert_eq!(path.unwrap(), Path::new(clean));
+        }
+        // A mapped drive still resolves to its share when the folder is added.
+        let share = |_: &Path| Ok(PathBuf::from(r"\\?\UNC\server\share\sessions"));
+        assert_eq!(
+            clean_path_with(Path::new(r"Z:\sessions"), share).unwrap(),
+            Path::new(r"\\server\share\sessions")
+        );
+    }
 
     #[test]
     fn existing_path_and_its_children_are_covered_only_for_that_tool() {

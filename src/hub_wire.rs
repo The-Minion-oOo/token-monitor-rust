@@ -7,7 +7,7 @@ use crate::scanner_report::{ByTool, ModelReport, ModelUsage, Tokens, Tool, empty
 use crate::usage::{RecentModelReports, Snapshot, month_start};
 #[cfg(windows)]
 use chrono::SecondsFormat;
-use chrono::{DateTime, Datelike, Local, Months, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -348,13 +348,32 @@ fn local_report(
 pub(crate) fn period_windows(date: NaiveDate) -> Value {
     let [today, month] = usage_window_ends(date);
     let mut windows = json!({"today": {"key": date, "endsAt": today}, "month": {"endsAt": month}});
-    if let Some(zone) = iana_time_zone::get_timezone()
-        .ok()
-        .filter(|zone| valid_time_zone_name(zone))
-    {
+    if let Some(zone) = local_zone().filter(|zone| valid_time_zone_name(zone)) {
         windows["timeZone"] = zone.into();
     }
     windows
+}
+
+/// The name of the zone `Local` uses, so scans, dates and uploads agree on a day.
+pub(crate) fn local_zone() -> Option<String> {
+    // `Local` reads TZ only on Unix. Windows always uses the system zone.
+    let named = if cfg!(unix) {
+        std::env::var("TZ")
+            .ok()
+            .and_then(|value| named_zone(&value))
+    } else {
+        None
+    };
+    named.or_else(|| iana_time_zone::get_timezone().ok())
+}
+
+/// TZ can hold a zone name, or the path of a zone file such as `:/etc/localtime`.
+fn named_zone(value: &str) -> Option<String> {
+    let value = value.strip_prefix(':').unwrap_or(value);
+    let name = value
+        .rsplit_once("/zoneinfo/")
+        .map_or(value, |(_, name)| name);
+    (!name.is_empty() && name != "localtime" && !name.starts_with('/')).then(|| name.to_owned())
 }
 
 pub(crate) fn valid_time_zone_name(value: &str) -> bool {
@@ -369,15 +388,27 @@ pub(crate) fn usage_window_ends(date: NaiveDate) -> [Option<DateTime<Utc>>; 2] {
     let next_month = date
         .with_day(1)
         .and_then(|day| day.checked_add_months(Months::new(1)));
-    [window_end(date.succ_opt()), window_end(next_month)]
+    [date.succ_opt(), next_month].map(|day| day_start(&Local, day?))
 }
 
-fn window_end(day: Option<NaiveDate>) -> Option<DateTime<Utc>> {
-    let midnight = day?.and_hms_opt(0, 0, 0)?;
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .map(|end| end.with_timezone(&Utc))
+fn day_start<Z: TimeZone>(zone: &Z, day: NaiveDate) -> Option<DateTime<Utc>> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    if let MappedLocalTime::Single(start) = zone.from_local_datetime(&midnight) {
+        return Some(start.with_timezone(&Utc));
+    }
+    // Some zones change their clocks at midnight, so it is skipped or repeated.
+    // Find the first second that falls on the day.
+    let middle = midnight.and_utc().timestamp();
+    let [mut before, mut start] = [middle - 15 * 3600, middle + 15 * 3600];
+    while start - before > 1 {
+        let next = before + (start - before) / 2;
+        if zone.timestamp_opt(next, 0).single()?.date_naive() >= day {
+            start = next;
+        } else {
+            before = next;
+        }
+    }
+    DateTime::from_timestamp(start, 0)
 }
 
 #[cfg(all(test, windows))]
@@ -434,6 +465,61 @@ mod tests {
             None,
             "2026-12-03T22:10:00Z".parse().unwrap(),
         )
+    }
+
+    #[test]
+    fn a_day_starts_when_the_clock_first_shows_it() {
+        for (zone, day, start) in [
+            (
+                chrono_tz::Europe::Paris,
+                "2026-12-04",
+                "2026-12-03T23:00:00Z",
+            ),
+            // Midnight is skipped, so these days start at 01:00.
+            (
+                chrono_tz::America::Santiago,
+                "2026-09-06",
+                "2026-09-06T04:00:00Z",
+            ),
+            (
+                chrono_tz::America::Havana,
+                "2026-03-08",
+                "2026-03-08T05:00:00Z",
+            ),
+            // The evening before repeats its last hour.
+            (
+                chrono_tz::America::Santiago,
+                "2026-04-05",
+                "2026-04-05T04:00:00Z",
+            ),
+            // Midnight comes twice, and the day starts at the first one.
+            (
+                chrono_tz::America::Havana,
+                "2026-11-01",
+                "2026-11-01T04:00:00Z",
+            ),
+        ] {
+            let start: DateTime<Utc> = start.parse().unwrap();
+            let day: NaiveDate = day.parse().unwrap();
+            assert_eq!(day_start(&zone, day), Some(start), "{zone} {day}");
+            let before = start - chrono::TimeDelta::seconds(1);
+            assert_eq!(start.with_timezone(&zone).date_naive(), day);
+            assert!(before.with_timezone(&zone).date_naive() < day);
+        }
+    }
+
+    #[test]
+    fn a_zone_setting_can_be_a_name_or_a_file() {
+        for (value, name) in [
+            ("Europe/Paris", Some("Europe/Paris")),
+            (":Pacific/Kiritimati", Some("Pacific/Kiritimati")),
+            ("/usr/share/zoneinfo/Asia/Tokyo", Some("Asia/Tokyo")),
+            (":/etc/localtime", None),
+            ("localtime", None),
+            ("", None),
+        ] {
+            assert_eq!(named_zone(value).as_deref(), name, "{value}");
+        }
     }
 
     #[test]

@@ -4,7 +4,6 @@ use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
-use std::ptr::null;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -17,17 +16,13 @@ use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
-};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
 use super::{
+    super::child_job::ChildJob,
     Error, cli,
     readings::{Amount, Snapshot, meter},
 };
@@ -157,7 +152,7 @@ fn command(exe: &Path, home: &Path) -> Command {
 
 struct Probe {
     child: Child,
-    job: OwnedHandle,
+    job: ChildJob,
 }
 
 impl Probe {
@@ -165,7 +160,7 @@ impl Probe {
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         let mut child = command.spawn().map_err(|_| Error::CliFailed)?;
         drop(command);
-        if let Some(job) = child_job(&child)
+        if let Some(job) = child.raw_handle().and_then(ChildJob::attach)
             && child.id().is_some_and(resume_primary_thread)
         {
             Ok(Self { child, job })
@@ -220,31 +215,6 @@ fn resume_primary_thread(pid: u32) -> bool {
         let thread = OwnedHandle::from_raw_handle(thread);
         GetProcessIdOfThread(thread.as_raw_handle()) == pid
             && ResumeThread(thread.as_raw_handle()) == 1
-    }
-}
-
-fn child_job(child: &Child) -> Option<OwnedHandle> {
-    let process = child.raw_handle()?;
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // The owned, unnamed job closes on every exit and terminates any live members.
-    unsafe {
-        let job = CreateJobObjectW(null(), null());
-        if job.is_null() {
-            return None;
-        }
-        let job = OwnedHandle::from_raw_handle(job);
-        if SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
-        {
-            return None;
-        }
-        Some(job)
     }
 }
 

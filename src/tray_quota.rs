@@ -11,7 +11,6 @@ use std::time::{Duration, SystemTime};
 
 const MAX_AGE: TimeDelta = TimeDelta::minutes(15);
 const MAX_FILES: usize = 8;
-const MAX_DAILY_ENTRIES: usize = 256;
 const MAX_TAIL: u64 = 192 * 1024;
 
 #[derive(Default)]
@@ -176,10 +175,10 @@ fn record(line: &[u8], now: DateTime<Utc>) -> Option<Observation> {
         return None;
     }
     let windows = [limits.primary, limits.secondary].map(|window| {
-        let window: Window = serde_json::from_value(window?).ok()?;
+        let mut window: Window = serde_json::from_value(window?).ok()?;
+        window.used_percent = window.used_percent.clamp(0.0, 100.0);
         Some(window).filter(|window| {
-            (0.0..=100.0).contains(&window.used_percent)
-                && window.window_minutes > 0
+            window.window_minutes > 0
                 && DateTime::from_timestamp(window.resets_at, 0)
                     .is_some_and(|at| at > event.timestamp)
         })
@@ -238,7 +237,8 @@ fn recent_files(root: &Path, now: DateTime<Utc>) -> impl Iterator<Item = PathBuf
         let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
-        for entry in entries.take(MAX_DAILY_ENTRIES).flatten() {
+        // Entries usually arrive oldest first, so a cap here would drop the newest file.
+        for entry in entries.flatten() {
             let path = entry.path();
             if !is_rollout(&path) {
                 continue;
@@ -304,5 +304,34 @@ mod tests {
         event["payload"]["rate_limits"]["primary"]["window_minutes"] = Value::Null;
         let reading = parse(event).unwrap();
         assert_eq!(reading.current(now).0.next().unwrap().window_minutes, 10080);
+
+        let mut event = quota(now, "codex");
+        event["payload"]["rate_limits"]["primary"]["used_percent"] = json!(101.5);
+        let reading = parse(event).unwrap();
+        assert_eq!(
+            reading.current(now).0.next().unwrap().remaining_label(),
+            "5h 0% left"
+        );
+    }
+
+    #[test]
+    fn a_busy_day_still_reads_its_newest_rollout() {
+        let root = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let day = now.with_timezone(&Local).format("%Y/%m/%d").to_string();
+        let folder = root.path().join(day);
+        fs::create_dir_all(&folder).unwrap();
+        let old = SystemTime::from(now - TimeDelta::hours(2));
+        for index in 0..300 {
+            let file = File::create(folder.join(format!("rollout-a{index:03}.jsonl"))).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        fs::write(
+            folder.join("rollout-b.jsonl"),
+            format!("{}\n", quota(now, "codex")),
+        )
+        .unwrap();
+        let reading = Sources::default().read(root.path(), now).unwrap();
+        assert_eq!(reading.at, now);
     }
 }

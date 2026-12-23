@@ -1,14 +1,18 @@
-use super::{component, safe_ancestors, safe_dir};
+use super::{STAGING, component, safe_ancestors, safe_dir};
 use crate::transcripts::ordinary;
 use crate::usage::source_paths::minimax_profile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tempfile::TempDir;
 
+pub(super) const PREFIX: &str = "minimax-";
 const SESSION_PATH: &str = "v2/sessions";
+const DAY_PATH: &str = "v2/sessions/0000/00/00";
 const MAX_HOME_ENTRIES: usize = 512;
 const MAX_STORE_ENTRIES: usize = 16_384;
 const MAX_SNAPSHOT_ENTRIES: usize = 512;
@@ -185,23 +189,72 @@ fn sessions(
     }
 }
 
+pub(in crate::usage) struct Projection {
+    folder: TempDir,
+    stamp: u64,
+}
+
+impl Projection {
+    pub(in crate::usage) fn path(&self) -> &Path {
+        self.folder.path()
+    }
+}
+
+/// Changes when a session file is added, removed, resized or written.
+fn stamp(sessions: &[PathBuf], cancelled: &impl Fn() -> bool) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for session in sessions {
+        let mut budget = MAX_SNAPSHOT_ENTRIES + 1;
+        let snapshots = session.join("snapshots");
+        let snapshots = safe_dir(&snapshots).then(|| entries(&snapshots, &mut budget, cancelled));
+        for path in ["manifest.json", "messages.jsonl"]
+            .map(|name| session.join(name))
+            .into_iter()
+            .chain(snapshots.into_iter().flatten())
+        {
+            let state = fs::symlink_metadata(&path)
+                .ok()
+                .map(|meta| (meta.len(), meta.modified().ok()));
+            (path, state).hash(&mut hash);
+        }
+    }
+    hash.finish()
+}
+
+/// Removes the folders and files `stage` creates, and keeps any folder holding others.
+pub(super) fn clean(folder: &Path) {
+    let day = folder.join(DAY_PATH);
+    if safe_ancestors(&day) {
+        for session in
+            super::child_directories(fs::read_dir(&day).into_iter().flatten(), usize::MAX)
+        {
+            for name in ["manifest.json", "messages.jsonl"] {
+                let _ = fs::remove_file(session.join(name));
+            }
+            let _ = fs::remove_dir(session);
+        }
+    }
+    for path in day.ancestors().take_while(|path| path.starts_with(folder)) {
+        if safe_dir(path) {
+            let _ = fs::remove_dir(path);
+        }
+    }
+}
+
 pub(super) fn stage(
     cache: &Path,
     profiles: &[PathBuf],
+    previous: Option<Arc<Projection>>,
     cancelled: &impl Fn() -> bool,
-) -> Option<TempDir> {
+) -> Option<Arc<Projection>> {
     if profiles.is_empty() || cancelled() {
         return None;
     }
-    let folder = cache.join("wsl-staging");
+    let folder = cache.join(STAGING);
     fs::create_dir_all(&folder).ok()?;
     if !safe_ancestors(&folder) || folder.to_string_lossy().contains(',') {
         return None;
     }
-    let stage = tempfile::Builder::new()
-        .prefix("minimax-")
-        .tempdir_in(folder)
-        .ok()?;
     let mut directory_budget = MAX_STORE_ENTRIES;
     let mut byte_budget = MAX_SCAN_BYTES;
     let mut found = Vec::new();
@@ -213,6 +266,20 @@ pub(super) fn stage(
             sessions(profile, 4, &mut directory_budget, &mut found, cancelled);
         }
     }
+    let stamp = stamp(&found, cancelled);
+    if cancelled() {
+        return None;
+    }
+    if let Some(previous) = previous
+        && previous.stamp == stamp
+        && safe_dir(&previous.path().join(SESSION_PATH))
+    {
+        return Some(previous);
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(&format!("{PREFIX}{}-", std::process::id()))
+        .tempdir_in(folder)
+        .ok()?;
     for (index, session) in found.into_iter().enumerate() {
         if cancelled() {
             return None;
@@ -234,10 +301,7 @@ pub(super) fn stage(
         if snapshot_budget == 0 {
             continue;
         }
-        let output = stage
-            .path()
-            .join(SESSION_PATH)
-            .join(format!("0000/00/00/{index:05}"));
+        let output = stage.path().join(DAY_PATH).join(format!("{index:05}"));
         fs::create_dir_all(&output).ok()?;
         fs::write(
             output.join("manifest.json"),
@@ -260,7 +324,12 @@ pub(super) fn stage(
         }
         out.flush().ok()?;
     }
-    (safe_dir(&stage.path().join(SESSION_PATH)) && !cancelled()).then_some(stage)
+    (safe_dir(&stage.path().join(SESSION_PATH)) && !cancelled()).then(|| {
+        Arc::new(Projection {
+            folder: stage,
+            stamp,
+        })
+    })
 }
 
 #[cfg(test)]
@@ -326,7 +395,15 @@ mod tests {
         let discovered = profiles(&home, &|| false);
         assert_eq!(discovered, [profile.join(SESSION_PATH)]);
         let cache = root.path().join("cache");
-        let projection = stage(&cache, &discovered, &|| false).unwrap();
+        let projection = stage(&cache, &discovered, None, &|| false).unwrap();
+        let again = |previous| stage(&cache, &discovered, previous, &|| false).unwrap();
+        let reused = again(Some(projection.clone()));
+        assert!(Arc::ptr_eq(&projection, &reused));
+        drop(reused);
+        fs::write(session.join("snapshots/002.jsonl"), "").unwrap();
+        let changed = again(Some(projection.clone()));
+        assert!(!Arc::ptr_eq(&projection, &changed));
+        drop(changed);
         let staged = projection
             .path()
             .join(SESSION_PATH)
@@ -410,6 +487,6 @@ mod tests {
         let output = projection.path().to_owned();
         drop(projection);
         assert!(!output.exists());
-        assert!(stage(&cache, &discovered, &|| true).is_none());
+        assert!(stage(&cache, &discovered, None, &|| true).is_none());
     }
 }

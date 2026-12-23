@@ -162,6 +162,17 @@ struct ClaudeTitle {
 pub struct TitleCache {
     claude: BTreeMap<PathBuf, (Transcript, ClaudeTitle)>,
     codex: CodexTitles,
+    home: HomeWalk,
+}
+
+/// Where an interrupted Home lookup continues, so a large source is still covered.
+#[derive(Default)]
+struct HomeWalk {
+    keys: BTreeSet<(Tool, String)>,
+    found: Sources,
+    visited: BTreeSet<(Tool, PathBuf)>,
+    current: Option<(Tool, PathBuf)>,
+    directories: Vec<(PathBuf, usize)>,
 }
 
 #[derive(Default)]
@@ -454,9 +465,31 @@ impl TitleCache {
         cancelled: &impl Fn() -> bool,
     ) -> bool {
         let sources = &mut catalog.sources;
-        let mut remaining = sources.len();
         let mut title_deadline = None;
-        let mut scanned = BTreeSet::new();
+        let mut walk = std::mem::take(&mut self.home);
+        if !stop_at_match || !walk.keys.iter().eq(sources.keys()) {
+            walk = HomeWalk::default();
+        }
+        for (key, mut source) in walk.found {
+            let Some(transcript) = &mut source.transcript else {
+                continue;
+            };
+            if !transcript.refresh_stamp() {
+                continue;
+            }
+            if key.0 == Tool::Claude {
+                let (title, pending) =
+                    self.claude_title(transcript, &mut title_deadline, cancelled);
+                source.title = title;
+                catalog.more_titles |= pending;
+            }
+            sources.insert(key, source);
+        }
+        let mut remaining = sources
+            .values()
+            .filter(|source| source.transcript.is_none())
+            .count();
+        let mut scanned = walk.visited;
         'roots: for (tool, dir) in roots {
             if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && ordinary(&meta)) {
                 continue;
@@ -464,16 +497,38 @@ impl TitleCache {
             let Ok(root) = dir.canonicalize() else {
                 continue;
             };
-            if !scanned.insert((tool, root.clone())) {
+            let current = (tool, root.clone());
+            let mut directories = if walk.current.as_ref() == Some(&current) {
+                walk.current = None;
+                std::mem::take(&mut walk.directories)
+            } else if scanned.insert(current.clone()) {
+                vec![(root.clone(), 0)]
+            } else {
                 continue;
-            }
-            let mut directories = vec![(root.clone(), 0)];
+            };
             while let Some((dir, depth)) = directories.pop() {
-                let Ok(entries) = fs::read_dir(dir) else {
+                let Ok(entries) = fs::read_dir(&dir) else {
                     continue;
                 };
+                let waiting = directories.len();
                 for entry in entries.flatten() {
                     if cancelled() {
+                        if stop_at_match {
+                            // This folder starts again, without the subfolders it had added.
+                            directories.truncate(waiting);
+                            directories.push((dir, depth));
+                            self.home = HomeWalk {
+                                keys: sources.keys().cloned().collect(),
+                                found: sources
+                                    .iter()
+                                    .filter(|(_, source)| source.transcript.is_some())
+                                    .map(|(key, source)| (key.clone(), source.clone()))
+                                    .collect(),
+                                visited: scanned,
+                                current: Some(current),
+                                directories,
+                            };
+                        }
                         return false;
                     }
                     let Ok(meta) = entry.metadata() else { continue };
@@ -1656,6 +1711,52 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].output, 300);
         assert_eq!(rows[0].tools, ["Read"]);
+    }
+
+    #[test]
+    fn an_interrupted_home_lookup_continues_where_it_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let codex = config.codex_home.join("sessions");
+        let claude = config.claude_home.join("projects");
+        let ids: Vec<_> = (0..40).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        for (index, id) in ids.iter().enumerate() {
+            for (folder, name) in [
+                (&codex, format!("rollout-2026-12-01T00-00-00-{id}.jsonl")),
+                (&claude, format!("{id}.jsonl")),
+            ] {
+                let folder = folder.join(format!("{index:02}"));
+                fs::create_dir_all(&folder).unwrap();
+                let title = json!({"type":"ai-title","aiTitle":format!("Title {index}")});
+                fs::write(folder.join(name), format!("{title}\n")).unwrap();
+            }
+        }
+        let keys: Vec<_> = [Tool::Codex, Tool::Claude]
+            .into_iter()
+            .flat_map(|tool| [0, 20, 39].map(|index| (tool, ids[index].clone())))
+            .collect();
+        let mut titles = TitleCache::default();
+        // Each pass stops after about one source's folder list.
+        let mut pass = || {
+            let checks = std::cell::Cell::new(0);
+            titles.scan_home(&config, keys.iter().cloned(), || {
+                checks.set(checks.get() + 1);
+                checks.get() > 60
+            })
+        };
+        let mut passes = 1;
+        let mut catalog = pass();
+        assert!(catalog.more_titles);
+        while catalog.more_titles && passes < 10 {
+            catalog = pass();
+            passes += 1;
+        }
+        assert!(!catalog.more_titles);
+        assert!(catalog.sources.values().all(|s| s.transcript.is_some()));
+        for index in [0, 20, 39] {
+            let source = &catalog.sources[&(Tool::Claude, ids[index].clone())];
+            assert_eq!(source.title, Some(format!("Title {index}")));
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@ use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
+use crate::windows::child_job::ChildJob;
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
 pub(crate) use home_sessions::{
@@ -37,7 +38,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::os::windows::{ffi::OsStrExt, process::CommandExt};
+use std::os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -907,6 +908,33 @@ impl Config {
     }
 }
 
+#[cfg(test)]
+impl Config {
+    pub(crate) fn fixture(root: &std::path::Path) -> Self {
+        let home = root.join("home");
+        Self {
+            scanner: root.join("scanner"),
+            cache: root.join("tokscale"),
+            scanner_home: home.clone(),
+            codex_home: home.join(".codex"),
+            claude_home: home.join(".claude"),
+            cursor_cache: root.join("cursor-cache"),
+            cursor_error: None,
+            antigravity_cache: root.join("antigravity-cache"),
+            antigravity_cache_ready: false,
+            amp_exports: root.join("amp-cache"),
+            amp_mirror: Default::default(),
+            home,
+            catpaw: false,
+            scan_wsl: false,
+            wsl_sources: Default::default(),
+            extra_roots: BTreeMap::new(),
+            cadence: Default::default(),
+            preserve_deleted: true,
+        }
+    }
+}
+
 #[derive(Eq, PartialEq)]
 struct Calendar {
     day: NaiveDate,
@@ -1428,6 +1456,7 @@ fn run_scanner(
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "Could not start Tokscale. Check the scanner path.")?;
+    let mut job = ChildJob::attach(child.as_raw_handle());
     let stdout = child.stdout.take().expect("scanner output is piped");
     let read_report = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -1452,6 +1481,10 @@ fn run_scanner(
             }
         }
     };
+    if result.is_err() {
+        // A wrapper's own children can hold the pipe open and block the join.
+        drop(job.take());
+    }
     let bytes = read_report.join();
     result?;
     let bytes = bytes
@@ -2894,6 +2927,22 @@ impl Drop for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_wrapped_scanner_does_not_wait_for_its_child() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        // The command shell passes its output pipe to the process it waits for.
+        config.scanner = root.path().join("scanner.cmd");
+        std::fs::write(&config.scanner, "@ping -n 20 127.0.0.1\r\n").unwrap();
+        let start = Instant::now();
+        let command = Command::new(&config.scanner);
+        let result = run_scanner(&config, command, || {
+            start.elapsed() > Duration::from_millis(500)
+        });
+        assert!(result.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn steady_writes_delay_a_due_scan_only_for_a_bounded_time() {

@@ -8,6 +8,7 @@ mod billing;
 mod billing_calendar;
 mod billing_history;
 mod bubble;
+pub(crate) mod child_job;
 mod chrome;
 mod codex_limits;
 mod collection_settings;
