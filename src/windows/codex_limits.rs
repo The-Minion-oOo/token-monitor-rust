@@ -234,6 +234,11 @@ impl Limits {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn asked(&self) -> bool {
+        self.attempted.is_some()
+    }
+
     /// Whether the last read worked, once it has ended.
     pub fn outcome(&self) -> Option<bool> {
         match self.state {

@@ -2240,6 +2240,8 @@ struct TrayApp {
     devices: devices::View,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
+    /// Whether a person went to the Limits page, which can also be the first view.
+    limits_opened: bool,
     switcher: footer::Switcher,
     refresh_button: footer::Refresh,
     rate_pill: token_rate::Pill,
@@ -2466,6 +2468,7 @@ impl TrayApp {
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing,
             page: Page::Usage,
+            limits_opened: false,
             switcher: footer::Switcher::default(),
             refresh_button: footer::Refresh::default(),
             rate_pill: token_rate::Pill::default(),
@@ -2525,7 +2528,7 @@ impl TrayApp {
             reported_appearance: None,
         };
         app.configure_limits();
-        app.set_page(app.workspace_views.first(), &ctx);
+        app.show_page(app.workspace_views.first(), &ctx);
         Ok(app)
     }
 
@@ -2729,7 +2732,6 @@ impl TrayApp {
             self.leave_limits();
         } else if !self.visible {
             self.chrome.refresh_native_on_show();
-            self.open_limits(ctx);
         }
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -2743,6 +2745,9 @@ impl TrayApp {
         self.tray_start = false;
         self.hide_after_frame = false;
         self.quit_after_dashboard = false;
+        if visible && !std::mem::replace(&mut self.visible, visible) {
+            self.open_limits(ctx);
+        }
         self.visible = visible;
         self.report_hidden = self.benchmark && !visible;
         self.drawn_total = None;
@@ -2863,8 +2868,10 @@ impl TrayApp {
     }
 
     /// Reads Codex and Claude Code for the Limits page, unless the background already does.
+    /// Reads the limits for a person who opened their page and can see it. As the first
+    /// view it asks nothing at launch or in the tray.
     fn open_limits(&mut self, ctx: &Context) {
-        if self.page == Page::Limits {
+        if self.page == Page::Limits && self.limits_opened && self.visible {
             for limits in self.limit_readers() {
                 if !limits.in_background() {
                     limits.refresh(ctx);
@@ -2880,9 +2887,17 @@ impl TrayApp {
     }
 
     fn set_page(&mut self, page: Page, ctx: &Context) {
-        if self.page == page && page != Page::Settings {
-            return;
+        let opened = std::mem::replace(&mut self.limits_opened, page == Page::Limits);
+        let changed = self.page != page;
+        if changed || page == Page::Settings {
+            self.show_page(page, ctx);
         }
+        if changed || !opened {
+            self.open_limits(ctx);
+        }
+    }
+
+    fn show_page(&mut self, page: Page, ctx: &Context) {
         if matches!(
             self.page,
             Page::Subscriptions | Page::TopUps | Page::Settings
@@ -2917,7 +2932,6 @@ impl TrayApp {
         }
         self.page = page;
         self.refresh_button.leave();
-        self.open_limits(ctx);
         self.sync_settings_navigation();
         if let Some(settings) = &mut self.android_sync {
             settings.conceal();
@@ -5107,6 +5121,48 @@ fn history_date(language: Language, date: NaiveDate) -> String {
 mod tests {
     use super::*;
     use crate::usage::core_counts;
+
+    #[test]
+    fn limits_as_the_first_view_ask_nothing_until_a_person_opens_them() {
+        for tray_start in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path().join("usage");
+            std::fs::create_dir(&state).unwrap();
+            for (name, text) in [
+                ("limits.json", r#"{"codex":true,"claude":false}"#),
+                ("workspace-views.json", r#"{"order":["limits"]}"#),
+                // Without its profiles a read ends before Codex starts.
+                ("codex-quota-profiles.json", "{"),
+            ] {
+                std::fs::write(state.join(name), text).unwrap();
+            }
+            let ctx = Context::default();
+            let options = Options {
+                config: Config::fixture(root.path()),
+                benchmark: true,
+                claude_statusline: false,
+                claude_history_profile: None,
+                tray_start,
+                hub: None,
+                isolated_profile: true,
+                new_profile: false,
+                scanner_override: None,
+            };
+            let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+            assert!(app.page == Page::Limits && !app.codex_limits.asked());
+            app.set_visible(&ctx, true);
+            assert!(!app.codex_limits.asked());
+            app.set_page(Page::Limits, &ctx);
+            assert!(app.codex_limits.asked());
+            // Hiding the window ends that, and nothing is asked while it is hidden.
+            app.set_visible(&ctx, false);
+            app.set_page(Page::Usage, &ctx);
+            app.set_page(Page::Limits, &ctx);
+            assert!(!app.codex_limits.asked());
+            app.set_visible(&ctx, true);
+            assert!(app.codex_limits.asked());
+        }
+    }
 
     #[test]
     fn no_settled_view_keeps_drawing() {
