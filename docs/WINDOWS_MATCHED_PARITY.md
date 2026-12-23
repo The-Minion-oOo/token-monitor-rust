@@ -15,8 +15,8 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Home, Day | [Window capture](assets/windows-matched/home-javis.jpg) | [Window capture](assets/windows-matched/home-rust-before.jpg) | Quota placeholders, model share, recent sessions, activity grid, and line trend. |
 | View switcher, Day | [Window capture](assets/windows-matched/selector-javis.jpg) | [Window capture](assets/windows-matched/selector-rust.jpg) | Javis has separate Tools, Models, Devices, and Subscriptions views. The Rust app has tool and model summaries and a local device in Overview. |
 | Dashboard Overview, Day | [Window capture](assets/windows-matched/overview-javis.jpg) | [Window capture](assets/windows-matched/overview-rust.jpg) | Both show 290 tokens and the same token categories. Javis opens a separate Dashboard with message count, cache hit rate, live velocity and a connected device, project and session view. |
-| Trends by tool, 30 days, token bars | [Window capture](assets/windows-matched/trends-javis.jpg) | [Window capture](assets/windows-matched/trends-rust.jpg) | Both show 240 Codex and 290 Claude Code tokens. Chart modes, cost and filter controls, legend, and daily columns still differ. |
-| Trends by model, 30 days, token bars | [Window capture](assets/windows-matched/model-trends-javis.jpg) | [Window capture](assets/windows-matched/model-trends-rust.jpg) | The model series use different colors, and the selection controls and daily breakdown differ. |
+| Trends by tool, 30 days, token bars | [Window capture](assets/windows-matched/trends-javis.jpg) | [Window capture](assets/windows-matched/trends-rust.jpg) | Both show 240 Codex and 290 Claude Code tokens. In the Dashboard window, the chart modes, cost and filter controls, legend, and daily columns now follow Javis. [Current captures](#windows-dashboard-trends-daily-breakdown) |
+| Trends by model, 30 days, token bars | [Window capture](assets/windows-matched/model-trends-javis.jpg) | [Window capture](assets/windows-matched/model-trends-rust.jpg) | In the Dashboard window, the series colors, selection controls, and daily breakdown now follow Javis. |
 | Projects, Day | [Window capture](assets/windows-matched/projects-javis.jpg) | [Window capture](assets/windows-matched/projects-rust.jpg) | Both show one project and 290 tokens. The entry point, project row, and cost display differ. |
 | Activity, retained history | [Home activity](assets/windows-matched/home-javis.jpg) | [Activity tab](assets/windows-matched/activity-rust.jpg) | Both show two active dates. The Javis view is part of Home. Rust also has a dedicated calendar and streaks tab. |
 | Sessions, Day, search closed | [Window capture](assets/windows-matched/sessions-javis.jpg) | [Window capture](assets/windows-matched/sessions-rust.jpg) | Both show the same 290-token session. The search, sort, tool filter, and rows now follow Javis. [Current captures](#windows-sessions-details) |
@@ -937,7 +937,7 @@ The Rust layout tests checked Light and Dark at 900, 600, and 425 logical points
 
 I captured both apps in Light at 900 × 704 and 720 × 704 with the same 30-day fixture. Both charts showed 34.0K Claude Code tokens and 17.5K Codex tokens. At the wider size both toolbars fit on one row. At the narrower size both date groups moved together onto a second row.
 
-Rust keeps its calendar Week control in the date group. I selected it in the narrow window and checked that the chart and ledger updated. Chart colors, axis labels, ledger formatting, and the extra Rust caption controls still differ.
+Rust keeps its calendar Week control in the date group. I selected it in the narrow window and checked that the chart and ledger updated. Chart colors, axis labels, ledger formatting, and the extra Rust caption controls differed then. Trends has no Week range any more. [Current captures](#windows-dashboard-trends-daily-breakdown)
 
 ![Javis Trends at 900 by 704 with the generated 30-day fixture](assets/windows-matched/dashboard-trends-toolbar-javis-wide.jpg)
 
@@ -946,6 +946,26 @@ Rust keeps its calendar Week control in the date group. I selected it in the nar
 ![Javis Trends at 720 by 704 with the date controls on a second row](assets/windows-matched/dashboard-trends-toolbar-javis-narrow.jpg)
 
 ![Rust Trends at 720 by 704 with the date controls and Week on a second row](assets/windows-matched/dashboard-trends-toolbar-rust-narrow.jpg)
+
+## Windows Dashboard Trends daily breakdown
+
+The daily breakdown lists each day with its top tool or model, tokens, cost, and change from the day before. Selecting a day opens its tools or models in the drawer. [How Trends works](WINDOWS_DASHBOARD.md)
+
+I compared 30 days by tool in Dark at 1180 × 900 and 100% scaling with the same generated usage. Javis ran v0.109.0.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Trends with the daily breakdown](assets/windows-matched/dashboard-ledger-javis.jpg) | ![Rust Trends with the daily breakdown](assets/windows-matched/dashboard-ledger-rust.jpg) |
+
+Both charts show 5.8M Codex tokens (58.1%) and 4.2M Claude Code tokens (41.9%). The eight days in view have the same top tool, tokens, cost, and change.
+
+These parts are still different:
+
+- Rust puts ≈ before the cost of a day when some of its tokens have no price. Javis shows the same amount without a mark.
+- Rust writes the full names Codex and Claude Code. Javis writes codex and claude in the legend and Claude in the breakdown.
+- The last visible day fades out at the bottom of the list.
+- Text in the header, buttons, and column titles is lighter, so the button groups are a few pixels narrower.
+- The window buttons in the header have no background, and their icons are larger.
 
 ## Windows Dashboard caption controls
 
