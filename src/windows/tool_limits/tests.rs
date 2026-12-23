@@ -1,9 +1,13 @@
 use super::super::{
+    appearance::Palette,
     limit_checks::{Checks, Wanted},
     limit_credentials::Credentials,
+    limit_readings,
 };
+use super::readings::{Amount, Reading};
 use super::*;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[path = "cloud_tests.rs"]
@@ -398,54 +402,6 @@ fn factory_accepts_older_reports_with_relative_resets_and_epoch_dates() {
 }
 
 #[test]
-fn closing_disposes_of_late_results_without_starting_a_second_worker() {
-    let (send, result) = mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut view = Limits {
-        task: Some(Task {
-            result,
-            cancelled: Arc::clone(&cancel),
-            local: true,
-        }),
-        input: Credential::new("fixture".into(), String::new()),
-        ..Limits::default()
-    };
-    view.close();
-    assert!(view.input.key.is_empty());
-    assert!(cancel.load(Ordering::Relaxed));
-    let context = Context::default();
-    assert!(view.finishing_on_quit(&context));
-    send.send(Ok(parse(Source::Muse, &fixture()["muse"]).unwrap()))
-        .unwrap();
-    assert!(!view.finishing_on_quit(&context));
-    assert!(view.task.is_none());
-    assert!(view.result.is_none());
-}
-
-#[test]
-fn editing_a_credential_discards_the_previous_accounts_results() {
-    let (send, result) = mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let mut view = Limits {
-        task: Some(Task {
-            result,
-            cancelled: Arc::clone(&cancel),
-            local: false,
-        }),
-        input: Credential::new("other-account".into(), String::new()),
-        result: Some(parse(Source::Muse, &fixture()["muse"])),
-        ..Limits::default()
-    };
-    view.discard_check();
-    assert_eq!(view.input.key, "other-account");
-    assert!(view.result.is_none());
-    assert!(cancel.load(Ordering::Relaxed));
-    send.send(parse(Source::Muse, &fixture()["muse"])).unwrap();
-    view.collect();
-    assert!(view.result.is_none());
-}
-
-#[test]
 #[ignore = "use --release and --ignored --nocapture for the parser timing"]
 fn replay_quota_fixture_batch() {
     let fixture = fixture();
@@ -574,33 +530,20 @@ fn every_named_window_can_be_chosen() {
 }
 
 #[test]
-fn surfaces_keep_a_reading_until_the_provider_refuses_the_sign_in() {
+fn a_pasted_report_leaves_only_its_reading() {
     let report = include_str!("../../../benchmarks/typesafe_billing_fixtures.json");
     let report: Value = serde_json::from_str(report).unwrap();
-    let import = || readings::typesafe_report(&report["account"].to_string(), Utc::now());
-    let index = |source| {
-        PROVIDERS
-            .iter()
-            .position(|provider| provider.source == source)
-    };
-    let mut view = Limits {
-        selected: index(Source::TypeSafeReport).unwrap(),
-        ..Limits::default()
-    };
-    view.finish(import());
-    assert_eq!(view.recent().len(), 1);
-    view.close();
-    view.finish(Err(Error::Timeout));
-    assert_eq!(view.recent().len(), 1);
-    view.selected = index(Source::DeepSeek).unwrap();
-    view.finish(Err(Error::Unauthorized));
-    assert_eq!(view.recent().len(), 1, "Another provider keeps its reading");
-    view.selected = index(Source::TypeSafeReport).unwrap();
-    for error in [Error::Unauthorized, Error::CliSignedOut] {
-        view.finish(import());
-        view.finish(Err(error));
-        assert!(view.recent().is_empty());
+    let mut reports = Reports::default();
+    let snapshot = readings::typesafe_report(&report["account"].to_string(), Utc::now()).unwrap();
+    for _ in 0..2 {
+        reports.keep("typesafe", &snapshot);
     }
+    reports.text = Zeroizing::new("fixture".into());
+    reports.close();
+    assert!(reports.text.is_empty());
+    let states: Vec<_> = reports.states().collect();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].provider.entry().id, "typesafe");
 }
 
 #[test]
@@ -891,26 +834,26 @@ fn a_saved_key_follows_the_servers_answers() {
     };
 
     checks.configure(Vec::new(), Default::default());
-    checks.refresh();
+    checks.refresh(None);
     assert!(quiet(), "Nothing is sent for a tool that is off");
     checks.configure(wanted.clone(), Default::default());
     answer("200 OK", &fixture()["deepseek"].to_string());
     settle(&checks, Status::Ready, true);
 
-    checks.refresh();
+    checks.refresh(None);
     answer("307 Moved\r\nLocation: /plain/elsewhere", "");
     settle(&checks, Status::Unavailable, true);
     assert!(quiet(), "The key doesn't follow a redirect");
 
-    checks.refresh();
+    checks.refresh(None);
     answer("401 Unauthorized", "");
     settle(&checks, Status::Rejected, false);
     assert!(quiet());
 
-    checks.refresh();
+    checks.refresh(None);
     answer("429 Too Many Requests\r\nRetry-After: 60", "");
     settle(&checks, Status::RateLimited, false);
-    checks.refresh();
+    checks.refresh(None);
     assert!(quiet(), "A refresh waits too");
     // Turning the tool off and on doesn't get around the wait.
     checks.configure(Vec::new(), Default::default());

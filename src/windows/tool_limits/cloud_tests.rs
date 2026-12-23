@@ -126,7 +126,10 @@ fn openrouter_keeps_an_effective_budget_separate_from_an_uncapped_key() {
         "effective_budget": {"limit_usd": 50, "remaining_usd": 0, "resets_at": "2027-01-04T00:00:00Z"}
     }});
     let result = parse(Source::OpenRouterKey, &body).unwrap();
-    assert_eq!(result.rows[0].amount, super::Amount::NoKeyCap);
+    assert_eq!(
+        result.rows[0].amount,
+        super::super::readings::Amount::NoKeyCap
+    );
     assert_eq!(used(&result), [100.0]);
     assert_eq!(
         result.rows[1].detail.as_deref(),
@@ -181,14 +184,6 @@ fn ark_keeps_healthy_plans_and_never_treats_explicit_null_as_zero() {
         .map(|row| row.account.as_ref().unwrap().key.as_str())
         .collect::<Vec<_>>();
     assert_eq!(account_keys, [coding, coding, agent, agent]);
-    let ordered = super::ordered_rows(&all.rows, |account| (account.key == agent).then_some(0));
-    assert_eq!(
-        ordered
-            .iter()
-            .map(|row| row.account.as_ref().unwrap().key.as_str())
-            .collect::<Vec<_>>(),
-        [agent, agent, coding, coding]
-    );
     assert_eq!(
         all.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-01-01T04:00:00+00:00"

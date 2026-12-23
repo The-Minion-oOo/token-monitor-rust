@@ -523,7 +523,7 @@ impl MenuCommands {
         views.append(&item("Dashboard", || Action::Dashboard))?;
         views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
         views.append(&item("Sessions", || Action::Sessions))?;
-        views.append(&item("Limits", || Action::CodexLimits))?;
+        views.append(&item("Limits", || Action::Limits))?;
         views.append(&item("Devices", || Action::Devices))?;
         views.append(&item("Trends", || Action::Trends))?;
         views.append(&item("Status", || Action::ProviderStatus))?;
@@ -1088,7 +1088,7 @@ mod tests {
                         | ("Dashboard", Action::Dashboard)
                         | ("Projects", Action::Projects(ProjectRange::Today))
                         | ("Sessions", Action::Sessions)
-                        | ("Limits", Action::CodexLimits)
+                        | ("Limits", Action::Limits)
                         | ("Devices", Action::Devices)
                         | ("Trends", Action::Trends)
                         | ("Status", Action::ProviderStatus)

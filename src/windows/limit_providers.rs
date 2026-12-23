@@ -3,10 +3,13 @@
 
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
-use super::limit_credentials::Credentials;
+use super::limit_credentials::{Credentials, Record};
+use super::limit_readings::State;
 use super::limit_settings;
+use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
+use crate::desktop_locale::Language;
 use crate::usage::{Config, Tool};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -15,17 +18,19 @@ use std::path::Path;
 const FILE_LIMIT: u64 = 8 * 1024;
 pub(super) const CLAUDE: &str = "claude";
 pub(super) const CODEX: &str = "codex";
+const CREDITS: &str = "Credits";
+const RESETS: &str = "Resets";
 
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct Entry {
     pub(super) id: &'static str,
     /// The name beside a reading.
-    #[allow(dead_code)] // For the single Limits page.
     pub(super) label: &'static str,
     /// The name in Settings.
     pub(super) settings_label: &'static str,
     /// The Vendor Colors row.
     pub(super) color: &'static str,
-    /// The checks on the Tool quotas page. Codex and Claude Code have pages of their own.
+    /// What the background can check. Codex and Claude Code have readers of their own.
     pub(super) adapters: &'static [&'static str],
     /// The first adapter reads a signed-in CLI, so it can run without a pasted credential.
     background: bool,
@@ -145,9 +150,24 @@ struct Saved {
     enabled: Vec<String>,
     /// The tools the user or an earlier version placed. The rest follow in catalogue order.
     order: Vec<String>,
-    /// Ask Codex for its limits while its page is closed. An older profile only has
-    /// the readings from its local sessions then.
+    /// Ask Codex for its limits while the Limits page is closed. An older profile only has
+    /// the readings from its local sessions then, until Codex is turned on again.
     codex_in_background: bool,
+    /// Home's own order and what it leaves out. Without an order the lowest comes first.
+    home_order: Vec<String>,
+    home_hidden: Vec<String>,
+    /// The Dashboard's own order. Without one the lowest comes first.
+    dashboard_order: Vec<String>,
+    /// The usage items that are left out everywhere, as `provider/item`.
+    hidden_items: Vec<String>,
+}
+
+/// Which list an order belongs to.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Place {
+    Limits,
+    Home,
+    Dashboard,
 }
 
 impl Saved {
@@ -156,13 +176,24 @@ impl Saved {
         Self {
             enabled: owned(enabled),
             order: owned(order),
-            codex_in_background: false,
+            ..Self::default()
         }
     }
 
-    fn move_first(&mut self, id: &str) {
-        self.order.retain(|placed| placed != id);
-        self.order.insert(0, id.into());
+    fn placed(&self, place: Place) -> &Vec<String> {
+        match place {
+            Place::Limits => &self.order,
+            Place::Home => &self.home_order,
+            Place::Dashboard => &self.dashboard_order,
+        }
+    }
+
+    fn placed_mut(&mut self, place: Place) -> &mut Vec<String> {
+        match place {
+            Place::Limits => &mut self.order,
+            Place::Home => &mut self.home_order,
+            Place::Dashboard => &mut self.dashboard_order,
+        }
     }
 }
 
@@ -175,35 +206,19 @@ pub(super) struct Providers {
 }
 
 impl Providers {
-    /// Opens the list for a start of the app, with the two switches of the settings page
-    /// set to it. `found` has the tools a new profile begins with.
+    /// Opens the list for a start of the app. `found` has the tools a new profile begins
+    /// with, and `preferred` is the one an older Dashboard put first.
     pub(super) fn start(
         state_root: &Path,
-        settings: &mut limit_settings::Settings,
-        claude_first: bool,
+        limits: limit_settings::Saved,
+        preferred: Option<&str>,
         found: Option<Vec<&str>>,
     ) -> Self {
-        let mut providers = Self::open(state_root, settings.saved(), claude_first);
-        let message = match found {
-            Some(found) => providers.seed(&found).err(),
-            None => providers.saved.message,
-        };
-        let on = [CODEX, CLAUDE].map(|id| providers.enabled(id));
-        match message {
-            Some(message) => settings.revert(on[0], on[1], message),
-            None => settings.set_enabled(on[0], on[1]),
+        let mut providers = Self::open(state_root, limits, preferred);
+        if let Some(found) = found {
+            let _ = providers.seed(&found);
         }
         providers
-    }
-
-    /// Saves the two switches of the settings page. When that fails they go back to what
-    /// is saved, so a tool never looks off while the next start would check it.
-    pub(super) fn follow(&mut self, settings: &mut limit_settings::Settings) {
-        let saved = settings.saved();
-        let mut switches = [(CODEX, saved.codex), (CLAUDE, saved.claude)].into_iter();
-        if let Err(message) = switches.try_for_each(|(id, on)| self.set_enabled(id, on)) {
-            settings.revert(self.enabled(CODEX), self.enabled(CLAUDE), message);
-        }
     }
 
     /// Without a saved file the choices come from the older settings: the two
@@ -211,17 +226,15 @@ impl Providers {
     pub(super) fn open(
         state_root: &Path,
         limits: limit_settings::Saved,
-        claude_first: bool,
+        preferred: Option<&str>,
     ) -> Self {
         let switches = [(CODEX, limits.codex), (CLAUDE, limits.claude)];
         let enabled: Vec<_> = switches
             .into_iter()
             .filter_map(|(id, on)| on.then_some(id))
             .collect();
-        let mut older = Saved::new(&enabled, &[CODEX, CLAUDE]);
-        if claude_first {
-            older.move_first(CLAUDE);
-        }
+        let mut older = Saved::new(&enabled, &[]);
+        older.dashboard_order.extend(preferred.map(Into::into));
         let mut saved = Stored::open(state_root.join("limit-providers.json"), |path| {
             match load(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(older.clone()),
@@ -252,22 +265,113 @@ impl Providers {
         self.saved.value.enabled.iter().any(|enabled| enabled == id)
     }
 
-    /// The enabled tools in the saved order.
+    /// The enabled tools in the order of the Limits page.
     pub(super) fn shown(&self) -> Vec<&'static Entry> {
-        let mut shown: Vec<_> = CATALOG
-            .iter()
-            .filter(|entry| self.enabled(entry.id))
-            .collect();
-        shown.sort_by_key(|entry| self.rank(entry.id));
+        self.shown_in(Place::Limits)
+    }
+
+    /// The enabled tools in the order of one list. Those without a place of their own
+    /// follow in the order of the Limits page.
+    pub(super) fn shown_in(&self, place: Place) -> Vec<&'static Entry> {
+        let enabled = CATALOG.iter().filter(|entry| self.enabled(entry.id));
+        let mut shown: Vec<_> = enabled.collect();
+        for place in [Place::Limits, place] {
+            let order = self.saved.value.placed(place);
+            shown.sort_by_key(|entry| {
+                let placed = order.iter().position(|placed| placed == entry.id);
+                placed.unwrap_or(order.len())
+            });
+        }
         shown
     }
 
-    /// Where a tool comes: its place in the saved order, then in the catalogue.
-    pub(super) fn rank(&self, id: &str) -> [Option<usize>; 2] {
-        let order = &self.saved.value.order;
-        let placed = order.iter().position(|placed| placed == id);
-        let listed = CATALOG.iter().position(|entry| entry.id == id);
-        [placed.or(Some(order.len())), listed]
+    /// Whether a list has an order of its own.
+    pub(super) fn is_ordered(&self, place: Place) -> bool {
+        !self.saved.value.placed(place).is_empty()
+    }
+
+    pub(super) fn on_home(&self, id: &str) -> bool {
+        !self
+            .saved
+            .value
+            .home_hidden
+            .iter()
+            .any(|hidden| hidden == id)
+    }
+
+    fn hides(&self, id: &str, item: &str) -> bool {
+        let hidden = &self.saved.value.hidden_items;
+        hidden.iter().any(|hidden| {
+            let hidden = hidden.split_once('/');
+            hidden == Some((id, item))
+        })
+    }
+
+    /// Leaves out the usage items that were unchecked.
+    pub(super) fn trim(&self, state: &mut State) {
+        let id = state.provider.entry().id;
+        let Some(quota) = &mut state.quota else {
+            return;
+        };
+        quota
+            .windows
+            .retain(|window| !self.hides(id, &window.title(Language::English, false)));
+        for account in &mut quota.accounts {
+            if self.hides(id, CREDITS) {
+                account.credits = None;
+            }
+            if self.hides(id, RESETS) {
+                account.reset_credits = None;
+            }
+        }
+    }
+
+    /// The usage items of a provider that is read now, and whether each one is shown.
+    pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<(String, bool)> {
+        let mut items: Vec<(String, bool)> = Vec::new();
+        let mut add = |item: String, shown| {
+            if items.iter().all(|(known, _)| *known != item) {
+                items.push((item, shown));
+            }
+        };
+        let own = accounts.iter().filter(|own| own.provider.entry().id == id);
+        for account in own {
+            for window in account.quota.iter().flat_map(|quota| &quota.windows) {
+                add(window.title(Language::English, false), true);
+            }
+            let details = account.details();
+            if details.is_some_and(|account| account.credits.is_some()) {
+                add(CREDITS.into(), true);
+            }
+            if details.is_some_and(|account| account.reset_credits.is_some()) {
+                add(RESETS.into(), true);
+            }
+        }
+        let hidden = self.saved.value.hidden_items.iter();
+        let hidden = hidden.filter_map(|hidden| hidden.split_once('/'));
+        for (_, item) in hidden.filter(|(own, _)| *own == id) {
+            add(item.into(), false);
+        }
+        items
+    }
+
+    pub(super) fn show_item(
+        &mut self,
+        id: &str,
+        item: &str,
+        shown: bool,
+    ) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        let name = format!("{id}/{item}");
+        next.hidden_items.retain(|hidden| *hidden != name);
+        if !shown {
+            next.hidden_items.push(name);
+        }
+        self.change(next)
+    }
+
+    pub(super) fn message(&self) -> Option<&'static str> {
+        self.saved.message
     }
 
     /// The checks the background makes for the enabled tools: one for each saved account,
@@ -282,7 +386,7 @@ impl Providers {
             };
             let before = checks.len();
             for &check in entry.adapters {
-                let saved = credentials.accounts(check).cloned();
+                let saved = credentials.accounts(check).map(Record::unnamed);
                 checks.extend(saved.map(|record| wanted(check, Origin::Saved(record))));
             }
             if checks.len() > before {
@@ -303,7 +407,7 @@ impl Providers {
         self.saved.value.codex_in_background && self.enabled(CODEX)
     }
 
-    /// The background checks and the two limits pages follow the list. Without `background`
+    /// The background checks and the readers of Codex and Claude Code follow the list. Without `background`
     /// nothing is checked.
     pub(super) fn configure(
         &self,
@@ -324,6 +428,9 @@ impl Providers {
     }
 
     fn change(&mut self, next: Saved) -> Result<(), &'static str> {
+        if next == self.saved.value {
+            return Ok(());
+        }
         self.saved.save(next.clone(), load);
         // A file that can be read again takes the place of the edit.
         if self.saved.value == next {
@@ -333,21 +440,68 @@ impl Providers {
         Err(message.unwrap_or("Could not save the settings."))
     }
 
+    /// Turning Codex on asks it for its limits in the background from then on.
     pub(super) fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
+        if on == self.enabled(id) {
+            return Ok(());
+        }
         let mut next = self.saved.value.clone();
         next.enabled.retain(|enabled| enabled != id);
         if on {
             next.enabled.push(id.into());
-        }
-        if on == self.enabled(id) {
-            return Ok(());
+            next.codex_in_background |= id == CODEX;
         }
         self.change(next)
     }
 
-    pub(super) fn move_first(&mut self, id: &str) -> Result<(), &'static str> {
+    pub(super) fn set_on_home(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
         let mut next = self.saved.value.clone();
-        next.move_first(id);
+        next.home_hidden.retain(|hidden| hidden != id);
+        if !on {
+            next.home_hidden.push(id.into());
+        }
+        self.change(next)
+    }
+
+    /// Moves an enabled tool to another row of a list.
+    pub(super) fn move_to(
+        &mut self,
+        place: Place,
+        id: &str,
+        row: usize,
+    ) -> Result<(), &'static str> {
+        let shown = self.shown_in(place);
+        let mut order: Vec<String> = shown.iter().map(|entry| entry.id.into()).collect();
+        let Some(from) = order.iter().position(|shown| shown == id) else {
+            return Ok(());
+        };
+        let moved = order.remove(from);
+        order.insert(row.min(order.len()), moved);
+        let mut next = self.saved.value.clone();
+        // A tool that is off, or that only a newer version knows, stays placed.
+        let rest = std::mem::take(next.placed_mut(place)).into_iter();
+        let rest: Vec<_> = rest.filter(|placed| !order.contains(placed)).collect();
+        *next.placed_mut(place) = order.into_iter().chain(rest).collect();
+        self.change(next)
+    }
+
+    /// The older switches of Codex and Claude Code follow the list.
+    pub(super) fn share_switches(&self, limits: &mut limit_settings::Settings) {
+        let [codex, claude] = [CODEX, CLAUDE].map(|id| self.enabled(id));
+        limits.set_enabled(codex, claude);
+    }
+
+    pub(super) fn apply(&mut self, place: Place, change: Change) -> Result<(), &'static str> {
+        match change {
+            Change::Move(id, row) => self.move_to(place, id, row),
+            Change::Show(id, on) => self.set_on_home(id, on),
+            Change::Reset => self.reset_order(place),
+        }
+    }
+
+    fn reset_order(&mut self, place: Place) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        next.placed_mut(place).clear();
         self.change(next)
     }
 }
@@ -437,15 +591,23 @@ mod tests {
 
     #[test]
     fn an_older_profile_keeps_its_choices_and_checks_nothing_new() {
-        for (settings, claude_first, expected) in [
-            (limits(true, true), false, &["codex", "claude"][..]),
-            (limits(true, true), true, &["claude", "codex"]),
-            (limits(false, true), false, &["claude"]),
-            (limits(false, false), true, &[]),
+        for (settings, preferred, expected, dashboard) in [
+            (limits(true, true), None, &["claude", "codex"][..], "claude"),
+            (
+                limits(true, true),
+                Some(CODEX),
+                &["claude", "codex"],
+                "codex",
+            ),
+            (limits(false, true), None, &["claude"], "claude"),
+            (limits(false, false), Some(CLAUDE), &[], ""),
         ] {
             let root = tempfile::tempdir().unwrap();
-            let providers = Providers::open(root.path(), settings, claude_first);
+            let providers = Providers::open(root.path(), settings, preferred);
             assert_eq!(shown(&providers), expected);
+            assert_eq!(providers.is_ordered(Place::Dashboard), preferred.is_some());
+            let first = providers.shown_in(Place::Dashboard);
+            assert_eq!(first.first().map_or("", |entry| entry.id), dashboard);
             let credentials = Credentials::open(root.path());
             assert!(providers.background(&credentials).is_empty());
             assert!(!providers.codex_in_background());
@@ -465,7 +627,7 @@ mod tests {
             (&[], &["codex"]),
         ] {
             let root = tempfile::tempdir().unwrap();
-            let open = || Providers::open(root.path(), Default::default(), false);
+            let open = || Providers::open(root.path(), Default::default(), None);
             open().seed(found).unwrap();
             // The next start finds the same choice and is no longer new.
             let providers = open();
@@ -485,7 +647,7 @@ mod tests {
     fn saved_choices_win_over_the_older_settings_and_keep_newer_names() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("limit-providers.json");
-        let open = || Providers::open(root.path(), limits(true, true), true);
+        let open = || Providers::open(root.path(), limits(true, true), None);
         std::fs::write(
             &path,
             r#"{"enabled":["muse","later","claude","codex","claude"],"order":["later","muse"]}"#,
@@ -496,15 +658,32 @@ mod tests {
         let credentials = Credentials::open(root.path());
         assert_eq!(checks(&providers, &credentials), ["muse"]);
         providers.set_enabled(CLAUDE, false).unwrap();
-        providers.move_first(CODEX).unwrap();
+        providers.move_to(Place::Limits, CODEX, 0).unwrap();
         assert_eq!(shown(&open()), ["codex", "muse"]);
         let saved = load(&path).unwrap();
         assert_eq!(saved.enabled, ["muse", "later", "codex"]);
-        assert_eq!(saved.order, ["codex", "later", "muse"]);
-        // Turning it back on doesn't start a Codex check in the background.
+        assert_eq!(saved.order, ["codex", "muse", "later"]);
+        // Each list has its own order, which another one doesn't change.
+        providers.set_enabled("kimi", true).unwrap();
+        providers.move_to(Place::Home, "kimi", 0).unwrap();
+        providers.move_to(Place::Home, "kimi", 9).unwrap();
+        providers.move_to(Place::Dashboard, "kimi", 0).unwrap();
+        let order = |place| -> Vec<_> {
+            let shown = open().shown_in(place).into_iter();
+            shown.map(|entry| entry.id).collect()
+        };
+        assert_eq!(order(Place::Home), ["codex", "muse", "kimi"]);
+        assert_eq!(order(Place::Dashboard), ["kimi", "codex", "muse"]);
+        assert_eq!(order(Place::Limits), ["codex", "muse", "kimi"]);
+        providers.reset_order(Place::Dashboard).unwrap();
+        assert!(!open().is_ordered(Place::Dashboard));
+        providers.set_on_home("muse", false).unwrap();
+        assert!(!open().on_home("muse") && open().on_home(CODEX));
+        // Only turning Codex on asks it in the background.
+        assert!(!providers.codex_in_background());
         providers.set_enabled(CODEX, false).unwrap();
         providers.set_enabled(CODEX, true).unwrap();
-        assert!(!providers.codex_in_background());
+        assert!(providers.codex_in_background());
     }
 
     #[test]
@@ -519,7 +698,7 @@ mod tests {
         ] {
             credentials.save(None, check, &key(text)).unwrap();
         }
-        let mut providers = Providers::open(root.path(), limits(true, true), false);
+        let mut providers = Providers::open(root.path(), limits(true, true), None);
         assert!(checks(&providers, &credentials).is_empty());
         for id in ["deepseek", "zai", "minimax", "qoder", "muse"] {
             providers.set_enabled(id, true).unwrap();
@@ -545,11 +724,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("limit-providers.json");
         std::fs::write(&path, "{").unwrap();
-        let mut providers = Providers::open(root.path(), limits(false, true), false);
+        let mut providers = Providers::open(root.path(), limits(false, true), None);
         assert_eq!(shown(&providers), ["claude"]);
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
         providers.set_enabled(CODEX, true).unwrap();
-        assert_eq!(shown(&providers), ["codex", "claude"]);
+        assert_eq!(shown(&providers), ["claude", "codex"]);
         let kept = root.path().join("limit-providers.unreadable-1.json");
         assert_eq!(std::fs::read(kept).unwrap(), b"{");
     }

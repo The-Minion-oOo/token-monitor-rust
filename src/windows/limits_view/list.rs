@@ -1,0 +1,754 @@
+//! The provider list of the AI Tool Limits settings, with the editor for saved credentials.
+
+use super::{Account, mark, status_text};
+use crate::desktop_locale::{self, Text, fill, phrase};
+use crate::desktop_look::rows::{self, Side, note};
+use crate::desktop_look::{Look, icons, outlined, paint};
+use crate::windows::hub_receiver::{AccountProvider, Receiver};
+use crate::windows::limit_credentials::Credentials;
+use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
+use crate::windows::limit_readings::Status;
+use crate::windows::ordered_rows;
+use crate::windows::tool_limits::{self, Credential, Reports};
+use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
+
+const ROW: f32 = 36.0;
+
+#[derive(Default)]
+pub(in crate::windows) struct List {
+    query: String,
+    pub(super) open: Option<&'static str>,
+    show_disabled: bool,
+    editor: Option<Editor>,
+    /// The account whose removal waits for a second click.
+    removing: Option<u64>,
+    /// What went wrong, and for which provider.
+    message: Option<(&'static str, &'static str)>,
+}
+
+/// What is typed for an account. Its credential is cleared when it goes away, and a saved
+/// one is never put here.
+struct Editor {
+    tool: &'static str,
+    check: &'static str,
+    slot: Option<u64>,
+    name: Option<String>,
+    credential: Option<Credential>,
+}
+
+/// What the list shows and changes.
+pub(in crate::windows) struct Parts<'a> {
+    pub(in crate::windows) providers: &'a mut Providers,
+    pub(in crate::windows) credentials: &'a mut Credentials,
+    pub(in crate::windows) reports: &'a mut Reports,
+    pub(in crate::windows) hub: &'a mut Receiver,
+    pub(in crate::windows) accounts: &'a [Account],
+}
+
+impl List {
+    /// Forgets what was typed.
+    pub(in crate::windows) fn close(&mut self) {
+        self.editor = None;
+        self.removing = None;
+        self.message = None;
+    }
+
+    /// Returns whether something was changed. `codex` draws the Codex profiles.
+    pub(in crate::windows) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        parts: &mut Parts,
+        mut codex: impl FnMut(&mut Ui),
+    ) -> bool {
+        note(ui, "Drag a provider to reorder the list.");
+        let hint = phrase(ui, "Search providers");
+        let search = rows::text_edit(&mut self.query)
+            .id_salt("provider-search")
+            .desired_width(f32::INFINITY)
+            .char_limit(64)
+            .hint_text(hint);
+        let search = ui.add(search);
+        search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, hint));
+        ui.add_space(4.0);
+        let query = self.query.trim().to_lowercase();
+        let matches = |entry: &&Entry| {
+            let names = [entry.id, entry.label, entry.settings_label];
+            names
+                .iter()
+                .any(|name| name.to_lowercase().contains(&query))
+        };
+        let on = parts.providers.shown();
+        let count = on.len();
+        let mut changed = false;
+        heading(ui, fill(ui, "Enabled · {count}", &[("count", &count)]));
+        let ids: Vec<_> = on.iter().map(|entry| entry.id).collect();
+        for (index, entry) in on
+            .into_iter()
+            .enumerate()
+            .filter(|(_, entry)| matches(entry))
+        {
+            let place = query.is_empty().then_some((index, &ids[..]));
+            changed |= self.provider(ui, entry, place, parts, &mut codex);
+        }
+        let off: Vec<_> = CATALOG
+            .iter()
+            .filter(|entry| !parts.providers.enabled(entry.id))
+            .collect();
+        if off.is_empty() {
+            return changed;
+        }
+        let searching = !query.is_empty();
+        if self.disabled(ui, &off) {
+            self.show_disabled = !self.show_disabled;
+        }
+        if searching || self.show_disabled {
+            for entry in off.into_iter().filter(matches) {
+                changed |= self.provider(ui, entry, None, parts, &mut codex);
+            }
+        }
+        if let Some(message) = parts.providers.message() {
+            note(ui, message);
+        }
+        changed
+    }
+
+    /// The heading of the providers that are off, with the first marks.
+    fn disabled(&self, ui: &mut Ui, off: &[&Entry]) -> bool {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            heading(ui, fill(ui, "Disabled · {count}", &[("count", &off.len())]));
+            let look = Look::of(ui);
+            let size = vec2(4.0 * 14.0 + 20.0, 20.0);
+            if !self.show_disabled && ui.available_width() > 190.0 {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                for (index, entry) in off.iter().take(5).enumerate() {
+                    let center = rect.left_center() + vec2(9.0 + 14.0 * index as f32, 0.0);
+                    let painter = ui.painter();
+                    painter.circle(center, 9.0, look.panel, Stroke::new(1.0, look.line(0.14)));
+                    let icon = Rect::from_center_size(center, vec2(10.0, 10.0));
+                    mark(ui, entry, icon, look.muted);
+                }
+            }
+            let (icon, label) = if self.show_disabled {
+                (icons::CHEVRON_UP, "Hide")
+            } else {
+                (icons::CHEVRON_DOWN, "Show all")
+            };
+            let layout = Layout::right_to_left(Align::Center);
+            ui.with_layout(layout, |ui| {
+                rows::text_button(ui, icon, Side::Right, label, look.muted).clicked()
+            })
+            .inner
+        })
+        .inner
+    }
+
+    fn provider(
+        &mut self,
+        ui: &mut Ui,
+        entry: &'static Entry,
+        place: Option<(usize, &[&'static str])>,
+        parts: &mut Parts,
+        codex: &mut impl FnMut(&mut Ui),
+    ) -> bool {
+        ui.push_id(entry.id, |ui| {
+            let mut on = parts.providers.enabled(entry.id);
+            let own = parts.accounts.iter();
+            let status = own
+                .filter(|account| on && account.provider.entry().id == entry.id)
+                .map(|account| tag(account))
+                .max_by_key(|(_, rank)| *rank);
+            let row = self.row(ui, entry, place, status, &mut on);
+            let mut changed = false;
+            if row.switched {
+                changed = parts.providers.set_enabled(entry.id, on).is_ok();
+            }
+            if let Some((tool, row)) = row.moved {
+                changed |= parts.providers.move_to(Place::Limits, tool, row).is_ok();
+            }
+            if row.toggled {
+                let open = self.open != Some(entry.id);
+                self.close();
+                self.open = open.then_some(entry.id);
+            }
+            if self.open == Some(entry.id) {
+                changed |= self.details(ui, entry, parts, codex);
+            }
+            changed
+        })
+        .inner
+    }
+
+    fn row(
+        &self,
+        ui: &mut Ui,
+        entry: &'static Entry,
+        place: Option<(usize, &[&'static str])>,
+        status: Option<((&'static str, Level), Level)>,
+        on: &mut bool,
+    ) -> Pressed {
+        let look = Look::of(ui);
+        let name = phrase(ui, entry.settings_label);
+        let expanded = self.open == Some(entry.id);
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+        let id = ui.scope_id().with("row");
+        let sense = if place.is_some() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let title = rect.with_max_x(rect.right() - 40.0);
+        let handle = ui.interact(title, id, sense);
+        let ((text, level), _) = status.unwrap_or((("", Level::Quiet), Level::Quiet));
+        let text = phrase(ui, text);
+        let spoken = if text.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} · {text}")
+        };
+        handle.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &spoken)
+        });
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_expanded(expanded));
+        let square = |x: f32, size: f32| {
+            Rect::from_center_size(
+                egui::pos2(rect.left() + x, rect.center().y),
+                vec2(size, size),
+            )
+        };
+        let painter = ui.painter();
+        if outlined(&handle) {
+            let line = Stroke::new(1.5, look.accent);
+            painter.rect_stroke(title.shrink(1.0), 6, line, egui::StrokeKind::Inside);
+        }
+        let chevron = if expanded {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        };
+        paint(painter, chevron, square(6.0, 12.0), look.muted);
+        mark(ui, entry, square(26.0, 14.0), look.text);
+        let color = level.color(ui);
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), small, color);
+        let end = title.right() - 2.0;
+        let start = end - galley.size().x;
+        let middle = rect.center().y;
+        let at = egui::pos2(start, middle - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, color);
+        let dot = !text.is_empty() && level != Level::Quiet;
+        if dot {
+            let center = egui::pos2(start - 8.0, middle);
+            ui.painter().circle_filled(center, 3.0, color);
+        }
+        let label = egui::WidgetText::from(name).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (start - 16.0 - rect.left() - 40.0).max(0.0),
+            egui::TextStyle::Body,
+        );
+        let at = egui::pos2(rect.left() + 40.0, middle - label.size().y / 2.0);
+        ui.painter().galley(at, label, look.text);
+        let place_of_switch =
+            Rect::from_min_max(egui::pos2(rect.right() - 34.0, rect.top()), rect.max);
+        let inside = egui::UiBuilder::new()
+            .max_rect(place_of_switch)
+            .layout(Layout::left_to_right(Align::Center));
+        let switched = rows::switch(&mut ui.new_child(inside), entry.settings_label, on);
+        let moved = place.and_then(|(index, ids)| {
+            let keys = ordered_rows::keys(ui, &handle, index, ids.len() - 1);
+            handle.dnd_set_drag_payload(entry.id);
+            let dropped = ordered_rows::drop(ui, &handle, entry.id, index, ids);
+            keys.map(|row| (entry.id, row)).or(dropped)
+        });
+        Pressed {
+            toggled: handle.clicked(),
+            switched,
+            moved,
+        }
+    }
+
+    fn details(
+        &mut self,
+        ui: &mut Ui,
+        entry: &'static Entry,
+        parts: &mut Parts,
+        codex: &mut impl FnMut(&mut Ui),
+    ) -> bool {
+        let mut changed = false;
+        rows::frame(ui, |ui| {
+            let sources = sources(entry)
+                .into_iter()
+                .map(|source| phrase(ui, source))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let look = Look::of(ui);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(phrase(ui, "Connection"));
+                let width = rows::text_width(ui, &sources);
+                rows::row_end(ui, width, |ui| {
+                    ui.label(RichText::new(&sources).small().color(look.muted))
+                });
+            });
+            note(ui, connection(entry));
+        });
+        if entry.id == CODEX {
+            rows::frame(ui, &mut *codex);
+        } else if entry.id == CLAUDE {
+            note(
+                ui,
+                "Set up the Claude Code status line, then refresh after a reply.",
+            );
+        } else if tool_limits::report(entry.id).is_some() {
+            rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
+        } else {
+            changed |= self.saved(ui, entry, parts);
+        }
+        let hidden = parts.providers.items(entry.id, parts.accounts);
+        if !hidden.is_empty() {
+            rows::card(ui, "Visible usage items", |ui| {
+                for (item, mut shown) in hidden {
+                    if rows::switch_row(ui, &item, &mut shown) {
+                        changed |= parts.providers.show_item(entry.id, &item, shown).is_ok();
+                    }
+                }
+            });
+        }
+        let own = parts.accounts.iter();
+        let own = own.filter(|account| account.provider.entry().id == entry.id);
+        for key in own.filter_map(|account| account.details()?.key.as_ref()) {
+            match key.provider {
+                AccountProvider::Codex => parts.hub.account_label_ui(ui, &key.key),
+                _ => parts.hub.provider_label_ui(ui, key),
+            }
+        }
+        if let Some((_, message)) = self.message.filter(|(tool, _)| *tool == entry.id) {
+            note(ui, message);
+        }
+        ui.add_space(4.0);
+        changed
+    }
+
+    /// The saved accounts of a provider and the button that adds one.
+    fn saved(&mut self, ui: &mut Ui, entry: &'static Entry, parts: &mut Parts) -> bool {
+        let checks: Vec<_> = entry
+            .adapters
+            .iter()
+            .copied()
+            .filter(|check| tool_limits::takes_credential(check))
+            .collect();
+        let Some(&first) = checks.first() else {
+            return false;
+        };
+        let mut changed = false;
+        rows::frame(ui, |ui| {
+            let saved: Vec<(u64, &'static str)> = checks
+                .iter()
+                .flat_map(|&check| {
+                    let accounts = parts.credentials.accounts(check);
+                    accounts.map(move |account| (account.id, check))
+                })
+                .collect();
+            for (index, &(slot, check)) in saved.iter().enumerate() {
+                ui.push_id(slot, |ui| {
+                    let name = parts.credentials.name(slot).map_or_else(
+                        || fill(ui, "Account {number}", &[("number", &(index + 1))]),
+                        Into::into,
+                    );
+                    changed |=
+                        self.account(ui, entry, (slot, check, &name), checks.len() > 1, parts);
+                    if self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.slot == Some(slot))
+                    {
+                        changed |= self.edit(ui, entry, &checks, parts);
+                    }
+                });
+            }
+            let adding = |editor: &Editor| editor.tool == entry.id && editor.slot.is_none();
+            if self.editor.as_ref().is_some_and(adding) {
+                changed |= self.edit(ui, entry, &checks, parts);
+            } else if add_button(ui, entry) {
+                self.close();
+                self.editor = Some(Editor {
+                    tool: entry.id,
+                    check: first,
+                    slot: None,
+                    name: Some(String::new()),
+                    credential: Some(Credential::default()),
+                });
+            }
+            if let Some(message) = parts.credentials.message() {
+                note(ui, message);
+            }
+        });
+        changed
+    }
+
+    /// One saved account. Returns whether it was removed.
+    fn account(
+        &mut self,
+        ui: &mut Ui,
+        entry: &'static Entry,
+        (slot, check, name): (u64, &'static str, &str),
+        named: bool,
+        parts: &mut Parts,
+    ) -> bool {
+        let look = Look::of(ui);
+        let state = parts.accounts.iter().find(|own| own.slot == Some(slot));
+        let (status, level) = state.map_or(("", Level::Quiet), |account| tag(account).0);
+        let mut removed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::windows::limit_settings::account_label(
+                ui.ctx(),
+                name,
+            ));
+            if named && let Some((_, label)) = tool_limits::provider(check) {
+                ui.label(RichText::new(label).small().color(look.muted));
+            }
+            let confirming = self.removing == Some(slot);
+            let width = if confirming { 190.0 } else { 120.0 };
+            rows::row_end(ui, width, |ui| {
+                if confirming {
+                    let confirm = RichText::new(phrase(ui, "Confirm remove"));
+                    let confirm = confirm.color(ui.visuals().error_fg_color);
+                    let confirm = ui.button(confirm);
+                    if confirm.clicked() {
+                        self.removing = None;
+                        match parts.credentials.remove(slot) {
+                            Ok(()) => removed = true,
+                            Err(message) => self.message = Some((entry.id, message)),
+                        }
+                    }
+                    if ui.button(phrase(ui, "Cancel")).clicked() {
+                        self.removing = None;
+                    }
+                    return;
+                }
+                rows::more_menu(ui, "Account actions", |ui| {
+                    let key = tool_limits::takes_key(check);
+                    let replace = if key {
+                        "Replace API key"
+                    } else {
+                        "Replace credential"
+                    };
+                    let mut editor = Editor {
+                        tool: entry.id,
+                        check,
+                        slot: Some(slot),
+                        name: None,
+                        credential: None,
+                    };
+                    if ui.button(phrase(ui, "Rename")).clicked() {
+                        editor.name = Some(parts.credentials.name(slot).unwrap_or_default().into());
+                    } else if ui.button(phrase(ui, replace)).clicked() {
+                        editor.credential = Some(Credential::default());
+                    } else if ui.button(phrase(ui, "Remove account")).clicked() {
+                        ui.close();
+                        self.close();
+                        self.removing = Some(slot);
+                    }
+                    if editor.name.is_some() || editor.credential.is_some() {
+                        ui.close();
+                        self.close();
+                        self.editor = Some(editor);
+                    }
+                });
+                let text = RichText::new(phrase(ui, status)).small();
+                ui.label(text.color(level.color(ui)));
+            });
+        });
+        removed
+    }
+
+    /// The fields of the account that is added, renamed or gets another credential.
+    fn edit(
+        &mut self,
+        ui: &mut Ui,
+        entry: &'static Entry,
+        checks: &[&'static str],
+        parts: &mut Parts,
+    ) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        if editor.slot.is_none() {
+            let title = fill(ui, "New {provider} account", &[("provider", &entry.label)]);
+            ui.label(rows::heading(ui, title));
+            if checks.len() > 1 {
+                let label = |check| tool_limits::provider(check).map_or(check, |(_, label)| label);
+                let before = editor.check;
+                rows::menu_with(ui, "Credential", label(before), |ui| {
+                    for &check in checks {
+                        ui.selectable_value(&mut editor.check, check, label(check));
+                    }
+                });
+                if editor.check != before {
+                    editor.credential = Some(Credential::default());
+                }
+            }
+        }
+        if let Some(name) = &mut editor.name {
+            let edit = rows::text_edit(name).char_limit(48);
+            rows::field(ui, "Name (optional)", edit);
+        }
+        if let Some(credential) = &mut editor.credential {
+            tool_limits::credential_ui(ui, editor.check, credential);
+        }
+        let ready = editor.credential.as_ref();
+        let ready = ready
+            .is_none_or(|credential| tool_limits::destination(editor.check, credential).is_some());
+        let mut save = false;
+        let mut cancel = false;
+        ui.add_space(4.0);
+        rows::actions(ui, |ui| {
+            let button = egui::Button::new(phrase(ui, "Save"));
+            save = ui.add_enabled(ready, button).clicked();
+            cancel = ui.button(phrase(ui, "Cancel")).clicked();
+        });
+        if cancel {
+            self.close();
+            return false;
+        }
+        if !save {
+            return false;
+        }
+        let saved = editor.save(parts.credentials);
+        match saved {
+            Ok(()) => self.close(),
+            Err(message) => self.message = Some((entry.id, message)),
+        }
+        // A credential can be saved even when its name is not.
+        true
+    }
+}
+
+impl Editor {
+    fn save(&mut self, credentials: &mut Credentials) -> Result<(), &'static str> {
+        let slot = match &self.credential {
+            Some(credential) => credentials.save(self.slot, self.check, credential)?,
+            None => self.slot.ok_or("Could not save the credential.")?,
+        };
+        // A retry after a failed rename changes this account instead of adding another.
+        self.slot = Some(slot);
+        self.credential = None;
+        match &self.name {
+            Some(name) => credentials.rename(slot, name),
+            None => Ok(()),
+        }
+    }
+}
+
+struct Pressed {
+    toggled: bool,
+    switched: bool,
+    moved: Option<(&'static str, usize)>,
+}
+
+/// How much a status asks for attention.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Level {
+    Quiet,
+    Good,
+    Warning,
+}
+
+impl Level {
+    fn color(self, ui: &Ui) -> Color32 {
+        match self {
+            Self::Quiet => Look::of(ui).muted,
+            Self::Good => crate::windows::appearance::Palette::workspace(ui).success(),
+            Self::Warning => ui.visuals().warn_fg_color,
+        }
+    }
+}
+
+/// The status beside a provider or an account. The last value is what matters most when
+/// several are combined.
+fn tag(account: &Account) -> ((&'static str, Level), Level) {
+    let status = account.status;
+    let (text, level) = match status {
+        Status::Ready => ("Live", Level::Good),
+        Status::Idle => ("", Level::Quiet),
+        Status::Pending => ("Checking…", Level::Quiet),
+        Status::NotSetUp => (
+            tool_limits::credential_action(account.provider.id(), status)
+                .unwrap_or(status_text(status)),
+            Level::Quiet,
+        ),
+        Status::Rejected => (
+            tool_limits::credential_action(account.provider.id(), status)
+                .unwrap_or(status_text(status)),
+            Level::Warning,
+        ),
+        _ => (status_text(status), Level::Warning),
+    };
+    ((text, level), level)
+}
+
+fn heading(ui: &mut Ui, text: String) {
+    let color = Look::of(ui).muted;
+    ui.label(crate::desktop_look::bold(ui, text).size(10.0).color(color));
+}
+
+/// Where the readings of a provider come from.
+fn sources(entry: &Entry) -> Vec<&'static str> {
+    if matches!(entry.id, CODEX | CLAUDE) {
+        return vec!["CLI"];
+    }
+    let mut sources = Vec::new();
+    for &check in entry.adapters {
+        let source = if tool_limits::report(check).is_some() {
+            "Pasted report"
+        } else if tool_limits::reads_a_cli(check) {
+            "CLI"
+        } else if tool_limits::takes_key(check) {
+            "API key"
+        } else {
+            "Web"
+        };
+        for source in [
+            Some(source),
+            tool_limits::reads_a_sign_in(check).then_some("Environment variable"),
+        ] {
+            sources.extend(source.filter(|source| !sources.contains(source)));
+        }
+    }
+    sources
+}
+
+fn connection(entry: &Entry) -> &'static str {
+    let any = |test: fn(&str) -> bool| entry.adapters.iter().any(|check| test(check));
+    let found = matches!(entry.id, CODEX | CLAUDE)
+        || any(tool_limits::reads_a_cli)
+        || any(tool_limits::reads_a_sign_in);
+    match (found, any(tool_limits::takes_credential)) {
+        (true, true) => "Detect or add accounts",
+        (true, false) => "Auto-detected on this device",
+        (false, _) if any(tool_limits::takes_key) => "Paste an API key",
+        (false, true) => "Paste a Web credential",
+        (false, false) => "Paste a usage report",
+    }
+}
+
+/// A dashed button across the card.
+fn add_button(ui: &mut Ui, entry: &Entry) -> bool {
+    let name = phrase(ui, entry.label);
+    let label = fill(ui, "+ Add {provider} account", &[("provider", &name)]);
+    let size = vec2(ui.available_width(), 30.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let look = Look::of(ui);
+    let lit = response.hovered() || outlined(&response);
+    if lit {
+        ui.painter().rect_filled(rect, 8, look.overlay(0.06));
+    }
+    let color = if outlined(&response) {
+        look.accent
+    } else {
+        look.line(0.24)
+    };
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    let line = Stroke::new(1.0, color);
+    ui.painter()
+        .extend(egui::Shape::dashed_line(&corners, line, 4.0, 3.0));
+    let text = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width() - 16.0,
+        egui::TextStyle::Body,
+    );
+    let at = rect.center() - text.size() / 2.0;
+    let color = if lit { look.text } else { look.muted };
+    ui.painter().galley(at, text, color);
+    response.clicked()
+}
+
+/// A change to the order on Home or on the Dashboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::windows) enum Change {
+    Move(&'static str, usize),
+    Show(&'static str, bool),
+    /// Back to the lowest first.
+    Reset,
+}
+
+/// The order of the providers on Home or on the Dashboard. Home can also leave some out,
+/// and then `shown` says which ones it has.
+pub(in crate::windows) fn order(
+    ui: &mut Ui,
+    entries: &[&'static Entry],
+    ordered: bool,
+    shown: Option<&dyn Fn(&str) -> bool>,
+) -> Option<Change> {
+    let mut change = None;
+    let ids: Vec<_> = entries.iter().map(|entry| entry.id).collect();
+    for (index, entry) in entries.iter().enumerate() {
+        // The same id in every row keeps the focus on a provider that moves.
+        let id = ui.make_persistent_id(("limit-order", entry.id));
+        ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+            let name = phrase(ui, entry.settings_label);
+            let line = ui.horizontal(|ui| {
+                let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
+                let handle = ordered_rows::grip(ui, &label.replace("{name}", name));
+                handle.dnd_set_drag_payload(entry.id);
+                let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                mark(ui, entry, icon, Look::of(ui).text);
+                ui.label(name);
+                if let Some(shown) = shown {
+                    let mut on = shown(entry.id);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if rows::switch(ui, entry.settings_label, &mut on) {
+                            change = Some(Change::Show(entry.id, on));
+                        }
+                    });
+                }
+                handle
+            });
+            let rect = line.response.rect;
+            let keys = ordered_rows::keys(ui, &line.inner, index, ids.len() - 1);
+            let row = ui.interact(rect, ui.scope_id().with("row"), Sense::hover());
+            let dropped = ordered_rows::drop(ui, &row, entry.id, index, &ids);
+            let dropped = dropped.map(|(id, row)| Change::Move(id, row));
+            let moved = keys.map(|row| Change::Move(entry.id, row)).or(dropped);
+            change = change.or(moved);
+        });
+    }
+    if ordered {
+        let reset = desktop_locale::text(ui, Text::DashboardLimitAutomaticOrder);
+        if ui.button(reset).clicked() {
+            change = Some(Change::Reset);
+        }
+    }
+    change
+}
+
+/// The providers Home shows and their order.
+pub(in crate::windows) fn home_order(ui: &mut Ui, providers: &mut Providers) {
+    let entries = providers.shown_in(Place::Home);
+    if entries.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(phrase(ui, "Home limit providers"));
+    note(
+        ui,
+        "Choose which limit providers appear on Home. Default is least remaining first; drag here to use a custom order.",
+    );
+    let shown = |id: &str| providers.on_home(id);
+    let ordered = providers.is_ordered(Place::Home);
+    let change = order(ui, &entries, ordered, Some(&shown));
+    if let Some(change) = change
+        && let Err(message) = providers.apply(Place::Home, change)
+    {
+        note(ui, message);
+    }
+}

@@ -1,7 +1,7 @@
 use super::appearance::Palette;
 use super::{
     BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
-    emit_benchmark, frame_window, model_settings,
+    emit_benchmark, frame_window, limits_view, model_settings,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
@@ -121,7 +121,8 @@ impl TrayApp {
         let scroll_to = self.settings.scroll_to.take();
         let count = self.workspace_views.summary(language);
         let theme = self.appearance.summary(language);
-        let limits = self.limit_settings.summary(language);
+        let limits = self.limit_providers.shown().len();
+        let limits = self.limit_settings.summary(language, limits);
         let billing = self
             .billing
             .lock()
@@ -254,6 +255,9 @@ impl TrayApp {
             if previous == Some(Section::Plugins) {
                 self.plugins.leave_settings();
             }
+            if previous == Some(Section::Limits) {
+                self.leave_limits();
+            }
             if previous == Some(Section::Subscriptions) {
                 self.billing
                     .lock()
@@ -318,8 +322,11 @@ impl TrayApp {
                 self.workspace_views.ui(ui, models, |ui, view| {
                     if view == Page::ProviderStatus {
                         self.provider_status.settings(ui);
-                    } else if let Some(range) = self.home_settings.ui(ui) {
-                        self.period = self.home_settings.visible_range(range);
+                    } else {
+                        if let Some(range) = self.home_settings.ui(ui) {
+                            self.period = self.home_settings.visible_range(range);
+                        }
+                        limits_view::list::home_order(ui, &mut self.limit_providers);
                     }
                 });
                 card(ui, "Stats & currency", |ui| {
@@ -404,30 +411,20 @@ impl TrayApp {
                 });
             }
             Section::Limits => {
-                if self.limit_settings.ui(ui) {
+                let codex = &mut self.codex_limits;
+                let mut parts = limits_view::list::Parts {
+                    providers: &mut self.limit_providers,
+                    credentials: &mut self.limit_credentials,
+                    reports: &mut self.limit_reports,
+                    hub: &mut self.hub_receiver,
+                    accounts: &self.limit_accounts,
+                };
+                let listed = self
+                    .limit_list
+                    .ui(ui, &mut parts, |ui| codex.accounts_ui(ui));
+                if self.limit_settings.ui(ui) || listed {
                     self.sync_limit_settings(ui.ctx());
                 }
-                let saved = self.limit_settings.saved();
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            saved.codex,
-                            egui::Button::new(phrase(ui, "Open Codex limits")),
-                        )
-                        .clicked()
-                    {
-                        self.set_page(Page::CodexLimits, ui.ctx());
-                    }
-                    if ui
-                        .add_enabled(
-                            saved.claude,
-                            egui::Button::new(phrase(ui, "Open Claude Code limits")),
-                        )
-                        .clicked()
-                    {
-                        self.set_page(Page::ClaudeLimits, ui.ctx());
-                    }
-                });
                 ui.add_space(5.0);
             }
             Section::Sync => self.sync_ui(ui),

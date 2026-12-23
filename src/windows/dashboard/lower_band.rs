@@ -36,12 +36,13 @@ pub(super) struct Pair {
     pub(super) least_height: f32,
 }
 
-/// Two cards of the same height beside each other, or one above the other.
+/// Two cards of the same height beside each other, or one above the other. The second one
+/// gets the height inside the first when they are beside each other, and 0 when they aren't.
 pub(super) fn draw(
     ui: &mut Ui,
     pair: Pair,
     work: impl FnOnce(&mut Ui),
-    attribution: impl FnOnce(&mut Ui),
+    attribution: impl FnOnce(&mut Ui, f32),
 ) -> [Rect; 2] {
     let top = ui.available_rect_before_wrap().min;
     let full_width = ui.available_width();
@@ -61,7 +62,9 @@ pub(super) fn draw(
             vec2(full_width - GAP - width, ui.available_height()),
         );
         let mut second = panel_scope(ui, pair.names[1], right_bounds);
-        let mut attribution_panel = start(&mut second, pair.least_height, attribution);
+        let height = work_panel.content_ui.min_rect().height();
+        let mut attribution_panel =
+            start(&mut second, pair.least_height, |ui| attribution(ui, height));
         let bottom = work_panel
             .content_ui
             .min_rect()
@@ -83,7 +86,7 @@ pub(super) fn draw(
         let mut second = panel_scope(ui, pair.names[1], below);
         [
             first_rect,
-            start(&mut second, pair.least_height, attribution)
+            start(&mut second, pair.least_height, |ui| attribution(ui, 0.0))
                 .end(&mut second)
                 .rect,
         ]
@@ -168,7 +171,7 @@ mod tests {
                         work_id = ui.button("Open workspace").id;
                         ui.add_space(320.0);
                     },
-                    |ui| attribution_id = ui.button("Open model").id,
+                    |ui, _| attribution_id = ui.button("Open model").id,
                 );
                 result = Some((rects, [work_id, attribution_id]));
             });

@@ -1,0 +1,457 @@
+use super::list::{List, Parts};
+use super::*;
+use crate::windows::hub_receiver::{AccountProvider, Receiver};
+use crate::windows::limit_credentials::Credentials;
+use crate::windows::limit_providers::CATALOG;
+use crate::windows::tool_limits::Reports;
+use egui::accesskit::{Action, ActionRequest, Node, Role, TreeId};
+
+const SECRET: &str = "sk-fixture-value";
+
+/// One window that keeps its state between frames.
+struct Screen {
+    ctx: egui::Context,
+    size: egui::Vec2,
+    nodes: Vec<(egui::accesskit::NodeId, Node)>,
+    text: String,
+    repaint: Duration,
+}
+
+impl Screen {
+    fn new(width: f32) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        Self {
+            ctx,
+            size: vec2(width, 2400.0),
+            nodes: Vec::new(),
+            text: String::new(),
+            repaint: Duration::MAX,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>, mut add: impl FnMut(&mut Ui)) {
+        let input = egui::RawInput {
+            events,
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| add(ui));
+        output.textures_delta.clear();
+        self.nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        self.repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        self.text.clear();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                self.text.push_str(text.galley.text());
+                self.text.push('\n');
+            }
+        }
+        let tree = format!("{:?}{:?}", self.nodes, output.platform_output.commands);
+        assert!(!tree.contains(SECRET) && !self.text.contains(SECRET));
+    }
+
+    fn find(&self, name: &str) -> Option<&(egui::accesskit::NodeId, Node)> {
+        let label = |id: &egui::accesskit::NodeId| {
+            let label = self.nodes.iter().find(|(node, _)| node == id)?;
+            label.1.label().or(label.1.value())
+        };
+        self.nodes.iter().find(|(_, node)| {
+            let own = node.label().or(node.labelled_by().first().and_then(label));
+            own == Some(name) && node.role() != Role::Label && !node.is_disabled()
+        })
+    }
+
+    fn click(&mut self, name: &str, mut add: impl FnMut(&mut Ui)) {
+        let target = self.find(name).unwrap_or_else(|| panic!("no {name}")).0;
+        let click = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: None,
+        };
+        self.frame(vec![egui::Event::AccessKitActionRequest(click)], &mut add);
+        // What opened is drawn, and a menu that closed is gone.
+        for _ in 0..2 {
+            self.frame(Vec::new(), &mut add);
+        }
+    }
+
+    fn type_in(&mut self, name: &str, text: &str, mut add: impl FnMut(&mut Ui)) {
+        let target = self.find(name).unwrap_or_else(|| panic!("no {name}")).0;
+        let focus = ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: None,
+        };
+        self.frame(vec![egui::Event::AccessKitActionRequest(focus)], &mut add);
+        self.frame(vec![egui::Event::Text(text.into())], &mut add);
+        self.frame(Vec::new(), &mut add);
+    }
+}
+
+/// The settings of a generated profile.
+struct Profile {
+    root: tempfile::TempDir,
+    list: List,
+    providers: Providers,
+    credentials: Credentials,
+    reports: Reports,
+    hub: Receiver,
+    changes: usize,
+}
+
+impl Profile {
+    fn new(enabled: &[&str]) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let found = Some(enabled.to_vec());
+        Self {
+            list: List::default(),
+            providers: Providers::start(root.path(), Default::default(), None, found),
+            credentials: Credentials::open(root.path()),
+            reports: Reports::default(),
+            hub: Receiver::open(root.path(), &Default::default()),
+            changes: 0,
+            root,
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, accounts: &[Account]) {
+        let mut parts = Parts {
+            providers: &mut self.providers,
+            credentials: &mut self.credentials,
+            reports: &mut self.reports,
+            hub: &mut self.hub,
+            accounts,
+        };
+        self.changes += usize::from(self.list.ui(ui, &mut parts, |_| ()));
+    }
+}
+
+fn state(id: &str, status: Status, windows: Vec<Window>) -> State {
+    let provider = Provider::find(id).unwrap();
+    let quota = Quota::read(provider, Utc::now(), TimeDelta::minutes(5), windows);
+    State {
+        provider,
+        status,
+        quota: (!quota.windows.is_empty()).then_some(quota),
+        account: None,
+    }
+}
+
+/// Two accounts, a provider with one, one that waits and one that isn't set up.
+fn sample() -> Vec<Account> {
+    let now = Utc::now();
+    let timed = |minutes, used| {
+        let reset = now + TimeDelta::minutes(i64::from(minutes) / 2) + TimeDelta::seconds(20);
+        Window::timed(minutes, used, Some(reset))
+    };
+    let mut codex = state(
+        "codex",
+        Status::Ready,
+        vec![
+            timed(300, 64.0),
+            timed(10080, 12.0),
+            timed(300, 5.0).pool(Some("Spark")),
+        ],
+    );
+    let quota = codex.quota.as_mut().unwrap();
+    quota.accounts.push(limit_readings::Account {
+        plan: Some("Plus".into()),
+        credits: Some("12.50".into()),
+        reset_credits: Some(2),
+        ..Default::default()
+    });
+    let kimi = |slot, used| State {
+        account: Some(slot),
+        ..state("kimi", Status::Ready, vec![timed(10080, used)])
+    };
+    let states = vec![
+        codex,
+        kimi(3, 95.0),
+        kimi(4, 20.0),
+        state("deepseek", Status::Pending, Vec::new()),
+        state("zai", Status::NotSetUp, Vec::new()),
+    ];
+    let name = |slot: Option<u64>| (slot == Some(4)).then(|| "work@example.com".to_owned());
+    accounts(states, |slot, _| (None, name(slot)))
+}
+
+#[test]
+fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
+    let mut screen = Screen::new(420.0);
+    let accounts = sample();
+    let mut asked = Vec::new();
+    for _ in 0..4 {
+        screen.frame(Vec::new(), |ui| asked.extend(page(ui, &accounts)));
+    }
+    for text in [
+        "Codex",
+        "Plus",
+        "Session",
+        "36% left",
+        "Weekly",
+        "88% left",
+        "Spark Session",
+        "95% left",
+        "Credits",
+        "12.50",
+        "2 resets",
+        "Reset 2h 30m",
+        "2 accounts",
+        "Account 1",
+        "work@example.com",
+        "Not signed in",
+        "Updated just now",
+    ] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
+    assert!(asked.is_empty());
+    // The countdowns are drawn again within a minute and nothing sooner.
+    assert!(
+        screen.repaint >= Duration::from_secs(30),
+        "{:?}",
+        screen.repaint
+    );
+    limit_settings::tests::mask(&screen.ctx);
+    screen.click("Refresh Kimi", |ui| asked.extend(page(ui, &accounts)));
+    assert_eq!(asked, ["kimi"]);
+    assert!(screen.text.contains("w***k@example.com") && !screen.text.contains("work@"));
+}
+
+#[test]
+fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
+    let mut screen = Screen::new(420.0);
+    let mut old = state(
+        "claude",
+        Status::Unavailable,
+        vec![Window::timed(
+            300,
+            40.0,
+            Some(Utc::now() - TimeDelta::seconds(5)),
+        )],
+    );
+    let quota = old.quota.as_mut().unwrap();
+    quota.checked = Utc::now() - TimeDelta::minutes(7);
+    let accounts = accounts(vec![old], |_, _| (None, None));
+    screen.frame(Vec::new(), |ui| {
+        page(ui, &accounts);
+    });
+    for text in ["Stale · 7m ago", "—", "Reset now"] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
+    assert!(!screen.text.contains('%'));
+}
+
+#[test]
+fn home_and_the_dashboard_put_the_lowest_first_until_there_is_an_order() {
+    let accounts = sample();
+    let names = |options| {
+        let mut screen = Screen::new(420.0);
+        screen.frame(Vec::new(), |ui| {
+            compact::dashboard(ui, &accounts, options, 0.0);
+        });
+        let known = |line: &&str| line.starts_with("Codex") || line.starts_with("Kimi");
+        let names: Vec<_> = screen
+            .text
+            .lines()
+            .filter(known)
+            .map(String::from)
+            .collect();
+        (names, screen.text)
+    };
+    let options = compact::Options::DASHBOARD;
+    let (lowest, text) = names(options);
+    let kimi = ["Kimi · Account 1", "Kimi · work@example.com"];
+    assert_eq!(lowest, [kimi[0], "Codex", kimi[1]]);
+    assert!(text.contains("Remaining") && text.contains("36%"));
+    let ordered = compact::Options {
+        ordered: true,
+        most: 2,
+        ..options
+    };
+    assert_eq!(names(ordered).0, ["Codex", kimi[0]]);
+    let mut screen = Screen::new(420.0);
+    for _ in 0..4 {
+        screen.frame(Vec::new(), |ui| {
+            compact::dashboard(ui, &[], options, 0.0);
+        });
+    }
+    assert_eq!(screen.text, "Limits\nNo configured quota monitors\n");
+    assert_eq!(screen.repaint, Duration::MAX);
+}
+
+#[test]
+fn a_typed_key_is_never_shown_and_removing_an_account_asks_first() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["deepseek"]);
+    let mut settings = |ui: &mut Ui| profile.ui(ui, &[]);
+    screen.frame(Vec::new(), &mut settings);
+    screen.click("DeepSeek", &mut settings);
+    screen.click("+ Add DeepSeek account", &mut settings);
+    screen.type_in("Name (optional)", "Work", &mut settings);
+    screen.type_in("DeepSeek API key", SECRET, &mut settings);
+    screen.click("Save", &mut settings);
+    assert!(screen.find("Save").is_none());
+    assert!(screen.text.lines().any(|line| line == "Work"));
+
+    screen.click("Account actions", &mut settings);
+    screen.click("Replace API key", &mut settings);
+    // The field starts empty, so there is nothing to save yet.
+    let field = screen.find("DeepSeek API key").unwrap();
+    assert!(field.1.value().is_none_or(str::is_empty));
+    assert!(screen.find("Save").is_none());
+    screen.click("Cancel", &mut settings);
+
+    screen.click("Account actions", &mut settings);
+    screen.click("Remove account", &mut settings);
+    screen.click("Cancel", &mut settings);
+    assert!(screen.text.lines().any(|line| line == "Work"));
+    screen.click("Account actions", &mut settings);
+    screen.click("Remove account", &mut settings);
+    assert!(screen.text.lines().any(|line| line == "Work"));
+    screen.click("Confirm remove", &mut settings);
+    assert!(!screen.text.lines().any(|line| line == "Work"));
+    assert_eq!(screen.repaint, Duration::MAX);
+    // One change for the new account and one for its removal.
+    assert_eq!(profile.changes, 2);
+    assert_eq!(profile.credentials.accounts("deepseek").count(), 0);
+    for file in std::fs::read_dir(profile.root.path()).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let text = std::fs::read(path).unwrap();
+            let secret = SECRET.as_bytes();
+            assert!(!text.windows(secret.len()).any(|part| part == secret));
+        }
+    }
+}
+
+#[test]
+fn closing_the_settings_forgets_what_was_typed() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["deepseek"]);
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("DeepSeek", |ui| profile.ui(ui, &[]));
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", SECRET, |ui| profile.ui(ui, &[]));
+    profile.list.close();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert!(screen.find("DeepSeek API key").is_none());
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    let undo = egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    screen.type_in("DeepSeek API key", "", |ui| profile.ui(ui, &[]));
+    screen.frame(vec![undo], |ui| profile.ui(ui, &[]));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    // Undo in the new field brings nothing back.
+    assert!(screen.find("Save").is_none());
+}
+
+#[test]
+fn providers_are_found_switched_and_moved() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["codex", "deepseek"]);
+    let ids = |profile: &Profile| -> Vec<_> {
+        let shown = profile.providers.shown().into_iter();
+        shown.map(|entry| entry.id).collect()
+    };
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek", "", |ui| profile.ui(ui, &[]));
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let before = ids(&profile);
+    let row = before.iter().position(|id| *id == "deepseek").unwrap();
+    let arrow = [egui::Key::ArrowDown, egui::Key::ArrowUp][row];
+    screen.frame(vec![key(arrow)], |ui| profile.ui(ui, &[]));
+    assert_eq!(ids(&profile), [before[1], before[0]]);
+    let focused = screen.ctx.memory(|memory| memory.focused());
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(screen.ctx.memory(|memory| memory.focused()), focused);
+
+    screen.type_in("Search providers", "kimi", |ui| profile.ui(ui, &[]));
+    assert!(screen.find("DeepSeek").is_none());
+    assert!(!profile.providers.enabled("kimi"));
+    let mut toggles = screen.nodes.iter();
+    let toggle = toggles.find(|(_, node)| node.toggled().is_some()).unwrap();
+    let click = ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: toggle.0,
+        data: None,
+    };
+    let click = egui::Event::AccessKitActionRequest(click);
+    screen.frame(vec![click], |ui| profile.ui(ui, &[]));
+    assert!(profile.providers.enabled("kimi"));
+}
+
+#[test]
+fn every_language_fits_a_narrow_window() {
+    let profile_root = tempfile::tempdir().unwrap();
+    for language in ["en", "zh-TW", "zh-CN", "ko", "ja", "pt-BR", "es"] {
+        let file = profile_root.path().join("desktop-language.json");
+        std::fs::write(file, format!(r#"{{"language":"{language}"}}"#)).unwrap();
+        let mut screen = Screen::new(300.0);
+        crate::desktop_locale::Settings::open(profile_root.path(), &screen.ctx, false);
+        let all: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
+        let mut profile = Profile::new(&all);
+        profile.list.open = Some("deepseek");
+        let accounts = sample();
+        let mut widest = 0.0_f32;
+        for _ in 0..2 {
+            screen.frame(Vec::new(), |ui| {
+                profile.ui(ui, &accounts);
+                compact::home(ui, &accounts, compact::Options::DASHBOARD);
+                widest = ui.min_rect().right();
+                page(ui, &accounts);
+            });
+        }
+        assert!(widest <= 300.5, "{language}: {widest}");
+    }
+}
+
+#[test]
+fn accounts_follow_the_hub_and_checks_of_one_provider_have_names() {
+    let key = |key: &str| {
+        Some(AccountIdentity {
+            provider: AccountProvider::Volcengine,
+            key: key.into(),
+        })
+    };
+    let mut state = state("volcengine", Status::Ready, Vec::new());
+    let mut windows = vec![Window::timed(300, 1.0, None), Window::timed(300, 2.0, None)];
+    windows[1].owner = 1;
+    let mut quota = Quota::read(state.provider, Utc::now(), TimeDelta::minutes(5), windows);
+    quota.accounts = ["one", "two"]
+        .map(|name| limit_readings::Account {
+            key: key(name),
+            ..Default::default()
+        })
+        .into();
+    state.quota = Some(quota);
+    let named = accounts(vec![state], |_, key| {
+        let second = key.is_some_and(|key| key.key == "two");
+        (second.then_some(0), second.then(|| "Second".into()))
+    });
+    let used = |account: &Account| account.quota.as_ref().unwrap().windows[0].used;
+    assert_eq!(named[0].name.as_deref(), Some("Second"));
+    assert_eq!([used(&named[0]), used(&named[1])], [Some(2.0), Some(1.0)]);
+    let checks =
+        ["openrouter", "openrouter-credits"].map(|id| self::state(id, Status::Pending, Vec::new()));
+    let checks = accounts(checks.into(), |_, _| (None, None));
+    assert_eq!(
+        checks[1].name.as_deref(),
+        Some("OpenRouter account credits")
+    );
+}

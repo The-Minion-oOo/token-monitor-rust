@@ -9,27 +9,22 @@ mod tests;
 mod third_party;
 mod web;
 
-use chrono::{Local, TimeDelta, Utc};
-use eframe::egui::{self, Context, Ui};
+use crate::desktop_locale::{fill, phrase};
+use crate::desktop_look::rows;
+use chrono::{TimeDelta, Utc};
+use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{path::Path, process::Command};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
-use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
+use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_checks::{Failure, Job, Origin};
-use super::limit_readings::{self, Quota, Status};
-use super::{
-    BenchmarkEvent, appearance::Palette, emit_benchmark, limit_providers, limit_settings, usage_bar,
-};
-use readings::{Amount, Reading, Snapshot};
+use super::limit_readings::{Quota, State, Status};
+use readings::Snapshot;
 
 pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
     let mut command = Command::new(path);
@@ -105,7 +100,6 @@ pub(super) fn ids() -> Vec<&'static str> {
     PROVIDERS.iter().map(|provider| provider.id).collect()
 }
 
-#[cfg(test)]
 pub(super) fn reads_a_cli(id: &str) -> bool {
     Provider::find(id).is_some_and(|provider| provider.source.local_command().is_some())
 }
@@ -141,7 +135,6 @@ pub(super) fn destination(id: &str, credential: &Credential) -> Option<&'static 
 }
 
 /// What to do about a check that needs a credential, in the desktop app's words.
-#[allow(dead_code)] // For the single Limits page.
 pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str> {
     let source = Provider::find(id)?.source;
     let key = source.endpoint().is_some() || source == Source::Copilot;
@@ -643,7 +636,8 @@ impl Drop for Credential {
     }
 }
 
-const FRESH_FOR: Duration = Duration::from_secs(300);
+/// How long a pasted report counts as current.
+const REPORT_AGE: TimeDelta = TimeDelta::minutes(5);
 const FACTORY_HOST: &str = "api.factory.ai";
 const FACTORY_IDENTITY: &str = "/api/app/auth/me";
 const MAX_KEY_LENGTH: usize = 8192;
@@ -656,21 +650,13 @@ fn valid_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
 }
 
+/// The usage reports that are pasted, because no check can read them. Nothing of the text
+/// is kept but its reading.
 #[derive(Default)]
-pub(super) struct Limits {
-    selected: usize,
-    input: Credential,
-    task: Option<Task>,
-    result: Option<Result<Snapshot, Error>>,
-    reported_accounts: Option<Vec<String>>,
-    /// The latest reading of each provider for the desktop surfaces. It outlives the page.
-    recent: Vec<Quota>,
-}
-
-struct Task {
-    result: Receiver<Result<Snapshot, Error>>,
-    cancelled: Arc<AtomicBool>,
-    local: bool,
+pub(super) struct Reports {
+    text: Zeroizing<String>,
+    readings: Vec<Quota>,
+    error: Option<&'static str>,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
@@ -691,110 +677,101 @@ impl Team {
         })
     }
 
-    fn ui(&mut self, ui: &mut Ui) -> bool {
-        let mut changed = false;
+    fn ui(&mut self, ui: &mut Ui) {
         for (title, value) in [
             ("Organization ID", &mut self.organization),
             ("Project ID", &mut self.project),
         ] {
-            let label = ui.label(title);
-            changed |= ui
-                .add(egui::TextEdit::singleline(value).char_limit(128))
-                .labelled_by(label.id)
-                .changed();
+            rows::field(ui, title, rows::text_edit(value).char_limit(128));
         }
-        changed
     }
 }
 
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+/// The instructions, the field and the button of a report that is pasted.
+pub(super) fn report(id: &str) -> Option<[&'static str; 3]> {
+    match Provider::find(id)?.source {
+        Source::KiroReport => Some([
+            "Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.",
+            "Kiro usage report",
+            "Import usage report",
+        ]),
+        Source::TypeSafeReport => Some([
+            "Paste the billing JSON from your selected TypeSafe organization. Windows reads the report locally.",
+            "TypeSafe billing JSON",
+            "Import billing report",
+        ]),
+        _ => None,
     }
 }
 
-impl Limits {
-    pub fn close(&mut self) {
-        self.input.key.zeroize();
-        self.discard_check();
-    }
-
-    fn discard_check(&mut self) {
-        self.result = None;
-        self.reported_accounts = None;
-        // WinHTTP can finish an in-flight read after cancellation. Keep its
-        // receiver until it finishes so repeated navigation cannot stack jobs.
-        if let Some(task) = &self.task {
-            task.cancelled.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn begin(&mut self, ctx: Context) {
-        let source = PROVIDERS[self.selected].source;
-        let credential = self.input.clone();
-        self.input.key.zeroize();
-        let (sender, result) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.task = Some(Task {
-            result,
-            cancelled: Arc::clone(&cancelled),
-            local: source.local_command().is_some() || source == Source::Copilot,
-        });
-        self.result = None;
-        std::thread::spawn(move || {
-            let _ = sender.send(source.check(&credential, &cancelled));
-            ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
-        });
-    }
-
-    fn collect(&mut self) {
-        let Some(task) = &self.task else {
-            return;
+impl Reports {
+    /// Returns whether a report was imported.
+    pub(super) fn ui(&mut self, ui: &mut Ui, id: &str) -> bool {
+        let Some([instructions, label, action]) = report(id) else {
+            return false;
         };
-        let result = match task.result.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(Error::Unavailable),
-        };
-        if !task.cancelled.load(Ordering::Relaxed) {
-            self.finish(result);
-        }
-        self.task = None;
-    }
-
-    fn finish(&mut self, result: Result<Snapshot, Error>) {
-        let id = PROVIDERS[self.selected].id;
-        if let Some(provider) = limit_readings::Provider::find(id) {
-            match &result {
-                Ok(snapshot) => {
-                    let quota = snapshot.quota(id, TimeDelta::from_std(FRESH_FOR).unwrap());
-                    self.recent.retain(|quota| quota.provider != provider);
-                    self.recent.extend(quota.current(Utc::now()));
-                }
-                Err(error) if error.status() == Status::SignedOut => {
-                    self.recent.retain(|quota| quota.provider != provider);
-                }
-                Err(_) => (),
+        rows::note(ui, instructions);
+        let edit = egui::TextEdit::multiline(&mut *self.text).desired_rows(4);
+        private_field(ui, ("limit-report", id), label, edit);
+        let ready = !self.text.trim().is_empty();
+        let import = egui::Button::new(phrase(ui, action));
+        let mut imported = false;
+        if ui.add_enabled(ready, import).clicked() {
+            let text = std::mem::take(&mut self.text);
+            let now = Utc::now();
+            let snapshot = if text.len() > MAX_KEY_LENGTH {
+                Err("The usage report exceeds 8 KiB.")
+            } else if id == "typesafe" {
+                readings::typesafe_report(&text, now).map_err(Error::message)
+            } else {
+                kiro::import(&text, now).map_err(Error::message)
+            };
+            self.error = snapshot.as_ref().err().copied();
+            if let Ok(snapshot) = snapshot {
+                self.keep(id, &snapshot);
+                imported = true;
             }
         }
-        self.result = Some(result);
-    }
-
-    pub(super) fn recent(&self) -> &[Quota] {
-        &self.recent
-    }
-
-    pub fn finishing_on_quit(&mut self, ctx: &Context) -> bool {
-        self.collect();
-        let finishing = self.task.as_ref().is_some_and(|task| task.local);
-        if finishing {
-            ctx.request_repaint_after(Duration::from_millis(25));
+        if let Some(error) = self.error {
+            rows::note(ui, error);
         }
-        finishing
+        imported
+    }
+
+    fn keep(&mut self, id: &str, snapshot: &Snapshot) {
+        let quota = snapshot.quota(id, REPORT_AGE);
+        self.readings
+            .retain(|known| known.provider != quota.provider);
+        self.readings.push(quota);
+    }
+
+    /// Clears what was typed when Settings closes.
+    pub(super) fn close(&mut self) {
+        self.text.zeroize();
+        self.error = None;
+    }
+
+    pub(super) fn states(&self) -> impl Iterator<Item = State> + '_ {
+        self.readings.iter().map(|quota| State {
+            provider: quota.provider,
+            status: Status::Ready,
+            quota: Some(quota.clone()),
+            account: None,
+        })
+    }
+
+    /// The name of each account of a fixture, in the order the page shows them.
+    pub(super) fn account_names(&self, accounts: &[super::limits_view::Account]) -> Vec<String> {
+        let kept = |provider| self.readings.iter().any(|quota| quota.provider == provider);
+        let own = accounts.iter().filter(|own| kept(own.provider));
+        own.filter_map(|own| {
+            let window = own.quota.as_ref()?.windows.first()?;
+            Some(own.name.clone().unwrap_or_else(|| window.label.clone()))
+        })
+        .collect()
     }
 
     pub(super) fn benchmark_accounts(&mut self, fixture: &str) {
-        self.close();
         let (source, result) = if let Ok(team) =
             serde_json::from_str::<TeamAccountsFixture>(fixture)
         {
@@ -821,209 +798,108 @@ impl Limits {
                 readings::parse(Source::Ark, fixture.as_bytes(), Utc::now()),
             )
         };
-        if let Some(index) = PROVIDERS
-            .iter()
-            .position(|provider| provider.source == source)
-        {
-            self.selected = index;
-            self.result = Some(result);
+        let provider = PROVIDERS.iter().find(|provider| provider.source == source);
+        if let (Some(provider), Ok(snapshot)) = (provider, result) {
+            self.readings.clear();
+            self.keep(provider.id, &snapshot);
         }
     }
 
+    /// The account of a row in the fixture.
     pub(super) fn benchmark_identity(&self, row: usize) -> Option<&AccountIdentity> {
-        let result = self.result.as_ref()?.as_ref().ok()?;
-        if Utc::now() >= result.observed + FRESH_FOR {
-            return None;
-        }
-        result.rows.get(row)?.account.as_ref()
+        let quota = self.readings.first()?;
+        let account = quota.accounts.get(quota.windows.get(row)?.owner)?;
+        account.key.as_ref()
     }
+}
 
-    pub fn ui(
-        &mut self,
-        ui: &mut Ui,
-        checks_enabled: bool,
-        hub: &mut HubReceiver,
-        benchmark: bool,
-    ) {
-        let checking = self.task.is_some();
-        self.collect();
-        if checking && self.task.is_none() {
-            // The other surfaces read it on the next pass.
-            ui.ctx().request_repaint();
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("tool-quota-page")
-            .show(ui, |ui| self.form(ui, checks_enabled, hub, benchmark));
-    }
+/// A field for text that must not stay in egui's undo history.
+fn private_field(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    edit: egui::TextEdit<'_>,
+) -> egui::Response {
+    let mut field = edit
+        .id_salt(id)
+        .char_limit(MAX_KEY_LENGTH + 1)
+        .hint_text(label)
+        .desired_width(f32::INFINITY)
+        .margin(egui::Margin::symmetric(8, 6))
+        .show(ui);
+    field.state.clear_undoer();
+    field.state.store(ui.ctx(), field.response.id);
+    let response = field.response.response;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+    response
+}
 
-    fn form(&mut self, ui: &mut Ui, checks_enabled: bool, hub: &mut HubReceiver, benchmark: bool) {
-        let before = self.selected;
-        ui.heading("Tool quotas");
-        let color = limit_providers::find(PROVIDERS[self.selected].id)
-            .map_or("default", |entry| entry.color);
-        let color = Palette::workspace(ui).vendor(color);
-        ui.horizontal(|ui| {
-            let size = egui::vec2(10.0, ui.spacing().interact_size.y);
-            let (mark, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            ui.painter().circle_filled(mark.center(), 4.0, color);
-            egui::ComboBox::from_id_salt("tool-quota-provider")
-                .selected_text(PROVIDERS[self.selected].label)
-                .show_ui(ui, |ui| {
-                    for (index, provider) in PROVIDERS.iter().enumerate() {
-                        ui.push_id(provider.id, |ui| {
-                            ui.selectable_value(&mut self.selected, index, provider.label);
-                        });
-                    }
-                });
-        });
-        if before != self.selected {
-            self.close();
-            self.input = Credential::default();
+/// The fields of a check's credential. The key is hidden while it is typed, and a saved
+/// one never comes back here.
+pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) {
+    let Some(source) = Provider::find(id).map(|provider| provider.source) else {
+        return;
+    };
+    let label = match source {
+        Source::Copilot => "GitHub Copilot user token",
+        Source::ThirdParty(mode) => {
+            credential.third_party.ui(ui, mode);
+            mode.key_label()
         }
-        let provider = &PROVIDERS[self.selected];
-        let report_labels = match provider.source {
-            Source::KiroReport => Some((
-                "Paste the plan and credits from Kiro’s interactive /usage report. Windows reads the text locally.",
-                "Kiro usage report",
-                "Import usage report",
-            )),
-            Source::TypeSafeReport => Some((
-                "Paste the billing JSON from your selected TypeSafe organization. Windows reads the report locally.",
-                "TypeSafe billing JSON",
-                "Import billing report",
-            )),
-            _ => None,
-        };
-        let import_report = report_labels.is_some();
-        let key_label = if let Some((host, _, label)) = provider.source.endpoint() {
-            ui.label(format!("Read from {host}. The key is used for one check."));
-            if provider.source == Source::ZaiTeam && self.input.team.ui(ui) {
-                self.close();
+        Source::Web(web) => {
+            if let Some((label, limit)) = web.scope_field() {
+                let edit = rows::text_edit(&mut credential.workspace).char_limit(limit);
+                rows::field(ui, label, edit);
             }
-            Some(label)
-        } else if provider.source == Source::Copilot {
-            ui.label("Use GitHub Copilot CLI 1.0.125 and a GitHub user token for one quota check.");
-            Some("GitHub Copilot user token")
-        } else if let Some((instructions, label, _)) = report_labels {
-            ui.label(instructions);
-            Some(label)
-        } else if let Source::ThirdParty(mode) = provider.source {
-            if self.input.third_party.ui(ui, mode) {
-                self.close();
-            }
-            if let Some(request) = self.input.third_party.request(mode) {
-                ui.label(format!(
-                    "Read from {}. The key is used for one check.",
-                    request.origin()
-                ));
-            }
-            Some(mode.key_label())
-        } else if let Source::Web(web) = provider.source {
-            if let Some(host) = web.host(&self.input.workspace) {
-                ui.label(format!(
-                    "Read from {host}. The session is used for one check."
-                ));
-            } else if web == web::Provider::Qoder {
-                ui.label("Use the URL and Cookie from the same Qoder usage request.");
-            }
-            if let Some((scope_label, limit)) = web.scope_field() {
-                let label = ui.label(scope_label);
-                if ui
-                    .add(egui::TextEdit::singleline(&mut self.input.workspace).char_limit(limit))
-                    .labelled_by(label.id)
-                    .changed()
-                {
-                    self.close();
-                }
-            }
-            Some(web.input_label())
-        } else {
-            None
-        };
-        let input_valid = if let Some(label) = key_label {
-            let edit = if import_report {
-                egui::TextEdit::multiline(&mut self.input.key).desired_rows(4)
-            } else {
-                egui::TextEdit::singleline(&mut self.input.key).password(true)
-            };
-            let mut field = edit
-                .id_salt(("tool-quota-key", provider.id))
-                .char_limit(MAX_KEY_LENGTH + 1)
-                .hint_text(label)
-                .show(ui);
-            field.state.clear_undoer();
-            field.state.store(ui.ctx(), field.response.id);
-            if field.response.changed() {
-                self.discard_check();
-            }
-            if self.input.key.len() > MAX_KEY_LENGTH {
-                ui.label(if import_report {
-                    "The usage report exceeds 8 KiB."
-                } else {
-                    "The credential exceeds 8 KiB."
-                });
-                false
-            } else if import_report {
-                !self.input.key.trim().is_empty()
-            } else {
-                self.input.fits(provider.source)
-            }
-        } else if let Some(command) = provider.source.local_command() {
-            ui.label(format!("Read from your signed-in CLI using {command}."));
-            true
-        } else {
-            return;
-        };
-        if ui
-            .add_enabled(
-                input_valid && self.task.is_none() && checks_enabled,
-                egui::Button::new(report_labels.map_or("Check quota", |(_, _, action)| action)),
-            )
-            .clicked()
-        {
-            if import_report {
-                let report = Zeroizing::new(std::mem::take(&mut self.input.key));
-                let observed = Utc::now();
-                self.finish(if provider.source == Source::TypeSafeReport {
-                    readings::typesafe_report(&report, observed)
-                } else {
-                    kiro::import(&report, observed)
-                });
-                ui.ctx().request_repaint();
-            } else {
-                self.begin(ui.ctx().clone());
-            }
+            web.input_label()
         }
-        if let Some(task) = &self.task {
-            ui.label(if task.cancelled.load(Ordering::Relaxed) {
-                "Finishing the previous check…"
-            } else {
-                "Checking…"
-            });
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        match &self.result {
-            Some(Ok(snapshot)) => {
-                let mut cards = Vec::new();
-                display(
-                    ui,
-                    snapshot,
-                    color,
-                    import_report,
-                    hub,
-                    benchmark.then_some(&mut cards),
-                );
-                if benchmark && self.reported_accounts.as_ref() != Some(&cards) {
-                    self.reported_accounts = Some(cards.clone());
-                    emit_benchmark(BenchmarkEvent::ToolAccountCards { cards });
-                }
+        _ => {
+            if source == Source::ZaiTeam {
+                credential.team.ui(ui);
             }
-            Some(Err(error)) => {
-                ui.label(error.message());
-            }
-            None => (),
+            source.endpoint().map_or("", |(_, _, label)| label)
         }
+    };
+    let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
+    private_field(ui, ("limit-key", id), label, edit);
+    let host = match (source, destination(id, credential)) {
+        (Source::ThirdParty(mode), _) => {
+            let request = credential.third_party.request(mode);
+            request.map(|request| request.origin().to_string())
+        }
+        (Source::Web(web), _) => web.host(&credential.workspace).map(Into::into),
+        (Source::Copilot, _) => Some("github.com".into()),
+        _ => source.endpoint().map(|(host, _, _)| host.into()),
+    };
+    if let Some(host) = host {
+        let text = "Encrypted for this Windows user and sent only to {host}.";
+        rows::note(ui, fill(ui, text, &[("host", &host)]));
     }
+}
+
+/// Where a reading of this check comes from.
+pub(super) fn source_name(id: &str) -> &'static str {
+    match Provider::find(id).map(|provider| provider.source) {
+        Some(Source::Copilot) => "OAuth",
+        Some(Source::KiroReport | Source::TypeSafeReport) | None => "Local",
+        Some(source) if source.local_command().is_some() => "CLI",
+        Some(Source::Web(_)) => "Web",
+        Some(_) => "API",
+    }
+}
+
+/// Whether a credential can be saved for this check.
+pub(super) fn takes_credential(id: &str) -> bool {
+    report(id).is_none()
+        && Provider::find(id).is_some_and(|provider| provider.source.local_command().is_none())
+}
+
+/// Whether this check sends an API key and not a web session.
+pub(super) fn takes_key(id: &str) -> bool {
+    Provider::find(id).is_some_and(|provider| {
+        matches!(provider.source, Source::Copilot | Source::ThirdParty(_))
+            || provider.source.endpoint().is_some()
+    })
 }
 
 fn check(source: Source, key: &str, team: &Team, cancel: &AtomicBool) -> Result<Snapshot, Error> {
@@ -1314,107 +1190,4 @@ fn check_with(
         return Err(Error::Unavailable);
     };
     readings::parse(source, &bytes, Utc::now())
-}
-
-fn ordered_rows(
-    rows: &[Reading],
-    rank: impl Fn(&AccountIdentity) -> Option<usize>,
-) -> Vec<&Reading> {
-    let mut ordered: Vec<_> = rows.iter().collect();
-    ordered.sort_by_key(|row| row.account.as_ref().and_then(&rank).unwrap_or(usize::MAX));
-    ordered
-}
-
-fn display(
-    ui: &mut Ui,
-    snapshot: &Snapshot,
-    color: egui::Color32,
-    reset_in_utc: bool,
-    hub: &mut HubReceiver,
-    mut cards: Option<&mut Vec<String>>,
-) {
-    let now = Utc::now();
-    let expires = snapshot.observed + FRESH_FOR;
-    if now >= expires {
-        ui.label("This reading has expired. Check again for current values.");
-        return;
-    }
-    let local = |time: chrono::DateTime<Utc>| {
-        time.with_timezone(&Local)
-            .format("%b %e, %H:%M %Z")
-            .to_string()
-    };
-    ui.label(format!("Checked {}", local(snapshot.observed)));
-    if snapshot.spending_enabled == Some(false) {
-        ui.label("The provider reports that spending is unavailable.");
-    }
-    if let Some(plan) = &snapshot.plan {
-        ui.label(format!("Plan: {plan}"));
-    }
-    for notice in &snapshot.notices {
-        ui.label(*notice);
-    }
-    let mut redraw_at = expires;
-    let mut previous = None;
-    for row in ordered_rows(&snapshot.rows, |account| hub.provider_rank(account)) {
-        ui.separator();
-        if row.account.as_ref() != previous
-            && let Some(account) = &row.account
-        {
-            let label = hub.provider_label(account.provider, &account.key);
-            if let Some(cards) = cards.as_mut() {
-                cards.push(label.unwrap_or(&row.label).to_owned());
-            }
-            if let Some(label) = label {
-                ui.heading(limit_settings::account_label(ui.ctx(), label));
-            }
-            hub.provider_label_ui(ui, account);
-        }
-        previous = row.account.as_ref();
-        ui.strong(&row.label);
-        if row.resets_at.is_some_and(|reset| reset <= now) {
-            ui.label("Window ended. Check again for current values.");
-            continue;
-        }
-        match &row.amount {
-            Amount::Used(used) => {
-                let (percent, word) =
-                    limit_settings::shown(*used, limit_settings::show_used(ui.ctx()));
-                // The text sits above the bar because a brand color can hide it.
-                ui.label(format!("{percent:.1}% {word}"));
-                let key = (row.account.as_ref().map(|account| &account.key), &row.label);
-                usage_bar(ui, key, percent, 100.0, color);
-            }
-            Amount::Unlimited => {
-                ui.label("Unlimited");
-            }
-            Amount::NoKeyCap => {
-                ui.label("No key-specific cap");
-            }
-            Amount::QuotaUnits(total) => {
-                ui.label(format!("{total} quota units"));
-            }
-            Amount::Balance { currency, total } => {
-                ui.label(format!("{currency} {total}"));
-            }
-        }
-        if let Some(reset) = row.resets_at {
-            let reset_label = if reset_in_utc {
-                reset.format("%b %e, %H:%M UTC").to_string()
-            } else {
-                local(reset)
-            };
-            ui.small(format!("Resets {reset_label}"));
-            redraw_at = redraw_at.min(reset);
-        }
-        if let Some(minutes) = row.minutes {
-            ui.small(format!("{minutes} minutes"));
-        }
-        if let Some(detail) = &row.detail {
-            ui.small(detail);
-        }
-    }
-    if let Ok(remaining) = (redraw_at - now).to_std() {
-        ui.ctx().request_repaint_after(remaining);
-    }
 }

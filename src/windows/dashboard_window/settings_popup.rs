@@ -1,7 +1,9 @@
 use super::{
-    Action, Background, BenchmarkEvent, Palette, Provider, Text, WindowContent, dashboard_dates,
+    Action, Background, BenchmarkEvent, Palette, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, dashboard_flow, dashboard_ribbon, desktop_locale, emit_benchmark,
 };
+use crate::desktop_look::rows::note;
+use crate::windows::limits_view::list;
 use eframe::egui::{self, Align, ComboBox, Layout, Popup, Response, ScrollArea, Sense, Ui};
 use serde::Serialize;
 
@@ -326,83 +328,10 @@ impl WindowContent {
                 .strong()
                 .size(14.0),
         );
-        let preferred = self.preferences.preferred_limit_provider;
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [(ui.available_width() - 30.0).max(0.0), 24.0],
-                egui::Label::new(language.text(Text::DashboardProviderOrderHint)).wrap(),
-            );
-            if ui
-                .add_enabled(preferred.is_some(), egui::Button::new("↺"))
-                .accessible_name(language.text(Text::DashboardLimitAutomaticOrder))
-                .on_hover_text(language.text(Text::DashboardLimitAutomaticOrder))
-                .clicked()
-            {
-                send(Action::DashboardLimitsOrder(None));
-            }
-        });
-        let values = Provider::order(preferred);
-        let mut drag = None;
-        let mut rows = [egui::Rect::NOTHING; 2];
-        for (index, provider) in values.into_iter().enumerate() {
-            let row_id = ui.make_persistent_id(("dashboard-provider", provider));
-            rows[index] = ui
-                .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(provider.label());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let description = language
-                                .text(Text::DashboardProviderOrderMove)
-                                .replace("{name}", provider.label());
-                            let handle = crate::windows::ordered_rows::grip(ui, &description);
-                            if handle.has_focus() {
-                                ui.memory_mut(|memory| {
-                                    memory.set_focus_lock_filter(
-                                        handle.id,
-                                        egui::EventFilter {
-                                            vertical_arrows: true,
-                                            ..Default::default()
-                                        },
-                                    )
-                                });
-                            }
-                            let direction = if index == 0 {
-                                egui::Key::ArrowDown
-                            } else {
-                                egui::Key::ArrowUp
-                            };
-                            let edge = if index == 0 {
-                                egui::Key::End
-                            } else {
-                                egui::Key::Home
-                            };
-                            if handle.clicked()
-                                || (handle.has_focus()
-                                    && ui.input(|input| {
-                                        input.key_pressed(direction) || input.key_pressed(edge)
-                                    }))
-                            {
-                                send(Action::DashboardLimitsOrder(Some(values[1])));
-                            }
-                            if handle.drag_stopped() {
-                                drag = ui
-                                    .input(|input| input.pointer.latest_pos())
-                                    .map(|point| (index, point.y));
-                            }
-                        });
-                    })
-                    .response
-                    .rect
-                })
-                .inner;
-            if index == 0 {
-                ui.separator();
-            }
-        }
-        if let Some((index, y)) = drag
-            && drop_changes_order(index, y, rows)
-        {
-            send(Action::DashboardLimitsOrder(Some(values[1])));
+        note(ui, language.text(Text::DashboardProviderOrderHint));
+        let (entries, ordered) = &self.limit_order;
+        if let Some(change) = list::order(ui, entries, *ordered, None) {
+            send(Action::DashboardLimitsOrder(change));
         }
     }
 }
@@ -421,15 +350,6 @@ fn settings_trigger(ui: &mut Ui, name: &str) -> Response {
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     response.on_hover_text(name)
-}
-
-fn drop_changes_order(index: usize, y: f32, [first, last]: [egui::Rect; 2]) -> bool {
-    let boundary = (first.bottom() + last.top()) * 0.5;
-    if index == 0 {
-        y > boundary
-    } else {
-        y < boundary
-    }
 }
 
 fn group_heading(ui: &mut Ui, text: Text) {
@@ -533,6 +453,7 @@ fn select_row<T: Copy + PartialEq>(
 mod tests {
     use super::*;
     use crate::windows::Period;
+    use crate::windows::limit_providers::{Place, Providers};
     use egui::accesskit::{Action as AccessibilityAction, ActionRequest, TreeId};
     use std::cell::RefCell;
 
@@ -681,16 +602,22 @@ mod tests {
         let mut content =
             WindowContent::new(Default::default(), Period::Today, Period::HOME.to_vec());
         content.settings_popup = View::new(Page::ProviderOrder);
-        let preferred = std::cell::Cell::new(None);
-        let render = |content: &mut WindowContent, events| {
+        let profile = tempfile::tempdir().unwrap();
+        let mut providers = Providers::open(profile.path(), Default::default(), None);
+        let place = Place::Dashboard;
+        content.limit_order = (providers.shown_in(place), false);
+        let changed = std::cell::Cell::new(None);
+        let first = |content: &WindowContent| content.limit_order.0[0].id;
+        let mut render = |content: &mut WindowContent, events| {
             let output =
                 render_settings(&ctx, content, egui::vec2(760.0, 640.0), events, |action| {
                     if let Action::DashboardLimitsOrder(order) = action {
-                        preferred.set(Some(order));
+                        changed.set(Some(order));
                     }
                 });
-            if let Some(order) = preferred.take() {
-                content.preferences.preferred_limit_provider = order;
+            if let Some(change) = changed.take() {
+                providers.apply(place, change).unwrap();
+                content.limit_order = (providers.shown_in(place), true);
             }
             output
         };
@@ -716,17 +643,11 @@ mod tests {
         let before = ctx.memory(|memory| memory.focused()).unwrap();
         render(&mut content, vec![press(egui::Key::ArrowDown)]);
         render(&mut content, Vec::new());
-        assert_eq!(
-            content.preferences.preferred_limit_provider,
-            Some(Provider::Codex)
-        );
+        assert_eq!(first(&content), "codex");
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(before));
         render(&mut content, vec![press(egui::Key::ArrowUp)]);
         render(&mut content, Vec::new());
-        assert_eq!(
-            content.preferences.preferred_limit_provider,
-            Some(Provider::Claude)
-        );
+        assert_eq!(first(&content), "claude");
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(before));
     }
 
@@ -765,17 +686,5 @@ mod tests {
             let layout = content.settings_popup.reported_layout.unwrap();
             assert!((layout.popup[2] - OUTER_WIDTH).abs() <= 1.0, "{layout:?}");
         }
-    }
-
-    #[test]
-    fn provider_drop_must_cross_the_row_boundary() {
-        let rows = [
-            egui::Rect::from_min_max(egui::pos2(0.0, 10.0), egui::pos2(250.0, 35.0)),
-            egui::Rect::from_min_max(egui::pos2(0.0, 45.0), egui::pos2(250.0, 70.0)),
-        ];
-        assert!(!drop_changes_order(0, 35.0, rows));
-        assert!(drop_changes_order(0, 50.0, rows));
-        assert!(!drop_changes_order(1, 45.0, rows));
-        assert!(drop_changes_order(1, 30.0, rows));
     }
 }

@@ -128,7 +128,8 @@ fn a_value_copied_to_another_slot_check_or_host_does_not_open() {
         id: 1,
         check: "zai".into(),
         host: "example.test".into(),
-        protected: seal(1, "zai", "example.test", &key("fixture")).unwrap(),
+        protected: seal(&scope(1, "zai", "example.test"), &key("fixture")).unwrap(),
+        name: None,
     };
     assert!(moved.unseal().is_some() && moved.open().is_none());
 }
@@ -236,7 +237,12 @@ fn a_check_from_a_newer_version_is_kept_and_ignored() {
         id: 4,
         check: "later-provider".into(),
         host: "later.example.test".into(),
-        protected: seal(4, "later-provider", "later.example.test", &key("fixture")).unwrap(),
+        protected: seal(
+            &scope(4, "later-provider", "later.example.test"),
+            &key("fixture"),
+        )
+        .unwrap(),
+        name: None,
     };
     let saved = Saved {
         next_id: 5,
@@ -276,7 +282,7 @@ fn a_removed_credential_is_gone_from_every_file() {
     accounts.push(foreign.clone());
     let second = accounts[1].clone();
     // The same credential under the number it had before the file was damaged.
-    let sealed = seal(9, "zai", "api.z.ai", &key("fixture-one")).unwrap();
+    let sealed = seal(&scope(9, "zai", "api.z.ai"), &key("fixture-one")).unwrap();
     accounts.push(json!({"id": 9, "check": "zai", "host": "api.z.ai", "protected": sealed}));
     profile_json::write(&aside(1), &copy).unwrap();
     // What a crash left while this file and another one were saved.
@@ -377,7 +383,8 @@ fn a_file_that_could_not_be_read_back_is_not_written() {
             id: 1,
             check: "later-provider".into(),
             host: String::new(),
-            protected: seal(1, "later-provider", "", &large).unwrap(),
+            protected: seal(&scope(1, "later-provider", ""), &large).unwrap(),
+            name: None,
         }],
         ..Saved::default()
     };
@@ -401,8 +408,33 @@ fn a_saved_credential_opens_after_fields_were_added() {
             )
             .unwrap(),
         ),
+        name: None,
     };
     assert!(sealed(json!({"key": "fixture"})).open() == Some(key("fixture")));
     let newer = json!({"key": "fixture", "team": {}, "third_party": {}, "later": [1]});
     assert!(sealed(newer).open() == Some(key("fixture")));
+}
+
+#[test]
+fn a_name_is_encrypted_and_stays_with_a_replaced_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let first = credentials.save(None, "zai", &key("fixture-one")).unwrap();
+    credentials.rename(first, " fixture-name ").unwrap();
+    assert_eq!(credentials.name(first), Some("fixture-name"));
+    let text = fs::read_to_string(root.path().join("limit-credentials.json")).unwrap();
+    assert!(!text.contains("fixture"));
+    let record = |credentials: &Credentials| credentials.accounts("zai").next().unwrap().unnamed();
+    let before = record(&credentials);
+    credentials.rename(first, "another").unwrap();
+    assert!(record(&credentials) == before);
+    let next = credentials
+        .save(Some(first), "zai", &key("fixture-two"))
+        .unwrap();
+    let mut reopened = Credentials::open(root.path());
+    assert_eq!(reopened.name(next), Some("another"));
+    assert!(reopened.rename(next, &"n".repeat(49)).is_err());
+    assert!(reopened.rename(next + 9, "missing").is_err());
+    reopened.rename(next, "").unwrap();
+    assert_eq!(Credentials::open(root.path()).name(next), None);
 }

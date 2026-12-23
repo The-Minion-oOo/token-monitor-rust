@@ -6,9 +6,9 @@ use super::profile_json::{self, Stored};
 use super::tool_limits::{self, Credential};
 use crate::dpapi;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -29,13 +29,19 @@ pub(super) struct Record {
     host: String,
     /// Base64 of what Windows encrypted.
     protected: String,
+    /// The name the user gave the account, encrypted too. A key could be typed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
+
+const NAME_SCOPE: &str = "token-monitor-rust/limit-name";
+const NAME_LIMIT: usize = 48;
 
 fn scope(id: u64, check: &str, host: &str) -> String {
     format!("token-monitor-rust/limit/{check}/{id}/{host}")
 }
 
-fn seal(id: u64, check: &str, host: &str, credential: &Credential) -> io::Result<String> {
+fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
     struct Length(usize);
     impl Write for Length {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -48,19 +54,30 @@ fn seal(id: u64, check: &str, host: &str, credential: &Credential) -> io::Result
     }
     // A buffer that grows would leave copies behind.
     let mut length = Length(0);
-    serde_json::to_writer(&mut length, credential)?;
+    serde_json::to_writer(&mut length, value)?;
     let mut text = Zeroizing::new(Vec::with_capacity(length.0));
-    serde_json::to_writer(&mut *text, credential)?;
-    let protected = dpapi::protect(&text, Some(scope(id, check, host).as_bytes()))?;
+    serde_json::to_writer(&mut *text, value)?;
+    let protected = dpapi::protect(&text, Some(scope.as_bytes()))?;
     Ok(STANDARD.encode(protected))
+}
+
+fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> Option<T> {
+    let protected = STANDARD.decode(protected).ok()?;
+    let text = dpapi::unprotect(&protected, Some(scope.as_bytes())).ok()?;
+    serde_json::from_slice(&Zeroizing::new(text)).ok()
 }
 
 impl Record {
     fn unseal(&self) -> Option<Credential> {
-        let scope = scope(self.id, &self.check, &self.host);
-        let protected = STANDARD.decode(&self.protected).ok()?;
-        let text = dpapi::unprotect(&protected, Some(scope.as_bytes())).ok()?;
-        serde_json::from_slice(&Zeroizing::new(text)).ok()
+        unseal(&scope(self.id, &self.check, &self.host), &self.protected)
+    }
+
+    /// The account as its check needs it. Without the name, renaming asks nothing again.
+    pub(super) fn unnamed(&self) -> Self {
+        Self {
+            name: None,
+            ..self.clone()
+        }
     }
 
     /// The credential, if it was saved here by this Windows user for the host it goes to.
@@ -114,12 +131,51 @@ fn load(path: &Path) -> io::Result<Saved> {
 
 pub(super) struct Credentials {
     saved: Stored<Saved>,
+    names: BTreeMap<u64, String>,
 }
 
 impl Credentials {
     pub(super) fn open(state_root: &Path) -> Self {
         let saved = Stored::open(state_root.join("limit-credentials.json"), load);
-        Self { saved }
+        let mut credentials = Self {
+            saved,
+            names: BTreeMap::new(),
+        };
+        credentials.read_names();
+        credentials
+    }
+
+    fn read_names(&mut self) {
+        let accounts = self.saved.value.accounts.iter();
+        let name = |account: &Record| {
+            let name = unseal(NAME_SCOPE, account.name.as_ref()?)?;
+            Some((account.id, name))
+        };
+        self.names = accounts.filter_map(name).collect();
+    }
+
+    pub(super) fn name(&self, id: u64) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
+    }
+
+    /// An empty name takes the current one away.
+    pub(super) fn rename(&mut self, id: u64, name: &str) -> Result<(), &'static str> {
+        let name = name.trim();
+        if name.chars().count() > NAME_LIMIT || name.chars().any(char::is_control) {
+            return Err("Use a name of up to 48 characters.");
+        }
+        if name == self.name(id).unwrap_or_default() {
+            return Ok(());
+        }
+        let sealed = match name {
+            "" => None,
+            name => Some(seal(NAME_SCOPE, &name).map_err(|_| SAVE_ERROR)?),
+        };
+        let mut next = self.saved.value.clone();
+        let mut accounts = next.accounts.iter_mut();
+        let account = accounts.find(|account| account.id == id);
+        account.ok_or("This credential isn't saved any more.")?.name = sealed;
+        self.install(next)
     }
 
     /// The saved accounts of a check. A check this version doesn't know is kept and ignored.
@@ -130,7 +186,6 @@ impl Credentials {
 
     /// Saves a credential the user chose to keep, in place of `replace` or as another
     /// account, and returns its slot. A credential that is already saved stays as it is.
-    #[allow(dead_code)] // For the single Limits page.
     pub(super) fn save(
         &mut self,
         replace: Option<u64>,
@@ -157,6 +212,9 @@ impl Credentials {
         if let Some(id) = same.filter(|same| replace.is_none_or(|id| id == *same)) {
             return Ok(id);
         }
+        let replaced = |account: &&Record| Some(account.id) == replace;
+        let name = next.accounts.iter().find(replaced);
+        let name = name.and_then(|account| account.name.clone());
         // Grok has one account in the desktop app.
         next.accounts
             .retain(|account| Some(account.id) != replace && Some(account.id) != same);
@@ -174,7 +232,8 @@ impl Credentials {
             id,
             check: check.into(),
             host: host.into(),
-            protected: seal(id, check, host, credential).map_err(|_| SAVE_ERROR)?,
+            protected: seal(&scope(id, check, host), credential).map_err(|_| SAVE_ERROR)?,
+            name,
         });
         if serde_json::to_vec_pretty(&next).map_or(true, |text| text.len() as u64 > FILE_LIMIT) {
             return Err("The saved credentials take too much space. Remove one first.");
@@ -211,7 +270,6 @@ impl Credentials {
 
     /// Deletes an account here and wherever else this app left it. After an error it is
     /// still listed, so it can be removed again.
-    #[allow(dead_code)] // For the single Limits page.
     pub(super) fn remove(&mut self, id: u64) -> Result<(), &'static str> {
         if self.saved.unreadable {
             return Err("Could not read the saved credentials, so nothing was removed.");
@@ -235,10 +293,10 @@ impl Credentials {
         if next != self.saved.value && !self.saved.save(next, load) {
             return Err(self.saved.message.unwrap_or(SAVE_ERROR));
         }
+        self.read_names();
         Ok(())
     }
 
-    #[allow(dead_code)] // For the single Limits page.
     pub(super) fn message(&self) -> Option<&'static str> {
         self.saved.message
     }

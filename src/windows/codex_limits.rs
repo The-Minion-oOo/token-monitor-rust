@@ -3,16 +3,15 @@ pub(super) mod claude;
 pub(super) mod history;
 mod rpc;
 
-use super::appearance::Palette;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_checks::{self, Timing};
 use super::limit_readings::{Account, Provider, Quota, State as ProviderState, Status, Window};
-use super::{BenchmarkEvent, emit_benchmark, home, limit_settings, proxy};
+use super::{BenchmarkEvent, emit_benchmark, limit_settings, proxy};
+use crate::desktop_look::rows;
 use crate::desktop_plugins::QuotaReading;
-use crate::usage::Tool;
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use eframe::egui::{self, Context, RichText, Ui};
+use eframe::egui::{Context, Ui};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,22 +97,22 @@ pub(super) enum Source {
     Claude,
 }
 
-/// Keeps the limits page that is open current, and Codex behind any other page.
+/// Keeps the open Limits page current, and Codex behind any other page. Returns whether
+/// Codex has something new.
 pub(super) fn refresh_due(
-    open: Option<Source>,
+    open: bool,
     [codex, claude]: [&mut Limits; 2],
     ctx: &Context,
     benchmark: bool,
-) {
-    if open == Some(Source::Claude) {
-        claude.refresh_when_due(ctx);
+) -> bool {
+    let received = codex.poll(benchmark);
+    claude.poll(benchmark);
+    for limits in [codex, claude] {
+        if open || limits.in_background() {
+            limits.refresh_when_due(ctx);
+        }
     }
-    if open == Some(Source::Codex) {
-        codex.refresh_when_due(ctx);
-    } else if codex.in_background() {
-        codex.poll(benchmark);
-        codex.refresh_when_due(ctx);
-    }
+    received
 }
 
 impl Limits {
@@ -643,7 +642,9 @@ impl Limits {
             let status = match self.outcome {
                 _ if current.as_ref().is_some_and(newer) => Status::Ready,
                 Some((status, _)) => status,
-                None if self.background => Status::Pending,
+                None if self.background || matches!(self.state, State::Reading(_)) => {
+                    Status::Pending
+                }
                 None => Status::Idle,
             };
             let last = || match &self.latest {
@@ -699,218 +700,116 @@ impl Limits {
         }
     }
 
-    pub(super) fn poll(&mut self, benchmark: bool) -> bool {
+    fn poll(&mut self, benchmark: bool) -> bool {
         let received = self.receive();
         let switched = self.receive_switch(benchmark);
         received || switched
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, benchmark: bool, hub: &mut super::hub_receiver::Receiver) {
-        let mut palette = Palette::workspace(ui);
-        palette.accent = palette.tool_color(match self.source {
-            Source::Codex => Tool::Codex,
-            Source::Claude => Tool::Claude,
-        });
+    /// The Codex profiles in Settings.
+    pub fn accounts_ui(&mut self, ui: &mut Ui) {
+        let busy = matches!(self.state, State::Reading(_));
+        if let Some(accounts) = &mut self.accounts
+            && let Some(action) = accounts.ui(ui, self.switching.is_some(), busy)
+        {
+            self.start_switch(action, ui.ctx());
+        }
+        if let State::Failed(error) = &self.state {
+            rows::note(ui, error.message(self.source));
+        }
+    }
+
+    /// Tells a benchmark what the page shows of this reading.
+    pub fn report(&mut self, hub: &super::hub_receiver::Receiver, ctx: &Context) {
         let now = Utc::now();
-        let max_age = self.max_age();
-        let show_used = self.settings.show_used;
         let mut rows = Vec::new();
-        let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {
-            let status = match &self.state {
-                State::Idle if !self.enabled() => "disabled",
-                State::Idle | State::Reading(_) => "reading",
-                State::Failed(rpc::Error::SignedOut) => "signed-out",
-                State::Failed(_) => "unavailable",
-                State::Loaded(reading) if !fresh(reading.snapshot.checked, now, max_age) => "stale",
-                State::Loaded(reading) if reading.snapshot.windows.is_empty() && reading.snapshot.credits.is_none() => "empty",
-                State::Loaded(_) => "current",
-            };
-            let account_key = self.verified_presentation_key(now);
-            let account_label = account_key
-                .and_then(|key| hub.account_label(key))
-                .map(|label| limit_settings::account_label(ui.ctx(), label).into_owned());
-            ui.horizontal(|ui| {
-                let label = match self.source {
-                    Source::Codex => {
-                        let (mark, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
-                        home::tool_mark(ui, mark.center(), Tool::Codex, palette.text);
-                        "Codex"
+        let mut history_samples = None;
+        let status = match &self.state {
+            State::Idle if !self.enabled() => "disabled",
+            State::Idle | State::Reading(_) => "reading",
+            State::Failed(rpc::Error::SignedOut) => "signed-out",
+            State::Failed(_) => "unavailable",
+            State::Loaded(reading) => {
+                let snapshot = &reading.snapshot;
+                let history = reading.history.as_ref();
+                history_samples = history.and_then(|read| read.as_ref().ok()).map(Vec::len);
+                let stale = !fresh(snapshot.checked, now, self.max_age());
+                if !stale {
+                    let show_used = self.settings.show_used;
+                    let windows = snapshot.windows.iter();
+                    rows.extend(windows.flat_map(|window| window_text(window, now, show_used)));
+                    if let Some(credits) = snapshot.credits {
+                        rows.push("Codex reported credits".to_owned());
+                        rows.push(match credits {
+                            rpc::Credits::Balance(balance) => format!("{balance} credits"),
+                            rpc::Credits::Unlimited => "Unlimited".into(),
+                        });
                     }
-                    Source::Claude => "Claude Code",
-                };
-                ui.label(RichText::new(label).strong().monospace());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = match status {
-                        "disabled" => "Disabled",
-                        "reading" => "Reading…",
-                        "signed-out" => "Signed out",
-                        "unavailable" => "Unavailable",
-                        "stale" => "Out of date",
-                        "empty" => "No quota windows",
-                        _ if self.source == Source::Claude => "Latest status line",
-                        _ => account_label.as_deref().unwrap_or(""),
-                    };
-                    let response = ui.small(RichText::new(label).monospace().color(palette.secondary));
-                    if matches!((&self.source, &self.state), (Source::Codex, State::Failed(rpc::Error::Unavailable))) {
-                        let hint = "Codex limits unavailable. Check that Codex is signed in, then refresh.";
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint));
-                        response.on_hover_text(hint);
-                    }
-                });
+                    rows.extend(snapshot.reset_credits.map(|resets| match resets.get() {
+                        1 => "1 reset".to_owned(),
+                        resets => format!("{resets} resets"),
+                    }));
+                }
+                let key = self.verified_presentation_key(now);
+                let label = key.and_then(|key| hub.account_label(key));
+                let label = label.map(|label| limit_settings::account_label(ctx, label));
+                rows.extend(label.map(Into::into));
+                if stale {
+                    "stale"
+                } else if snapshot.windows.is_empty() && snapshot.credits.is_none() {
+                    "empty"
+                } else {
+                    "current"
+                }
+            }
+        };
+        let report = (status, rows, history_samples);
+        if self.reported.as_ref() != Some(&report) {
+            let rows = report.1.clone();
+            emit_benchmark(match self.source {
+                Source::Codex => BenchmarkEvent::CodexLimits {
+                    status,
+                    rows,
+                    history_samples,
+                },
+                Source::Claude => BenchmarkEvent::ClaudeLimits {
+                    status,
+                    rows,
+                    history_samples,
+                },
             });
-            match &self.state {
-                State::Idle | State::Reading(_) => {}
-                State::Failed(rpc::Error::Unavailable) if self.source == Source::Codex => {}
-                State::Failed(error) => {
-                    ui.small(match (self.source, error) {
-                        (Source::Claude, rpc::Error::Missing) => "Set up the Claude Code status line, then refresh after a reply.",
-                        (Source::Claude, _) => "Could not read the Claude Code status line. Check the setup, then refresh.",
-                        (_, rpc::Error::Missing) => "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh.",
-                        (_, rpc::Error::Start) => "Could not start Codex. Check the installation, then refresh.",
-                        (_, rpc::Error::SignedOut) => "Sign in to Codex, then refresh.",
-                        (_, rpc::Error::Unavailable) => "Check that Codex is signed in, then refresh.",
-                        (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
-                        (_, rpc::Error::DifferentAccount) => "This profile’s account changed. Check the profile and confirm again.",
-                        (_, rpc::Error::ProfileSettings) => "Check that the saved Codex profile and its local folder are available.",
-                        (_, rpc::Error::ProxyConfiguration) => "Check the saved proxy under Advanced in General settings.",
-                    });
-                }
-                State::Loaded(record) => {
-                    let reading = &record.snapshot;
-                    let time_label = match self.source { Source::Codex => "Checked", Source::Claude => "Captured" };
-                    let exact = format!("{time_label} {}", local_time(reading.checked));
-                    let age = (now - reading.checked).num_minutes();
-                    let stale = status == "stale";
-                    let mut updated = match (self.source, stale, age) {
-                        (Source::Codex, false, 0) => "Updated just now".to_owned(),
-                        (Source::Codex, false, 1) => "Updated 1 minute ago".to_owned(),
-                        (Source::Codex, false, 2..=59) => format!("Updated {age} minutes ago"),
-                        _ => exact.clone(),
-                    };
-                    if self.settings.show_source && !stale {
-                        updated.push_str(match self.source {
-                            Source::Codex => " · RPC",
-                            Source::Claude => " · Local",
-                        });
-                    }
-                    ui.small(RichText::new(updated).monospace().color(palette.secondary))
-                        .on_hover_text(exact);
-                    if stale {
-                        ui.label(match self.source {
-                            Source::Codex => "Refresh to check the current limits.",
-                            Source::Claude => "Get a new reply in Claude Code, then refresh.",
-                        });
-                    } else {
-                        let expiry = reading.windows.iter()
-                            .filter_map(|window| window.reset)
-                            .filter(|&reset| reset > now)
-                            .fold(reading.checked + max_age, |end, reset| end.min(reset));
-                        let next_update = expiry.min(now + TimeDelta::minutes(1));
-                        if let Ok(wait) = (next_update - now).to_std() {
-                            ui.ctx().request_repaint_after(wait);
-                        }
-                        ui.add_space(6.0);
-                        show_windows(ui, &reading.windows, now, show_used, palette, benchmark.then_some(&mut rows));
-                        if let Some(credits) = reading.credits {
-                            let label = match credits {
-                                rpc::Credits::Balance(balance) => format!("{balance} credits"),
-                                rpc::Credits::Unlimited => "Unlimited".into(),
-                            };
-                            ui.horizontal(|ui| {
-                                ui.small(RichText::new("Credits").monospace().color(palette.secondary));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.small(RichText::new(&label).monospace().strong());
-                                });
-                            });
-                            if benchmark {
-                                rows.extend(["Codex reported credits".to_owned(), label]);
-                            }
-                        }
-                        if let Some(resets) = reading.reset_credits {
-                            let label = if resets.get() == 1 {
-                                "1 reset".to_owned()
-                            } else {
-                                format!("{resets} resets")
-                            };
-                            ui.small(RichText::new(&label).monospace().strong());
-                            if benchmark {
-                                rows.push(label);
-                            }
-                        }
-                    }
-                    if let Some(key) = account_key {
-                        hub.account_label_ui(ui, key);
-                    }
-                    show_history(ui, record, account_label.as_deref(), show_used);
-                    if benchmark && let Some(label) = account_label {
-                        rows.push(label);
-                    }
-                }
-            }
-            ui.add_space(6.0);
-            ui.separator();
-            if let Some(accounts) = &mut self.accounts
-                && let Some(action) = accounts.ui(ui, self.switching.is_some(), matches!(self.state, State::Reading(_)))
-            {
-                self.start_switch(action, ui.ctx());
-            }
-            status
-        }).inner;
-        if benchmark {
-            let history_samples = match &self.state {
-                State::Loaded(reading) => reading
-                    .history
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .map(Vec::len),
-                _ => None,
-            };
-            let report = (status, rows, history_samples);
-            if self.reported.as_ref() != Some(&report) {
-                let rows = report.1.clone();
-                emit_benchmark(match self.source {
-                    Source::Codex => BenchmarkEvent::CodexLimits {
-                        status,
-                        rows,
-                        history_samples,
-                    },
-                    Source::Claude => BenchmarkEvent::ClaudeLimits {
-                        status,
-                        rows,
-                        history_samples,
-                    },
-                });
-                self.reported = Some(report);
-            }
+            self.reported = Some(report);
         }
     }
 }
 
-fn show_history(ui: &mut Ui, reading: &Reading, label: Option<&str>, show_used: bool) {
-    let Some(account) = &reading.snapshot.account else {
-        return;
-    };
-    ui.collapsing(
-        format!("Quota history · {}", label.unwrap_or(&account.label)),
-        |ui| match &reading.history {
-            Some(Ok(samples)) if !samples.is_empty() => {
-                for sample in samples {
-                    ui.small(local_time(sample.checked));
-                    for window in &sample.windows {
-                        let [range, amount, _] = window_text(window, sample.checked, show_used);
-                        ui.label(format!("{range} · {amount}"));
-                    }
-                    ui.separator();
-                }
+impl rpc::Error {
+    fn message(&self, source: Source) -> &'static str {
+        match (source, self) {
+            (Source::Claude, Self::Missing) => {
+                "Set up the Claude Code status line, then refresh after a reply."
             }
-            Some(Err(_)) => {
-                ui.small("Could not read or save the quota history.");
+            (Source::Claude, _) => {
+                "Could not read the Claude Code status line. Check the setup, then refresh."
             }
-            _ => {
-                ui.small("No saved quota readings in the last 14 days.");
+            (_, Self::Missing) => {
+                "Codex was not found. Install Codex CLI or add codex.exe to PATH, then refresh."
             }
-        },
-    );
+            (_, Self::Start) => "Could not start Codex. Check the installation, then refresh.",
+            (_, Self::SignedOut) => "Sign in to Codex, then refresh.",
+            (_, Self::Unavailable) => "Check that Codex is signed in, then refresh.",
+            (_, Self::TimedOut) => "Codex did not respond in time. Try refreshing again.",
+            (_, Self::DifferentAccount) => {
+                "This profile’s account changed. Check the profile and confirm again."
+            }
+            (_, Self::ProfileSettings) => {
+                "Check that the saved Codex profile and its local folder are available."
+            }
+            (_, Self::ProxyConfiguration) => {
+                "Check the saved proxy under Advanced in General settings."
+            }
+        }
+    }
 }
 
 impl Drop for Limits {
@@ -922,64 +821,6 @@ impl Drop for Limits {
     }
 }
 
-fn show_windows(
-    ui: &mut Ui,
-    windows: &[rpc::Window],
-    now: DateTime<Utc>,
-    show_used: bool,
-    palette: Palette,
-    mut recorded: Option<&mut Vec<String>>,
-) {
-    let mut show = |ui: &mut Ui, window: &rpc::Window| {
-        let [label, amount, reset] = window_text(window, now, show_used);
-        if let Some(rows) = &mut recorded {
-            rows.extend([label.clone(), amount.clone(), reset.clone()]);
-        }
-        let percent = window
-            .reset
-            .is_none_or(|reset| reset > now)
-            .then_some(limit_settings::shown(window.used, show_used).0 as f32 / 100.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.small(RichText::new(label).monospace().color(palette.secondary));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small(RichText::new(amount).monospace().strong());
-            });
-        });
-        if let Some(value) = percent {
-            meter(ui, value, palette);
-        }
-        if let Some(date) = window.reset.filter(|&date| date > now) {
-            ui.small(
-                RichText::new(reset_countdown(date - now))
-                    .monospace()
-                    .color(palette.secondary),
-            )
-            .on_hover_text(reset);
-        } else {
-            ui.small(RichText::new(reset).monospace().color(palette.secondary));
-        }
-        ui.add_space(7.0);
-    };
-    let minimum_column_width = ui.text_style_height(&egui::TextStyle::Small) * 13.0;
-    let rest = match windows {
-        [first, second, rest @ ..]
-            if first.bucket.is_none()
-                && second.bucket.is_none()
-                && ui.available_width() >= 2.0 * minimum_column_width =>
-        {
-            ui.columns(2, |columns| {
-                show(&mut columns[0], first);
-                show(&mut columns[1], second);
-            });
-            rest
-        }
-        _ => windows,
-    };
-    for window in rest {
-        show(ui, window);
-    }
-}
-
 fn fresh(checked: DateTime<Utc>, now: DateTime<Utc>, max_age: TimeDelta) -> bool {
     checked <= now && now < checked + max_age
 }
@@ -988,31 +829,6 @@ fn local_time(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local)
         .format("%b %-d, %-I:%M %p (%:z)")
         .to_string()
-}
-
-pub(super) fn reset_countdown(until: TimeDelta) -> String {
-    let minutes = until.num_minutes();
-    let hours = minutes / 60;
-    if hours >= 24 {
-        format!("Reset {}d {}h", hours / 24, hours % 24)
-    } else if hours > 0 {
-        format!("Reset {hours}h {}m", minutes % 60)
-    } else if minutes > 0 {
-        format!("Reset {minutes}m")
-    } else {
-        "Reset in less than 1m".into()
-    }
-}
-
-pub(super) fn meter(ui: &mut Ui, value: f32, palette: Palette) {
-    let (bar, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-    ui.painter().rect_filled(bar, 3, palette.card);
-    if value > 0.0 {
-        let fill =
-            egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * value, bar.height()));
-        ui.painter().rect_filled(fill, 3, palette.accent);
-    }
 }
 
 fn window_text(window: &rpc::Window, now: DateTime<Utc>, show_used: bool) -> [String; 3] {
@@ -1156,13 +972,9 @@ mod tests {
     }
 
     #[test]
-    fn codex_is_checked_behind_every_page_but_its_own() {
+    fn only_codex_is_checked_behind_other_pages() {
         let ctx = Context::default();
-        for (open, polled) in [
-            (None, [true, false]),
-            (Some(Source::Claude), [true, true]),
-            (Some(Source::Codex), [true, false]),
-        ] {
+        for (open, polled) in [(false, [true, false]), (true, [true, true])] {
             let roots = [(); 2].map(|()| tempfile::tempdir().unwrap());
             let [mut codex, mut claude] = roots.each_ref().map(|root| stand_in(root.path()));
             codex.configure(Default::default(), true);
@@ -1209,7 +1021,8 @@ mod tests {
             let key = super::super::tool_limits::Credential::new("fixture".into(), String::new());
             credentials.save(None, "deepseek", &key).unwrap();
             let mut settings = limit_settings::Settings::open(state);
-            let providers = Providers::start(state, &mut settings, false, new_profile);
+            let providers = Providers::start(state, settings.saved(), None, new_profile);
+            providers.share_switches(&mut settings);
             let count = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&count);
             let mut checks = Checks::new(
@@ -1225,10 +1038,10 @@ mod tests {
             for _ in 0..3 {
                 let limits = [&mut codex, &mut claude];
                 providers.configure(true, settings.saved(), &credentials, &mut checks, limits);
-                for open in [None, Some(Source::Claude), Some(Source::Codex)] {
+                for open in [false, true] {
                     refresh_due(open, [&mut codex, &mut claude], &ctx, false);
                 }
-                checks.refresh();
+                checks.refresh(None);
                 codex.check_again();
                 thread::sleep(std::time::Duration::from_millis(50));
             }

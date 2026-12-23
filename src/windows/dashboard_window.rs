@@ -10,6 +10,7 @@ use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
+use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
 use super::{billing_calendar, billing_history};
 use super::{
@@ -199,6 +200,8 @@ impl Default for Preferences {
 
 struct WindowContent {
     preferences: Preferences,
+    /// The enabled limit providers, and whether the user ordered them.
+    limit_order: (Vec<&'static Entry>, bool),
     settings_error: bool,
     settings_popup: settings_popup::View,
     caption: Option<dashboard_display_mode::Caption>,
@@ -235,6 +238,7 @@ impl WindowContent {
     fn new(preferences: Preferences, period: Period, range_buttons: Vec<Period>) -> Self {
         Self {
             preferences,
+            limit_order: Default::default(),
             settings_error: false,
             settings_popup: settings_popup::View::default(),
             caption: None,
@@ -820,19 +824,22 @@ impl Window {
         self.claude_source.sync(ctx, active)
     }
 
-    pub(super) fn preferred_limits(&self) -> Option<Provider> {
-        self.preferences.preferred_limit_provider
+    /// What an older profile put first.
+    pub(super) fn preferred_limits(&self) -> Option<&'static str> {
+        self.preferences.preferred_limit_provider.map(Provider::id)
     }
 
-    pub(super) fn set_limit_provider_order(&mut self, ctx: &Context, preferred: Option<Provider>) {
-        if self.preferences.preferred_limit_provider != preferred {
-            self.save_preferences(
-                ctx,
-                Preferences {
-                    preferred_limit_provider: preferred,
-                    ..self.preferences
-                },
-            );
+    /// The order the settings popup shows.
+    pub(super) fn set_limit_order(&self, ctx: &Context, providers: &Providers) {
+        if !self.shown() {
+            return;
+        }
+        let ordered = providers.is_ordered(Place::Dashboard);
+        let order = (providers.shown_in(Place::Dashboard), ordered);
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.limit_order != order {
+            content.limit_order = order;
+            ctx.request_repaint_of(id());
         }
     }
 

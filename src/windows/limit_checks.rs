@@ -278,8 +278,9 @@ impl Lanes {
         });
     }
 
-    fn refresh(&mut self) {
-        for lane in self.lanes.iter_mut().filter(|lane| lane.running.is_none()) {
+    fn refresh(&mut self, tool: Option<&str>) {
+        let idle = self.lanes.iter_mut().filter(|lane| lane.running.is_none());
+        for lane in idle.filter(|lane| tool.is_none_or(|tool| lane.check.tool == tool)) {
             lane.timing.refresh();
             lane.refused = None;
         }
@@ -420,7 +421,8 @@ impl Drop for Lanes {
 
 enum Message {
     Configure(Vec<Wanted>, Saved),
-    Refresh,
+    /// One tool or all of them, and which refresh this is.
+    Refresh(Option<&'static str>, u64),
     Done(Wanted, Result<Quota, Failure>),
     Stop,
 }
@@ -434,7 +436,10 @@ pub(super) struct Checks {
     wake: Arc<Wake>,
     configured: (Vec<Wanted>, Saved),
     messages: Option<Sender<Message>>,
-    states: Arc<Mutex<Vec<State>>>,
+    /// The last refresh that was asked for.
+    asked: u64,
+    /// The states, and the last refresh whose checks have all ended.
+    states: Arc<Mutex<(Vec<State>, u64)>>,
 }
 
 impl Checks {
@@ -447,6 +452,7 @@ impl Checks {
             wake: Arc::new(wake),
             configured: Default::default(),
             messages: None,
+            asked: 0,
             states: Arc::default(),
         }
     }
@@ -464,12 +470,21 @@ impl Checks {
         self.send(Message::Configure(next.0, next.1));
     }
 
-    pub(super) fn refresh(&self) {
-        self.send(Message::Refresh);
+    /// Checks one tool or all of them again now.
+    pub(super) fn refresh(&mut self, tool: Option<&'static str>) {
+        self.asked += 1;
+        self.send(Message::Refresh(tool, self.asked));
     }
 
     pub(super) fn states(&self) -> Vec<State> {
-        self.states.lock().expect("Limit checks").clone()
+        self.states.lock().expect("Limit checks").0.clone()
+    }
+
+    /// Whether any tool could be read, once the checks of the last refresh have ended.
+    pub(super) fn outcome(&self) -> Option<bool> {
+        let shown = self.states.lock().expect("Limit checks");
+        let ended = shown.1 == self.asked || self.messages.is_none();
+        ended.then(|| shown.0.iter().any(|state| state.status == Status::Ready))
     }
 
     fn send(&self, message: Message) {
@@ -487,6 +502,7 @@ impl Checks {
             .name("limit-checks".into())
             .spawn(move || {
                 let mut lanes = Lanes::default();
+                let mut asked = 0;
                 loop {
                     for job in lanes.start(Instant::now()) {
                         let (check, done) = (Arc::clone(&check), done.clone());
@@ -497,8 +513,10 @@ impl Checks {
                             let _ = done.send(Message::Done(job.wanted, result));
                         });
                     }
-                    let current = lanes.states();
                     let mut shown = states.lock().expect("Limit checks");
+                    // What is due has started, so an idle queue has answered every refresh.
+                    let idle = lanes.lanes.iter().all(|lane| lane.running.is_none());
+                    let current = (lanes.states(), if idle { asked } else { shown.1 });
                     if *shown != current {
                         *shown = current;
                         drop(shown);
@@ -515,7 +533,10 @@ impl Checks {
                         Ok(Message::Configure(wanted, settings)) => {
                             lanes.configure(&wanted, settings);
                         }
-                        Ok(Message::Refresh) => lanes.refresh(),
+                        Ok(Message::Refresh(tool, refresh)) => {
+                            lanes.refresh(tool);
+                            asked = refresh;
+                        }
                         Ok(Message::Done(check, result)) => {
                             lanes.finish(&check, result, Instant::now(), random());
                         }
@@ -729,7 +750,7 @@ mod tests {
         let later = now + seconds(300);
         assert_eq!(lanes.start(later)[0].refused, Some([7; 32]));
         lanes.finish(&sign_in, Err(Failure::refused([7; 32])), later, 0.5);
-        lanes.refresh();
+        lanes.refresh(None);
         assert_eq!(lanes.start(later)[0].refused, None);
     }
 
@@ -743,7 +764,7 @@ mod tests {
         // The third waits for a free place, not for a time.
         assert!(lanes.start(now + seconds(600)).is_empty());
         assert_eq!(lanes.wake(now), None);
-        lanes.refresh();
+        lanes.refresh(None);
         lanes.finish(&MUSE, Ok(reading(20.0)), now, 0.5);
         assert_eq!(ids(&lanes.start(now)), ["volcengine"]);
         assert!(lanes.start(now).is_empty());
@@ -776,7 +797,7 @@ mod tests {
         let mut lanes = Lanes::default();
         lanes.configure(&[MUSE], Saved::default());
         let check = |lanes: &mut Lanes, result| {
-            lanes.refresh();
+            lanes.refresh(None);
             assert_eq!(lanes.start(now).len(), 1);
             lanes.finish(&MUSE, result, now, 0.5);
             let state = lanes.states().remove(0);
@@ -826,7 +847,7 @@ mod tests {
         lanes.configure(&[MUSE], every(30));
         assert!(current(&lanes, 59) && !current(&lanes, 61));
         // One that was under way when the interval changed.
-        lanes.refresh();
+        lanes.refresh(None);
         lanes.start(now);
         lanes.finish(&MUSE, Ok(reading(50.0)), now, 0.5);
         assert!(current(&lanes, 59));
@@ -858,7 +879,7 @@ mod tests {
         lanes.finish(&first, limited(), now, 1.0);
         lanes.configure(&[], saved);
         lanes.configure(one(&first), saved);
-        lanes.refresh();
+        lanes.refresh(None);
         assert!(lanes.start(now + seconds(4)).is_empty());
         assert_eq!(lanes.states()[0].status, Status::RateLimited);
         // The next answer doubles the wait, also for the credential after this one.
@@ -902,6 +923,40 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_refresh_ends_after_its_last_check() {
+        let (ask, asked) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        let answers = Mutex::new(answers);
+        let mut checks = Checks::new(
+            move |job| {
+                ask.send(job.wanted.tool).unwrap();
+                let works: bool = answers.lock().unwrap().recv().unwrap();
+                works
+                    .then(|| reading(10.0))
+                    .ok_or(Status::Unavailable.into())
+            },
+            || (),
+        );
+        assert_eq!(checks.outcome(), Some(false), "Nothing is on");
+        checks.configure(vec![AGY, MUSE, ARK], Saved::default());
+        let wait = Duration::from_secs(10);
+        for expected in [[false, true, false], [false; 3]] {
+            checks.refresh(None);
+            for works in expected {
+                asked.recv_timeout(wait).unwrap();
+                assert_eq!(checks.outcome(), None);
+                answer.send(works).unwrap();
+            }
+            let start = Instant::now();
+            while checks.outcome().is_none() {
+                assert!(start.elapsed() < wait);
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(checks.outcome(), Some(expected.contains(&true)));
+        }
     }
 
     /// Asks a server on this computer and reads the percentage it returns.
@@ -950,7 +1005,7 @@ mod tests {
             server.accept().is_err()
         };
         checks.configure(Vec::new(), Saved::default());
-        checks.refresh();
+        checks.refresh(None);
         assert!(checks.messages.is_none() && quiet());
 
         checks.configure(vec![MUSE], Saved::default());
@@ -962,15 +1017,15 @@ mod tests {
         checks.configure(vec![MUSE], Saved::default());
         assert!(quiet());
 
-        checks.refresh();
+        checks.refresh(None);
         answer("slow down");
         settle(&checks, Status::RateLimited);
         assert!(checks.states()[0].quota.is_some());
-        checks.refresh();
+        checks.refresh(None);
         assert!(quiet());
 
         checks.configure(Vec::new(), Saved::default());
-        checks.refresh();
+        checks.refresh(None);
         assert!(quiet() && checks.states().is_empty());
     }
 
