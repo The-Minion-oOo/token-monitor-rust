@@ -867,13 +867,7 @@ impl Config {
         // Win32 environment variable values have a 32,767-character limit.
         let mut units = value.encode_utf16().count();
         for (tool, path) in wsl_paths {
-            // The scanner id for Kilo's extension tasks is kilocode.
-            let scanner = if tool == Tool::Kilo {
-                "kilocode"
-            } else {
-                tool.scanner_id()
-            };
-            let entry = format!("{scanner}:{}", path.display());
+            let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
             let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
             if units + added >= 32_767 {
                 break;
@@ -1407,42 +1401,79 @@ fn scan_with_sources(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     let cursor = config.cursor_ready();
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     config.amp_mirror.prepare(config)?;
     command.args([
         "--client",
         scanner_clients(cursor, config.antigravity_cache_ready, config.catpaw),
     ]);
-    let result = run_scanner(config, command, cancelled)?;
-    config.amp_mirror.verify(config)?;
-    if cursor && !config.cursor_ready() {
-        return Err("Cursor export folders changed while the scanner was reading them.");
-    }
-    Ok(result)
-}
-
-fn run_scanner(
-    config: &Config,
-    mut command: Command,
-    cancelled: impl Fn() -> bool,
-) -> Result<Vec<u8>, &'static str> {
     let wsl = if config.scan_wsl {
         config.wsl_sources.read(&config.cache, &cancelled)
     } else {
         wsl::Roots::default()
     };
+    let result = run_scanner(config, command, &wsl, &cancelled)?;
+    config.amp_mirror.verify(config)?;
+    if cursor && !config.cursor_ready() {
+        return Err("Cursor export folders changed while the scanner was reading them.");
+    }
+    add_wsl_copies(config, &arguments, &wsl, result, cancelled)
+}
+
+/// Scans each copied WSL home with the same arguments and adds it to the report.
+fn add_wsl_copies(
+    config: &Config,
+    arguments: &[std::ffi::OsString],
+    wsl: &wsl::Roots,
+    report: Vec<u8>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    let mut merged = None;
+    for copy in wsl
+        .snapshots
+        .iter()
+        .filter(|copy| !copy.clients().is_empty())
+    {
+        let mut command = Command::new(&config.scanner);
+        command
+            .args(arguments)
+            .args(["--client", &copy.clients(), "--home"])
+            .arg(copy.path());
+        // One unreadable WSL home shouldn't hide the rest of the report.
+        let bytes = match run_scanner(config, command, &wsl::Roots::default(), &cancelled) {
+            Ok(bytes) => bytes,
+            Err(error) if cancelled() => return Err(error),
+            Err(_) => continue,
+        };
+        let Ok(copied) = serde_json::from_slice(&bytes) else {
+            continue;
+        };
+        if merged.is_none() {
+            let base = serde_json::from_slice(&report)
+                .map_err(|_| "The scanner returned an unreadable report.")?;
+            merged = Some(base);
+        }
+        if let Some(merged) = &mut merged {
+            wsl::merge(merged, copied);
+        }
+    }
+    match merged {
+        Some(merged) => serde_json::to_vec(&merged)
+            .map_err(|_| "Could not add WSL usage to the scanner report."),
+        None => Ok(report),
+    }
+}
+
+fn run_scanner(
+    config: &Config,
+    mut command: Command,
+    wsl: &wsl::Roots,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
     if cancelled() {
         return Err("The scanner stopped before returning a report.");
     }
-    let minimax = wsl
-        .minimax
-        .iter()
-        .map(|stage| (Tool::Mcode, stage.path().to_owned()));
-    let extra = config.scan_path_env(
-        wsl.roots
-            .into_iter()
-            .chain(minimax)
-            .chain(wsl.snapshots.roots()),
-    );
+    let extra = config.scan_path_env(wsl.scan_paths());
     let mut child = command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
@@ -2349,7 +2380,8 @@ impl Collector {
                     if refresh_prices && event_limit.is_none() && !interrupted() {
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
-                        let result = run_scanner(&config, command, interrupted);
+                        let no_wsl = wsl::Roots::default();
+                        let result = run_scanner(&config, command, &no_wsl, interrupted);
                         send(Update::PriceRefresh(result.map(|_| ()).map_err(
                             |_| "Could not finish refreshing pricing catalogs. Try again.",
                         )));
@@ -3075,7 +3107,7 @@ mod tests {
         std::fs::write(&config.scanner, "@ping -n 20 127.0.0.1\r\n").unwrap();
         let start = Instant::now();
         let command = Command::new(&config.scanner);
-        let result = run_scanner(&config, command, || {
+        let result = run_scanner(&config, command, &wsl::Roots::default(), || {
             start.elapsed() > Duration::from_millis(500)
         });
         assert!(result.is_err());

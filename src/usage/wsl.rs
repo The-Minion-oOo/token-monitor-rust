@@ -15,11 +15,19 @@ use windows_sys::w;
 use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
-use snapshots::Snapshots;
+use snapshots::Snapshot;
+mod merge;
 mod minimax;
 mod snapshots;
+mod sources;
+#[cfg(test)]
+mod tests;
+pub(super) use merge::merge;
+pub(super) use sources::folder_client;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
+/// How often databases are copied again. Javis reads WSL at the same interval.
+const COPY_INTERVAL: Duration = Duration::from_secs(300);
 const STAGING: &str = "wsl-staging";
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_LIMIT: u64 = 16_384;
@@ -51,6 +59,14 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (
         Tool::Kilo,
         ".vscode-server/data/User/globalStorage/kilocode.kilo-code/tasks",
+    ),
+    (
+        Tool::Kilo,
+        "Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks",
+    ),
+    (
+        Tool::Kilo,
+        "AppData/Roaming/Code/User/globalStorage/kilocode.kilo-code/tasks",
     ),
     (
         Tool::Cline,
@@ -97,35 +113,78 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
 pub(crate) struct Sources {
     cache: Mutex<Option<Discovery>>,
     cleaned: OnceLock<()>,
+    /// Folders that stand in for running distributions.
+    #[cfg(test)]
+    fixture: Mutex<Option<Vec<Mount>>>,
+}
+
+/// A running distribution and the network folder that reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Mount {
+    name: String,
+    path: PathBuf,
 }
 
 struct Discovery {
-    read_at: Instant,
-    distributions: Vec<String>,
+    /// Unset after a manual refresh, which reads everything again.
+    read_at: Option<Instant>,
+    copied_at: Instant,
+    mounts: Vec<Mount>,
     roots: Roots,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Roots {
     pub roots: Vec<(Tool, PathBuf)>,
-    pub snapshots: Arc<Snapshots>,
+    pub snapshots: Vec<Arc<Snapshot>>,
     pub minimax: Option<Arc<minimax::Projection>>,
 }
 
+impl Roots {
+    /// The folders the main scan reads. Copied tools are left to the scan of their copy.
+    pub(super) fn scan_paths(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+        let minimax = self
+            .minimax
+            .iter()
+            .map(|stage| (Tool::Mcode, stage.path().to_owned()));
+        self.roots
+            .iter()
+            .filter(|(_, path)| !self.snapshots.iter().any(|copy| copy.withholds(path)))
+            .cloned()
+            .chain(minimax)
+    }
+}
+
 impl Sources {
+    fn running(&self) -> Vec<Mount> {
+        #[cfg(test)]
+        if let Some(mounts) = &*self.fixture.lock().unwrap() {
+            return mounts.clone();
+        }
+        running_distros()
+            .into_iter()
+            .map(|name| Mount {
+                path: PathBuf::from(format!(r"\\wsl$\{name}")),
+                name,
+            })
+            .collect()
+    }
+
     pub(super) fn read(&self, cache_path: &Path, cancelled: &impl Fn() -> bool) -> Roots {
         let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
         self.cleaned
             .get_or_init(|| clean_leftovers(&cache_path.join(STAGING)));
         // Recheck the running set before reusing any UNC path. A cached path
         // can outlive its distribution even within the discovery interval.
-        let distributions = running_distros();
+        let mounts = self.running();
         if cancelled() {
             return Roots::default();
         }
         if let Some(cached) = &*cache
-            && cached.distributions == distributions
-            && cached.read_at.elapsed() < DISCOVERY_TTL
+            && cached.mounts == mounts
+            && cached
+                .read_at
+                .is_some_and(|read_at| read_at.elapsed() < DISCOVERY_TTL)
         {
             let mut roots = cached.roots.clone();
             roots
@@ -133,49 +192,64 @@ impl Sources {
                 .retain(|(tool, path)| cached_root_available(*tool, path));
             return roots;
         }
+        let previous = cache.as_ref();
+        let copies = previous.map_or(&[][..], |cached| &cached.roots.snapshots);
+        // A busy database is tried again at the next discovery.
+        let keep = previous.filter(|cached| {
+            cached.mounts == mounts
+                && cached.read_at.is_some()
+                && cached.copied_at.elapsed() < COPY_INTERVAL
+                && copies.iter().all(|copy| copy.complete())
+        });
         let mut roots = Roots::default();
-        let mut published = Vec::new();
         let mut profiles = Vec::new();
-        for distribution in &distributions {
-            if cancelled() {
-                return Roots::default();
+        for (index, mount) in mounts.iter().enumerate() {
+            // Opening a stopped distribution's folder would start it, and copying the
+            // one before it can take a while.
+            if cancelled() || (index > 0 && !self.running().contains(mount)) {
+                continue;
             }
-            let mount = PathBuf::from(format!(r"\\wsl$\{distribution}"));
-            for home in homes(mount) {
+            for home in homes(mount.path.clone()) {
                 if cancelled() {
                     return Roots::default();
                 }
                 roots.roots.extend(file_roots(&home));
                 profiles.extend(minimax::profiles(&home, cancelled));
-                if let Some(path) = snapshots::published(&home) {
-                    published.push(path);
+                if keep.is_none() {
+                    let old = copies.iter().find(|copy| copy.home() == home).cloned();
+                    let copy = Snapshot::stage(cache_path, &home, old, cancelled);
+                    roots.snapshots.extend(copy);
                 }
             }
         }
-        let previous = cache.as_ref().map(|cached| &cached.roots);
-        roots.snapshots = previous
-            .map(|roots| roots.snapshots.clone())
-            .filter(|snapshots| snapshots.current(&published))
-            .unwrap_or_else(|| Arc::new(Snapshots::stage(cache_path, &published, cancelled)));
+        if let Some(cached) = keep {
+            roots.snapshots = cached.roots.snapshots.clone();
+        }
         roots.minimax = minimax::stage(
             cache_path,
             &profiles,
-            previous.and_then(|roots| roots.minimax.clone()),
+            previous.and_then(|cached| cached.roots.minimax.clone()),
             cancelled,
         );
         if cancelled() {
             return Roots::default();
         }
+        let now = Instant::now();
+        let copied_at = keep.map_or(now, |cached| cached.copied_at);
         *cache = Some(Discovery {
-            read_at: Instant::now(),
-            distributions,
+            read_at: Some(now),
+            copied_at,
+            mounts,
             roots: roots.clone(),
         });
         roots
     }
 
     pub(super) fn invalidate(&self) {
-        *self.cache.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = &mut *cache {
+            cached.read_at = None;
+        }
     }
 }
 
@@ -200,17 +274,29 @@ fn clean_leftovers(staging: &Path) {
             {
                 minimax::clean(&folder);
             }
+        } else if let Some((process, _)) = name
+            .strip_prefix(snapshots::PREFIX)
+            .and_then(|name| name.split_once('-'))
+        {
+            if number(process) && process != own {
+                snapshots::clean(&folder);
+            }
         } else if let Some((process, stage)) = name.split_once('-')
             && number(process)
             && number(stage)
             && process != own
         {
-            snapshots::clean(&folder);
+            snapshots::clean_numbered(&folder);
         }
     }
 }
 
 fn running_distros() -> Vec<String> {
+    list_distros(&["--list", "--running", "--quiet"])
+}
+
+/// Lists distributions without starting any of them.
+fn list_distros(arguments: &[&str]) -> Vec<String> {
     if !installed() {
         return Vec::new();
     }
@@ -223,7 +309,7 @@ fn running_distros() -> Vec<String> {
         return Vec::new();
     }
     let Ok(mut child) = Command::new(exe)
-        .args(["--list", "--running", "--quiet"])
+        .args(arguments)
         .env("WSL_UTF8", "1")
         .env_remove(crate::hub::SECRET_ENV)
         .stdin(Stdio::null())
@@ -468,118 +554,5 @@ fn ordinary_if_present(path: &Path, kind: impl FnOnce(&Metadata) -> bool) -> Opt
         Ok(metadata) if kind(&metadata) && ordinary(&metadata) => Some(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Some(false),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wsl_inventory_handles_both_output_encodings_and_rejects_unusable_mounts() {
-        let sample = "\u{feff}Ubuntu 24.04\r\nDebian\r\ndebian\r\ndocker-desktop\r\n..\\something\r\nname,extra\r\n";
-        let expected = ["Debian", "Ubuntu 24.04"];
-        assert_eq!(parse_distros(sample.as_bytes()), expected);
-        let wide: Vec<_> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(parse_distros(&wide), expected);
-        assert!(parse_distros(&[0xff, 0xfe, 0]).is_empty());
-        assert!(parse_distros(b"").is_empty());
-    }
-
-    #[test]
-    fn leftover_staging_is_removed_without_touching_other_files() {
-        let cache = tempfile::tempdir().unwrap();
-        let staging = cache.path().join(STAGING);
-        let session = "v2/sessions/0000/00/00/00000";
-        let own = std::process::id();
-        let write = |path: String| {
-            let path = staging.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, b"fixture").unwrap();
-            path
-        };
-        for path in [
-            "0-0/0/state.db".to_owned(),
-            "0-0/1/state.db-wal".to_owned(),
-            format!("minimax-aB3dE6/{session}/messages.jsonl"),
-            format!("minimax-0-aB3dE6/{session}/manifest.json"),
-        ] {
-            write(path);
-        }
-        fs::create_dir(staging.join("0-1")).unwrap();
-        let kept = [
-            "0-2/0/notes.txt".to_owned(),
-            "0-2/state.db".to_owned(),
-            "0-2/keep/state.db".to_owned(),
-            "backup/0/state.db".to_owned(),
-            "state.db".to_owned(),
-            format!("{own}-0/0/state.db"),
-            format!("minimax-{own}-aB3dE6/{session}/manifest.json"),
-            format!("minimax-0-fF3dE6/{session}/notes.txt"),
-            format!("minimax-notes/{session}/manifest.json"),
-        ]
-        .map(write);
-        clean_leftovers(&staging);
-        assert!(kept.iter().all(|path| path.is_file()));
-        for gone in ["0-0", "0-1", "minimax-aB3dE6", "minimax-0-aB3dE6"] {
-            assert!(!staging.join(gone).exists(), "{gone}");
-        }
-    }
-
-    #[test]
-    fn registers_unified_grok_without_a_legacy_directory() {
-        let fixture = tempfile::tempdir().unwrap();
-        let home = fixture.path();
-        let logs = home.join(".grok/logs");
-        let unified = logs.join("unified.jsonl");
-        let sessions = home.join(".grok/sessions");
-        fs::create_dir_all(&logs).unwrap();
-        assert!(file_roots(home).is_empty());
-
-        fs::write(&unified, b"{}\n").unwrap();
-        let roots = file_roots(home);
-        assert_eq!(roots, [(Tool::Grok, sessions.clone())]);
-        assert!(cached_root_available(roots[0].0, &roots[0].1));
-
-        fs::create_dir(&sessions).unwrap();
-        assert_eq!(file_roots(home), [(Tool::Grok, sessions.clone())]);
-        fs::remove_file(&unified).unwrap();
-        assert_eq!(file_roots(home), [(Tool::Grok, sessions)]);
-
-        // A usable legacy directory must not authorize an unexpected sibling.
-        fs::create_dir(&unified).unwrap();
-        assert!(file_roots(home).is_empty());
-        assert!(!cached_root_available(roots[0].0, &roots[0].1));
-    }
-
-    #[test]
-    fn applies_the_child_entry_limit_before_filtering() {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path();
-        fs::write(root.join("00-unrelated"), b"").unwrap();
-        let project = root.join("10-project");
-        fs::create_dir(&project).unwrap();
-        let mut entries = fs::read_dir(root)
-            .unwrap()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        entries.sort_by_key(DirEntry::file_name);
-        let mut entries = entries.into_iter().map(Ok);
-        assert!(child_directories(entries.by_ref(), 1).next().is_none());
-        assert_eq!(child_directories(entries, 1).collect::<Vec<_>>(), [project]);
-    }
-
-    #[test]
-    fn identifies_wsl_paths_without_accessing_the_mount() {
-        for path in [
-            r"\\wsl$\Ubuntu\root\.codex\sessions",
-            r"\\?\UNC\WSL.LOCALHOST\Ubuntu\root\.codex\sessions",
-        ] {
-            assert_eq!(distribution_name(Path::new(path)), Some("Ubuntu"));
-        }
-        assert_eq!(
-            distribution_name(Path::new(r"\\server\home\session.jsonl")),
-            None
-        );
     }
 }

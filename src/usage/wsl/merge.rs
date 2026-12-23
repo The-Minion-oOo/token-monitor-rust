@@ -1,0 +1,90 @@
+//! Adds the scanner report for a copied WSL home to the main report.
+
+use serde_json::{Map, Value};
+
+const ROW_KEY: [&str; 4] = ["client", "sessionId", "model", "workspaceKey"];
+
+/// Both reports come from the same scanner and arguments, so their fields match.
+/// Measured activity time stays with the main report, as it does in Javis.
+pub(in crate::usage) fn merge(report: &mut Value, copied: Value) {
+    let (Some(report), Value::Object(copied)) = (report.as_object_mut(), copied) else {
+        return;
+    };
+    for (name, value) in copied {
+        match (name.as_str(), report.get_mut(&name), value) {
+            ("windows", Some(Value::Object(windows)), Value::Object(copied)) => {
+                for (name, value) in copied {
+                    if let Some(window) = windows.get_mut(&name) {
+                        merge(window, value);
+                    }
+                }
+            }
+            ("entries", Some(Value::Array(rows)), Value::Array(copied)) => {
+                for row in copied {
+                    let same = |old: &&mut Value| ROW_KEY.iter().all(|key| old[key] == row[key]);
+                    match rows.iter_mut().find(same) {
+                        Some(old) => add(old, &row),
+                        None => rows.push(row),
+                    }
+                }
+            }
+            ("sessions", Some(Value::Array(sessions)), Value::Array(copied)) => {
+                sessions.extend(copied);
+            }
+            ("contributions", Some(Value::Array(days)), Value::Array(copied)) => {
+                add_days(days, copied);
+            }
+            (name, Some(total), value) if name.starts_with("total") => add(total, &value),
+            _ => (),
+        }
+    }
+}
+
+fn add_days(days: &mut Vec<Value>, copied: Vec<Value>) {
+    for mut day in copied {
+        // Its own measured time would no longer match the main report's total.
+        if let Some(day) = day.as_object_mut() {
+            day.remove("activeTimeMs");
+        }
+        match days.iter_mut().find(|old| old["date"] == day["date"]) {
+            Some(old) => {
+                if let (Some(rows), Value::Array(copied)) =
+                    (old["clients"].as_array_mut(), day["clients"].take())
+                {
+                    rows.extend(copied);
+                }
+            }
+            None => days.push(day),
+        }
+    }
+    days.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
+}
+
+fn add(total: &mut Value, value: &Value) {
+    match (&mut *total, value) {
+        (Value::Object(total), Value::Object(value)) => add_fields(total, value),
+        (Value::Number(a), Value::Number(b)) => {
+            let sum = match (a.as_i64(), b.as_i64()) {
+                (Some(a), Some(b)) => a.checked_add(b).map(Value::from),
+                _ => None,
+            };
+            *total = sum.unwrap_or_else(|| {
+                Value::from(a.as_f64().unwrap_or(0.0) + b.as_f64().unwrap_or(0.0))
+            });
+        }
+        (Value::Null, Value::Number(_)) => *total = value.clone(),
+        _ => (),
+    }
+}
+
+fn add_fields(total: &mut Map<String, Value>, value: &Map<String, Value>) {
+    for (name, value) in value {
+        // These two are rates, not counters.
+        if matches!(name.as_str(), "msPer1KTokens" | "tokenCoverage") {
+            continue;
+        }
+        if let Some(total) = total.get_mut(name) {
+            add(total, value);
+        }
+    }
+}

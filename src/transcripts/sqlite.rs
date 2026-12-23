@@ -163,6 +163,23 @@ impl Statement<'_> {
     }
 }
 
+/// Whether OpenCode ran Claude Code sessions, which Claude Code also saves itself.
+pub(crate) fn claims_claude_sessions(path: &Path) -> bool {
+    let Some(db) = Database::open(path) else {
+        return false;
+    };
+    let mut claimed = false;
+    if let Some(mut statement) = db.prepare(
+        c"SELECT 1 FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%' LIMIT 1",
+    ) {
+        statement.scan("assistant", |_| {
+            claimed = true;
+            false
+        });
+    }
+    claimed
+}
+
 pub(super) fn titles(
     path: &Path,
     ids: &[String],
