@@ -357,7 +357,12 @@ pub(crate) fn row(
     };
     if text_width(ui, title) + 32.0 + width > ui.available_width() {
         let (title, pressed) = ui.horizontal_wrapped(heading).inner;
-        ui.horizontal_wrapped(|ui| control(ui, title));
+        // It stays at the right, in the order it has beside a title, unless it has to wrap.
+        if width <= ui.available_width() {
+            ui.horizontal(|ui| row_end(ui, width, |ui| control(ui, title)));
+        } else {
+            ui.horizontal_wrapped(|ui| control(ui, title));
+        }
         return pressed;
     }
     ui.horizontal(|ui| {
