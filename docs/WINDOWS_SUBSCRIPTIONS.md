@@ -1,6 +1,6 @@
 # Subscriptions on Windows
 
-The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show what each AI service costs and what its usage would have cost at API prices. **Settings → Subscriptions** lists the same records in short rows that can be edited or deleted there.
+The **Subscriptions** tab of the Dashboard and **Home → Subscriptions** show what each AI service costs and what its usage would have cost at API prices. **Settings → Subscriptions** lists the same records in small cards that can be edited or deleted there.
 
 ## Services
 
@@ -12,7 +12,7 @@ The figures above the services are the monthly spend, the amounts paid this year
 
 ## Adding and editing
 
-**Add subscription** opens a list of services on the right side of the Dashboard. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.
+**Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open, so nothing typed is lost. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.
 
 A plan has a price in its billing currency, a cycle of 1–24 months or years and the date of its first charge. A date under **Next charge** moves that renewal, and later renewals follow the moved date. Moves saved as one-off by an earlier version still change only that renewal. On a January 31 plan in a short year, a saved one-off move to February 25 replaces February 28 and the next charge is March 31.
 
@@ -44,6 +44,6 @@ If a file is damaged or comes from a newer version, the app leaves it as it is a
 
 I ran generated plans, plan switches and top-ups through the rules of Javis v0.109.0 and this app. Their renewals, end dates, cycles, charges, monthly history and totals were the same.
 
-An earlier build was replayed against Javis v0.108.0, and its [raw results](../benchmarks/windows_subscriptions_results.json) are kept. The [replay script](../benchmarks/windows_subscriptions.py) now covers the shared file format and has not been run again yet.
+I also replayed a release build with generated records against the rules of Javis v0.109.0. It covered reading the older files, short months, leap years, moved renewals, end dates, invalid records, files changed or damaged by something else, and a restart. The dates and monthly totals matched in every case. [Replay script](../benchmarks/windows_subscriptions.py) · [Raw results](../benchmarks/windows_subscriptions_results.json)
 
 [Javis renewal rules](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)

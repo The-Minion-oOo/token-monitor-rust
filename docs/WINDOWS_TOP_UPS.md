@@ -18,6 +18,6 @@ In a generated example, a $40 monthly plan and a $20 top-up add up to $60. With 
 
 ## Windows replay
 
-An earlier build was replayed against Javis v0.108.0 for the ledger total, monthly top-ups, value calculation, a zero balance, several currencies, rollover, incomplete pricing, a failed scan, restart, and Codex balances of 12.5 credits and Unlimited. The [raw results](../benchmarks/windows_top_ups_results.json) are from that build. The [replay script](../benchmarks/windows_top_ups.py) now uses the shared file format and has not been run again yet.
+I replayed a release build with generated usage. Its ledger total, monthly top-ups, usage multiple and Codex credits matched the rules of Javis v0.109.0. The replay also covered a zero balance, several currencies, the next month, incomplete pricing, a failed scan, a restart, and Codex balances of 12.5 credits and Unlimited. [Replay script](../benchmarks/windows_top_ups.py) · [Raw results](../benchmarks/windows_top_ups_results.json)
 
 [Javis reference calculations](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)
