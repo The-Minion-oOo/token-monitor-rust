@@ -1,8 +1,8 @@
 # Devices and usage in the Windows Hub
 
-Open **Settings → Multi-device Sync**. **Hosted devices** shows the local Windows device and its producers. A connection to another Hub shows the remote combined Today total and the device rows below it. Each row shows the device name, ID, last report, Today usage and stale status. Device IDs keep two machines with the same name separate.
+Open **Settings → Multi-device Sync**. **Devices** lists the devices on the Hub this PC hosts or connects to, with the number online. This device comes first, then online devices by their last sync, then offline ones. Each row shows the name, system, app version and last sync. Point at the name to see its ID and Today usage. Device IDs keep two machines with the same name separate.
 
-Choose **Remove device**, then **Confirm removal**. The combined total updates when the Hub removes that device. Its old upload revision receives `409`. The Hub still accepts full snapshots from producers with the shared secret, including uploads still in flight. The built-in Windows collector stays on the device list.
+Choose **Remove** on an offline device, then **Confirm removal** within three seconds. The combined total updates when the Hub removes that device. Its old upload revision receives `409`. The Hub still accepts full snapshots from producers with the shared secret, including uploads still in flight. The built-in Windows collector stays on the device list.
 
 A stale device’s current usage still contributes until its reported period ends. The Hub uses the producer’s period end time when supplied and falls back to the UTC date of the report for older producers. A quota-only update preserves the previous usage and its period. Usage history and project aggregation have their own checklist steps. [Javis device aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/usage.js)
 

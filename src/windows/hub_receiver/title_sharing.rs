@@ -32,6 +32,11 @@ impl Sharing {
         self.error
     }
 
+    /// Tries pending removals now instead of at the next retry.
+    pub(super) fn retry(&mut self) {
+        self.retry.clear();
+    }
+
     pub(super) fn owner_changed(&mut self, profiles: &mut Profiles, id: u64, owner: &str) {
         if self.enabled(profiles, id) && self.owner(profiles, id) == Some(owner) {
             self.retire(profiles, id, owner);
@@ -69,6 +74,17 @@ impl Sharing {
                 self.suppressed.remove(owner);
             }
             Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Removes the titles every saved Hub still holds.
+    pub(super) fn retire_all(&mut self, profiles: &mut Profiles) {
+        let grants: Vec<_> = profiles
+            .title_grants()
+            .map(|(id, grant)| (id, grant.owner.clone()))
+            .collect();
+        for (id, owner) in grants {
+            self.retire(profiles, id, &owner);
         }
     }
 
@@ -196,7 +212,7 @@ impl Sharing {
                     Some("The Hub title owner changed. Choose title sharing again to claim it.");
             }
             Outcome::Unsupported => {
-                self.error = Some("This Hub has session title sharing turned off or unavailable.");
+                self.error = Some("Title sync is not enabled on the server.");
                 self.retry.insert(report.owner, now + RETRY);
             }
             Outcome::Unauthorized | Outcome::Waiting | Outcome::Cleared => {

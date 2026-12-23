@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
+pub(super) const UPLOAD_MINUTES: [u8; 4] = [0, 10, 20, 30];
 const SAVE_ERROR: &str = "Could not save the Hub profiles.";
 const READ_ERROR: &str = "Could not read the saved Hubs.";
 const FIND_ERROR: &str = "This saved Hub is unavailable.";
@@ -81,6 +82,12 @@ struct ProfileFile {
     next_id: u64,
     selected: Option<u64>,
     resume: bool,
+    /// Whether the sync method is Connect to a hub, also without a saved Hub.
+    #[serde(default)]
+    client: bool,
+    /// Minutes between usage uploads. Zero sends every change.
+    #[serde(default)]
+    upload_minutes: u8,
     hubs: Vec<HubProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     producer_id: Option<String>,
@@ -95,6 +102,8 @@ impl Default for ProfileFile {
             next_id: 1,
             selected: None,
             resume: false,
+            client: false,
+            upload_minutes: 0,
             hubs: Vec::new(),
             producer_id: None,
             title_cleanup: Vec::new(),
@@ -104,7 +113,10 @@ impl Default for ProfileFile {
 
 impl ProfileFile {
     fn valid(&self) -> bool {
-        if self.version != VERSION || self.next_id == 0 || (self.resume && self.selected.is_none())
+        if self.version != VERSION
+            || self.next_id == 0
+            || (self.resume && self.selected.is_none())
+            || !UPLOAD_MINUTES.contains(&self.upload_minutes)
         {
             return false;
         }
@@ -374,6 +386,33 @@ impl Profiles {
         self.install(next)
     }
 
+    pub fn is_client(&self) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|file| file.client || file.resume)
+    }
+
+    pub fn set_client(&mut self, client: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        next.client = client;
+        next.resume &= client;
+        self.install(next)
+    }
+
+    pub fn upload_minutes(&self) -> u8 {
+        self.file.as_ref().map_or(0, |file| file.upload_minutes)
+    }
+
+    pub fn set_upload_minutes(&mut self, minutes: u8) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        if !UPLOAD_MINUTES.contains(&minutes) {
+            return Err(SAVE_ERROR);
+        }
+        next.upload_minutes = minutes;
+        self.install(next)
+    }
+
+    #[cfg(test)]
     pub fn resumes_on_startup(&self) -> bool {
         self.file.as_ref().is_some_and(|file| file.resume)
     }
@@ -453,6 +492,7 @@ impl Profiles {
         }
         next.selected = Some(id);
         next.resume = true;
+        next.client = true;
         self.install(next)?;
         Ok((id, endpoint))
     }
@@ -469,6 +509,7 @@ impl Profiles {
             let mut next = file.clone();
             next.selected = Some(id);
             next.resume = true;
+            next.client = true;
             self.install(next)?;
         }
         Ok(endpoint)
@@ -480,6 +521,7 @@ impl Profiles {
         {
             let mut next = file.clone();
             next.resume = false;
+            next.client = true;
             self.install(next)?;
         }
         Ok(())
@@ -703,6 +745,38 @@ mod tests {
         assert!(Profiles::open(&root.0).resume().unwrap().is_none());
         reopened.remove(b).unwrap();
         assert!(Profiles::open(&root.0).hubs().is_empty());
+    }
+
+    #[test]
+    fn older_files_open_with_live_uploads_and_keep_their_connection() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(!profiles.is_client());
+        assert_eq!(profiles.upload_minutes(), 0);
+        profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        let mut older = serde_json::to_value(profiles.file.as_ref().unwrap()).unwrap();
+        for field in ["client", "upload_minutes"] {
+            older.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        profile_json::write(&profiles.path, &older).unwrap();
+
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.is_client() && profiles.resume().unwrap().is_some());
+        assert_eq!(profiles.upload_minutes(), 0);
+        // A rejected secret pauses the connection without leaving the method.
+        profiles.pause().unwrap();
+        assert!(profiles.is_client() && !profiles.resumes_on_startup());
+        profiles.set_upload_minutes(20).unwrap();
+        profiles.set_client(false).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(!profiles.is_client() && !profiles.resumes_on_startup());
+        assert_eq!((profiles.upload_minutes(), profiles.hubs().len()), (20, 1));
+
+        assert!(profiles.set_upload_minutes(7).is_err());
+        profiles.file.as_mut().unwrap().upload_minutes = 7;
+        assert!(!profiles.file.as_ref().unwrap().valid());
     }
 
     #[test]

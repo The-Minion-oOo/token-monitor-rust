@@ -1529,3 +1529,32 @@ These parts are still different:
 - The Rust text in this section is in English for every language setting.
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
+
+## Windows Multi-device Sync settings
+
+Open **Settings → Multi-device Sync**. **Sync method** chooses between **Local only**, **Connect to a hub** and **Host hub on this device**. One method runs at a time, and **Local only** is the default. I compared the section with the Javis v0.108.0 source and checked it with loopback Hubs.
+
+| Setting | Rust | Javis v0.108.0 |
+| --- | --- | --- |
+| Hosted address | This PC only each time you choose the method, until you save a LAN or Tailscale address | Every network adapter |
+| Default port | 17324 | 17321 |
+| Hub secret | Required, and hidden until you choose **Show** | Optional for a client, shown in the host panel |
+| Local usage | Off for each saved Hub until you turn it on | Sent while connected |
+| Session usage | Off until you turn it on | Sent while connected |
+| Model aliases and custom pricing | Read and published by hand under **Shared settings** | Synced automatically once enabled |
+| iCloud Drive | Unavailable on Windows | Unavailable on Windows |
+
+Javis also has device icons, a custom device ID and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
+
+## Windows Plugins settings
+
+Open **Settings → Plugins** to install, pause, filter, and configure plugins. I compared the installed list, the empty list, and the Quota alerts panel with the Javis v0.108.0 source.
+
+| Item | Rust | Javis v0.108.0 |
+| --- | --- | --- |
+| Install from file | Accepts the reviewed Quota alerts package | Accepts any valid package after you trust it |
+| Package code | Never runs. Rust has its own Quota alerts | Runs in the app |
+| Quota alerts delivery | In Codex Limits, off until you turn it on | Desktop notifications, with a background switch |
+| Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
+
+The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)

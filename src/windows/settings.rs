@@ -2,10 +2,11 @@ use super::appearance::Palette;
 use super::dashboard_backdrop::Background;
 use super::settings_rows::card;
 use super::{
-    BenchmarkEvent, Page, TrayApp, UsageView, collection_settings::Change, emit_benchmark,
-    model_settings,
+    BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
+    emit_benchmark, frame_window, model_settings,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_plugins;
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
 
@@ -93,11 +94,6 @@ impl Navigation {
     fn shows_shortcut(&self) -> bool {
         self.section == Some(Section::Window) && self.window == WindowSection::Main
     }
-
-    pub(super) fn open_plugins(&mut self) {
-        self.section = Some(Section::Plugins);
-        self.scroll_to = self.section;
-    }
 }
 
 impl TrayApp {
@@ -125,6 +121,7 @@ impl TrayApp {
             .lock()
             .expect("Billing")
             .settings_summary(self.currency.billing_rates());
+        let sync = self.sync_summary();
         let sections = [
             (
                 Section::General,
@@ -153,19 +150,11 @@ impl TrayApp {
                 language.text(Text::Subscriptions),
                 billing.as_str(),
             ),
-            (
-                Section::Sync,
-                language.text(Text::Sync),
-                self.hub_receiver.summary(self.hub.is_some()),
-            ),
+            (Section::Sync, language.text(Text::Sync), sync.as_str()),
             (
                 Section::Plugins,
                 language.text(Text::Plugins),
-                if self.plugins.installed() {
-                    "Quota alerts"
-                } else {
-                    "Local packages"
-                },
+                self.plugins.summary(),
             ),
             (
                 Section::Status,
@@ -283,7 +272,14 @@ impl TrayApp {
                 crate::desktop_import::launch(profile, None, self.import_scanner.as_deref())
             }),
             Section::Status => self.provider_status.settings(ui),
-            Section::Plugins => self.plugins.settings(ui),
+            Section::Plugins => {
+                if let Some(PluginPageAction::Choose) = self.plugins.windows_settings(ui)
+                    && let Some(path) =
+                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
+                {
+                    self.plugins.review(path, ui.ctx());
+                }
+            }
             Section::General => {
                 if self.language.ui(ui)
                     && let Some(status) = self.language.evidence()
@@ -426,34 +422,7 @@ impl TrayApp {
                     self.set_page(Page::ClaudeLimits, ui.ctx());
                 }
             }
-            Section::Sync => {
-                if let Some(settings) = &mut self.android_sync {
-                    if settings.ui(ui, &mut self.hub) {
-                        self.hub_receiver.reset_hosted_removal();
-                        self.publish_hub();
-                    }
-                } else if let Some(hub) = &self.hub {
-                    ui.heading("Android Sync");
-                    ui.label("This Hub was started from the command line.");
-                    ui.monospace(format!("http://{}", hub.address));
-                }
-                if let Some(hub) = &self.hub {
-                    ui.push_id("hosted-hub", |ui| self.hub_receiver.hosted_devices(ui, hub));
-                } else {
-                    self.hub_receiver.reset_hosted_removal();
-                }
-                ui.separator();
-                match ui
-                    .push_id("connected-hub", |ui| {
-                        self.hub_receiver.ui(ui, &mut self.model_settings)
-                    })
-                    .inner
-                {
-                    model_settings::Change::None => {}
-                    model_settings::Change::Alias => self.session_view.filtered_day = None,
-                    model_settings::Change::Price => self.refresh_model_costs(),
-                }
-            }
+            Section::Sync => self.sync_ui(ui),
             Section::Subscriptions => {
                 let rates = self.currency.billing_rates();
                 let open_top_ups = self.billing.lock().expect("Billing").settings_ui(ui, rates);

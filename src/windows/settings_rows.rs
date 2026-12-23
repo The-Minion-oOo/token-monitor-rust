@@ -3,7 +3,7 @@
 use super::appearance::Palette;
 use eframe::egui::{self, Align, Layout, RichText, Sense, TextStyle, Ui, WidgetInfo, vec2};
 
-pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     frame(ui, |ui| {
         if !title.is_empty() {
             let color = Palette::workspace(ui).secondary;
@@ -57,7 +57,7 @@ pub(super) fn surface(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-pub(super) fn note(ui: &mut Ui, text: &str) {
+pub(crate) fn note(ui: &mut Ui, text: &str) {
     let color = Palette::workspace(ui).secondary;
     ui.label(RichText::new(text).small().color(color));
 }
@@ -97,7 +97,7 @@ fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
     response.changed()
 }
 
-pub(super) fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
+pub(crate) fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -147,7 +147,7 @@ pub(super) fn choices<T: Copy + PartialEq>(
 }
 
 /// A menu for longer lists. The options are only read while it is open.
-pub(super) fn menu<T: AsRef<str>>(
+pub(crate) fn menu<T: AsRef<str>>(
     ui: &mut Ui,
     label: &str,
     selected: &str,
@@ -176,7 +176,7 @@ pub(super) fn menu<T: AsRef<str>>(
 
 /// The labels drawn by a settings panel and whether each one is enabled.
 #[cfg(test)]
-pub(super) fn drawn(mut panel: impl FnMut(&mut Ui)) -> std::collections::BTreeMap<String, bool> {
+pub(crate) fn drawn(mut panel: impl FnMut(&mut Ui)) -> std::collections::BTreeMap<String, bool> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let input = egui::RawInput {

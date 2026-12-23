@@ -67,6 +67,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["system-pr
 rustix = { version = "1.1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+arboard = { version = "3.7", default-features = false }
 chrono-tz = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 copilot-sdk = { version = "=2.0.12", default-features = false }
@@ -103,6 +104,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 zstd = { version = "0.13.3", default-features = false }
 zeroize = "1.9"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Memory"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
 egui-winit = { version = "0.38", default-features = false }

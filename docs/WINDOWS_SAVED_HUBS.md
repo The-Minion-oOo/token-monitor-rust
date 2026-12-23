@@ -1,22 +1,24 @@
 # Saved Hubs on Windows
 
-Open **Settings → Multi-device Sync**. Enter the address, secret and an optional name, then choose **Save and connect**. A saved connection resumes when the app starts. **Connect once** opens a temporary connection and **Disconnect** turns off automatic reconnect.
+Open **Settings → Multi-device Sync** and set **Sync method** to **Connect to a hub**. Enter a name, the Hub URL and its secret, then choose **Save**. The connection resumes when the app starts. Choose **Local only** to turn it off. Saved Hubs and their secrets stay for the next time.
 
-Choose a row under **Saved Hubs**, then choose **Connect saved Hub**, **Edit saved Hub**, or **Remove saved Hub**. The name above the usage total belongs to the active connection. Editing a Hub at the same address can keep its existing secret. Enter a fresh secret when changing the address. Windows protects each saved credential for the current user, with the saved profile ID and address bound to it. [Windows Data Protection API](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+Switch between saved Hubs with the **Hub** menu, or choose **Add Hub…** there. **Change connection** edits the selected Hub and offers **Remove Hub** when another one is saved. Editing a Hub at the same address can keep its existing secret. Enter a fresh secret when changing the address. Windows protects each saved credential for the current user, with the saved profile ID and address bound to it. [Windows Data Protection API](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
-The receiver clears the old usage when a switch succeeds. Removing the active saved Hub leaves the receiver disconnected and selects a remaining entry for the next manual connection. Javis v0.108.0 switches to its first remaining profile on removal. A saved secret rejected by the Hub pauses automatic reconnect until the next manual connection. Other replies, such as a proxy page while the Hub restarts, are retried. Redirects are never followed. [Javis profile behavior](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/hubProfiles.js)
+The receiver clears the old usage when a switch succeeds. Removing a Hub connects to the first remaining one, like Javis v0.108.0. A saved secret rejected by the Hub pauses automatic reconnect until you choose **Connect** or save a new secret. Other replies, such as a proxy page while the Hub restarts, are retried, and the panel names the last failure. Redirects are never followed. [Javis profile behavior](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/hubProfiles.js)
 
 ## Share local usage
 
-Connect to a saved Hub and select **Share local usage with this Hub**. The option starts off for each saved Hub. It sends the available Today, This Month and All Time totals collected on this computer. Changing the saved address or secret turns sharing off for that profile.
+Connect to a saved Hub and turn on **Share local usage with this Hub**. The option starts off for each saved Hub. It sends the available Today, This Month and All Time totals collected on this computer. Changing the saved address or secret turns sharing off for that profile.
 
-Disable the option to stop uploads. Use **Remove device** on the receiving Hub to clear usage already shared. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
+**Sync upload frequency** starts on **Live**, which sends each change. With 10, 20 or 30 minutes, the first summary goes out at once and later changes wait for the next slot. A new connection or a different sharing choice is sent right away. Only a summary with every total counts for the slot, so an early one without This Month or All Time is replaced as soon as those scans finish. If the Hub already has a summary from this computer, the first upload after a start waits up to 30 seconds for them. A summary the Hub rejects is tried again with growing pauses of up to a minute.
 
-With local usage sharing on, choose **Share session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
+Disable the option to stop uploads. Usage already shared stays on the Hub until it removes the device. [Windows sender replay](../benchmarks/windows_hub_usage_sender.py)
 
-**Share Codex session titles** is off by default. Turn it on for a saved Hub that allows title sharing to send names from the local Codex session index. Prompts, previews and transcripts stay on this computer. Titles are available for the native Codex index when collection uses a single Codex source.
+With local usage sharing on, open **Additional sync** and turn on **Session usage** to send session token counts. Hubs with daily support receive the current day and the previous 30 days. Older compatible Hubs receive Yesterday, This Week, Last 7 Days and Last 30 Days. The Hub receives opaque session identifiers. [Session sender replay](../benchmarks/windows_hub_session_sender.py)
 
-Turn off title sharing to remove these titles from that Hub. Turning off its session or usage sharing, changing its address or secret, or removing the saved Hub also requests removal. Windows keeps a pending cleanup for the original connection if the Hub is unavailable. [Title sender replay](../benchmarks/windows_hub_title_sender.py)
+**Session titles** is off by default. Turn it on for a saved Hub that allows title sharing, then confirm, to send names from the local Codex session index. Prompts, previews and transcripts stay on this computer. Titles are available for the native Codex index when collection uses a single Codex source. If the Hub turns titles off later, it keeps getting the summary without them at the chosen frequency, and the panel says so.
+
+Turn off title sharing to remove these titles from that Hub. Turning off its session or usage sharing, changing its address or secret, or removing the saved Hub also requests removal. Windows keeps a pending cleanup for the original connection if the Hub is unavailable, and **Retry title removal** tries it again. After choosing another sync method, **Additional sync → Remove shared titles** does the same for every saved Hub that still holds titles. [Title sender replay](../benchmarks/windows_hub_title_sender.py)
 
 ## Windows replay
 

@@ -71,8 +71,6 @@ mod screen_geometry;
 mod session_activity;
 
 #[cfg(windows)]
-mod android_sync;
-#[cfg(windows)]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
 #[cfg(windows)]

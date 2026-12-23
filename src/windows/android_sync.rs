@@ -1,0 +1,978 @@
+use super::secret_clipboard;
+use super::settings_rows::{card, menu, note, switch_row};
+use crate::dpapi;
+use crate::hub::{self, Hub, HubSettings};
+use crate::profile_json;
+use eframe::egui::{self, Color32, RichText, Ui};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::{mem, ptr, slice, str};
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+};
+use zeroize::Zeroizing;
+
+const SETTINGS_VERSION: u8 = 1;
+const DEFAULT_PORT: u16 = 17324;
+const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
+const RETRY_START: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+const LOCKED: &str =
+    "Could not open the saved Hub settings. Choose Host hub on this device to try again.";
+const SECRET_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+#[derive(Deserialize, Serialize)]
+struct SavedPairing {
+    version: u8,
+    enabled: bool,
+    address: SocketAddrV4,
+    protected_secret: Vec<u8>,
+    #[serde(default)]
+    accept_titles: bool,
+}
+
+impl SavedPairing {
+    fn load(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(invalid_settings());
+        }
+        let saved: Self = serde_json::from_slice(&bytes).map_err(|_| invalid_settings())?;
+        if saved.version != SETTINGS_VERSION
+            || !hub::allowed_bind(*saved.address.ip())
+            || saved.address.port() == 0
+            || saved.protected_secret.is_empty()
+        {
+            return Err(invalid_settings());
+        }
+        Ok(saved)
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        // The application holds the profile lock. A restart can reuse staging
+        // if a previous save stopped before the atomic rename.
+        let staging = path.with_extension("tmp");
+        let mut file = File::create(&staging)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(staging, path)
+    }
+
+    fn secret(&self) -> io::Result<Zeroizing<String>> {
+        let bytes = Zeroizing::new(dpapi::unprotect(&self.protected_secret, None)?);
+        if bytes.len() != 26 || !bytes.iter().all(|byte| SECRET_ALPHABET.contains(byte)) {
+            return Err(invalid_settings());
+        }
+        let secret = str::from_utf8(&bytes).map_err(|_| invalid_settings())?;
+        Ok(Zeroizing::new(secret.to_owned()))
+    }
+
+    /// Opens the address without serving it, so a Hub that is running can stay
+    /// up until this succeeds.
+    fn listen(&self, profile: &Path) -> io::Result<(TcpListener, HubSettings)> {
+        let settings = HubSettings::new(&self.address.to_string(), self.secret()?.to_string())?
+            .in_profile(profile)
+            .with_session_titles(self.accept_titles);
+        Ok((settings.listen()?, settings))
+    }
+}
+
+fn invalid_settings() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid Android Sync settings")
+}
+
+fn new_secret() -> io::Result<Zeroizing<String>> {
+    let mut random = Zeroizing::new([0u8; 26]);
+    // The system RNG accepts a null algorithm handle in this mode.
+    let status = unsafe {
+        BCryptGenRandom(
+            ptr::null_mut(),
+            random.as_mut_ptr(),
+            random.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other("Could not generate a pairing secret"));
+    }
+    let mut secret = Zeroizing::new(String::with_capacity(random.len()));
+    secret.extend(
+        random
+            .iter()
+            .map(|byte| char::from(SECRET_ALPHABET[usize::from(byte & 31)])),
+    );
+    Ok(secret)
+}
+
+fn is_tailscale(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    first == 100 && (64..128).contains(&second)
+}
+
+fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
+    let mut size = 0;
+    let mut result = unsafe { GetIpAddrTable(ptr::null_mut(), &mut size, 0) };
+    for _ in 0..3 {
+        if result != ERROR_INSUFFICIENT_BUFFER {
+            return Err(io::Error::from_raw_os_error(result as i32));
+        }
+        let offset = mem::offset_of!(MIB_IPADDRTABLE, table);
+        let mut bytes = vec![0u32; (size as usize).div_ceil(mem::size_of::<u32>())];
+        let table = bytes.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
+        // The buffer is aligned for the table's u32 members. The API may ask
+        // for a larger buffer if the adapters change between the two calls.
+        result = unsafe { GetIpAddrTable(table, &mut size, 0) };
+        if result != 0 {
+            continue;
+        }
+        let count = bytes.first().copied().unwrap_or_default() as usize;
+        let capacity = (size as usize).saturating_sub(offset) / mem::size_of::<MIB_IPADDRROW_XP>();
+        if (size as usize) < offset
+            || count > capacity
+            || size as usize > mem::size_of_val(bytes.as_slice())
+        {
+            return Err(invalid_settings());
+        }
+        // The API returns count initialized rows after the count field.
+        let rows = unsafe {
+            slice::from_raw_parts(
+                table.cast::<u8>().add(offset).cast::<MIB_IPADDRROW_XP>(),
+                count,
+            )
+        };
+        let mut addresses: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                u32::from(row.wType) & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED) == 0
+            })
+            .map(|row| Ipv4Addr::from(row.dwAddr.to_ne_bytes()))
+            .filter(|address| !address.is_loopback() && hub::allowed_bind(*address))
+            .collect();
+        addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
+        addresses.dedup();
+        return Ok(addresses);
+    }
+    Err(io::Error::from_raw_os_error(result as i32))
+}
+
+fn address_label(address: Ipv4Addr) -> String {
+    if address.is_loopback() {
+        return format!("{address} (this PC only)");
+    }
+    if is_tailscale(address) {
+        return format!("{address} (Tailscale range)");
+    }
+    address.to_string()
+}
+
+fn start_error(error: &io::Error, port: u16) -> String {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => {
+            return format!("Port {port} already in use. Choose another port.");
+        }
+        io::ErrorKind::AddrNotAvailable => {
+            "That address is unavailable. Refresh and choose a current address."
+        }
+        io::ErrorKind::PermissionDenied => "Windows did not allow a Hub on that address and port.",
+        _ => "Could not start the Hub. Check the address and regenerate the secret.",
+    }
+    .to_owned()
+}
+
+pub struct AndroidSync {
+    path: PathBuf,
+    saved: Option<SavedPairing>,
+    /// The saved file exists, but its first read failed.
+    unreadable: bool,
+    address: Option<Ipv4Addr>,
+    port: String,
+    addresses: Vec<Ipv4Addr>,
+    addresses_unavailable: bool,
+    message: Option<(bool, String)>,
+    retry: Option<(Instant, Duration)>,
+    revealed_secret: Option<Zeroizing<String>>,
+    confirm_reset: bool,
+}
+
+impl AndroidSync {
+    pub fn open(profile: &Path) -> (Self, Option<Hub>) {
+        let path = profile.join("android-sync.json");
+        let loaded = SavedPairing::load(&path);
+        let message = match loaded.as_ref().map_err(io::Error::kind) {
+            Ok(_) | Err(io::ErrorKind::NotFound) => None,
+            Err(io::ErrorKind::InvalidData) => Some(
+                "The saved Hub settings are damaged. Host the hub again to set up a new secret.",
+            ),
+            Err(_) => Some(LOCKED),
+        };
+        let mut sync = Self {
+            path,
+            saved: loaded.ok(),
+            unreadable: message.is_some(),
+            address: None,
+            port: String::new(),
+            addresses: Vec::new(),
+            addresses_unavailable: false,
+            message: message.map(|message| (true, message.to_owned())),
+            retry: None,
+            revealed_secret: None,
+            confirm_reset: false,
+        };
+        sync.reset_draft();
+        let hub = sync.resume(RETRY_START);
+        (sync, hub)
+    }
+
+    /// Shows the saved address and port in the panel again.
+    fn reset_draft(&mut self) {
+        let saved = self.saved.as_ref().map(|saved| saved.address);
+        self.address = saved.map(|address| *address.ip());
+        self.port = saved
+            .map_or(DEFAULT_PORT, |address| address.port())
+            .to_string();
+    }
+
+    /// Reads settings that failed to load at startup. Only a damaged file is
+    /// set aside, so a file that was in use keeps its secret.
+    fn recover(&mut self) -> Result<(), &'static str> {
+        if self.unreadable {
+            self.saved = match profile_json::recover(&self.path, SavedPairing::load) {
+                Ok(saved) => saved,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(_) => return Err(LOCKED),
+            };
+            self.unreadable = false;
+        }
+        Ok(())
+    }
+
+    /// Starts the saved pairing. The network or Tailscale can come up after
+    /// Windows signs in, so a missing address is tried again after `wait`.
+    fn resume(&mut self, wait: Duration) -> Option<Hub> {
+        let saved = self.saved.as_ref().filter(|saved| saved.enabled)?;
+        let opened = saved.listen(self.profile());
+        self.serve(opened, wait)
+    }
+
+    fn serve(
+        &mut self,
+        opened: io::Result<(TcpListener, HubSettings)>,
+        wait: Duration,
+    ) -> Option<Hub> {
+        self.retry = None;
+        let port = self.saved.as_ref()?.address.port();
+        match opened.and_then(|(listener, settings)| Hub::start_on(listener, settings)) {
+            Ok(hub) => {
+                self.message = None;
+                Some(hub)
+            }
+            Err(error) => {
+                let message = if error.kind() == io::ErrorKind::AddrNotAvailable {
+                    self.retry = Some((Instant::now() + wait, wait));
+                    "The saved address is not available yet. The Hub starts when it is.".to_owned()
+                } else {
+                    start_error(&error, port)
+                };
+                self.message = Some((true, message));
+                None
+            }
+        }
+    }
+
+    /// Returns true when a waiting pairing starts sharing.
+    pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        let Some((due, wait)) = self.retry else {
+            return false;
+        };
+        // Choosing another address or port replaces the saved pairing.
+        let unchanged = self.saved.as_ref().is_some_and(|saved| {
+            self.address == Some(*saved.address.ip())
+                && self.port.trim() == saved.address.port().to_string()
+        });
+        if hub.is_some() || !unchanged {
+            self.retry = None;
+            return false;
+        }
+        if Instant::now() >= due {
+            *hub = self.resume((wait * 2).min(RETRY_MAX));
+        }
+        if let Some((due, _)) = self.retry {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+        hub.is_some()
+    }
+
+    fn profile(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    pub fn refresh_addresses(&mut self) {
+        let addresses = local_addresses();
+        self.addresses_unavailable = addresses.is_err();
+        self.addresses = addresses.unwrap_or_default();
+        self.addresses.push(Ipv4Addr::LOCALHOST);
+    }
+
+    pub fn conceal(&mut self) {
+        self.revealed_secret = None;
+        self.confirm_reset = false;
+    }
+
+    /// Whether hosting is the chosen sync method, even if the Hub can't start.
+    pub fn enabled(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.enabled)
+    }
+
+    /// Turns hosting on for this PC only. Any other address needs Save in the
+    /// panel, even if an earlier session used it.
+    pub fn host(&mut self, hub: &mut Option<Hub>) {
+        if let Err(message) = self.recover() {
+            self.message = Some((true, message.to_owned()));
+            return;
+        }
+        self.reset_draft();
+        self.address = Some(Ipv4Addr::LOCALHOST);
+        self.save(hub);
+    }
+
+    pub fn benchmark_host(&mut self, port: u16, hub: &mut Option<Hub>) {
+        self.address = Some(Ipv4Addr::LOCALHOST);
+        self.port = port.to_string();
+        self.save(hub);
+    }
+
+    /// Hosts on the address and port in the panel.
+    fn save(&mut self, hub: &mut Option<Hub>) {
+        if let Err(message) = self.start(hub) {
+            self.message = Some((true, message));
+        }
+    }
+
+    pub fn turn_off(&mut self, hub: &mut Option<Hub>) {
+        self.message = self
+            .stop(hub)
+            .err()
+            .map(|message| (true, message.to_owned()));
+    }
+
+    /// A running Hub keeps serving until the new address is open and saved.
+    fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), String> {
+        let address = self.address.ok_or("Choose a local address first.")?;
+        let port = self
+            .port
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("Enter a port from 1 to 65535.")?;
+        let protected_secret = if let Some(saved) = &self.saved {
+            saved.protected_secret.clone()
+        } else {
+            let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
+            dpapi::protect(secret.as_bytes(), None)
+                .map_err(|_| "Windows could not protect the pairing secret.")?
+        };
+        let next = SavedPairing {
+            version: SETTINGS_VERSION,
+            enabled: true,
+            address: SocketAddrV4::new(address, port),
+            protected_secret,
+            accept_titles: self.accepts_titles(),
+        };
+        // The same port on another address is a separate socket, so both can be
+        // open at once.
+        let opened = next.listen(self.profile());
+        if hub.is_some()
+            && let Err(error) = &opened
+        {
+            return Err(start_error(error, port));
+        }
+        next.save(&self.path)
+            .map_err(|_| "Could not save the Hub settings. Try again.")?;
+        let previous = self.saved.replace(next).filter(|_| hub.is_some());
+        // Both Hubs use the same title and settings files, so only one serves.
+        *hub = None;
+        *hub = self.serve(opened, RETRY_START);
+        if hub.is_none()
+            && let Some(previous) = previous
+        {
+            let message = self.message.take();
+            let _ = previous.save(&self.path);
+            self.saved = Some(previous);
+            *hub = self.resume(RETRY_START);
+            self.message = message;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, hub: &mut Option<Hub>) -> Result<(), &'static str> {
+        self.conceal();
+        self.retry = None;
+        // Turn off network access even when the profile cannot be written.
+        *hub = None;
+        if self.unreadable
+            && let Ok(saved) = SavedPairing::load(&self.path)
+        {
+            self.saved = Some(saved);
+            self.unreadable = false;
+        }
+        self.reset_draft();
+        if let Some(saved) = self.saved.as_mut().filter(|saved| saved.enabled) {
+            saved.enabled = false;
+            if saved.save(&self.path).is_err() {
+                saved.enabled = true;
+                return Err(
+                    "The Hub stopped for this run. Could not save that change. Try turning it off again.",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn rotate(&mut self, hub: Option<&Hub>) -> Result<(), &'static str> {
+        let saved = self
+            .saved
+            .as_mut()
+            .ok_or("Host the hub to set up a secret first.")?;
+        let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
+        let protected = dpapi::protect(secret.as_bytes(), None)
+            .map_err(|_| "Windows could not protect the pairing secret.")?;
+        let previous = mem::replace(&mut saved.protected_secret, protected);
+        if saved.save(&self.path).is_err() {
+            saved.protected_secret = previous;
+            return Err("Could not save the new secret. The existing pairing is still valid.");
+        }
+        if let Some(hub) = hub {
+            hub.replace_secret(&secret);
+        }
+        self.conceal();
+        Ok(())
+    }
+
+    pub fn accepts_titles(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.accept_titles)
+    }
+
+    /// The Additional sync switch for a hosted Hub.
+    pub fn titles_ui(&mut self, ui: &mut Ui, hub: Option<&Hub>) {
+        let mut accept = self.accepts_titles();
+        if switch_row(ui, "Allow devices to sync session titles", &mut accept) {
+            self.accept_titles(accept, hub);
+        }
+        note(
+            ui,
+            "Controls what this hub accepts. Each device chooses separately whether to send titles.",
+        );
+    }
+
+    fn accept_titles(&mut self, accept: bool, hub: Option<&Hub>) {
+        let Some(saved) = &mut self.saved else {
+            return;
+        };
+        saved.accept_titles = accept;
+        let stored = saved.save(&self.path).is_ok();
+        if !stored {
+            saved.accept_titles = !accept;
+            self.message = Some((
+                true,
+                "Could not save the Hub permission. Try again.".to_owned(),
+            ));
+        }
+        // Turning titles off takes effect even when the profile can't be written.
+        if let Some(hub) = hub.filter(|_| stored || !accept) {
+            hub.accept_session_titles(accept);
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.saved.as_ref().is_none_or(|saved| {
+            self.address != Some(*saved.address.ip())
+                || self.port.trim() != saved.address.port().to_string()
+        })
+    }
+
+    /// Returns true when the Hub starts.
+    pub fn ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
+        let mut started = false;
+        card(ui, "", |ui| {
+            match hub.as_ref() {
+                Some(hub) => {
+                    ui.strong(format!("Listening on port {}", hub.address.port()));
+                }
+                None if self.message.is_none() => {
+                    ui.strong("Hub stopped");
+                }
+                None => {}
+            }
+            self.message_ui(ui);
+            note(
+                ui,
+                "Quitting Token Monitor stops the Hub for every connected device.",
+            );
+            if let Some(hub) = hub.as_ref() {
+                address_ui(ui, hub);
+            }
+            self.secret_ui(ui, hub.as_ref());
+            let addresses = self.addresses.iter().copied().map(address_label);
+            let selected = self.address.map(address_label).unwrap_or_default();
+            if let Some(index) = menu(ui, "Address", &selected, addresses) {
+                self.address = self.addresses.get(index).copied();
+            }
+            if self.addresses_unavailable {
+                note(
+                    ui,
+                    "Windows could not list network addresses. Try refreshing.",
+                );
+            }
+            ui.horizontal(|ui| {
+                let label = ui.label("Port");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.port)
+                        .desired_width(80.0)
+                        .char_limit(5),
+                )
+                .labelled_by(label.id);
+                let save = egui::Button::new("Save");
+                if ui
+                    .add_enabled(hub.is_none() || self.changed(), save)
+                    .clicked()
+                {
+                    self.save(hub);
+                    started = hub.is_some();
+                }
+                if ui.button("Refresh addresses").clicked() {
+                    self.refresh_addresses();
+                }
+            });
+            note(
+                ui,
+                "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+            );
+        });
+        started
+    }
+
+    pub fn message_ui(&self, ui: &mut Ui) {
+        if let Some((error, message)) = &self.message {
+            let text = RichText::new(message);
+            ui.label(if *error {
+                text.color(if ui.visuals().dark_mode {
+                    Color32::LIGHT_RED
+                } else {
+                    ui.visuals().error_fg_color
+                })
+            } else {
+                text
+            });
+        }
+    }
+
+    fn secret_ui(&mut self, ui: &mut Ui, hub: Option<&Hub>) {
+        let Some(saved) = &self.saved else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Shared Secret");
+            // Text selected in the window would be copied like any other text.
+            let secret = self.revealed_secret.as_ref();
+            let secret = secret.map_or("••••••••", |secret| secret.as_str());
+            ui.add(egui::Label::new(RichText::new(secret).monospace()).selectable(false));
+            let shown = self.revealed_secret.is_some();
+            let toggle = ui.button(if shown { "Hide" } else { "Show" }).clicked();
+            let copy = ui.button("Copy secret").clicked();
+            if toggle && shown {
+                self.revealed_secret = None;
+            } else if toggle || copy {
+                match saved.secret() {
+                    Ok(secret) if copy => {
+                        if secret_clipboard::copy(&secret).is_err() {
+                            self.message =
+                                Some((true, "Could not copy the secret. Try again.".to_owned()));
+                        }
+                    }
+                    Ok(secret) => self.revealed_secret = Some(secret),
+                    Err(_) => {
+                        self.message = Some((
+                            true,
+                            "Windows could not read this secret. Regenerate it to pair again."
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+            if ui.button("Regenerate").clicked() {
+                self.revealed_secret = None;
+                self.confirm_reset = true;
+            }
+        });
+        if self.confirm_reset {
+            ui.label("A new secret disconnects paired devices. Pair them again with it.");
+            ui.horizontal(|ui| {
+                if ui.button("Regenerate secret").clicked() {
+                    self.message = Some(match self.rotate(hub) {
+                        Ok(()) => (false, "Shared secret regenerated.".to_owned()),
+                        Err(message) => (true, message.to_owned()),
+                    });
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_reset = false;
+                }
+            });
+        }
+    }
+}
+
+fn address_ui(ui: &mut Ui, hub: &Hub) {
+    let port = hub.address.port();
+    let loopback = hub.address.ip().is_loopback();
+    if loopback {
+        note(
+            ui,
+            "Only apps on this PC can connect. Choose a LAN or Tailscale address below for other devices.",
+        );
+    } else {
+        ui.label("Other devices connect with:");
+    }
+    let mut row = |url: String| {
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(&url);
+            if ui
+                .button("Copy")
+                .on_hover_text(format!("Copy {url}"))
+                .clicked()
+            {
+                ui.ctx().copy_text(url);
+            }
+        });
+    };
+    row(format!("http://{}", hub.address));
+    if loopback {
+        row(format!("http://10.0.2.2:{port}"));
+        note(
+            ui,
+            "An Android emulator on this PC uses the second address.",
+        );
+    } else if matches!(hub.address.ip(), std::net::IpAddr::V4(ip) if !is_tailscale(ip)) {
+        note(
+            ui,
+            "In Android, allow a private Wi-Fi address as the main Hub to use this address.",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    struct Profile(PathBuf);
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("android-sync.json"));
+            let _ = fs::remove_file(self.0.join("android-sync.tmp"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn pairing_survives_restart_and_persists_only_a_protected_secret() {
+        let profile = profile();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none());
+        assert!(!sync.path.exists());
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        sync.port = port.to_string();
+        sync.address = Some(Ipv4Addr::LOCALHOST);
+        sync.start(&mut hub).unwrap();
+        let secret = sync.saved.as_ref().unwrap().secret().unwrap();
+        assert_eq!(secret.len(), 26);
+        let stored = fs::read_to_string(&sync.path).unwrap();
+        assert!(!stored.contains(secret.as_str()));
+        drop(hub);
+
+        let (mut reopened, mut hub) = AndroidSync::open(&profile.0);
+        assert_eq!(hub.as_ref().unwrap().address.port(), port);
+        assert_eq!(reopened.saved.as_ref().unwrap().secret().unwrap(), secret);
+        reopened.rotate(hub.as_ref()).unwrap();
+        let replacement = reopened.saved.as_ref().unwrap().secret().unwrap();
+        assert_ne!(replacement, secret);
+        reopened.stop(&mut hub).unwrap();
+        let (disabled, hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none());
+        assert_eq!(
+            disabled.saved.as_ref().unwrap().secret().unwrap(),
+            replacement
+        );
+    }
+
+    fn profile() -> Profile {
+        let name = format!("token-monitor-{}", new_secret().unwrap().as_str());
+        let profile = Profile(std::env::temp_dir().join(name));
+        fs::create_dir(&profile.0).unwrap();
+        profile
+    }
+
+    #[test]
+    fn hosting_starts_on_this_pc_and_reports_a_port_in_use() {
+        use crate::windows::settings_rows::drawn;
+
+        let profile = profile();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert!(!sync.enabled() && !sync.accepts_titles());
+        assert_eq!(sync.port, "17324");
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        sync.benchmark_host(port, &mut hub);
+        // The method stays chosen, so Save can try again once the port is free.
+        assert!(sync.enabled() && hub.is_none());
+        let labels = drawn(|ui| {
+            sync.ui(ui, &mut hub);
+        });
+        let busy = format!("Port {port} already in use. Choose another port.");
+        assert!(labels.contains_key(&busy), "{labels:?}");
+        assert!(labels["Save"]);
+
+        drop(listener);
+        sync.host(&mut hub);
+        assert!(hub.as_ref().unwrap().address.ip().is_loopback());
+        let secret = sync.saved.as_ref().unwrap().secret().unwrap();
+        let labels = drawn(|ui| {
+            sync.ui(ui, &mut hub);
+        });
+        assert!(labels.contains_key(&format!("Listening on port {port}")));
+        assert!(!labels["Save"]);
+        assert!(!labels.contains_key(secret.as_str()));
+        sync.turn_off(&mut hub);
+        assert!(hub.is_none() && !sync.enabled());
+        assert!(!AndroidSync::open(&profile.0).0.enabled());
+    }
+
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn pairing(enabled: bool, ip: Ipv4Addr, port: u16) -> SavedPairing {
+        SavedPairing {
+            version: SETTINGS_VERSION,
+            enabled,
+            address: SocketAddrV4::new(ip, port),
+            protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
+            accept_titles: false,
+        }
+    }
+
+    #[test]
+    fn choosing_host_never_reopens_a_wider_address_and_a_blank_port_is_forgotten() {
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        // A second loopback address stands in for a LAN one.
+        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let port = free_port();
+        pairing(false, wider, port).save(&path).unwrap();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none() && sync.address == Some(wider));
+        let secret = sync.saved.as_ref().unwrap().secret().unwrap();
+
+        sync.host(&mut hub);
+        let this_pc = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
+        assert_eq!(SavedPairing::load(&path).unwrap().address, this_pc);
+
+        // Save in the panel is what widens it, and a restart keeps that choice.
+        sync.address = Some(wider);
+        sync.save(&mut hub);
+        let saved = SocketAddrV4::new(wider, port).into();
+        assert_eq!(hub.as_ref().unwrap().address, saved);
+        drop(hub);
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        assert_eq!(hub.as_ref().unwrap().address, saved);
+
+        sync.port.clear();
+        sync.address = None;
+        sync.turn_off(&mut hub);
+        assert!(hub.is_none() && !sync.changed());
+        sync.host(&mut hub);
+        assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
+        let kept = sync.saved.as_ref().unwrap().secret().unwrap();
+        assert_eq!(*kept, *secret);
+    }
+
+    #[test]
+    fn a_running_hub_survives_a_taken_address_and_moves_on_the_same_port() {
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        let port = free_port();
+        sync.benchmark_host(port, &mut hub);
+        let first = hub.as_ref().unwrap().address;
+        let answers = |address| std::net::TcpStream::connect(address).is_ok();
+        assert!(answers(first));
+
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let busy = taken.local_addr().unwrap().port();
+        let same_port = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), port)).unwrap();
+        for (ip, port) in [
+            (Ipv4Addr::LOCALHOST, busy),
+            (Ipv4Addr::new(127, 0, 0, 3), port),
+        ] {
+            sync.address = Some(ip);
+            sync.port = port.to_string();
+            sync.save(&mut hub);
+            assert_eq!(hub.as_ref().unwrap().address, first);
+            assert!(answers(first));
+            assert_eq!(
+                SocketAddr::from(SavedPairing::load(&path).unwrap().address),
+                first
+            );
+            let message = format!("Port {port} already in use. Choose another port.");
+            assert_eq!(sync.message, Some((true, message)));
+        }
+        drop((taken, same_port));
+
+        sync.save(&mut hub);
+        let moved = hub.as_ref().unwrap().address;
+        assert_eq!(moved, (Ipv4Addr::new(127, 0, 0, 3), port).into());
+        assert!(answers(moved) && !answers(first) && sync.message.is_none());
+    }
+
+    #[test]
+    fn settings_in_use_at_startup_keep_their_secret_and_damaged_ones_are_set_aside() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        let port = free_port();
+        let original = pairing(true, Ipv4Addr::LOCALHOST, port);
+        original.save(&path).unwrap();
+        let lock = || {
+            let mut options = fs::OpenOptions::new();
+            options.read(true).share_mode(0).open(&path).unwrap()
+        };
+        let locked = lock();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.host(&mut hub);
+        assert!(hub.is_none() && !sync.enabled());
+        assert_eq!(sync.message, Some((true, LOCKED.to_owned())));
+        drop(locked);
+        sync.host(&mut hub);
+        assert!(hub.is_some());
+        assert_eq!(
+            sync.saved.as_ref().unwrap().protected_secret,
+            original.protected_secret
+        );
+        drop(hub);
+
+        // Choosing another method also reaches settings that were in use.
+        let locked = lock();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        drop(locked);
+        sync.turn_off(&mut hub);
+        let saved = SavedPairing::load(&path).unwrap();
+        assert!(!saved.enabled && saved.protected_secret == original.protected_secret);
+
+        fs::write(&path, "{").unwrap();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.turn_off(&mut hub);
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        sync.recover().unwrap();
+        assert!(sync.saved.is_none() && !path.exists());
+        let kept = profile.0.join("android-sync.unreadable-1.json");
+        assert_eq!(fs::read(&kept).unwrap(), b"{");
+        fs::remove_file(kept).unwrap();
+    }
+
+    #[test]
+    fn title_permission_starts_off_for_older_files_and_survives_a_restart() {
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        let secret = dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap();
+        let older = serde_json::json!({
+            "version": 1, "enabled": false, "address": "127.0.0.1:17324",
+            "protected_secret": secret,
+        });
+        fs::write(&path, older.to_string()).unwrap();
+        let (mut sync, _) = AndroidSync::open(&profile.0);
+        assert!(sync.saved.is_some() && !sync.accepts_titles());
+        sync.accept_titles(true, None);
+        assert!(AndroidSync::open(&profile.0).0.accepts_titles());
+        sync.accept_titles(false, None);
+        assert!(!AndroidSync::open(&profile.0).0.accepts_titles());
+    }
+
+    #[test]
+    fn saved_pairing_waits_for_its_address_until_it_changes_or_is_turned_off() {
+        let profile = profile();
+        let taken = local_addresses().unwrap();
+        let missing = (1..255)
+            .map(|last| Ipv4Addr::new(100, 127, 254, last))
+            .find(|address| !taken.contains(address))
+            .unwrap();
+        pairing(true, missing, DEFAULT_PORT)
+            .save(&profile.0.join("android-sync.json"))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let open = || {
+            let (sync, hub) = AndroidSync::open(&profile.0);
+            assert!(hub.is_none());
+            assert_eq!(sync.retry.unwrap().1, RETRY_START);
+            sync
+        };
+        let now = || Some((Instant::now(), RETRY_MAX));
+
+        let mut sync = open();
+        let first = sync.retry;
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry, first);
+        sync.retry = Some((Instant::now(), RETRY_START));
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry.unwrap().1, RETRY_START * 2);
+        sync.retry = now();
+        assert!(!sync.poll(&ctx, &mut None));
+        assert_eq!(sync.retry.unwrap().1, RETRY_MAX);
+
+        sync.port = "17325".to_owned();
+        sync.retry = now();
+        assert!(!sync.poll(&ctx, &mut None));
+        assert!(sync.retry.is_none());
+
+        // Loopback stands in for the saved address once the network is up.
+        let mut sync = open();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        sync.address = Some(Ipv4Addr::LOCALHOST);
+        sync.port = address.port().to_string();
+        sync.saved.as_mut().unwrap().address =
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, address.port());
+        sync.retry = now();
+        let mut hub = None;
+        assert!(sync.poll(&ctx, &mut hub));
+        assert_eq!(hub.as_ref().unwrap().address, address);
+        assert!(sync.retry.is_none() && sync.message.is_none());
+        assert!(!sync.poll(&ctx, &mut hub));
+
+        let mut sync = open();
+        sync.stop(&mut None).unwrap();
+        assert!(sync.retry.is_none());
+        let (sync, hub) = AndroidSync::open(&profile.0);
+        assert!(hub.is_none() && sync.retry.is_none());
+    }
+}

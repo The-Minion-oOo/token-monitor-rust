@@ -60,12 +60,12 @@ impl Worker {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build();
-                let client = Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(8))
-                    .build();
                 while let Ok(job) = jobs.recv() {
+                    // Jobs can be for different Hubs, and each has its own route.
+                    let client = crate::outbound::current()
+                        .hub_client(&job.endpoint.stream)
+                        .connect_timeout(Duration::from_secs(8))
+                        .build();
                     let outcome = match (&runtime, &client) {
                         (Ok(runtime), Ok(client)) => runtime.block_on(policy(
                             client,
@@ -203,5 +203,41 @@ async fn capability(client: &Client, endpoint: &Endpoint) -> Result<bool, Outcom
         Ok(enabled)
     } else {
         Err(Outcome::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::{Hub, HubSettings};
+
+    #[test]
+    fn a_worker_follows_the_title_choice_of_each_hub() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = |name: &str, titles| {
+            let profile = root.path().join(name);
+            std::fs::create_dir(&profile).unwrap();
+            let settings = HubSettings::new("127.0.0.1:0", "generated-secret".into()).unwrap();
+            Hub::start(settings.in_profile(&profile).with_session_titles(titles)).unwrap()
+        };
+        let hubs = [hub("on", true), hub("off", false)];
+        let (wake, woken) = mpsc::channel();
+        let worker = Worker::start(move || wake.send(()).unwrap()).unwrap();
+        let probe = |hub: &Hub| {
+            let address = format!("http://{}", hub.address);
+            assert!(worker.send(Job {
+                endpoint: Endpoint::new(&address, "generated-secret").unwrap(),
+                profile: 1,
+                device: "generated-device".into(),
+                owner: "generated-owner".into(),
+                intent: Intent::Probe,
+            }));
+            woken.recv_timeout(Duration::from_secs(10)).unwrap();
+            worker.reply().unwrap().outcome
+        };
+        assert_eq!(probe(&hubs[0]), Outcome::Available);
+        assert_eq!(probe(&hubs[1]), Outcome::Unsupported);
+        hubs[0].accept_session_titles(false);
+        assert_eq!(probe(&hubs[0]), Outcome::Unsupported);
     }
 }

@@ -136,6 +136,15 @@ impl Monitor {
         self.failed = false;
     }
 
+    /// Deletes the saved alert history.
+    pub(super) fn forget(&mut self) -> io::Result<()> {
+        self.stop();
+        match std::fs::remove_file(&self.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn close_limits(&mut self) {
         self.alert = None;
     }

@@ -1,6 +1,6 @@
 # Shared settings from a Windows Hub
 
-Open **Settings → Multi-device Sync**, connect to a Hub, and open **Shared settings**. Choose **Model aliases**, **Custom pricing**, or **Account labels**, then choose **Read from Hub**. Each group has its own revision.
+Open **Settings → Multi-device Sync**, connect to a Hub, and open **Additional sync → Shared settings**. Choose **Model aliases**, **Custom pricing**, or **Account labels**, then choose **Read from Hub**. Each group has its own revision.
 
 Make the changes and choose **Save to Hub**. If another client saved a newer revision, review **Current Hub values** before saving again. You can load those values or keep your draft for comparison. Custom prices use USD per million tokens. A blank rate stays unknown, and zero is a free rate.
 
