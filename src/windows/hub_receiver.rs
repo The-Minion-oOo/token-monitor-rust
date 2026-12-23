@@ -189,9 +189,12 @@ impl Receiver {
             Status::Disconnected => "Disconnected",
             Status::Connecting => "Connecting to Hub…",
             Status::Connected => "Connected to Hub",
+            Status::Reconnecting if self.state.snapshot.is_none() => {
+                "Could not open a stats stream at this Hub address. Retrying…"
+            }
             Status::Reconnecting => "Reconnecting to Hub…",
             Status::Unauthorized => "Hub rejected the secret. Check it and connect again.",
-            Status::Rejected => "Could not open a stats stream at this Hub address.",
+            Status::Rejected => "Could not start the Hub connection.",
         });
         self.sharing_ui(ui);
         if self.profiles.cleanup_owners().next().is_some() {
@@ -624,7 +627,9 @@ impl Receiver {
             }
             if self.state.status.finished() {
                 self.connection = None;
-                self.pause_resume();
+                if self.state.status == Status::Unauthorized {
+                    self.pause_resume();
+                }
             }
         }
         if let (Some(id), Some(owner)) = (self.active, lost_title_owner) {
@@ -962,4 +967,56 @@ fn device_rows(
         });
     }
     confirmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    #[test]
+    fn only_a_rejected_secret_turns_off_reconnect_on_startup() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            for status in ["404 Not Found", "401 Unauthorized"] {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut receiver = Receiver::open(root.path(), &ctx);
+        receiver.address = format!("http://{address}");
+        receiver.secret = Zeroizing::new("test-secret".to_owned());
+        receiver.save(&ctx);
+        assert_eq!(receiver.error, None);
+        let mut wait_for = |status| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while receiver.state.status != status {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+                receiver.poll(&ctx, false, false);
+            }
+            (
+                receiver.connection.is_some(),
+                receiver.profiles.resumes_on_startup(),
+            )
+        };
+        assert_eq!(wait_for(Status::Reconnecting), (true, true));
+        assert_eq!(wait_for(Status::Unauthorized), (false, false));
+        worker.join().unwrap();
+    }
 }

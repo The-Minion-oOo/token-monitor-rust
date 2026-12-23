@@ -44,6 +44,7 @@ quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 rustix = { version = "1.1", features = ["fs", "process"], optional = true }
 secret-service = { version = "5.2", optional = true, default-features = false, features = ["rt-tokio-crypto-rust"] }
+socket2 = { version = "0.6", features = ["all"] }
 zbus = { version = "5", optional = true, default-features = false, features = ["tokio"] }
 zeroize = { version = "1.9", optional = true }
 

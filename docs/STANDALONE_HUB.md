@@ -14,4 +14,6 @@ In the Windows app, save the address and secret under **Settings → Multi-devic
 
 Use the same state directory after a restart to keep shared settings and title consent. The Hub starts with no producer snapshots and rebuilds them as devices report again. Title sharing starts off and requires `--session-titles` on the Hub and consent on the producer. [Producer uploads](WINDOWS_HUB_UPLOADS.md)
 
+The Hub serves up to 512 connections at a time. It closes a connection that sends nothing for 10 seconds, or one that makes no progress for 75 seconds. Live streams stay open through their 30-second heartbeat. [Connection check](../benchmarks/hub_connections.py)
+
 Use Ctrl+C to stop the foreground process. A Linux service manager can also send SIGTERM. [Startup and restart check](../benchmarks/standalone_hub.py)
