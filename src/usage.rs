@@ -58,18 +58,23 @@ pub(crate) use source_paths::{
     codebuddy_extension_roots, dsh_sessions, known_folder, reasonix_state,
 };
 
-const DEBOUNCE: Duration = Duration::from_millis(1500);
-const MAX_DEBOUNCE: Duration = Duration::from_secs(5);
+/// The worker's waits. Its tests run them 100 times faster.
+const fn wait_millis(millis: u64) -> Duration {
+    Duration::from_millis(if cfg!(test) { millis / 100 } else { millis })
+}
+
+const DEBOUNCE: Duration = wait_millis(1500);
+const MAX_DEBOUNCE: Duration = wait_millis(5000);
 const CLOCK_CHECK: Duration = Duration::from_secs(30);
-const RETRY: Duration = Duration::from_secs(10);
-const HISTORY_QUIET: Duration = Duration::from_secs(3);
-const HISTORY_RETRY: Duration = Duration::from_secs(30);
+const RETRY: Duration = wait_millis(10_000);
+const HISTORY_QUIET: Duration = wait_millis(3000);
+const HISTORY_RETRY: Duration = wait_millis(30_000);
 /// Steady writes can delay a background scan this long before it runs anyway.
-const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
+const BACKGROUND_WAIT: Duration = wait_millis(10_000);
 /// Quick retries for a full scan that disagrees with its pricing graph.
-const UNMATCHED_RETRIES: u8 = 3;
+const UNMATCHED_RETRIES: u32 = 3;
 /// Minimum gap between activity-driven model scans.
-const MODEL_SPACING: Duration = Duration::from_secs(30);
+const MODEL_SPACING: Duration = wait_millis(30_000);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2139,7 +2144,8 @@ impl Collector {
                 // Kinds of model report with no newer Today, as ModelWatch flags.
                 let mut models_current = ModelWatch::Off as u8;
                 let mut published_prices = [None; 2];
-                let mut unmatched_scans = [0_u8; 2];
+                let mut unmatched_scans = [0_u32; 2];
+                let mut model_failures = [0_u32; 2];
                 let mut today_failures = 0;
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
@@ -2658,13 +2664,18 @@ impl Collector {
                             Some(Instant::now() + HISTORY_QUIET)
                         } else {
                             let kind = usize::from(recent);
-                            let misses = &mut unmatched_scans[kind];
-                            *misses = if matched { 0 } else { misses.saturating_add(1) };
+                            let attempts = if succeeded {
+                                model_failures[kind] = 0;
+                                &mut unmatched_scans[kind]
+                            } else {
+                                &mut model_failures[kind]
+                            };
+                            *attempts = if matched { 0 } else { *attempts + 1 };
                             let published = &mut published_prices[kind];
                             // Usage written during the scan can leave it partly priced, so
                             // try again soon. Some sources never match and wait for the
                             // regular schedule after a few attempts.
-                            let settled = *misses == 0 || *misses > UNMATCHED_RETRIES;
+                            let settled = matched || *attempts > UNMATCHED_RETRIES;
                             if succeeded || settled || *published != Some(revision) {
                                 *published = succeeded.then_some(revision);
                                 send(update);
@@ -2696,7 +2707,7 @@ impl Collector {
                             } else if succeeded {
                                 Some(HISTORY_RETRY)
                             } else {
-                                Some(retry_after(HISTORY_RETRY, (*misses).into()))
+                                Some(retry_after(HISTORY_RETRY, *attempts))
                             };
                             delay.map(|delay| Instant::now() + delay)
                         };
@@ -2848,12 +2859,14 @@ impl Collector {
                             read_quota |= quota_sources.set_enabled(enabled);
                         }
                         Ok(Request::HomeSessions) => next_home = Some(Instant::now()),
-                        // A source that never matches waits for the regular schedule.
+                        // A source that never matches or keeps failing waits for its schedule.
                         Ok(Request::ModelReadout(watch)) => schedule_model_readouts(
                             [ModelWatch::Lifetime, ModelWatch::Recent]
                                 .into_iter()
-                                .zip(unmatched_scans)
-                                .filter(|&(_, misses)| misses > UNMATCHED_RETRIES)
+                                .zip(unmatched_scans.into_iter().zip(model_failures))
+                                .filter(|&(_, (misses, failures))| {
+                                    misses.max(failures) > UNMATCHED_RETRIES
+                                })
                                 .fold(watch as u8 & !models_current, |watch, (kind, _)| {
                                     watch & !(kind as u8)
                                 }),
@@ -3447,14 +3460,15 @@ mod tests {
         let start = Instant::now();
         let mut detail = DetailDemand::default();
         detail.select(Some(DetailView::Sessions), 1, start);
-        for second in 0..60 {
-            let now = start + Duration::from_secs(second);
+        for step in 0..60 {
+            let now = start + DEBOUNCE * step;
             detail.changed(now + DEBOUNCE + HISTORY_QUIET, now);
             if detail.due.is_some_and(|due| now >= due) {
                 break;
             }
         }
         assert_eq!(detail.due, Some(start + BACKGROUND_WAIT));
+        assert!(!detail.overdue(start + BACKGROUND_WAIT - DEBOUNCE));
         assert!(detail.overdue(start + BACKGROUND_WAIT));
 
         // A closed view stays idle.
@@ -3465,10 +3479,162 @@ mod tests {
 
     #[test]
     fn a_scan_that_keeps_failing_is_repeated_less_and_less() {
-        let waits = [1, 2, 3, 7, 8, u32::MAX].map(|count| retry_after(HISTORY_RETRY, count));
+        let first = Duration::from_secs(30);
+        let waits = [1, 2, 3, 7, 8, u32::MAX].map(|count| retry_after(first, count));
         assert_eq!(
             waits.map(|wait| wait.as_secs()),
             [30, 60, 120, 1920, 1920, 1920]
+        );
+    }
+
+    /// Runs `test` in a process of its own. Its environment names only a generated folder, so
+    /// the worker reads nothing of the person who runs the tests.
+    fn isolated(name: &str, test: impl FnOnce(&std::path::Path, Config)) {
+        const ROOT: &str = "TOKEN_MONITOR_WORKER_TEST";
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let mut config = Config::fixture(&root);
+            config.scanner = root.join("scanner.cmd");
+            return test(&root, config);
+        }
+        let root = tempfile::tempdir().unwrap();
+        // Answers each kind of report with the file of that name, and fails without one.
+        let scanner = [
+            "@echo off",
+            "set kind=none",
+            r#"if "%~6"=="client,session,model" set kind=history"#,
+            r#"if "%~6"=="client,session,model" if "%~8"=="--since" set kind=today"#,
+            r#"if "%~6"=="client,model" set kind=models"#,
+            r#"if "%~6"=="client,workspace,session,model" set kind=detail"#,
+            r#"if not exist "%~dp0%kind%.json" exit /b 1"#,
+            r#"type "%~dp0%kind%.json""#,
+        ];
+        std::fs::write(root.path().join("scanner.cmd"), scanner.join("\r\n")).unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", &format!("usage::tests::{name}"), "--nocapture"])
+            .current_dir(&home)
+            .env_clear()
+            .env("SystemRoot", &system)
+            .env("ComSpec", system.join("System32/cmd.exe"))
+            .env("PATH", system.join("System32"))
+            .env(ROOT, root.path());
+        for name in ["TEMP", "TMP"] {
+            command.env(name, root.path());
+        }
+        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            command.env(name, &home);
+        }
+        assert!(command.status().unwrap().success());
+    }
+
+    /// The times of the next `count` updates of each kind that `kind` names.
+    fn arrivals<const N: usize>(
+        collector: &Collector,
+        count: usize,
+        kind: impl Fn(&Update) -> Option<usize>,
+    ) -> [Vec<Instant>; N] {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut seen = std::array::from_fn(|_| Vec::new());
+        while seen.iter().any(|times: &Vec<_>| times.len() < count) {
+            let update = collector
+                .updates
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .expect("the worker sends another update");
+            if let Some(kind) = kind(&update) {
+                seen[kind].push(Instant::now());
+            }
+        }
+        seen
+    }
+
+    fn write_report(root: &std::path::Path, kind: &str, group: &str) {
+        let report = serde_json::json!({"groupBy": group, "entries": []});
+        std::fs::write(root.join(format!("{kind}.json")), report.to_string()).unwrap();
+    }
+
+    #[test]
+    fn each_failing_scan_waits_longer_until_it_succeeds() {
+        isolated(
+            "each_failing_scan_waits_longer_until_it_succeeds",
+            |root, config| {
+                let collector = Collector::start(config, false, || ());
+                let grows = |times: &[Instant], first: Duration| {
+                    for (index, pair) in times.windows(2).enumerate() {
+                        assert!(pair[1] - pair[0] >= retry_after(first, index as u32 + 1) * 3 / 4);
+                    }
+                };
+                let failed = |update: &Update| match update {
+                    Update::Error(_) => Some(0),
+                    Update::HistoryError(_) => Some(1),
+                    Update::Lifetime(_, Err(_)) => Some(2),
+                    Update::RecentModels(_, Err(_)) => Some(3),
+                    _ => None,
+                };
+                let [today] = arrivals(&collector, 4, |update| failed(update).filter(|k| *k == 0));
+                grows(&today, RETRY);
+
+                write_report(root, "today", SESSION_GROUP);
+                let reports = |update: &Update| failed(update)?.checked_sub(1);
+                for times in arrivals::<3>(&collector, 3, reports) {
+                    grows(&times, HISTORY_RETRY);
+                }
+
+                // Reports without a pricing graph succeed, but never match Today.
+                write_report(root, "models", "client,model");
+                let [unmatched] = arrivals(&collector, 3, |update| {
+                    matches!(update, Update::Lifetime(_, Ok(_))).then_some(0)
+                });
+                assert!(unmatched[2] - unmatched[0] < HISTORY_RETRY * 6);
+                for kind in ["today", "models"] {
+                    std::fs::remove_file(root.join(format!("{kind}.json"))).unwrap();
+                }
+                collector.reprice();
+                collector.refresh();
+                for (kind, first) in [(0, RETRY), (2, HISTORY_RETRY)] {
+                    let [times] = arrivals(&collector, 2, |update| {
+                        (failed(update) == Some(kind)).then_some(0)
+                    });
+                    assert!(times[1] - times[0] < first * 6, "{kind}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn an_open_view_is_updated_while_usage_is_written_all_the_time() {
+        isolated(
+            "an_open_view_is_updated_while_usage_is_written_all_the_time",
+            |root, config| {
+                write_report(root, "today", SESSION_GROUP);
+                write_report(root, "detail", SESSION_WORKSPACE_GROUP);
+                let logs = config.codex_home.join("sessions");
+                std::fs::create_dir_all(&logs).unwrap();
+                let collector = Collector::start(config, false, || ());
+                let view = DetailView::Projects(ProjectRange::AllTime);
+                collector.watch_detail(DetailSurface::Main, Some(view));
+                let writing = AtomicBool::new(true);
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let mut line = 0_u32;
+                        while writing.load(Ordering::Relaxed) {
+                            line += 1;
+                            let _ = std::fs::write(logs.join("rollout.jsonl"), line.to_string());
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    });
+                    // The first one answers the opened view, the others wait for their turn.
+                    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        arrivals::<1>(&collector, 3, |update| {
+                            matches!(update, Update::Detail { result: Ok(_), .. }).then_some(0)
+                        })
+                    }));
+                    writing.store(false, Ordering::Relaxed);
+                    assert!(updated.is_ok());
+                });
+            },
         );
     }
 
