@@ -16,6 +16,7 @@ use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::sans_style;
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -145,7 +146,7 @@ impl ViewportObservation {
     }
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Pane {
     #[default]
@@ -216,9 +217,22 @@ struct WindowContent {
     billing_view: billing::DashboardView,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
+    /// The shared style and the Dashboard's own style made from it.
+    style: Option<[Arc<egui::Style>; 2]>,
 }
 
 impl WindowContent {
+    fn sans(&mut self, ctx: &Context, shared: &Arc<egui::Style>) -> Arc<egui::Style> {
+        match &self.style {
+            Some([from, sans]) if Arc::ptr_eq(from, shared) => Arc::clone(sans),
+            _ => {
+                let sans = Arc::new(sans_style(ctx, shared));
+                self.style = Some([Arc::clone(shared), Arc::clone(&sans)]);
+                sans
+            }
+        }
+    }
+
     fn new(preferences: Preferences, period: Period, range_buttons: Vec<Period>) -> Self {
         Self {
             preferences,
@@ -240,11 +254,14 @@ impl WindowContent {
             billing_view: billing::DashboardView::default(),
             frame: None,
             observation: None,
+            style: None,
         }
     }
 
     fn set_period(&mut self, period: Period) {
         if self.period != period {
+            self.overview.close_drawer();
+            self.overview.close_flow();
             self.period = period;
             if matches!(
                 self.frame,
@@ -442,6 +459,11 @@ impl Window {
         self.builder.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn has_frame(&self) -> bool {
+        self.content.lock().unwrap().frame.is_some()
+    }
+
     pub(super) fn reading(&self) -> bool {
         self.shown() && !self.minimized
     }
@@ -482,6 +504,11 @@ impl Window {
             let mut refresh = false;
             let mut open = None;
             let palette = Palette::workspace(ui);
+            // Tooltips, menus and the drawer start from the style of the context.
+            let shared = ctx.global_style();
+            let sans = content.sans(&ctx, &shared);
+            ui.set_style(Arc::clone(&sans));
+            ctx.set_global_style(sans);
             egui::Frame::new()
                 .fill(
                     palette.panel_fill(
@@ -490,7 +517,7 @@ impl Window {
                             .map_or(255, |background| background.alpha()),
                     ),
                 )
-                .inner_margin(egui::Margin::symmetric(15, 9))
+                .inner_margin(egui::Margin::symmetric(22, 9))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
                     palette.workspace_style(ui, false);
@@ -606,6 +633,7 @@ impl Window {
                         }
                     }
                 });
+            ctx.set_global_style(shared);
             if pane != content.pane {
                 if content.pane == Pane::Subscriptions {
                     billing.lock().expect("Billing").close_dialogs(&ctx, id());
@@ -618,15 +646,7 @@ impl Window {
                 send(Action::DashboardWindowTab(pane));
             }
             if period != content.period {
-                content.overview.close_drawer();
-                content.overview.close_flow();
-                content.period = period;
-                if matches!(
-                    content.frame,
-                    Some(Frame::Overview(_) | Frame::DeviceUsage(..))
-                ) {
-                    content.frame = None;
-                }
+                content.set_period(period);
                 send(Action::DashboardWindowRange(period));
             }
             if content.trends.query() != query {

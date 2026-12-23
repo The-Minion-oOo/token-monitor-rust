@@ -6,7 +6,8 @@ use super::home::session_rows::{state_mark, state_name};
 use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
 use super::{currency, detail_tokens};
-use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{self, Language, Text, phrase};
+use crate::desktop_look::{self, Look, bold, bold_font, rows as controls};
 use crate::projects::Project;
 use crate::session_activity::{Setup, State};
 use crate::session_history::GroupKind;
@@ -336,19 +337,21 @@ impl View {
             }
         };
         ui.horizontal_wrapped(|ui| {
-            ui.strong(language.text(heading));
+            ui.label(bold(ui, language.text(heading)).size(12.0));
             if !summary.is_empty() {
-                let summary = RichText::new(summary).size(10.5);
+                let summary = RichText::new(summary).size(11.0);
                 ui.label(summary.color(palette.secondary));
             }
-            for (mode, label) in [
+            let options = [
                 (Mode::All, Text::DashboardAttributionAll),
                 (Mode::Running, Text::DashboardWorkRunning),
                 (Mode::Workspaces, Text::DashboardWorkspaces),
                 (Mode::Devices, Text::DashboardDevices),
-            ] {
-                ui.selectable_value(&mut self.mode, mode, language.text(label));
-            }
+            ]
+            .map(|(mode, label)| (mode, language.text(label)));
+            let names = options.map(|(_, name)| name);
+            controls::push_right(ui, controls::segments_width(ui, 10.0, names));
+            controls::segments(ui, 10.0, &mut self.mode, &options);
         });
         if self.mode == Mode::Devices {
             return self.device_row(ui, data);
@@ -384,7 +387,7 @@ impl View {
         };
         for (index, row) in self.rows.top.iter().take(shown).enumerate() {
             if index > 0 {
-                divider(ui, palette);
+                divider(ui);
             }
             open = self.session_row(ui, data, report, row).or(open);
         }
@@ -434,7 +437,7 @@ impl View {
         let (tokens, cost) = figures(ui, data, report.tokens(entry), &usage.local_cost);
         let name = [
             Some(title),
-            state_name(row.state, row.finished),
+            state_name(row.state, row.finished).map(|name| phrase(ui, name)),
             Some(sub.as_str()),
             badge.as_deref(),
             used.as_deref(),
@@ -465,18 +468,18 @@ impl View {
             pos2(left, rect.top()),
             Align2::LEFT_TOP,
             title,
-            FontId::proportional(12.0),
+            bold_font(ui, 12.0),
             palette.text,
             right - left,
         );
-        let small = FontId::proportional(10.5);
+        let small = desktop_look::font(ui, 10.5);
         let width = |text: &str, font: FontId| {
             let galley = ui
                 .painter()
                 .layout_no_wrap(text.to_owned(), font, palette.text);
             galley.size().x
         };
-        let note = FontId::proportional(9.5);
+        let note = desktop_look::font(ui, 9.5);
         let badge_width = |text: &String| width(text, note.clone()) + 15.0;
         let meter = used.as_ref().map(|_| width("100%", small.clone()) + 24.0);
         let extras = badge.as_ref().map_or(0.0, badge_width)
@@ -498,11 +501,11 @@ impl View {
             left
         };
         if let Some(badge) = badge {
-            let fill = palette.secondary.gamma_multiply(0.12);
+            let fill = Look::of(ui).overlay(0.08);
             x = drawer::pill(ui, pos2(x, line), &badge, palette.secondary, fill) + 5.0;
         }
-        if let (Some(live), Some(meter)) = (live, meter) {
-            let corner = pos2(x + meter, line - small.size * 0.6);
+        if let (Some(live), Some(_)) = (live, meter) {
+            let corner = pos2(right, line - small.size * 0.6);
             paint_status(ui, corner, &small, live, palette);
         } else if let Some(cache) = cache {
             let color = palette.success();
@@ -517,14 +520,13 @@ impl View {
         data: &Data<'_>,
         report: &WorkReport,
     ) -> Option<(Item, egui::Id)> {
-        let palette = Palette::workspace(ui);
         let rows = &report.projects.rows;
         let largest = rows.iter().map(|project| project.tokens.total()).max();
         let largest = largest.unwrap_or(1).max(1);
         let mut open = None;
         for (index, project) in rows.iter().take(ROW_LIMIT).enumerate() {
             if index > 0 {
-                divider(ui, palette);
+                divider(ui);
             }
             let active = self.rows.active_in.get(&index).copied().unwrap_or(0);
             let click = workspace_row(ui, data, project, active, largest);
@@ -570,7 +572,7 @@ impl View {
         }
         let left = rect.left() + 24.0;
         let right = paint_figures(ui, rect, &tokens, share) - 10.0;
-        let font = FontId::proportional(12.0);
+        let font = desktop_look::font(ui, 12.0);
         let at = pos2(left, rect.top());
         let title = drawer::text(
             ui,
@@ -581,7 +583,7 @@ impl View {
             palette.text,
             right - left - 60.0,
         );
-        let fill = palette.secondary.gamma_multiply(0.12);
+        let fill = Look::of(ui).overlay(0.08);
         let at = pos2(title.right() + 6.0, title.center().y);
         drawer::pill(ui, at, you, palette.secondary, fill);
         drawer::text(
@@ -589,7 +591,7 @@ impl View {
             pos2(left, rect.top() + 24.0),
             Align2::LEFT_CENTER,
             &sub,
-            FontId::proportional(10.5),
+            desktop_look::font(ui, 10.5),
             palette.secondary,
             right - left,
         );
@@ -608,11 +610,10 @@ fn active_text(language: Language, count: usize) -> String {
     text.replace("{count}", &count)
 }
 
-fn divider(ui: &Ui, palette: Palette) {
+fn divider(ui: &Ui) {
     let row = ui.available_rect_before_wrap();
-    let color = drawer::line(palette).gamma_multiply(0.7);
-    ui.painter()
-        .hline(row.x_range().shrink(8.0), row.top(), (1.0, color));
+    let color = Look::of(ui).line(0.075);
+    ui.painter().hline(row.x_range(), row.top(), (1.0, color));
 }
 
 fn figures(ui: &Ui, data: &Data<'_>, tokens: u64, cost: &SessionCost) -> (String, String) {
@@ -633,7 +634,7 @@ fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
         rect.right_top(),
         Align2::RIGHT_TOP,
         tokens,
-        FontId::proportional(12.0),
+        bold_font(ui, 12.0),
         palette.text,
         width,
     );
@@ -642,7 +643,7 @@ fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
         pos2(rect.right(), rect.top() + 25.0),
         Align2::RIGHT_CENTER,
         cost,
-        FontId::proportional(10.5),
+        desktop_look::font(ui, 10.5),
         palette.secondary,
         width,
     );
@@ -690,7 +691,7 @@ fn workspace_row(
     let rect = click.rect.shrink2(vec2(8.0, 7.0));
     let right = paint_figures(ui, rect, &tokens, &cost) - 10.0;
     let chip = active.as_ref().map_or(0.0, |text| {
-        let font = FontId::proportional(9.5);
+        let font = desktop_look::font(ui, 9.5);
         let galley = ui
             .painter()
             .layout_no_wrap(text.clone(), font, palette.text);
@@ -701,7 +702,7 @@ fn workspace_row(
         rect.left_top(),
         Align2::LEFT_TOP,
         &project.name,
-        FontId::proportional(12.0),
+        bold_font(ui, 12.0),
         palette.text,
         right - rect.left() - chip,
     );
@@ -711,7 +712,7 @@ fn workspace_row(
         drawer::live_chip(ui, at, &active, color);
     }
     let line = rect.top() + 25.0;
-    let small = FontId::proportional(10.5);
+    let small = desktop_look::font(ui, 10.5);
     let mut x = rect.left();
     for &(tool, tokens) in tools.iter().take(TOOL_MARKS) {
         let swatch = egui::Rect::from_center_size(pos2(x + 2.5, line), vec2(5.0, 5.0));
@@ -756,7 +757,7 @@ fn workspace_row(
 }
 
 fn ghost_row(ui: &Ui, rect: egui::Rect, ghost: drawer::Ghost) {
-    let rect = rect.shrink2(vec2(8.0, 7.0));
+    let rect = rect.shrink2(vec2(0.0, 7.0));
     let (left, right) = (rect.left(), rect.right());
     let (title, sub) = if ghost.even {
         (112.0, 72.0)

@@ -4,7 +4,7 @@ use super::{Look, bold, icons, icons::Icon, paint};
 use crate::desktop_locale::{fill, phrase};
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
-    StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, vec2,
+    StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
 };
 
 const ROW: f32 = 28.0;
@@ -575,6 +575,115 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)])
         chosen |= ui.selectable_value(value, *option, text).clicked();
     }
     chosen
+}
+
+/// The padding and height of the buttons in [`segments`] with text of `size`.
+fn segment(size: f32) -> (f32, f32) {
+    match size {
+        ..10.0 => (7.0, 19.0),
+        ..11.0 => (8.0, 22.0),
+        _ => (10.0, 25.0),
+    }
+}
+
+pub(crate) fn segments_width<'a>(
+    ui: &Ui,
+    size: f32,
+    names: impl IntoIterator<Item = &'a str>,
+) -> f32 {
+    let buttons = names.into_iter().map(|name| segment_width(ui, size, name));
+    buttons.fold(4.0, |width, button| width + button + 2.0)
+}
+
+pub(crate) fn segment_width(ui: &Ui, size: f32, name: &str) -> f32 {
+    let galley = WidgetText::from(name).into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        super::font(ui, size),
+    );
+    galley.size().x.ceil() + 2.0 * segment(size).0
+}
+
+/// The strip behind [`segment_button`]s.
+pub(crate) fn segment_strip(ui: &Ui, rect: Rect) {
+    let look = Look::of(ui);
+    let line = Stroke::new(1.0, look.line(0.085));
+    let painter = ui.painter();
+    painter.rect(rect, 9, look.overlay(0.045), line, StrokeKind::Inside);
+}
+
+/// One button of a strip, at most `width` wide.
+pub(crate) fn segment_button(
+    ui: &mut Ui,
+    size: f32,
+    name: &str,
+    selected: bool,
+    width: f32,
+) -> Response {
+    let look = Look::of(ui);
+    let (_, height) = segment(size);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if selected {
+            let line = Stroke::new(1.0, look.line(0.13));
+            painter.rect(rect, 6, look.overlay(0.11), line, StrokeKind::Inside);
+        }
+        if response.has_focus() {
+            let line = Stroke::new(1.5, look.accent);
+            painter.rect_stroke(rect, 6, line, StrokeKind::Inside);
+        }
+        let strength = match (selected, response.hovered()) {
+            (true, _) => 1.0,
+            (_, true) => 0.92,
+            _ => 0.62,
+        };
+        let color = look.text.gamma_multiply(strength);
+        let text = RichText::new(name).font(super::font(ui, size)).color(color);
+        let galley = WidgetText::from(text).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            width - 4.0,
+            TextStyle::Body,
+        );
+        let at = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(at, galley, color);
+    }
+    response
+}
+
+/// Views of a panel to pick from, in one strip. `size` is 11, 10 or 9.5.
+pub(crate) fn segments<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    size: f32,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let width = segments_width(ui, size, options.iter().map(|(_, name)| *name));
+    let (_, strip) = ui.allocate_space(vec2(width, segment(size).1 + 6.0));
+    segment_strip(ui, strip);
+    let builder = egui::UiBuilder::new().max_rect(strip.shrink(3.0));
+    let mut ui = ui.new_child(builder.layout(Layout::left_to_right(Align::Center)));
+    ui.spacing_mut().item_spacing.x = 2.0;
+    let mut chosen = false;
+    for (option, name) in options {
+        let width = segment_width(&ui, size, name);
+        if segment_button(&mut ui, size, name, value == option, width).clicked() {
+            chosen = value != option;
+            *value = *option;
+        }
+    }
+    chosen
+}
+
+/// Moves what follows in a row to the right, so that `width` is just enough for it.
+pub(crate) fn push_right(ui: &mut Ui, width: f32) {
+    let space = ui.available_size_before_wrap().x - width - ui.spacing().item_spacing.x;
+    if space > 0.0 {
+        ui.add_space(space);
+    }
 }
 
 /// A drop-down button with the settings chevron.

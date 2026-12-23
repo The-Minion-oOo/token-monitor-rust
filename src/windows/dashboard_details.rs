@@ -8,12 +8,13 @@ use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::sessions::{RowLive, model_text};
 use super::{detail_tokens, model_settings};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{self, rows};
 use crate::projects::Project;
 use crate::session_activity::Setup;
 use crate::session_history::GroupKind;
-use crate::usage::{Tokens, Tool, WorkEntry, WorkReport, dashboard_token_parts};
+use crate::usage::{SessionCost, Tokens, Tool, WorkEntry, WorkReport, dashboard_token_parts};
 use chrono::{DateTime, Local};
-use eframe::egui::{self, Align2, FontId, RichText, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, RichText, Ui, pos2, vec2};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -178,7 +179,7 @@ impl View {
                 let (mark, kind) = match &row.key {
                     attribution::Key::Tool(tool) => (Mark::Tool(*tool), Text::DashboardByTool),
                     attribution::Key::Model(model) => (
-                        Mark::Swatch(palette.model_color(model)),
+                        Mark::model(model, palette.model_color(model)),
                         Text::DashboardByModel,
                     ),
                 };
@@ -290,6 +291,11 @@ fn anatomy(ui: &mut Ui, tokens: &Tokens, total: u128) {
     );
 }
 
+/// A cost without any price shows as a dash, which needs no note.
+fn partly_priced(cost: &SessionCost) -> bool {
+    cost.unpriced > 0 && cost.usd != 0.0
+}
+
 fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, position: usize) {
     let language = desktop_locale::language(ui);
     let units = detail_tokens::Mode::read(ui);
@@ -308,6 +314,7 @@ fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, posit
         ui,
         &units.compact_count(session.total().into(), language),
         &cost_text(language, data.display, &session.local_cost),
+        partly_priced(&session.local_cost),
         &[
             (
                 Text::DashboardContext,
@@ -317,13 +324,6 @@ fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, posit
         ],
     );
     anatomy(ui, &session.tokens, session.total().into());
-}
-
-struct Member {
-    row: usize,
-    title: Option<String>,
-    details: String,
-    time: String,
 }
 
 fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -> Option<Next> {
@@ -336,68 +336,57 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
         ui,
         &units.compact_count(total.into(), language),
         &cost_text(language, data.display, &usage.local_cost),
+        partly_priced(&usage.local_cost),
         &[],
     );
     anatomy(ui, &usage.tokens, total.into());
 
-    let facts: Vec<_> = entry
-        .members
-        .iter()
-        .map(|&row| {
-            let session = &report.sessions[row].session;
-            let setup = Setup {
-                model: report.setups[row].model.clone(),
-                effort: None,
-            };
-            let seen = session.seen_ms().and_then(DateTime::from_timestamp_millis);
-            let seen = seen.map(|time| time.with_timezone(&Local));
-            let day = seen.map_or_else(String::new, |time| language.date(time.date_naive()));
-            let time = seen.map_or_else(|| "—".to_owned(), |time| time.format("%H:%M").to_string());
-            (model_text(session, &setup, data.aliases), day, time)
-        })
-        .collect();
-    let shared = |part: fn(&(String, String, String)) -> &String| {
-        let first = part(&facts[0]);
-        facts
-            .iter()
-            .all(|fact| part(fact) == first)
-            .then_some(first)
+    // Only what decides the height of a row is read for all of them. The text is made for the
+    // rows in view.
+    let seen = |row: usize| {
+        let seen = report.sessions[row].session.seen_ms();
+        let seen = seen.and_then(DateTime::from_timestamp_millis);
+        seen.map(|time| time.with_timezone(&Local))
     };
-    let (model, day) = (shared(|fact| &fact.0), shared(|fact| &fact.1));
+    let model = |row: usize| {
+        let setup = Setup {
+            model: report.setups[row].model.clone(),
+            effort: None,
+        };
+        model_text(&report.sessions[row].session, &setup, data.aliases)
+    };
+    let first = entry.members[0];
+    let alike = |same: &dyn Fn(usize) -> bool| entry.members.iter().all(|&row| same(row));
+    let first_day = seen(first).map(|time| time.date_naive());
+    let same_day = alike(&|row| seen(row).map(|time| time.date_naive()) == first_day);
+    let same_model = alike(&|row| {
+        report.setups[row].model == report.setups[first].model
+            && (report.sessions[row].session.models.keys())
+                .eq(report.sessions[first].session.models.keys())
+    });
+    let model_heading = if same_model {
+        model(first)
+    } else {
+        String::new()
+    };
+    let day = |row| seen(row).map_or_else(String::new, |time| language.date(time.date_naive()));
     let project = report.project(entry);
-    let members: Vec<_> = entry
-        .members
-        .iter()
-        .zip(&facts)
-        .map(|(&row, (own_model, own_day, time))| {
-            let row_data = &report.sessions[row];
-            let own_project = row_data.session.projects.first().map(String::as_str);
-            let title = Some(&row_data.title).filter(|title| Some(title.as_str()) != own_project);
-            let details = [
-                day.is_none().then_some(own_day.as_str()),
-                own_project.filter(|_| own_project != project),
-                model.is_none().then_some(own_model.as_str()),
-            ];
-            let details = details.into_iter().flatten();
-            Member {
-                row,
-                title: title.cloned(),
-                details: join(details.filter(|part| title.is_none_or(|title| title != part))),
-                time: time.clone(),
-            }
-        })
-        .collect();
 
-    drawer::section(ui, model.map_or("", String::as_str), |ui| {
-        if let Some(day) = day {
-            ui.label(RichText::new(day).size(11.5).color(palette.secondary));
+    drawer::section(ui, &model_heading, |ui| {
+        if same_day {
+            ui.label(
+                RichText::new(day(first))
+                    .size(11.5)
+                    .color(palette.secondary),
+            );
         }
     });
     let columns = |rect: egui::Rect| {
         let (left, right, width) = (rect.left(), rect.right(), rect.width());
         [left, right - width * 0.24, right]
     };
-    let (_, header) = ui.allocate_space(vec2(ui.available_width(), 23.0));
+    ui.add_space(2.0);
+    let (_, header) = ui.allocate_space(vec2(ui.available_width(), 25.0));
     let [name_x, tokens_x, cost_x] = columns(header);
     for (x, align, label) in [
         (name_x, Align2::LEFT_TOP, Text::DashboardLastActive),
@@ -409,7 +398,7 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
             pos2(x, header.top()),
             align,
             language.text(label),
-            FontId::proportional(11.5),
+            desktop_look::font(ui, 11.5),
             palette.secondary,
             header.width() * 0.5,
         );
@@ -418,68 +407,90 @@ fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -
     let largest = largest.map(|&row| report.sessions[row].session.total());
     let largest = largest.max().unwrap_or(1).max(1) as f32;
     let mut next = None;
-    for (index, member) in members.iter().enumerate() {
+    for (index, &member) in entry.members.iter().enumerate() {
         if entry.kind == Some(GroupKind::Subagents) && index == 1 {
             ui.add_space(14.0);
-            let count = language.count((members.len() - 1) as u128);
+            let count = language.count((entry.members.len() - 1) as u128);
             let heading = format!("{} · {count}", language.text(Text::DashboardSubagent));
             drawer::heading(ui, &heading, |_| ());
         }
-        let session = &report.sessions[member.row].session;
-        let tokens = units.compact_count(session.total().into(), language);
-        let cost = cost_text(language, data.display, &session.local_cost);
-        let title = member.title.as_deref().unwrap_or_default();
-        let lines = [
-            (title, 12.0, palette.text),
-            (member.details.as_str(), 11.0, palette.secondary),
-        ];
-        let lines = lines.into_iter().filter(|(line, ..)| !line.is_empty());
-        let height = 12.0 + 14.0 + lines.clone().count() as f32 * 18.0;
-        let name = join([title, &member.details, &member.time, &tokens, &cost].into_iter());
+        let data_row = &report.sessions[member];
+        let session = &data_row.session;
+        let own_project = session.projects.first().map(String::as_str);
+        let title = Some(data_row.title.as_str()).filter(|title| Some(*title) != own_project);
+        let title = title.unwrap_or_default();
+        let own_project = own_project.filter(|_| own_project != project);
+        let has_details = !same_day || !same_model || own_project.is_some();
+        let lines = usize::from(!title.is_empty()) + usize::from(has_details);
+        let height = (26.0 + lines as f32 * 18.0).max(36.0);
         let id = ("drawer-member", session.tool.id(), &session.id);
-        let row = drawer::click_row(ui, id, height.max(36.0), &name);
-        if row.clicked() {
-            next = Some(Next::Member(Item::Session(
-                session.tool,
-                session.id.clone(),
-            )));
-        }
-        let rect = row.rect;
-        if !ui.is_rect_visible(rect) {
+        let open = Next::Member(Item::Session(session.tool, session.id.clone()));
+        let place = ui.cursor().with_max_y(ui.cursor().top() + height);
+        if !ui.is_rect_visible(place) {
+            let row = drawer::click_row(ui, id, height, title);
+            if row.gained_focus() {
+                row.scroll_to_me(None);
+            }
+            if row.clicked() {
+                next = Some(open);
+            }
             continue;
         }
+        let tokens = units.compact_count(session.total().into(), language);
+        let cost = cost_text(language, data.display, &session.local_cost);
+        let (own_day, own_model) = (day(member), model(member));
+        let details = [
+            (!same_day).then_some(own_day.as_str()),
+            own_project,
+            (!same_model).then_some(own_model.as_str()),
+        ];
+        let details = join(details.into_iter().flatten());
+        let time = seen(member);
+        let time = time.map_or_else(|| "—".to_owned(), |time| time.format("%H:%M").to_string());
+        let lines = [
+            (title, 12.0, palette.text),
+            (details.as_str(), 11.0, palette.secondary),
+        ];
+        let lines = lines.into_iter().filter(|(line, ..)| !line.is_empty());
+        let name = join([title, &details, &time, &tokens, &cost].into_iter());
+        let row = drawer::click_row(ui, id, height, &name);
+        if row.clicked() {
+            next = Some(open);
+        }
+        let rect = row.rect.shrink2(drawer::INSET);
         let [name_x, tokens_x, cost_x] = columns(rect);
         let name_width = rect.width() * 0.56 - 8.0;
         ui.painter()
-            .hline(rect.x_range(), rect.top(), (1.0, drawer::line(palette)));
+            .hline(rect.x_range(), rect.top(), (1.0, drawer::line(ui)));
         let mut y = rect.top() + 6.0;
         let first = y;
         for (line, size, color) in lines {
-            let font = FontId::proportional(size);
+            let font = desktop_look::font(ui, size);
             let at = pos2(name_x, y);
             drawer::text(ui, at, Align2::LEFT_TOP, line, font, color, name_width);
             y += 18.0;
         }
-        let small = FontId::proportional(11.0);
+        let small = desktop_look::font(ui, 11.0);
         let time = drawer::text(
             ui,
             pos2(name_x, y),
             Align2::LEFT_TOP,
-            &member.time,
+            &time,
             small.clone(),
-            palette.secondary,
+            palette.text,
             name_width,
         );
         let track = egui::Rect::from_min_max(
             pos2(time.right() + 12.0, time.center().y - 2.0),
             pos2(name_x + name_width, time.center().y + 2.0),
         );
-        drawer::bar(ui, track, session.total() as f32 / largest, palette.accent);
+        let color = palette.tool_color(session.tool);
+        drawer::bar(ui, track, session.total() as f32 / largest, color);
         for (x, value, color) in [
             (tokens_x, &tokens, palette.text),
             (cost_x, &cost, palette.secondary),
         ] {
-            let font = FontId::proportional(12.0);
+            let font = desktop_look::font(ui, 12.0);
             let width = rect.width() * 0.24 - 4.0;
             drawer::text(
                 ui,
@@ -512,6 +523,7 @@ fn workspace(
         ui,
         &units.compact_count(total.into(), language),
         &cost_text(language, data.display, &project.cost),
+        partly_priced(&project.cost),
         &[
             (
                 Text::DashboardTokenShare,
@@ -528,15 +540,13 @@ fn workspace(
         return;
     }
     drawer::section(ui, language.text(Text::DashboardBreakdown), |ui| {
-        for (value, label) in [
-            (true, Text::DashboardByModel),
-            (false, Text::DashboardByTool),
-        ] {
-            let label = RichText::new(language.text(label)).size(11.0);
-            ui.selectable_value(by_model, value, label);
-        }
+        let options = [
+            (false, language.text(Text::DashboardByTool)),
+            (true, language.text(Text::DashboardByModel)),
+        ];
+        rows::segments(ui, 10.0, by_model, &options);
     });
-    let mut rows: Vec<(u64, Mark, &str, egui::Color32)> = if *by_model {
+    let mut rows: Vec<(u64, &str, egui::Color32)> = if *by_model {
         let mut models = BTreeMap::<&str, u64>::new();
         for (model, tokens) in project.models.values().flatten() {
             *models.entry(model).or_default() += tokens.total();
@@ -544,14 +554,14 @@ fn workspace(
         let rows = models.into_iter().map(|(model, tokens)| {
             let color = palette.model_color(model);
             let label = model_settings::label(data.aliases, model);
-            (tokens, Mark::Swatch(color), label, color)
+            (tokens, label, color)
         });
         rows.collect()
     } else {
         let tools = project.tools.iter();
         let rows = tools.map(|(&tool, tokens)| {
             let color = palette.tool_color(tool);
-            (tokens.total(), Mark::Tool(tool), tool.name(), color)
+            (tokens.total(), tool.name(), color)
         });
         rows.collect()
     };
@@ -568,10 +578,10 @@ fn workspace(
             value: &units.compact_count(tokens.into(), language),
             share: &share_text(Some(share)),
         }
-        .label(ui);
+        .label(ui, drawer::BAR_ROW);
     };
-    for (tokens, mark, label, color) in rows {
-        row(ui, tokens, mark, label, color);
+    for (tokens, label, color) in rows {
+        row(ui, tokens, Mark::Swatch(color), label, color);
     }
     drawer::section(ui, language.text(Text::DashboardDevices), |_| ());
     let device = language.text(Text::DashboardThisDevice);
@@ -600,6 +610,7 @@ fn shared(
             || "—".to_owned(),
             |cost| data.display.dashboard_cost(language, cost),
         ),
+        usage.unpriced > 0 && cost.is_some(),
         &[
             (Text::DashboardTokenShare, Some(frame.token_share(usage))),
             (
@@ -608,10 +619,6 @@ fn shared(
             ),
         ],
     );
-    if usage.unpriced > 0 && cost.is_some() {
-        ui.add_space(8.0);
-        ui.small(language.text(Text::DashboardActivityPartial));
-    }
     composition(ui, parts);
     let mut next = None;
     let linked = frame.linked(row);
@@ -651,13 +658,12 @@ fn shared(
             if button.clicked() {
                 next = Some(Next::Open(Item::entry(report, entry)));
             }
-            let rect = button.rect;
+            let rect = button.rect.shrink2(drawer::INSET);
             if index > 0 {
                 ui.painter()
-                    .hline(rect.x_range(), rect.top(), (1.0, drawer::line(palette)));
+                    .hline(rect.x_range(), rect.top(), (1.0, drawer::line(ui)));
             }
-            let rect = rect.shrink2(vec2(7.0, 0.0));
-            let font = FontId::proportional(12.0);
+            let font = desktop_look::font(ui, 12.0);
             let value = drawer::text(
                 ui,
                 rect.right_center(),
@@ -694,6 +700,9 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
             data.display.dashboard_cost(language, usd)
         }
     });
+    let partial = data
+        .range_cost
+        .is_some_and(|(_, tokens, unpriced)| unpriced > 0 && unpriced < tokens);
     let report = data.report;
     let sessions = report.map(|report| language.count(report.entries.len() as u128));
     let activity = data.rate_text().map_or_else(
@@ -707,6 +716,7 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
         ui,
         tokens.as_deref().unwrap_or("—"),
         cost.as_deref().unwrap_or("—"),
+        partial,
         &[(Text::Sessions, sessions), activity],
     );
     if let Some(parts) = data.parts {
@@ -722,16 +732,17 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
     drawer::section(ui, language.text(Text::DashboardByTool), |_| ());
     for row in tools {
         let share = row.usage.tokens as f64 / total as f64;
+        let color = palette.tool_color(row.tool);
         BarRow {
-            mark: Mark::Tool(row.tool),
+            mark: Mark::Swatch(color),
             label: &row.label,
             note: "",
             fraction: share as f32,
-            color: palette.tool_color(row.tool),
+            color,
             value: &units.compact_count(row.usage.tokens, language),
             share: &share_text(Some(share)),
         }
-        .label(ui);
+        .label(ui, drawer::BAR_ROW);
     }
 }
 
@@ -766,6 +777,7 @@ mod tests {
             day: report.projects.day,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let add = |usage: &mut ModelUsage, tokens: Tokens, cost: f64| {
             usage.tokens.add(tokens).unwrap();
@@ -952,6 +964,50 @@ mod tests {
         let gone = page.draw(Vec::new());
         assert_eq!(gone.focus, node(&gone, "Codex · 3.1K · 66.7%"));
         assert!(!page.shows("2 background runs · This device"));
+    }
+
+    #[test]
+    fn an_open_drawer_asks_for_no_frames() {
+        let mut page = Page::new(report());
+        for (list, row) in [
+            ("All", "Ship the basket page"),
+            ("All", "docs · "),
+            ("All", "Codex · 1 session"),
+            ("Workspaces", "shop · "),
+            ("Devices", "This device · 42"),
+        ] {
+            page.click(list);
+            page.click(row);
+            for _ in 0..20 {
+                page.draw(Vec::new());
+            }
+            assert_eq!(page.repaint, Duration::MAX, "{row}");
+            page.escape();
+        }
+    }
+
+    #[test]
+    fn partly_priced_drawers_say_so() {
+        for unpriced in [0, 5] {
+            let mut report = report();
+            let priced = Arc::get_mut(&mut report).unwrap();
+            for row in &mut priced.sessions {
+                row.session.local_cost.unpriced = unpriced;
+            }
+            for project in &mut Arc::get_mut(&mut priced.projects).unwrap().rows {
+                project.cost.unpriced = unpriced;
+            }
+            let mut page = Page::new(report);
+            for (list, row) in [("All", "docs · "), ("Workspaces", "shop · ")] {
+                page.click(list);
+                page.click(row);
+                assert_eq!(page.shows("Partial pricing"), unpriced > 0, "{row}");
+                page.escape();
+            }
+            page.click("Devices");
+            page.click("This device · 42");
+            assert!(page.shows("Partial pricing"));
+        }
     }
 
     #[test]

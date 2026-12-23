@@ -6,8 +6,10 @@
 //! [`Drawer::show`] with any contents or [`Drawer::rest`] when nothing is open.
 
 use super::appearance::Palette;
-use super::home;
+use super::theme;
+use super::{home, motion};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{self, Look, bold, bold_font, icons, rows};
 use crate::usage::Tool;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 
@@ -20,31 +22,26 @@ pub(super) enum Mark {
 }
 
 impl Mark {
+    /// The mark of the tool whose company made `model`, or `color`.
+    pub(super) fn model(model: &str, color: Color32) -> Self {
+        let vendor = theme::model_vendor(model);
+        let tool = Tool::ALL.into_iter().find(|tool| Some(tool.id()) == vendor);
+        tool.map_or(Self::Swatch(color), Self::Tool)
+    }
+
     pub(super) fn paint(self, ui: &Ui, center: egui::Pos2, color: Color32) {
         let paint = ui.painter();
-        let stroke = egui::Stroke::new(1.0, color);
+        let icon = |icon| {
+            let place = Rect::from_center_size(center, vec2(13.0, 13.0));
+            icons::paint(paint, icon, place, color);
+        };
         match self {
             Self::Tool(tool) => home::tool_mark(ui, center, tool, color),
             Self::Swatch(color) => {
                 paint.rect_filled(Rect::from_center_size(center, vec2(8.0, 8.0)), 2, color);
             }
-            Self::Workspace => {
-                let at = |x, y| center + vec2(x, y);
-                let folder = vec![
-                    at(-5.0, 4.0),
-                    at(-5.0, -4.0),
-                    at(-1.5, -4.0),
-                    at(0.0, -2.5),
-                    at(5.0, -2.5),
-                    at(5.0, 4.0),
-                ];
-                paint.add(egui::Shape::closed_line(folder, stroke));
-            }
-            Self::Device => {
-                let screen = Rect::from_center_size(center - vec2(0.0, 1.0), vec2(11.0, 7.5));
-                paint.rect_stroke(screen, 1, stroke, egui::StrokeKind::Middle);
-                paint.hline(center.x - 3.0..=center.x + 3.0, center.y + 5.0, stroke);
-            }
+            Self::Workspace => icon(icons::PROJECTS),
+            Self::Device => icon(icons::DEVICE),
         }
     }
 }
@@ -108,7 +105,7 @@ impl Drawer {
         let area = egui::Modal::default_area(id).anchor(Align2::RIGHT_TOP, vec2(-14.0, 48.0));
         let frame = egui::Frame::new()
             .fill(palette.panel)
-            .stroke(egui::Stroke::new(1.0, line(palette)))
+            .stroke(egui::Stroke::new(1.0, line(ui)))
             .corner_radius(14);
         let modal = egui::Modal::new(id)
             .area(area)
@@ -130,7 +127,7 @@ impl Drawer {
                     .show(ui, |ui| self.head(ui, &head, view.height() * 0.3, palette));
                 let below = ui.cursor().top();
                 ui.painter()
-                    .hline(ui.max_rect().x_range(), below, (1.0, line(palette)));
+                    .hline(ui.max_rect().x_range(), below, (1.0, line(ui)));
                 let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("dashboard-drawer-body")
                     .max_height((view.height() - 62.0 - (below - top)).max(60.0));
@@ -167,6 +164,9 @@ impl Drawer {
     }
 
     fn head(&mut self, ui: &mut Ui, head: &Head<'_>, tallest: f32, palette: Palette) {
+        if head.mark.is_some() {
+            ui.add_space(3.0);
+        }
         ui.horizontal_top(|ui| {
             if let Some(mark) = head.mark {
                 let (icon, _) = ui.allocate_exact_size(vec2(25.0, 25.0), egui::Sense::hover());
@@ -181,56 +181,49 @@ impl Drawer {
                     .max_height(tallest)
                     .show(ui, |ui| {
                         ui.set_width(width);
-                        ui.add(
-                            egui::Label::new(RichText::new(head.title).size(15.0).strong()).wrap(),
-                        );
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(bold(ui, head.title).size(15.0)).wrap());
                         if !head.subtitle.is_empty() {
-                            ui.add_space(3.0);
                             let subtitle = RichText::new(head.subtitle).size(11.0);
                             ui.add(egui::Label::new(subtitle.color(palette.secondary)).wrap());
                         }
                     });
             });
-            let (rect, close) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
             let name = desktop_locale::text(ui, Text::DashboardActivityClose);
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-            row_background(ui, &close, 7.0);
-            let stroke = egui::Stroke::new(1.3, palette.secondary);
-            for x in [-3.5, 3.5] {
-                let arm = vec2(x, 3.5);
-                ui.painter()
-                    .line_segment([rect.center() - arm, rect.center() + arm], stroke);
-            }
+            let close = rows::icon_button(ui, icons::CLOSE, name);
             if std::mem::take(&mut self.focus_close) {
                 close.request_focus();
             }
-            if close.on_hover_text(name).clicked() {
+            if close.clicked() {
                 ui.close();
             }
         });
     }
 }
 
-pub(super) fn line(palette: Palette) -> Color32 {
-    palette.secondary.gamma_multiply(0.17)
+pub(super) fn line(ui: &Ui) -> Color32 {
+    Look::of(ui).line(0.1)
 }
 
 /// The hover shade and the focus ring of a row.
 pub(super) fn row_background(ui: &Ui, row: &egui::Response, radius: f32) {
-    let palette = Palette::workspace(ui);
+    let look = Look::of(ui);
     if row.hovered() || row.has_focus() {
-        let shade = palette.secondary.gamma_multiply(0.09);
+        let shade = look.overlay(0.055);
         ui.painter().rect_filled(row.rect, radius, shade);
     }
     if row.has_focus() {
         ui.painter().rect_stroke(
             row.rect,
             radius,
-            (1.5, palette.accent),
+            (1.5, look.accent),
             egui::StrokeKind::Inside,
         );
     }
 }
+
+/// How far the shade of a row reaches past its contents.
+pub(super) const INSET: egui::Vec2 = vec2(8.0, 0.0);
 
 /// A row that opens something. Its ID follows the item, so it keeps the focus when rows move.
 pub(super) fn click_row(
@@ -241,7 +234,7 @@ pub(super) fn click_row(
 ) -> egui::Response {
     let id = ui.make_persistent_id(id);
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
-    let row = ui.interact(rect, id, egui::Sense::click());
+    let row = ui.interact(rect.expand2(INSET), id, egui::Sense::click());
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     row_background(ui, &row, 9.0);
     row.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -266,10 +259,9 @@ pub(super) fn text(
 }
 
 pub(super) fn bar(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
-    let palette = Palette::workspace(ui);
     let radius = rect.height() / 2.0;
     ui.painter()
-        .rect_filled(rect, radius, palette.secondary.gamma_multiply(0.12));
+        .rect_filled(rect, radius, Look::of(ui).overlay(0.08));
     let mut fill = rect;
     fill.set_width(rect.width() * fraction.clamp(0.0, 1.0));
     ui.painter().rect_filled(fill, radius, color);
@@ -288,7 +280,7 @@ pub(super) fn live_chip(ui: &Ui, left: egui::Pos2, text: &str, color: Color32) {
 }
 
 fn chip(ui: &Ui, left: egui::Pos2, text: &str, color: Color32, fill: Color32, indent: f32) -> f32 {
-    let font = FontId::proportional(9.5);
+    let font = desktop_look::font(ui, 9.5);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let size = vec2(galley.size().x + indent + 5.0, 15.0);
     let rect = Align2::LEFT_CENTER.anchor_size(left, size);
@@ -310,7 +302,7 @@ pub(super) struct BarRow<'a> {
     pub(super) share: &'a str,
 }
 
-const BAR_ROW: f32 = 27.0;
+pub(super) const BAR_ROW: f32 = 31.0;
 
 impl BarRow<'_> {
     pub(super) fn button(
@@ -319,15 +311,15 @@ impl BarRow<'_> {
         id: impl std::hash::Hash + std::fmt::Debug,
     ) -> egui::Response {
         let row = click_row(ui, id, BAR_ROW, &self.name());
-        self.paint(ui, row.rect);
+        self.paint(ui, row.rect.shrink2(INSET), row.id);
         row
     }
 
-    pub(super) fn label(&self, ui: &mut Ui) {
-        let size = vec2(ui.available_width(), BAR_ROW);
+    pub(super) fn label(&self, ui: &mut Ui, height: f32) {
+        let size = vec2(ui.available_width(), height);
         let (rect, row) = ui.allocate_exact_size(size, egui::Sense::hover());
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, self.name()));
-        self.paint(ui, rect);
+        self.paint(ui, rect, row.id);
     }
 
     fn name(&self) -> String {
@@ -338,16 +330,16 @@ impl BarRow<'_> {
             .join(" · ")
     }
 
-    fn paint(&self, ui: &Ui, rect: Rect) {
+    fn paint(&self, ui: &Ui, rect: Rect, id: egui::Id) {
         let palette = Palette::workspace(ui);
         let columns = Columns::new(rect);
         let y = rect.center().y;
         let (left, right) = (columns.name.min, columns.name.max);
         self.mark.paint(ui, pos2(left + 4.0, y), palette.text);
-        let font = FontId::proportional(12.0);
+        let font = desktop_look::font(ui, 12.0);
         let note = ui.painter().layout_no_wrap(
             self.note.to_owned(),
-            FontId::proportional(10.5),
+            desktop_look::font(ui, 10.5),
             palette.secondary,
         );
         let kept = if self.note.is_empty() {
@@ -367,13 +359,14 @@ impl BarRow<'_> {
         let at = Align2::LEFT_CENTER.anchor_size(pos2(label.right() + 6.0, y), note.size());
         ui.painter().galley(at.min, note, palette.secondary);
         let track = Rect::from_x_y_ranges(columns.bar, y - 2.5..=y + 2.5);
-        bar(ui, track, self.fraction, self.color);
+        let fraction = motion::bar(ui, id, self.fraction, motion::watched(ui));
+        bar(ui, track, fraction, self.color);
         for (range, value, font, color) in [
             (columns.value, self.value, font, palette.text),
             (
                 columns.share,
                 self.share,
-                FontId::proportional(11.0),
+                desktop_look::font(ui, 11.0),
                 palette.secondary,
             ),
         ] {
@@ -401,7 +394,6 @@ struct Columns {
 impl Columns {
     fn new(row: Rect) -> Self {
         const GAP: f32 = 10.0;
-        let row = row.shrink2(vec2(7.0, 0.0));
         let share = egui::Rangef::new(row.right() - 42.0, row.right());
         let value = egui::Rangef::new(share.min - GAP - 62.0, share.min - GAP);
         let rest = (value.min - row.left() - 2.0 * GAP).max(0.0);
@@ -475,13 +467,20 @@ pub(super) fn ghost_bar_row(ui: &Ui, rect: Rect, ghost: Ghost) {
     }
 }
 
-/// The two totals of a drawer with up to two smaller figures below.
-pub(super) fn summary(ui: &mut Ui, tokens: &str, cost: &str, details: &[(Text, Option<String>)]) {
+/// The two totals of a drawer with up to two smaller figures below. `partial` says that some of
+/// the tokens have no price.
+pub(super) fn summary(
+    ui: &mut Ui,
+    tokens: &str,
+    cost: &str,
+    partial: bool,
+    details: &[(Text, Option<String>)],
+) {
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
     egui::Frame::new()
         .fill(palette.card)
-        .stroke(egui::Stroke::new(1.0, line(palette)))
+        .stroke(egui::Stroke::new(1.0, line(ui)))
         .corner_radius(13)
         .inner_margin(egui::Margin::symmetric(16, 15))
         .show(ui, |ui| {
@@ -490,7 +489,7 @@ pub(super) fn summary(ui: &mut Ui, tokens: &str, cost: &str, details: &[(Text, O
             let pair = |ui: &mut Ui, height: f32, cells: &mut dyn FnMut(&mut Ui, usize)| {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
                 for cell in 0..2 {
-                    let left = rect.left() + cell as f32 * (half + 8.0);
+                    let left = rect.left() + cell as f32 * (half + 19.0);
                     let area = Rect::from_min_max(
                         pos2(left, rect.top()),
                         pos2(rect.left() + half * (cell + 1) as f32, rect.bottom()),
@@ -519,19 +518,20 @@ pub(super) fn summary(ui: &mut Ui, tokens: &str, cost: &str, details: &[(Text, O
                 let number = value.find(|c: char| c.is_ascii_digit() || c == '-');
                 let (symbol, number) = value.split_at(number.unwrap_or(0));
                 let mut job = egui::text::LayoutJob::default();
-                for (part, size, color) in [
-                    (symbol, size * 0.73, palette.secondary),
-                    (number, size, palette.text),
-                ] {
-                    let format = egui::TextFormat::simple(FontId::proportional(size), color);
-                    job.append(part, 0.0, format);
-                }
+                let gap = if symbol.is_empty() { 0.0 } else { 2.0 };
+                let small = size * 0.73;
+                let mut format = egui::TextFormat::simple(bold_font(ui, small), palette.secondary);
+                // Keeps the smaller symbol on the baseline of the number.
+                format.line_height = Some(small * 1.33 + (size - small) * 0.25);
+                job.append(symbol, 0.0, format);
+                let format = egui::TextFormat::simple(bold_font(ui, size), palette.text);
+                job.append(number, gap, format);
                 ui.add(egui::Label::new(job).truncate());
             });
             ui.painter().vline(
                 rect.left() + half,
                 rect.shrink2(vec2(0.0, 4.0)).y_range(),
-                (1.0, line(palette)),
+                (1.0, line(ui)),
             );
             let details: Vec<_> = details
                 .iter()
@@ -540,9 +540,9 @@ pub(super) fn summary(ui: &mut Ui, tokens: &str, cost: &str, details: &[(Text, O
             if details.is_empty() {
                 return;
             }
-            ui.add_space(13.0);
+            ui.add_space(17.0);
             ui.painter()
-                .hline(rect.x_range(), ui.cursor().top(), (1.0, line(palette)));
+                .hline(rect.x_range(), ui.cursor().top(), (1.0, line(ui)));
             ui.add_space(10.0);
             pair(ui, 16.0, &mut |ui, cell| {
                 if let Some((label, value)) = details.get(cell) {
@@ -554,24 +554,24 @@ pub(super) fn summary(ui: &mut Ui, tokens: &str, cost: &str, details: &[(Text, O
                 }
             });
         });
+    if partial {
+        ui.add_space(8.0);
+        ui.small(language.text(Text::DashboardActivityPartial));
+    }
 }
 
 /// Starts a part of the drawer below a line.
 pub(super) fn section(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
-    let palette = Palette::workspace(ui);
     ui.add_space(19.0);
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        ui.cursor().top(),
-        (1.0, line(palette)),
-    );
+    ui.painter()
+        .hline(ui.max_rect().x_range(), ui.cursor().top(), (1.0, line(ui)));
     ui.add_space(16.0);
     heading(ui, title, controls);
 }
 
 pub(super) fn heading(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(12.0).strong());
+        ui.label(bold(ui, title).size(12.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
     });
     ui.add_space(8.0);

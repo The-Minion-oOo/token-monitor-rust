@@ -6,6 +6,7 @@ use super::{
     show_range_summary,
 };
 use crate::desktop_locale;
+use crate::desktop_look;
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ByTool, DetailView, ModelTrends, Tool};
 use chrono::{Local, NaiveDate};
@@ -345,7 +346,7 @@ fn candle_chart(ui: &mut Ui, days: &[ChartDay], values: &[Option<u128>]) {
     let paint = ui.painter();
     let y = |value| plot.bottom() - plot.height() * value as f32 / scale as f32;
     let muted = palette.secondary.gamma_multiply(0.22);
-    let font = egui::FontId::proportional(9.0);
+    let font = desktop_look::font(ui, 9.0);
     for level in 0..=4 {
         let amount = scale * level / 4;
         paint.hline(plot.x_range(), y(amount), (1.0, muted));

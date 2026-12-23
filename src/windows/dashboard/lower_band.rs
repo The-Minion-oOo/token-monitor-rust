@@ -1,5 +1,5 @@
-use super::{Palette, Ui};
-use eframe::egui::{self, Rect, pos2, vec2};
+use crate::windows::data_card_frame;
+use eframe::egui::{self, Rect, Ui, pos2, vec2};
 use serde::Serialize;
 
 const GAP: f32 = 14.0;
@@ -15,7 +15,7 @@ pub(in crate::windows) struct LayoutEvidence {
 }
 
 pub(super) fn centered(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
-    let width = (ui.available_width() - GAP).clamp(0.0, 1336.0);
+    let width = ui.available_width().min(1336.0);
     ui.vertical_centered(|ui| {
         ui.allocate_ui_with_layout(
             vec2(width, 0.0),
@@ -87,15 +87,7 @@ fn panel_scope(ui: &mut Ui, name: &'static str, bounds: Rect) -> Ui {
 }
 
 fn start(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) -> egui::containers::frame::Prepared {
-    let palette = Palette::workspace(ui);
-    let frame = egui::Frame::new()
-        .fill(palette.card)
-        .stroke(egui::Stroke::new(
-            1.0,
-            palette.secondary.gamma_multiply(0.17),
-        ))
-        .corner_radius(9)
-        .inner_margin(egui::Margin::symmetric(18, 15));
+    let frame = data_card_frame(ui);
     let mut panel = frame.begin(ui);
     panel
         .content_ui

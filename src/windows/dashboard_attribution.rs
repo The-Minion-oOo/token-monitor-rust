@@ -4,6 +4,7 @@ use super::dashboard_details::Item;
 use super::dashboard_drawer::{self as drawer, BarRow, Mark};
 use super::{currency, detail_tokens, model_settings};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{bold, rows as controls};
 use crate::scanner_report::ModelUsage;
 use crate::usage::{ByTool, ModelReport, Tool, dashboard_token_parts};
 use eframe::egui::{self, RichText, Ui};
@@ -270,25 +271,26 @@ impl View {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(language.text(Text::DashboardAttribution));
+            ui.label(bold(ui, language.text(Text::DashboardAttribution)).size(12.0));
             if frame.total == Some(0) {
-                let empty = RichText::new(language.text(Text::DashboardNoUsage)).size(10.5);
+                let empty = RichText::new(language.text(Text::DashboardNoUsage)).size(11.0);
                 ui.label(empty.color(palette.secondary));
             }
-            for (metric, text) in [
-                (Metric::Tokens, Text::DashboardActivityTokens),
-                (Metric::Cost, Text::DashboardActivityCost),
-            ] {
-                ui.selectable_value(&mut self.metric, metric, language.text(text));
-            }
-            ui.separator();
-            for (group, text) in [
-                (Group::All, Text::DashboardAttributionAll),
-                (Group::Tools, Text::Tools),
-                (Group::Models, Text::Models),
-            ] {
-                ui.selectable_value(&mut self.group, group, language.text(text));
-            }
+            let metrics = [
+                (Metric::Tokens, language.text(Text::DashboardActivityTokens)),
+                (Metric::Cost, language.text(Text::DashboardActivityCost)),
+            ];
+            let groups = [
+                (Group::All, language.text(Text::DashboardAttributionAll)),
+                (Group::Tools, language.text(Text::Tools)),
+                (Group::Models, language.text(Text::Models)),
+            ];
+            let width = controls::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
+                + ui.spacing().item_spacing.x
+                + controls::segments_width(ui, 10.0, groups.map(|(_, name)| name));
+            controls::push_right(ui, width);
+            controls::segments(ui, 10.0, &mut self.metric, &metrics);
+            controls::segments(ui, 10.0, &mut self.group, &groups);
         });
 
         let tools = (Text::DashboardByTool, &frame.tools);
@@ -305,7 +307,7 @@ impl View {
         for (heading, rows) in groups {
             ui.add_space(12.0);
             let heading = language.text(heading).to_uppercase();
-            let heading = RichText::new(heading).size(10.0).strong();
+            let heading = bold(ui, heading).size(10.0);
             ui.label(heading.color(palette.secondary));
             ui.add_space(3.0);
             if rows.is_empty() && frame.total != Some(0) {
@@ -351,7 +353,7 @@ impl View {
                 Mark::Tool(tool),
                 conversations.map_or(0, |counts| counts[tool.index()]),
             ),
-            Key::Model(_) => (Mark::Swatch(color), 0),
+            Key::Model(ref model) => (Mark::model(model, color), 0),
         };
         let note = match sessions {
             0 => String::new(),

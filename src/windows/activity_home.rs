@@ -5,7 +5,7 @@ use super::{
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{Look, bold, icons};
+use crate::desktop_look::{self, Look, bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
@@ -261,7 +261,7 @@ fn draw_grid(
                         egui::pos2(left, rect.top() + GRID_HEIGHT + 16.0),
                         egui::Align2::LEFT_BOTTOM,
                         language.short_month(day.date),
-                        egui::FontId::proportional(9.0),
+                        desktop_look::font(ui, 9.0),
                         month,
                     );
                 }
@@ -456,7 +456,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
                 outer.left_bottom(),
                 egui::Align2::LEFT_BOTTOM,
                 tooltip(date, total, language, exact),
-                egui::FontId::proportional(10.0),
+                desktop_look::font(ui, 10.0),
                 palette.text,
             );
         } else {
@@ -479,7 +479,7 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
             egui::pos2(x, labels.top()),
             align,
             language.short_date(days[index].0),
-            egui::FontId::proportional(9.0),
+            desktop_look::font(ui, 9.0),
             palette.secondary,
         );
     }

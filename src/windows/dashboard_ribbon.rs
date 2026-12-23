@@ -1,6 +1,7 @@
 use super::appearance::Palette;
 use super::detail_tokens;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::{self, bold, bold_font};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, RichText, Ui};
@@ -316,11 +317,7 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
     let palette = Palette::workspace(ui);
     let total: u128 = parts.iter().sum();
     ui.add_space(19.0);
-    ui.label(
-        RichText::new(language.text(Text::RibbonAnatomy))
-            .size(12.0)
-            .strong(),
-    );
+    ui.label(bold(ui, language.text(Text::RibbonAnatomy)).size(12.0));
     ui.add_space(12.0);
     let ribbon = Ribbon::new(Some(RibbonGrouping::Tokens), Some(parts), None);
     let (rect, _) =
@@ -334,12 +331,12 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
             .rect_filled(segment, 1.0, slice.color(true, palette));
         left = right + 2.0;
     }
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     for (part, tokens) in TokenPart::ALL.into_iter().zip(parts) {
         if tokens == 0 {
             continue;
         }
-        let size = egui::vec2(ui.available_width(), 27.0);
+        let size = egui::vec2(ui.available_width(), 29.0);
         let (row, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         let label = language.text(part.label());
         let count = units.compact_count(tokens, language);
@@ -354,31 +351,32 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
             egui::Vec2::splat(8.0),
         );
         paint.rect_filled(swatch, 2.0, part.color(palette.dark, true, palette));
-        for (x, align, text, size, color) in [
+        let font = desktop_look::font(ui, 12.0);
+        for (x, align, text, font, color) in [
             (
                 row.left() + 16.0,
                 egui::Align2::LEFT_CENTER,
                 label,
-                12.0,
+                font,
                 palette.text,
             ),
             (
                 row.right() - 57.0,
                 egui::Align2::RIGHT_CENTER,
                 &count,
-                12.0,
+                bold_font(ui, 12.0),
                 palette.text,
             ),
             (
                 row.right(),
                 egui::Align2::RIGHT_CENTER,
                 &share,
-                11.5,
+                desktop_look::font(ui, 11.5),
                 palette.secondary,
             ),
         ] {
             let at = egui::pos2(x, row.center().y);
-            paint.text(at, align, text, egui::FontId::proportional(size), color);
+            paint.text(at, align, text, font, color);
         }
     }
 }

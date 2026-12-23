@@ -11,6 +11,7 @@ use super::{
     dashboard_work, data_card, format_rate, home, model_chart,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{bold, rows};
 use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::DerivedRange;
 use crate::projects::{Project, ProjectReport};
@@ -79,32 +80,34 @@ impl Overview {
     }
 
     fn stage_controls(&mut self, ui: &mut Ui, stage: Stage, metric: Metric) {
+        let language = desktop_locale::language(ui);
+        let stages = [
+            (Stage::Flow, Text::DashboardActivityFlow),
+            (Stage::Activity3d, Text::DashboardActivity3d),
+            (Stage::Activity2d, Text::DashboardActivity2d),
+        ]
+        .map(|(value, label)| (value, language.text(label)));
+        let metrics = [
+            (Metric::Tokens, Text::DashboardActivityTokens),
+            (Metric::Cost, Text::DashboardActivityCost),
+        ]
+        .map(|(value, label)| (value, language.text(label)));
+        let (mut stage, mut metric) = (stage, metric);
         ui.horizontal_wrapped(|ui| {
-            for (value, label) in [
-                (Stage::Flow, Text::DashboardActivityFlow),
-                (Stage::Activity3d, Text::DashboardActivity3d),
-                (Stage::Activity2d, Text::DashboardActivity2d),
-            ] {
-                if ui
-                    .selectable_label(value == stage, desktop_locale::text(ui, label))
-                    .clicked()
-                {
-                    self.requested_stage = Some(value);
-                }
+            let mut width = rows::segments_width(ui, 10.0, stages.map(|(_, name)| name));
+            let activity = stage.is_activity();
+            if activity {
+                let title = language.text(Text::DashboardActivityTitle);
+                ui.label(bold(ui, title).size(12.0));
+                width += rows::segments_width(ui, 10.0, metrics.map(|(_, name)| name))
+                    + ui.spacing().item_spacing.x;
             }
-            if stage.is_activity() {
-                ui.separator();
-                for (value, label) in [
-                    (Metric::Tokens, Text::DashboardActivityTokens),
-                    (Metric::Cost, Text::DashboardActivityCost),
-                ] {
-                    if ui
-                        .selectable_label(value == metric, desktop_locale::text(ui, label))
-                        .clicked()
-                    {
-                        self.requested_metric = Some(value);
-                    }
-                }
+            rows::push_right(ui, width);
+            if activity && rows::segments(ui, 10.0, &mut metric, &metrics) {
+                self.requested_metric = Some(metric);
+            }
+            if rows::segments(ui, 10.0, &mut stage, &stages) {
+                self.requested_stage = Some(stage);
             }
         });
     }
@@ -652,7 +655,6 @@ impl OverviewFrame {
                             let metric = preferences.activity_metric.unwrap_or_default();
                             overview.stage_controls(ui, stage, metric);
                             if stage.is_activity() {
-                                ui.strong(desktop_locale::text(ui, Text::DashboardActivityTitle));
                                 if let Some(activity) = &self.activity {
                                     overview.activity.draw(
                                         ui,

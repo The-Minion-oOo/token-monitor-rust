@@ -4909,15 +4909,15 @@ fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
 }
 
 fn data_card_frame(ui: &Ui) -> egui::Frame {
-    let palette = Palette::workspace(ui);
+    let look = Look::of(ui);
     egui::Frame::new()
-        .fill(palette.card)
-        .stroke(egui::Stroke::new(
-            1.0,
-            palette.secondary.gamma_multiply(0.17),
+        .fill(look.overlay(0.0208))
+        .stroke(egui::Stroke::new(1.0, look.line(0.085)))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(
+            if ui.available_width() > 420.0 { 18 } else { 13 },
+            15,
         ))
-        .corner_radius(9)
-        .inner_margin(13)
 }
 
 fn tool_summary(ui: &mut Ui, totals: ByTool<u128>, tools: ToolRows) {
@@ -5501,6 +5501,23 @@ mod tests {
             for (source, focused) in [(1, true), (2, false)] {
                 publish.send(scan(9_000 + 100 * source)).unwrap();
                 assert!(settles(&mut app, focused), "{page:?} after new usage");
+            }
+        }
+
+        // The test context draws the Dashboard window inside the main one.
+        app.open_dashboard_window(&ctx);
+        for pane in [
+            dashboard_window::Pane::Overview,
+            dashboard_window::Pane::Trends,
+            dashboard_window::Pane::Subscriptions,
+        ] {
+            app.dashboard_window.set_pane(&ctx, pane);
+            app.sync_detail_visibility(&ctx);
+            assert!(settles(&mut app, true), "{pane:?}");
+            assert!(app.dashboard_window.has_frame(), "{pane:?}");
+            for (source, focused) in [(3, true), (4, false)] {
+                publish.send(scan(9_000 + 100 * source)).unwrap();
+                assert!(settles(&mut app, focused), "{pane:?} after new usage");
             }
         }
     }

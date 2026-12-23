@@ -3,6 +3,7 @@ use super::currency;
 use super::dashboard_trends::{Controls, Graph, candles, legend_rows};
 use super::{Aliases, ChartDay, ModelChart, TrendBreakdown, data_card, history_date, model_label};
 use crate::desktop_locale::{self, Language};
+use crate::desktop_look;
 use crate::desktop_ui::compact_tokens;
 use crate::hub::history::dashboard::trends::TrendAmount;
 use crate::usage::{ModelReport, ModelUsage, OTHER_MODELS, Tool};
@@ -470,7 +471,7 @@ fn price_chart(
     }
     let language = desktop_locale::language(ui);
     let palette = Palette::workspace(ui);
-    let axis_font = egui::FontId::proportional(9.0);
+    let axis_font = desktop_look::font(ui, 9.0);
     let mut labels = Vec::new();
     let levels = if peak > 0.0 { 4 } else { 0 };
     for level in 0..=levels {
