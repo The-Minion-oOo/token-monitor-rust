@@ -1565,18 +1565,18 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 | Light | ![Javis General settings in Light mode](assets/windows-matched/look-general-javis.jpg) | ![Rust General settings in Light mode](assets/windows-matched/look-general-rust.jpg) |
 | Dark | ![Javis Appearance settings in Dark mode](assets/windows-matched/look-appearance-javis.jpg) | ![Rust Appearance settings in Dark mode](assets/windows-matched/look-appearance-rust.jpg) |
 
-- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, the app uses the fonts it had before. No font files were added.
-- Icons are drawn from the same open icon sets as Javis. Their licenses are in the app’s third-party notices.
+- Text uses the Consolas installed with Windows, with its own bold face for headings. The token total uses Segoe UI Semibold. If a font is missing, damaged, or larger than 32 MiB, the app uses the fonts it had before. No font files were added.
+- Icons are drawn from the same open icon sets as Javis, and a few are his own. The app’s third-party notices list where each one came from, with the Token Monitor license.
 - Each section uses the same cards, switches, segmented choices, menus, and muted notes. **Models and pricing** is now part of **Collection**. The Discord application ID is under **Application ID and details**.
 - **Main Window**, **Edge**, **Bubble**, and **Tray** share one row, and the dot shows which surface is on.
-- Estimated costs use four decimals below $10 and no currency code, as in Javis. Exports and the prices you enter for plans and top-ups are unchanged.
+- Estimated costs use four decimals below $10 and no currency code, as in Javis. An estimate too small for that shows `$0.0000` as in Javis, with the amount in its tooltip. Exports and the prices you enter for plans and top-ups are unchanged. [Display currency](WINDOWS_DISPLAY_CURRENCY.md)
 - **Refresh** appears beside the Settings button when the pointer or keyboard focus reaches it, and stays there while Settings is open.
 
 These parts are still different:
 
 - Collection has no per-tool **Track** list, search, or health summary, and AI Tool Limits lists only Codex and Claude Code.
 - Main has 13 views, where Javis has 10 in another order. Home sections have no options of their own or vendor colors.
-- Appearance has no interface or display font choice.
+- Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download or update status, and About has no star button.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
 - Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
@@ -1584,6 +1584,6 @@ These parts are still different:
 
 Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
 
-The ring beside a running session turns only while the session is running and its row is on screen. It stops when the window is hidden or Settings covers it.
+The ring beside a running session moves ten steps a second, where Javis moves it 30. It turns only while the window has focus and the row is on screen, because each step draws the whole window again. It holds still in the background, when Settings covers it, and when Windows animations are off.
 
-For a capture with a generated profile, start the app with `--benchmark` and send `capture <full path>.png` on standard input. The app saves its own frame, so the window can stay behind others or on another desktop.
+For a capture with a generated profile, start the app with `--benchmark` and send `capture <full path>.png` on standard input. The app saves its own frame, so the window can stay behind others or on another desktop. It only writes new files.
