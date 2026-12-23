@@ -1466,7 +1466,6 @@ Rust keeps its extra source folders, the CatPaw switch, and a range for each exp
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
 - Javis lists the tools it found in WSL. Rust shows only the switch.
 - Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
-- The Rust text in this section is in English for every language setting.
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:
 
@@ -1499,7 +1498,6 @@ These parts are still different:
 - The other tools in Rust are checked by hand and have no switch here.
 - Javis can search providers and drag them into order. Rust orders its views in **Main** and the Dashboard providers in the Dashboard settings.
 - Account panels for each provider need live sign-ins, so I left them out of this comparison.
-- The Rust text in this section is in English for every language setting.
 
 **Open Codex limits** and **Open Claude Code limits** go to each page. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-limits` on standard input.
 
@@ -1526,7 +1524,6 @@ These parts are still different:
 - Javis keeps top-ups in the same form. Rust keeps them on the **Top-ups and balances** page, which also records balances.
 - Javis can keep the list on a Hub and compare it with other devices. Rust keeps it in the local profile.
 - Dates use YYYY-MM-DD in Rust, and plan prices include the currency code.
-- The Rust text in this section is in English for every language setting.
 
 **Open subscriptions** and **Open top-ups and balances** go to the full pages. Settings opens on this section again when you come back. For a capture with a generated profile, start the app with `--benchmark` and send `settings-subscriptions` on standard input.
 
@@ -1581,5 +1578,12 @@ These parts are still different:
 - Main has 13 views, where Javis has 10 in another order. Home sections have no options of their own or vendor colors.
 - Appearance has no interface or display font choice.
 - General has no automatic download or update status, and About has no star button.
-- **Status** and **Import** are separate sections in Rust, and the window has a maximize button.
-- Multi-device Sync and Plugins have the new section headers. Their contents still use the earlier layout.
+- **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
+- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. It has no **Device ID** field. **Share local usage with this Hub** and **Address** are only in Rust.
+- Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
+
+Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. The tray menu, its hover text, and the other pages still have some English. A test draws the sections in every language at the largest text size inside a 340-point window. It leaves out Tray and hosting a Hub, so I checked those in captures.
+
+The ring beside a running session turns only while the session is running and its row is on screen. It stops when the window is hidden or Settings covers it.
+
+For a capture with a generated profile, start the app with `--benchmark` and send `capture <full path>.png` on standard input. The app saves its own frame, so the window can stay behind others or on another desktop.
