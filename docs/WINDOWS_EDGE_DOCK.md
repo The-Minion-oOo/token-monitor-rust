@@ -10,6 +10,8 @@ The dock uses the same usage and pricing reports as Home. The quota card shows r
 
 [Current Windows settings](assets/windows-settings-edge-dock.jpg)
 
+![Today cards before and after the row fix, with 3, 7 and 11 tools.](assets/windows-edge-dock-card-rows.png)
+
 ## Compare with Javis
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
