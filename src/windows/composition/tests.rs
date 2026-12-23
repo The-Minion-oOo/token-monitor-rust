@@ -302,19 +302,53 @@ fn the_editor_lists_the_options_of_each_style() {
         });
         let shows = |label: &str| labels.contains_key(label);
         let double = item.style.is_double();
-        assert_eq!(shows("Second row"), double, "{:?}", item.style);
-        assert_eq!(shows("Font"), item.style.is_text());
+        assert_eq!(
+            shows("Value 2") || shows("Bar 2"),
+            double,
+            "{:?}",
+            item.style
+        );
+        assert_eq!(shows("Typeface"), item.style.is_text());
         assert_eq!(
             shows("AI tool"),
             item.shown_rows()[..]
                 .iter()
                 .any(|row| row.metric.is_limit())
         );
-        assert_eq!(shows("Decimals"), item.style == Style::Cost);
+        assert_eq!(shows("Decimal places"), item.style == Style::Cost);
     }
     let full = vec![Item::new(Style::Dot); MAX_ITEMS];
-    let labels = drawn(|ui| assert_eq!(editor(ui, "test", &full, &[]), None));
+    let labels = drawn(|ui| assert_eq!(editor(ui, "test", &full, &[], &[]), None));
     assert!(!labels["Add display item"]);
+}
+
+#[test]
+fn every_option_fits_a_narrow_window_in_every_language() {
+    use crate::desktop_locale::{Language, Settings};
+    let root = tempfile::tempdir().unwrap();
+    for language in Language::CHOICES {
+        let ctx = egui::Context::default();
+        let mut locale = Settings::open(root.path(), &ctx, true);
+        assert!(locale.choose(language, &ctx));
+        // A 340-point window less the margins around a card's own rows.
+        let size = egui::vec2(250.0, 4000.0);
+        for item in every_style() {
+            for _ in 0..2 {
+                let mut width = 0.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    item.clone().options(ui, &[]);
+                    editor(ui, "fit", std::slice::from_ref(&item), &[], &[]);
+                    width = ui.min_rect().right();
+                });
+                output.textures_delta.clear();
+                assert!(width <= size.x + 0.5, "{language:?} {item:?} {width}");
+            }
+        }
+    }
 }
 
 /// A list of three texts edited with the pointer and the keyboard.
@@ -348,7 +382,7 @@ impl Typed {
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| {
-            if let Some(edited) = editor(ui, "typed", &self.items, &[]) {
+            if let Some(edited) = editor(ui, "typed", &self.items, &[], &[]) {
                 self.items = edited;
             }
         });
@@ -363,7 +397,7 @@ impl Typed {
             .filter_map(|node| node.bounds())
             .map(|at| egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0))
             .collect();
-        centers.sort_by(|a, b| a.y.total_cmp(&b.y));
+        centers.sort_by(|a, b| a.x.total_cmp(&b.x));
         centers
     }
 
@@ -438,7 +472,7 @@ fn typed_text_stays_with_its_item_wherever_the_next_click_lands() {
         }
     }
     let mut list = start();
-    list.click("Remove Custom text", 1);
+    list.click("Remove", 0);
     assert_eq!(list.texts(), ["one", "three"]);
     list.click("Custom text", 1);
     list.click("", 0);
@@ -454,8 +488,8 @@ fn typed_text_stays_with_its_item_wherever_the_next_click_lands() {
 
     let mut list = start();
     list.frame(vec![], "");
-    let grips = list.frame(vec![], "Reorder Custom text");
-    list.drag(grips[1], grips[2] + egui::vec2(0.0, 3.0));
+    let grips = list.frame(vec![], "Custom text");
+    list.drag(grips[1], grips[2] + egui::vec2(3.0, 0.0));
     assert_eq!(list.texts(), ["one", "three", "two!"]);
 }
 

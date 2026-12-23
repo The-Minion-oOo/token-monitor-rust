@@ -431,7 +431,7 @@ impl Dock {
                 let quota = limit_readings::find(quotas, Provider::CODEX);
                 let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
                 if windows.peek().is_none() {
-                    ui.label("No recent quota reading.");
+                    ui.label(phrase(ui, "No recent quota reading."));
                 }
                 for window in windows {
                     ui.label(window.brief(limit_settings::show_used(ui.ctx())));

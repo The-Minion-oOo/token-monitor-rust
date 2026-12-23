@@ -3,7 +3,8 @@
 
 mod draw;
 
-use crate::desktop_look::rows::{choices, menu, note};
+use crate::desktop_locale::{fill, phrase};
+use crate::desktop_look::rows::{self, choices, menu, note};
 pub(super) use draw::{Look, Picture, fit, picture};
 
 use super::{
@@ -12,7 +13,7 @@ use super::{
     compact_tokens, currency,
     limit_readings::{self, Choice, Provider, Quota, Window},
     limit_settings, ordered_rows,
-    surface_facts::{self, Facts},
+    surface_facts::{self, Facts, period_name},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Ui};
@@ -123,7 +124,7 @@ impl Style {
             ],
         ),
         (
-            "Bars",
+            "Quota",
             &[
                 (Self::SingleBar, "Single quota bar"),
                 (Self::DoubleBar, "Double quota bar"),
@@ -352,14 +353,14 @@ impl Item {
     fn options(&mut self, ui: &mut Ui, quotas: &[Quota]) {
         let style = self.style;
         match style {
-            Style::AppIcon => note(ui, "Shows the Token Monitor icon."),
+            Style::AppIcon => (),
             Style::Spacer | Style::Dot => {
                 let sizes = [
                     (Size::Narrow, "Narrow"),
                     (Size::Regular, "Regular"),
                     (Size::Wide, "Wide"),
                 ];
-                choices(ui, "Width", &mut self.size, &sizes);
+                choices(ui, "Spacing", &mut self.size, &sizes);
             }
             _ => {
                 let double = style.is_double();
@@ -370,25 +371,30 @@ impl Item {
                     .enumerate()
                 {
                     if double {
-                        ui.strong(["First row", "Second row"][index]);
+                        let title = if style == Style::DoubleBar {
+                            "Bar {number}"
+                        } else {
+                            "Value {number}"
+                        };
+                        note(ui, fill(ui, title, &[("number", &(index + 1))]));
                     }
                     ui.push_id(index, |ui| row.options(ui, style, quotas));
                 }
             }
         }
         if style == Style::SingleBar || (style.is_double() && style != Style::DoubleCustomText) {
+            let tool = |number: u8| fill(ui, "Value {number} AI tool", &[("number", &number)]);
+            let [first, second] = [tool(1), tool(2)];
+            let first = if style.is_double() {
+                &first
+            } else {
+                "AI tool icon"
+            };
             let icons = [
-                (
-                    RowIcon::First,
-                    if style == Style::SingleBar {
-                        "Tool"
-                    } else {
-                        "First row"
-                    },
-                ),
-                (RowIcon::Second, "Second row"),
+                (RowIcon::First, first),
+                (RowIcon::Second, &second),
                 (RowIcon::App, "Token Monitor"),
-                (RowIcon::None, "None"),
+                (RowIcon::None, "No icon"),
             ];
             let single =
                 |(icon, _): &(RowIcon, &str)| style.is_double() || *icon != RowIcon::Second;
@@ -405,12 +411,12 @@ impl Item {
                 choices(ui, "Alignment", &mut self.align, &sides);
             }
             let faces = [
-                (Typeface::Normal, "Normal"),
+                (Typeface::Normal, "Standard"),
                 (Typeface::Condensed, "Condensed"),
                 (Typeface::MenuBar, "Menu bar"),
-                (Typeface::Mono, "Mono"),
+                (Typeface::Mono, "Compact mono"),
             ];
-            choices(ui, "Font", &mut self.typeface, &faces);
+            choices(ui, "Typeface", &mut self.typeface, &faces);
         }
         self.normalize();
     }
@@ -432,18 +438,18 @@ pub(super) fn pick<T: Copy + PartialEq>(
 impl Row {
     fn options(&mut self, ui: &mut Ui, style: Style, quotas: &[Quota]) {
         if style == Style::DoubleInfo {
-            pick(ui, "Shows", &mut self.metric, &Metric::ALL);
+            pick(ui, "Format", &mut self.metric, &Metric::ALL);
         }
         match self.metric {
             Metric::Text => {
-                let label = ui.label("Text");
-                let edit = egui::TextEdit::singleline(&mut self.text).char_limit(MAX_TEXT);
-                let mut output = edit.show(ui);
-                let field = output.response.response.labelled_by(label.id);
-                if !field.has_focus() {
+                let text = rows::text_edit(&mut self.text).char_limit(MAX_TEXT);
+                let field = rows::field(ui, "Text", text);
+                if !field.has_focus()
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id)
+                {
                     // Another item can use this field next. Undo must not bring this text back.
-                    output.state.clear_undoer();
-                    output.state.store(ui.ctx(), field.id);
+                    state.clear_undoer();
+                    state.store(ui.ctx(), field.id);
                 }
             }
             Metric::LiveRate => {
@@ -452,10 +458,10 @@ impl Row {
             }
             Metric::Tokens | Metric::Cost => {
                 let periods =
-                    TokenPeriod::CHOICES.map(|period| (period, period.usage_period().label()));
-                choices(ui, "Usage range", &mut self.period, &periods);
+                    TokenPeriod::CHOICES.map(|period| (period, period_name(period.usage_period())));
+                choices(ui, "Period", &mut self.period, &periods);
                 if self.metric == Metric::Cost {
-                    let formats = [(false, "Compact"), (true, "Full")];
+                    let formats = [(false, "Compact"), (true, "Full number")];
                     choices(ui, "Cost format", &mut self.full_cost, &formats);
                     let digits = [
                         (None, "Automatic"),
@@ -463,7 +469,7 @@ impl Row {
                         (Some(1), "1"),
                         (Some(2), "2"),
                     ];
-                    choices(ui, "Decimals", &mut self.decimals, &digits);
+                    choices(ui, "Decimal places", &mut self.decimals, &digits);
                 }
             }
             Metric::Percent | Metric::PercentReset | Metric::Reset => {
@@ -483,7 +489,7 @@ impl Row {
                         (Value::Remaining, "Remaining"),
                         (Value::Used, "Used"),
                     ];
-                    choices(ui, "Value", &mut self.value, &values);
+                    choices(ui, "Display", &mut self.value, &values);
                 }
             }
         }
@@ -532,76 +538,93 @@ fn normalized(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// Returns the edited list.
+/// Returns the edited list. `parts` are what the items draw now.
 pub(super) fn editor(
     ui: &mut Ui,
     salt: &str,
     items: &[Item],
+    parts: &[Part],
     quotas: &[Quota],
 ) -> Option<Vec<Item>> {
     let mut next = items.to_vec();
-    ordered_rows::compose(
-        ui,
+    let marks = parts.iter().enumerate().map_while(|(index, part)| {
+        let part = std::slice::from_ref(part);
+        let (texture, size) = texture(ui, (salt, index), part, 18.0, picture)?;
+        Some(ordered_rows::Mark::Picture(texture, size))
+    });
+    let composer = ordered_rows::Composer {
         salt,
+        title: "Live preview",
+        hint: "Drag to reorder · Click to configure",
+        empty: "Add your first item",
+        add: "Add display item",
+        reset: false,
+        down: false,
+        limit: MAX_ITEMS,
+        marks: marks.collect(),
+    };
+    composer.show(
+        ui,
         &mut next,
         |item| item.style.label(),
         |ui, item| item.options(ui, quotas),
-    );
-    note(
-        ui,
-        if items.is_empty() {
-            "Add your first item"
-        } else {
-            "Drag to reorder. Click an item to configure it."
+        |ui| {
+            let hint = "Choose an appearance first. You can set its data after it is added.";
+            note(ui, hint);
+            let groups = Style::GROUPS.map(|(group, styles)| (group, styles.to_vec()));
+            ordered_rows::additions(ui, 2, &groups).map(Item::new)
         },
     );
-    ui.add_enabled_ui(items.len() < MAX_ITEMS, |ui| {
-        ui.menu_button("Add display item", |ui| {
-            for (group, styles) in Style::GROUPS {
-                ui.small(group);
-                for (style, label) in styles {
-                    if ui.button(*label).clicked() {
-                        next.push(Item::new(*style));
-                        ui.close();
-                    }
-                }
-            }
-        })
-    });
     (next != items).then_some(next)
 }
 
-/// Shows what the surface draws. The texture changes with its content.
-pub(super) fn preview(
-    ui: &mut Ui,
-    salt: &str,
+type Draw = fn(&[Part], i32, Look) -> Option<Picture>;
+
+/// The picture of `parts` at a height in points. It is drawn again when they change.
+fn texture(
+    ui: &Ui,
+    salt: impl egui::AsIdSalt,
     parts: &[Part],
-    draw: fn(&[Part], i32, Look) -> Option<Picture>,
-) {
+    height: f32,
+    draw: Draw,
+) -> Option<(egui::TextureId, egui::Vec2)> {
     type Shown = (Vec<Part>, Look, i32, egui::TextureHandle);
     let look = Look::on_card(Palette::active(ui.ctx()));
     let scale = ui.ctx().pixels_per_point();
-    let height = (24.0 * scale).round() as i32;
-    let id = ui.make_persistent_id((salt, "preview"));
+    let height = (height * scale).round() as i32;
+    let id = ui.make_persistent_id(salt);
     let shown = ui.data(|data| data.get_temp::<Shown>(id));
     let shown = shown.filter(|(old, old_look, old_height, _)| {
         old == parts && *old_look == look && *old_height == height
     });
-    let shown = shown.or_else(|| {
+    let (_, _, _, texture) = shown.or_else(|| {
         let picture = draw(parts, height, look)?;
         let size = [picture.width as usize, picture.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, picture.pixels.as_flattened());
         let texture = ui
             .ctx()
-            .load_texture(salt, image, egui::TextureOptions::NEAREST);
+            .load_texture("readout", image, egui::TextureOptions::NEAREST);
         let shown = (parts.to_vec(), look, height, texture);
         ui.data_mut(|data| data.insert_temp(id, shown.clone()));
         Some(shown)
-    });
-    ui.label("Live preview");
-    if let Some((_, _, _, texture)) = shown {
-        let size = texture.resolution_vec2() / scale;
-        ui.add(egui::Image::new((texture.id(), size)).shrink_to_fit());
+    })?;
+    Some((texture.id(), texture.resolution_vec2() / scale))
+}
+
+/// The mark of a provider, as every surface draws it.
+pub(super) fn provider_mark(ui: &Ui, provider: Provider) -> Option<ordered_rows::Mark> {
+    let part = [Part::Icon(Mark::Tool(provider))];
+    let (texture, size) = texture(ui, ("mark", provider.label()), &part, 16.0, picture)?;
+    Some(ordered_rows::Mark::Picture(texture, size))
+}
+
+/// Shows what the surface draws.
+pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], draw: Draw) {
+    ui.label(phrase(ui, "Live preview"));
+    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw) {
+        ordered_rows::strip(ui, |ui| {
+            ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+        });
     }
 }
 

@@ -62,7 +62,7 @@ The timing tests use the same pointer states and elapsed times as Javis v0.109.0
 
 ### Items
 
-A new dock starts with Today, Sessions, and Quota. In **Items & indicators**, use **Add item** for more, drag a grip or press the arrow keys to reorder, and click a name for its options. **Reset** goes back to the first three.
+A new dock starts with Today, Sessions, and Quota. **Items & indicators** shows them as a small rail with the options of the chosen item beside it. Click **+** for more, and drag an item or press the up and down arrow keys to reorder. **Reset** goes back to the first three.
 
 | Item | Rail | Card | Options |
 | --- | --- | --- | --- |

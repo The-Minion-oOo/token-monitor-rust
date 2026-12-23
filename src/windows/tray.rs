@@ -5,12 +5,12 @@ use super::{
     composition::{self, Drawn, Look, Mark, Part, Reader, Typing},
     currency, dashboard_backdrop, dispatch, edge_dock, format_tokens, icon_pixels,
     limit_readings::{self, Provider, Quota},
-    limit_settings, profile_json,
+    limit_settings, ordered_rows, profile_json,
     surface::Rect,
-    surface_facts::Facts,
+    surface_facts::{Facts, period_name},
 };
 use crate::desktop_locale::phrase;
-use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
+use crate::desktop_look::rows::{self, card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
@@ -366,7 +366,7 @@ impl Settings {
         self.items.clone().unwrap_or_else(composition::first_items)
     }
 
-    fn ui(&mut self, ui: &mut Ui, rows: &[String], parts: &[Part], quotas: &[Quota]) -> bool {
+    fn ui(&mut self, ui: &mut Ui, lines: &[String], parts: &[Part], quotas: &[Quota]) -> bool {
         let previous = (self.saved, self.items.clone());
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
@@ -381,15 +381,18 @@ impl Settings {
             );
         }
         if next.display_preset().is_none() {
-            if let Some(edited) = composition::editor(ui, "tray-items", &self.items(), quotas) {
+            if let Some(edited) =
+                composition::editor(ui, "tray-items", &self.items(), parts, quotas)
+            {
                 items = Some(edited);
             }
             note(
                 ui,
                 "The tray icon is small, so one to three items work best.",
             );
-            ui.strong("Tooltip and menu");
-            let periods = PERIODS.map(|period| (period, period.label()));
+            rows::rule(ui);
+            note(ui, "Tooltip and menu");
+            let periods = PERIODS.map(|period| (period, period_name(period)));
             chosen |= choices(ui, "Usage range", &mut next.period, &periods);
             switch_row(ui, "Show tokens", &mut next.tokens);
             switch_row(ui, "Show estimated cost", &mut next.cost);
@@ -419,16 +422,23 @@ impl Settings {
         if let Some(message) = self.message {
             ui.label(phrase(ui, message));
         }
-        if self.saved.drawn.is_some() {
-            composition::preview(ui, "tray", parts, composition::fit);
-        } else {
-            ui.label(phrase(ui, "Live preview"));
+        match self.saved.drawn {
+            Some(Drawn::Custom) => (),
+            Some(_) => composition::preview(ui, "tray", parts, composition::fit),
+            None => {
+                ui.label(phrase(ui, "Live preview"));
+            }
         }
-        if rows.is_empty() && self.saved.drawn.is_none() {
-            ui.monospace(phrase(ui, "Icon only"));
-        }
-        for row in rows {
-            ui.monospace(row);
+        let empty = lines.is_empty() && self.saved.drawn.is_none();
+        if empty || !lines.is_empty() {
+            ordered_rows::strip(ui, |ui| {
+                if empty {
+                    ui.label(phrase(ui, "Icon only"));
+                }
+                for line in lines {
+                    ui.label(line);
+                }
+            });
         }
         note(
             ui,

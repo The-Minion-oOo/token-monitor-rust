@@ -78,12 +78,8 @@ pub(crate) fn node(
             let line = Stroke::new(1.0, look.tint(color, 0.3));
             painter.circle(ring.center(), 14.5, look.tint(color, 0.12), line);
         } else {
-            let points: Vec<_> = (0..=48)
-                .map(|step| step as f32 * std::f32::consts::TAU / 48.0)
-                .map(|angle| ring.center() + 14.5 * egui::Vec2::angled(angle))
-                .collect();
             let line = Stroke::new(1.0, look.line(0.4));
-            painter.extend(egui::Shape::dashed_line(&points, line, 3.0, 2.5));
+            dashed_ring(painter, ring.center(), 14.5, line);
         }
         let mark = Rect::from_center_size(rect.center(), vec2(15.0, 15.0));
         paint(painter, icon, mark, color.unwrap_or(look.muted));
@@ -95,6 +91,14 @@ pub(crate) fn node(
         rect.bottom()
     })
     .inner
+}
+
+pub(crate) fn dashed_ring(painter: &egui::Painter, center: egui::Pos2, radius: f32, line: Stroke) {
+    let points: Vec<_> = (0..=48)
+        .map(|step| step as f32 * std::f32::consts::TAU / 48.0)
+        .map(|angle| center + radius * egui::Vec2::angled(angle))
+        .collect();
+    painter.extend(egui::Shape::dashed_line(&points, line, 3.0, 2.5));
 }
 
 /// The title of a [`node`] or of a plugin.

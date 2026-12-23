@@ -113,7 +113,7 @@ pub(super) enum Choice {
 impl Choice {
     pub(super) const ALL: [(Self, &str); 7] = [
         (Self::Primary, "Automatic"),
-        (Self::Secondary, "Second window"),
+        (Self::Secondary, "Secondary quota"),
         (Self::Session, "Session"),
         (Self::Daily, "Daily"),
         (Self::Weekly, "Weekly"),

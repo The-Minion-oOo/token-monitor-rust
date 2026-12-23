@@ -396,11 +396,11 @@ impl Bubble {
                 }
                 if next.drawn == Some(Drawn::Custom)
                     && let Some(items) =
-                        composition::editor(ui, "bubble-items", &next.items(), quotas)
+                        composition::editor(ui, "bubble-items", &next.items(), &self.parts, quotas)
                 {
                     next.items = Some(items);
                 }
-                if next.drawn.is_some() && next.enabled {
+                if next.enabled && next.drawn.is_some_and(|drawn| drawn != Drawn::Custom) {
                     composition::preview(ui, "bubble", &self.parts, composition::picture);
                 }
                 if ui

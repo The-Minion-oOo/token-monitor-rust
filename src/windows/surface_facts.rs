@@ -49,6 +49,19 @@ pub(super) fn rate(
     (value.unwrap_or_else(|| "—".into()), unit)
 }
 
+/// The name of a range in the layouts.
+pub(super) fn period_name(period: Period) -> &'static str {
+    match period {
+        Period::Today => "Today",
+        Period::Yesterday => "Yesterday",
+        Period::Week => "This week",
+        Period::Last7 => "Last 7 days",
+        Period::Last30 => "Last 30 days",
+        Period::Month => "This month",
+        Period::AllTime => "All time",
+    }
+}
+
 /// Reads a saved list and leaves out entries this version doesn't know.
 /// `None` when there is no list.
 pub(super) fn known_items<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>

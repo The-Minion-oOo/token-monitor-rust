@@ -5,15 +5,15 @@ use crate::desktop_look::rows::{choices, note, switch_row};
 use crate::usage::{ByTool, Session, Tool};
 use crate::windows::{
     Period, RangeUsage, compact_tokens,
-    composition::pick,
+    composition::{pick, provider_mark},
     currency, estimated_cost, format_tokens,
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, ordered_rows,
     sessions::cache_hit_label,
-    surface_facts::{self, Facts},
+    surface_facts::{self, Facts, period_name},
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{Color32, Ui};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -113,7 +113,10 @@ impl Item {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Usage { period, .. } => period.label(),
+            Self::Usage { period, .. } => match period {
+                Period::AllTime => "Total",
+                period => period_name(period),
+            },
             Self::LiveRate { .. } => "Live rate",
             Self::Sessions { .. } => "Sessions",
             Self::CacheHit => "Cache hit rate",
@@ -138,6 +141,25 @@ impl Item {
         }
     }
 
+    /// Its mark in Settings.
+    fn glyph(self) -> &'static str {
+        match self {
+            Self::Usage { period, .. } => match period {
+                Period::Today => "TODAY",
+                Period::Yesterday => "YDAY",
+                Period::Week => "WEEK",
+                Period::Last7 => "7D",
+                Period::Last30 => "30D",
+                Period::Month => "MONTH",
+                Period::AllTime => "TOTAL",
+            },
+            Self::LiveRate { .. } => "RATE",
+            Self::Sessions { .. } => "SESSIONS",
+            Self::CacheHit => "CACHE",
+            Self::Limits { provider, .. } => provider.short_label(),
+        }
+    }
+
     pub(super) fn shows_rate(self) -> bool {
         matches!(
             self,
@@ -156,7 +178,10 @@ impl Item {
     fn options(&mut self, ui: &mut Ui) {
         match self {
             Self::Usage { show_cost, .. } => {
-                note(ui, "The card breaks the total down by tool.");
+                note(
+                    ui,
+                    "Tokens with their cost beneath, across tracked tools. The card breaks it down by tool.",
+                );
                 switch_row(ui, "Show cost on the rail", show_cost);
             }
             Self::LiveRate { per_minute } => {
@@ -169,7 +194,7 @@ impl Item {
                 by_tool,
                 detail,
             } => {
-                note(ui, "Every tracked tool's sessions in one list.");
+                note(ui, "Every tracked tool’s sessions in one list.");
                 switch_row(ui, "Only show running sessions", running_only);
                 let layouts = [(false, "Single timeline"), (true, "Group by tool")];
                 choices(ui, "List layout", by_tool, &layouts);
@@ -187,11 +212,11 @@ impl Item {
                 show_usage,
                 show_sessions,
             } => {
-                pick(ui, "Quota window", window, &Choice::ALL);
                 if provider.tool().is_some() {
                     switch_row(ui, "Show token usage in card", show_usage);
                     switch_row(ui, "Show recent sessions in card", show_sessions);
                 }
+                pick(ui, "Quota window", window, &Choice::ALL);
             }
         }
     }
@@ -215,78 +240,55 @@ pub(super) fn editor(
     automatic: bool,
     quotas: &[Quota],
 ) -> Option<Option<Vec<Item>>> {
-    let mut reset = false;
     let mut next = items.to_vec();
-    ordered_rows::compose(
+    let marks = items.iter().map(|item| match item {
+        Item::Limits { provider, .. } => provider_mark(ui, *provider),
+        item => Some(ordered_rows::Mark::Text(item.glyph())),
+    });
+    let composer = ordered_rows::Composer {
+        salt: "dock-items",
+        title: "Items",
+        hint: "Drag to reorder · click to configure",
+        empty: "The dock is empty. Use + to add limits or usage.",
+        add: "Add item",
+        reset: !automatic,
+        down: true,
+        limit: MAX_ITEMS,
+        marks: marks.map_while(|mark| mark).collect(),
+    };
+    let reset = composer.show(
         ui,
-        "dock-items",
         &mut next,
         |item| item.name(),
         |ui, item| item.options(ui),
-    );
-    note(
-        ui,
-        if items.is_empty() {
-            "The dock is empty. Use Add item for limits or usage."
-        } else {
-            "Drag to reorder. Click an item to configure it."
+        |ui| {
+            let missing = |choices: Vec<Item>| -> Vec<_> {
+                let missing = |item: &Item| !items.iter().any(|other| other.same(*item));
+                let choices = choices.into_iter().filter(missing);
+                choices.map(|item| (item, item.name())).collect()
+            };
+            let limits = limit_readings::offered(quotas, None).into_iter();
+            let usage = Period::HOME.map(|period| Item::Usage {
+                period,
+                show_cost: true,
+            });
+            let rates = [Item::LiveRate { per_minute: false }, Item::CacheHit];
+            let sessions = Item::Sessions {
+                running_only: false,
+                by_tool: false,
+                detail: Detail::Tools,
+            };
+            let groups = [
+                ("Limits", missing(limits.map(Item::limits).collect())),
+                ("Usage", missing(usage.into_iter().chain(rates).collect())),
+                ("Sessions", missing(vec![sessions])),
+            ];
+            if groups.iter().all(|(_, items)| items.is_empty()) {
+                note(ui, "Everything available is already in the dock.");
+            }
+            ordered_rows::additions(ui, 1, &groups)
         },
     );
-    ui.horizontal(|ui| {
-        let missing = |item: Item| !items.iter().any(|other| other.same(item));
-        let groups = [
-            (
-                "Limits",
-                limit_readings::offered(quotas, None)
-                    .into_iter()
-                    .map(Item::limits)
-                    .filter(|item| missing(*item))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                "Usage",
-                Period::HOME
-                    .map(|period| Item::Usage {
-                        period,
-                        show_cost: true,
-                    })
-                    .into_iter()
-                    .chain([Item::LiveRate { per_minute: false }, Item::CacheHit])
-                    .filter(|item| missing(*item))
-                    .collect(),
-            ),
-            (
-                "Sessions",
-                [Item::Sessions {
-                    running_only: false,
-                    by_tool: false,
-                    detail: Detail::Tools,
-                }]
-                .into_iter()
-                .filter(|item| missing(*item))
-                .collect(),
-            ),
-        ];
-        ui.add_enabled_ui(items.len() < MAX_ITEMS, |ui| {
-            ui.menu_button("Add item", |ui| {
-                if groups.iter().all(|(_, items)| items.is_empty()) {
-                    ui.label("Everything available is already in the dock.");
-                }
-                for (name, items) in groups.iter().filter(|(_, items)| !items.is_empty()) {
-                    ui.small(*name);
-                    for item in items {
-                        if ui.button(item.name()).clicked() {
-                            next.push(*item);
-                            ui.close();
-                        }
-                    }
-                }
-            })
-        });
-        reset = ui
-            .add_enabled(!automatic, egui::Button::new("Reset"))
-            .clicked();
-    });
     if reset {
         Some(None)
     } else {
@@ -655,6 +657,7 @@ pub(super) mod tests {
         appearance::Palette,
         surface_facts::tests::{with_facts, with_partial_facts},
     };
+    use eframe::egui;
 
     pub(in crate::windows) fn style(show_used: bool, automatic: bool) -> Style {
         let root = tempfile::tempdir().unwrap();
@@ -909,7 +912,8 @@ pub(super) mod tests {
         click(&mut items, &mut automatic, "Claude Code");
         assert!(!automatic);
         assert_eq!(items[3], Item::limits(Provider::CLAUDE));
-        click(&mut items, &mut automatic, "Remove Sessions");
+        click(&mut items, &mut automatic, "Sessions");
+        click(&mut items, &mut automatic, "Remove");
         assert_eq!(items.len(), 3);
         click(&mut items, &mut automatic, "Today");
         click(&mut items, &mut automatic, "Show cost on the rail");
@@ -920,7 +924,7 @@ pub(super) mod tests {
                 show_cost: true
             }
         );
-        act(&mut items, &mut automatic, "Reorder Today", Action::Focus);
+        act(&mut items, &mut automatic, "Today", Action::Focus);
         let down = egui::Event::Key {
             key: egui::Key::ArrowDown,
             physical_key: None,
@@ -928,7 +932,7 @@ pub(super) mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        // A grip locks the arrow keys one frame after it gets the focus.
+        // An item locks the arrow keys one frame after it gets the focus.
         frame(&mut items, &mut automatic, vec![]);
         frame(&mut items, &mut automatic, vec![down.clone()]);
         assert_eq!(items[1].name(), "Today");
@@ -950,7 +954,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn dragging_a_grip_drops_the_item_where_it_is_released() {
+    fn a_dragged_item_drops_where_it_is_released() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut items = every_item();
@@ -981,7 +985,7 @@ pub(super) mod tests {
                     (bounds.y0 + bounds.y1) as f32 / 2.0,
                 )
             };
-            (center("Reorder Codex"), center("Reorder Yesterday"))
+            (center("Codex"), center("Yesterday"))
         };
         let (from, to) = frame(&mut items, vec![]);
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -1000,7 +1004,7 @@ pub(super) mod tests {
         let names: Vec<_> = items.iter().take(5).map(|item| item.name()).collect();
         assert_eq!(
             names,
-            ["Claude Code", "Today", "Yesterday", "Codex", "This Week"]
+            ["Claude Code", "Today", "Yesterday", "Codex", "This week"]
         );
     }
 

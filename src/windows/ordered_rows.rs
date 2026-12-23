@@ -1,6 +1,10 @@
+use super::appearance::Palette;
 use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::{icons, rows};
-use eframe::egui::{self, Key, Modifiers, Response, Sense, Ui};
+use crate::desktop_look::{Look, bold, icons, outlined, rows};
+use eframe::egui::{
+    self, Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
+};
 
 pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 28.0), Sense::click_and_drag());
@@ -121,87 +125,436 @@ pub(super) fn edit<const N: usize>(
     movement
 }
 
-/// A list to reorder by dragging or with the arrow keys. Clicking a name shows
-/// its options below it.
-pub(super) fn compose<T>(
-    ui: &mut Ui,
-    salt: &str,
-    items: &mut Vec<T>,
-    name: impl Fn(&T) -> &'static str,
-    mut options: impl FnMut(&mut Ui, &mut T),
-) {
-    let id = ui.make_persistent_id(salt);
-    let mut open: Option<usize> = ui.data(|data| data.get_temp(id)).flatten();
-    let mut moved = None;
-    let mut dropped = None;
-    let mut removed = None;
-    let mut centers = Vec::new();
-    let mut handles = Vec::new();
-    let filter = egui::EventFilter {
-        vertical_arrows: true,
-        ..Default::default()
-    };
-    for index in 0..items.len() {
-        ui.push_id(index, |ui| {
-            let label = name(&items[index]);
-            let row = ui.horizontal(|ui| {
-                let handle = grip(ui, &format!("Reorder {label}"));
-                handles.push(handle.id);
-                if handle.clicked() {
-                    handle.request_focus();
+/// How an item looks in a composer.
+pub(super) enum Mark {
+    Text(&'static str),
+    Picture(egui::TextureId, Vec2),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Item(usize),
+    Add,
+}
+
+/// The dark strip under a readout's picture.
+pub(super) fn strip(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let look = Look::of(ui);
+    egui::Frame::new()
+        .fill(look.tint(look.sunken, 0.72))
+        .stroke(Stroke::new(1.0, look.line(0.14)))
+        .corner_radius(9)
+        .inner_margin(egui::Margin::symmetric(5, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+/// A small copy of a surface. Its items are dragged or moved with the arrow keys, and the
+/// pane shows the options of the chosen one.
+pub(super) struct Composer<'a> {
+    pub(super) salt: &'a str,
+    pub(super) title: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) empty: &'a str,
+    pub(super) add: &'a str,
+    pub(super) reset: bool,
+    /// A column beside its pane instead of a line above it.
+    pub(super) down: bool,
+    pub(super) limit: usize,
+    pub(super) marks: Vec<Mark>,
+}
+
+impl Composer<'_> {
+    /// `add` lists what can be added and returns the choice. Returns whether Reset was pressed.
+    pub(super) fn show<T>(
+        &self,
+        ui: &mut Ui,
+        items: &mut Vec<T>,
+        name: impl Fn(&T) -> &'static str,
+        options: impl FnOnce(&mut Ui, &mut T),
+        add: impl FnOnce(&mut Ui) -> Option<T>,
+    ) -> bool {
+        let id = ui.make_persistent_id(self.salt);
+        let open: Option<Open> = ui.data(|data| data.get_temp(id)).flatten();
+        let mut open = open.filter(|open| match open {
+            Open::Item(index) => *index < items.len(),
+            Open::Add => items.len() < self.limit,
+        });
+        if self.down && open.is_none() && !items.is_empty() {
+            open = Some(Open::Item(0));
+        }
+        let reset = self.heading(ui);
+        let names: Vec<_> = items.iter().map(&name).collect();
+        let pane = |ui: &mut Ui, open: &mut Option<Open>| match *open {
+            Some(Open::Add) => {
+                if let Some(item) = rows::frame(ui, add) {
+                    items.push(item);
+                    *open = Some(Open::Item(items.len() - 1));
                 }
-                if handle.has_focus() {
-                    ui.memory_mut(|memory| memory.set_focus_lock_filter(handle.id, filter));
-                    let pressed =
-                        |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
-                    if pressed(egui::Key::ArrowUp) && index > 0 {
-                        moved = Some((index, index - 1));
-                    } else if pressed(egui::Key::ArrowDown) && index + 1 < items.len() {
-                        moved = Some((index, index + 1));
-                    }
+            }
+            Some(Open::Item(index)) => rows::frame(ui, |ui| {
+                if self.head(ui, index, names[index]) {
+                    items.remove(index);
+                    *open = None;
+                } else {
+                    ui.push_id(index, |ui| options(ui, &mut items[index]));
                 }
-                if handle.drag_stopped() {
-                    let at = ui.input(|input| input.pointer.latest_pos());
-                    dropped = at.map(|at| (index, at.y));
-                }
-                if ui.selectable_label(open == Some(index), label).clicked() {
-                    open = (open != Some(index)).then_some(index);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let remove = ui.small_button("✕").on_hover_text("Remove");
-                    remove.widget_info(|| {
-                        let text = format!("Remove {label}");
-                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text)
-                    });
-                    if remove.clicked() {
-                        removed = Some(index);
-                    }
+            }),
+            None if self.down => rows::frame(ui, |ui| rows::note(ui, self.empty)),
+            None => (),
+        };
+        let shown = open;
+        let mut moved = None;
+        if self.down {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                moved = self.rail(ui, id, &names, &mut open);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // The rail can change the choice after this frame's options were laid out.
+                    pane(ui, &mut open);
                 });
             });
-            centers.push(row.response.rect.center().y);
-            if open == Some(index) {
-                ui.indent("options", |ui| options(ui, &mut items[index]));
+        } else {
+            strip(ui, |ui| {
+                let layout = Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), layout, |ui| {
+                    self.add_button(ui, names.len(), &mut open);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if names.is_empty() {
+                            rows::note(ui, self.empty);
+                        }
+                        let bar = egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden;
+                        egui::ScrollArea::horizontal()
+                            .id_salt(self.salt)
+                            .scroll_bar_visibility(bar)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.5;
+                                moved = self.items(ui, id, &names, &mut open);
+                            });
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            pane(ui, &mut open);
+        }
+        if let Some((from, to)) = moved {
+            let item = items.remove(from);
+            items.insert(to, item);
+            open = Some(Open::Item(to));
+        }
+        if open != shown {
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|data| data.insert_temp(id, open));
+        reset
+    }
+
+    fn heading(&self, ui: &mut Ui) -> bool {
+        let look = Look::of(ui);
+        ui.horizontal(|ui| {
+            ui.label(phrase(ui, self.title));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let pressed = self.reset && small_button(ui, "Reset", look.accent);
+                let hint = RichText::new(phrase(ui, self.hint));
+                ui.add(egui::Label::new(hint.small().color(look.muted)).truncate());
+                pressed
+            })
+            .inner
+        })
+        .inner
+    }
+
+    /// The name of the chosen item. Returns whether Remove was pressed.
+    fn head(&self, ui: &mut Ui, index: usize, name: &str) -> bool {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let color = Palette::active(ui.ctx()).error;
+                let pressed = small_button(ui, "Remove", color);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if self.down
+                        && let Some(Mark::Picture(texture, _)) = self.marks.get(index)
+                    {
+                        ui.image((*texture, vec2(14.0, 14.0)));
+                    }
+                    let name = bold(ui, phrase(ui, name));
+                    ui.add(egui::Label::new(name).truncate());
+                });
+                pressed
+            })
+            .inner
+        })
+        .inner
+    }
+
+    fn rail(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        names: &[&str],
+        open: &mut Option<Open>,
+    ) -> Option<(usize, usize)> {
+        let look = Look::of(ui);
+        egui::Frame::new()
+            .fill(look.tint(look.sunken, 0.42))
+            .stroke(Stroke::new(1.0, look.line(0.14)))
+            .corner_radius(25)
+            .inner_margin(egui::Margin::symmetric(5, 9))
+            .show(ui, |ui| {
+                ui.set_width(38.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.vertical_centered(|ui| {
+                    let moved = self.items(ui, id, names, open);
+                    self.add_button(ui, names.len(), open);
+                    moved
+                })
+                .inner
+            })
+            .inner
+    }
+
+    fn size(&self, mark: Option<&Mark>, ui: &Ui, name: &str) -> Vec2 {
+        match mark {
+            Some(Mark::Picture(..)) if self.down => vec2(34.0, 34.0),
+            _ if self.down => vec2(38.0, 26.0),
+            Some(Mark::Picture(_, size)) => vec2(size.x.max(8.0), 22.0),
+            _ => vec2(rows::text_width(ui, phrase(ui, name)) + 8.0, 22.0),
+        }
+    }
+
+    /// Returns where a drop or an arrow key moves an item.
+    fn items(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        names: &[&str],
+        open: &mut Option<Open>,
+    ) -> Option<(usize, usize)> {
+        let axis = usize::from(self.down);
+        let mut moved = None;
+        let mut drag = None;
+        let target = id.with("target");
+        let mut shown = Vec::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            let size = self.size(self.marks.get(index), ui, name);
+            let (_, rect) = ui.allocate_space(size);
+            let response = ui.interact(rect, id.with(index), Sense::click_and_drag());
+            let chosen = *open == Some(Open::Item(index));
+            let name = phrase(ui, name);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), chosen, name)
+            });
+            if response.clicked() {
+                response.request_focus();
+                // Another click closes the options under a strip.
+                *open = (self.down || !chosen).then_some(Open::Item(index));
+            }
+            if response.has_focus() {
+                moved = self.arrow(ui, response.id, index, names.len()).or(moved);
+            }
+            if response.dragged() {
+                drag = response.total_drag_delta().map(|by| (index, by[axis]));
+            }
+            // The release no longer says how far the pointer moved.
+            if response.drag_stopped() {
+                moved = ui.data(|data| data.get_temp(target));
+            }
+            shown.push((rect, response, chosen));
+        }
+        let drag = drag.map(|(from, by)| {
+            let center = shown[from].0.center()[axis] + by;
+            let above = |(index, (rect, ..)): &(usize, &(Rect, Response, bool))| {
+                *index != from && rect.center()[axis] < center
+            };
+            let to = shown.iter().enumerate().filter(above).count();
+            ui.data_mut(|data| data.insert_temp(target, (from, to)));
+            (from, to, by)
+        });
+        let gap = ui.spacing().item_spacing[axis];
+        for (index, (rect, response, chosen)) in shown.iter().enumerate() {
+            let shift = match drag {
+                Some((from, _, by)) if from == index => by,
+                Some((from, to, _)) => {
+                    let space = shown[from].0.size()[axis] + gap;
+                    let after = if (from + 1..=to).contains(&index) {
+                        -space
+                    } else {
+                        0.0
+                    };
+                    if (to..from).contains(&index) {
+                        space
+                    } else {
+                        after
+                    }
+                }
+                None => 0.0,
+            };
+            let mut by = Vec2::ZERO;
+            by[axis] = shift;
+            self.paint(
+                ui,
+                rect.translate(by),
+                response,
+                *chosen,
+                index,
+                names[index],
+            );
+        }
+        let moved = moved.filter(|(from, to)| from != to);
+        if let Some((_, to)) = moved {
+            ui.memory_mut(|memory| memory.request_focus(id.with(to)));
+        }
+        moved
+    }
+
+    fn arrow(&self, ui: &Ui, id: Id, index: usize, count: usize) -> Option<(usize, usize)> {
+        let filter = egui::EventFilter {
+            vertical_arrows: self.down,
+            horizontal_arrows: !self.down,
+            ..Default::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        let [back, on] = if self.down {
+            [egui::Key::ArrowUp, egui::Key::ArrowDown]
+        } else {
+            [egui::Key::ArrowLeft, egui::Key::ArrowRight]
+        };
+        let pressed = |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+        if pressed(back) {
+            index.checked_sub(1).map(|to| (index, to))
+        } else {
+            (pressed(on) && index + 1 < count).then_some((index, index + 1))
+        }
+    }
+
+    fn paint(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        response: &Response,
+        chosen: bool,
+        index: usize,
+        name: &str,
+    ) {
+        let look = Look::of(ui);
+        let painter = ui.painter();
+        let mark = self.marks.get(index);
+        let picture = matches!(mark, Some(Mark::Picture(..)));
+        let lit = response.hovered() || outlined(response);
+        let (radius, fill, line) = if self.down {
+            let radius = if picture { 17 } else { 9 };
+            let line = if chosen || outlined(response) {
+                Stroke::new(2.0, look.tint(look.accent, 0.9))
+            } else {
+                Stroke::new(1.5, look.overlay(0.16))
+            };
+            (radius, look.overlay(if lit { 0.08 } else { 0.04 }), line)
+        } else if chosen {
+            let line = Stroke::new(1.0, look.tint(look.accent, 0.5));
+            (6, look.tint(look.accent, 0.1), line)
+        } else if lit {
+            (6, look.overlay(0.055), Stroke::new(1.0, look.line(0.14)))
+        } else {
+            (6, Color32::TRANSPARENT, Stroke::NONE)
+        };
+        painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+        match mark {
+            Some(Mark::Picture(texture, size)) => {
+                let rect = Rect::from_center_size(rect.center(), *size);
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(*texture, rect, whole, Color32::WHITE);
+            }
+            mark => {
+                let (text, size) = match mark {
+                    Some(Mark::Text(text)) => (*text, 9.0),
+                    _ => (name, egui::TextStyle::Body.resolve(ui.style()).size),
+                };
+                let galley = |size: f32| {
+                    let text = bold(ui, phrase(ui, text)).size(size).color(look.text);
+                    let extend = Some(egui::TextWrapMode::Extend);
+                    egui::WidgetText::from(text).into_galley(
+                        ui,
+                        extend,
+                        f32::INFINITY,
+                        egui::TextStyle::Body,
+                    )
+                };
+                let mut text = galley(size);
+                let room = rect.width() - 5.0;
+                if text.size().x > room {
+                    text = galley(size * room / text.size().x);
+                }
+                let at = rect.center() - text.size() / 2.0;
+                painter.galley(at, text, look.text);
+            }
+        }
+    }
+
+    fn add_button(&self, ui: &mut Ui, count: usize, open: &mut Option<Open>) {
+        let label = phrase(ui, self.add);
+        let shown = *open == Some(Open::Add);
+        ui.add_enabled_ui(count < self.limit, |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), shown, label)
+            });
+            let look = Look::of(ui);
+            let lit = shown || response.hovered() || outlined(&response);
+            let (line, fill, color) = if lit {
+                let accent = |strength| look.tint(look.accent, strength);
+                (accent(0.7), accent(0.12), look.accent)
+            } else if self.down {
+                (look.line(0.24), Color32::TRANSPARENT, look.muted)
+            } else {
+                (look.line(0.14), look.overlay(0.045), look.text)
+            };
+            let line = Stroke::new(1.0, line);
+            let painter = ui.painter();
+            if self.down {
+                painter.circle_filled(rect.center(), 13.0, fill);
+                rows::dashed_ring(painter, rect.center(), 12.5, line);
+            } else {
+                painter.rect(rect, 7, fill, line, StrokeKind::Inside);
+            }
+            for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
+                let center = rect.center();
+                painter.line_segment([center - arm, center + arm], Stroke::new(1.2, color));
+            }
+            if response.on_hover_text(label).clicked() {
+                *open = (!shown).then_some(Open::Add);
             }
         });
     }
-    if let Some((from, y)) = dropped {
-        let above = |(index, center): (usize, &f32)| index != from && *center < y;
-        moved = Some((
-            from,
-            centers.iter().enumerate().filter(|row| above(*row)).count(),
-        ));
+}
+
+fn small_button(ui: &mut Ui, text: &str, color: Color32) -> bool {
+    let text = RichText::new(phrase(ui, text)).small().color(color);
+    ui.spacing_mut().button_padding.x = 6.0;
+    ui.add(egui::Button::new(text).frame_when_inactive(false))
+        .clicked()
+}
+
+/// What a composer can add, in named groups. Returns the choice.
+pub(super) fn additions<T: Copy>(
+    ui: &mut Ui,
+    columns: usize,
+    groups: &[(&str, Vec<(T, &str)>)],
+) -> Option<T> {
+    let mut chosen = None;
+    for (group, choices) in groups.iter().filter(|(_, choices)| !choices.is_empty()) {
+        rows::note(ui, group);
+        ui.columns(columns, |columns| {
+            for (index, (item, name)) in choices.iter().enumerate() {
+                let ui = &mut columns[index % columns.len()];
+                let name = phrase(ui, name);
+                let button = egui::Button::selectable(false, name).wrap();
+                if ui.add(button).clicked() {
+                    chosen = Some(*item);
+                }
+            }
+        });
     }
-    if let Some((from, to)) = moved.filter(|(from, to)| from != to) {
-        let item = items.remove(from);
-        items.insert(to, item);
-        open = None;
-        if dropped.is_none() {
-            ui.memory_mut(|memory| memory.request_focus(handles[to]));
-        }
-    }
-    if let Some(index) = removed {
-        items.remove(index);
-        open = None;
-    }
-    ui.data_mut(|data| data.insert_temp(id, open));
+    chosen
 }
