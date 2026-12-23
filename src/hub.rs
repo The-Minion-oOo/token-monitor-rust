@@ -103,6 +103,11 @@ impl HubSettings {
         self.profile = Some(root.join(shared_settings::FILE));
         self
     }
+
+    /// Opens the address. Nothing is served until a Hub takes the listener.
+    pub fn listen(&self) -> io::Result<TcpListener> {
+        TcpListener::bind(self.bind)
+    }
 }
 
 pub fn allowed_bind(ip: Ipv4Addr) -> bool {
@@ -318,7 +323,10 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) fn open(settings: HubSettings, standalone: bool) -> io::Result<Self> {
-        let listener = TcpListener::bind(settings.bind)?;
+        Self::on(settings.listen()?, settings, standalone)
+    }
+
+    fn on(listener: TcpListener, settings: HubSettings, standalone: bool) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let listener = listener::Bounded::new(tokio::net::TcpListener::from_std(listener)?);
         let uploads = uploads::Uploads::default();
@@ -379,12 +387,16 @@ pub struct Hub {
 #[cfg(windows)]
 impl Hub {
     pub fn start(settings: HubSettings) -> io::Result<Self> {
+        Self::start_on(settings.listen()?, settings)
+    }
+
+    pub fn start_on(listener: TcpListener, settings: HubSettings) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let server = {
             let _entered = runtime.enter();
-            Server::open(settings, false)?
+            Server::on(listener, settings, false)?
         };
         let address = server.address()?;
         let latest = server.state.latest.clone();
@@ -456,15 +468,38 @@ impl Hub {
         });
     }
 
-    pub fn replace_secret(&self, secret: String) {
+    pub fn replace_secret(&self, secret: &str) {
         self.latest.send_modify(|latest| {
-            latest.secret = secret.into_bytes().into();
+            latest.secret = secret.as_bytes().into();
             latest.generation = latest.generation.wrapping_add(1);
             let mut uploads = self
                 .uploads
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             uploads.clear();
+            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+        });
+    }
+
+    /// Turning this off also removes the titles this Hub already holds.
+    pub(crate) fn accept_session_titles(&self, enabled: bool) {
+        self.latest.send_modify(|latest| {
+            latest.titles.accept(enabled);
+            if enabled {
+                return;
+            }
+            let mut uploads = self
+                .uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let devices: Vec<_> = uploads
+                .devices()
+                .iter()
+                .map(|device| device.id().to_owned())
+                .collect();
+            for device in devices {
+                uploads.invalidate_titles(&device);
+            }
             latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
         });
     }
@@ -840,7 +875,7 @@ mod tests {
         read_event(&mut stream, "snapshot");
 
         let replacement = "new-test-secret";
-        hub.replace_secret(replacement.into());
+        hub.replace_secret(replacement);
         let mut remaining = String::new();
         stream.read_to_string(&mut remaining).unwrap();
         assert!(!remaining.contains("event:"));

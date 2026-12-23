@@ -6,11 +6,17 @@ The Windows app can share its usage totals with the existing Token Monitor Andro
 
 ## Pair from Windows Settings
 
-1. Open **Settings** from the Windows tray, then expand **Multi-device Sync**. In Preview 4 the tab is named **Android Sync**.
-2. Select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Start sharing**.
-3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
+1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
+2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Save**.
+3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show** or **Copy secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 
-Windows remembers the address and whether sharing is on. If that address isn’t available when the app starts, sharing waits and starts once it is. Windows Data Protection protects the secret under the current user account. **Stop sharing** disconnects clients. **Reset secret** also revokes the existing secret, so pair again with the replacement. [Windows preview setup](WINDOWS_PORTABLE.md)
+While hosting is on, restarting the app opens the Hub on the saved address again. If that address isn’t available yet, the Hub waits and starts once it is. If a new port or address can’t be opened, the panel says why and the running Hub stays on its current one.
+
+Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address and choose **Save** to share it again.
+
+Windows Data Protection protects the secret under the current user account. **Copy secret** keeps it out of the Windows clipboard history and cloud clipboard. **Regenerate** revokes the existing secret, so pair again with the replacement. If the saved settings are damaged, hosting sets up a new secret and keeps the old file beside it. If they’re only locked by another program, the secret stays and you can choose the method again. [Windows preview setup](WINDOWS_PORTABLE.md)
+
+**Additional sync → Allow devices to sync session titles** is off by default. Turning it off again removes the titles this Hub holds.
 
 For an Android emulator on this PC, choose the loopback address. Windows Settings then shows the emulator address to enter on Android.
 

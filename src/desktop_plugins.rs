@@ -1,13 +1,15 @@
 mod picker;
 #[cfg(windows)]
 mod quota_alerts;
+#[cfg(windows)]
+mod windows_settings;
 
 #[cfg(windows)]
 pub(crate) use quota_alerts::Reading as QuotaReading;
 
 use crate::plugin_package::{self, QUOTA_ALERTS_DIGEST, Report, Surface, ViewMode};
 use crate::profile_json;
-use eframe::egui::{self, Align, Context, Key, Ui};
+use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
@@ -40,6 +42,13 @@ impl Default for Preferences {
 struct Installation {
     digest: String,
     placement: Surface,
+    #[serde(default = "on")]
+    enabled: bool,
+}
+
+/// Files saved before the enable switches had every plugin on.
+fn on() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -51,6 +60,8 @@ struct Saved {
     preferences: Preferences,
     #[serde(default)]
     windows_quota_delivery: bool,
+    #[serde(default = "on")]
+    plugins_enabled: bool,
 }
 
 impl Default for Saved {
@@ -61,6 +72,7 @@ impl Default for Saved {
             quota_alerts: None,
             preferences: Preferences::default(),
             windows_quota_delivery: false,
+            plugins_enabled: true,
         }
     }
 }
@@ -100,6 +112,13 @@ pub(crate) enum Command {
     Recovery(bool),
     #[cfg(windows)]
     Delivery(bool),
+    #[cfg(windows)]
+    Enable(bool),
+    #[cfg(windows)]
+    EnableAll(bool),
+    /// Returns from the plugin's settings to the installed list.
+    #[cfg(windows)]
+    List,
 }
 
 impl Command {
@@ -117,13 +136,26 @@ impl Command {
             "plugin-delivery-on" => Self::Delivery(true),
             #[cfg(windows)]
             "plugin-delivery-off" => Self::Delivery(false),
+            #[cfg(windows)]
+            "plugin-enable" => Self::Enable(true),
+            #[cfg(windows)]
+            "plugin-disable" => Self::Enable(false),
+            #[cfg(windows)]
+            "plugin-all-on" => Self::EnableAll(true),
+            #[cfg(windows)]
+            "plugin-all-off" => Self::EnableAll(false),
+            #[cfg(windows)]
+            "plugin-list" => Self::List,
             other => Self::Threshold(other.strip_prefix("plugin-threshold ")?.parse().ok()?),
         })
     }
 
     pub(crate) fn edits_settings(self) -> bool {
         #[cfg(windows)]
-        if matches!(self, Self::Delivery(_)) {
+        if matches!(
+            self,
+            Self::Delivery(_) | Self::Enable(_) | Self::EnableAll(_) | Self::List
+        ) {
             return true;
         }
         matches!(
@@ -156,6 +188,8 @@ pub(crate) struct Plugins {
     settings_drawn: bool,
     #[cfg(windows)]
     quota: quota_alerts::Monitor,
+    #[cfg(windows)]
+    view: windows_settings::View,
 }
 
 impl Plugins {
@@ -191,6 +225,8 @@ impl Plugins {
             } else {
                 "quota-alerts.json"
             })),
+            #[cfg(windows)]
+            view: windows_settings::View::default(),
         }
     }
 
@@ -247,12 +283,18 @@ impl Plugins {
         if let Some(message) = self.settings_error {
             ui.label(message);
         }
-        if !self.valid_settings
-            && ui.button("Reload plugin settings").clicked()
-            && let Ok(settings) = load(&self.settings_path)
-        {
+        if !self.valid_settings && ui.button("Reload plugin settings").clicked() {
+            self.reload();
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Ok(settings) = load(&self.settings_path) {
             self.adopt(settings);
             self.settings_error = None;
+        } else {
+            self.valid_settings = false;
+            self.settings_error = Some("Could not read plugin settings.");
         }
     }
 
@@ -318,12 +360,13 @@ impl Plugins {
             .is_some_and(|report| report.content_digest == QUOTA_ALERTS_DIGEST)
     }
 
-    fn add(&mut self) {
+    fn add(&mut self, enabled: bool) {
         if self.supported() && !self.installed() {
             self.edit(|saved| {
                 saved.quota_alerts = Some(Installation {
                     digest: QUOTA_ALERTS_DIGEST.into(),
                     placement: Surface::Settings,
+                    enabled,
                 });
             });
         }
@@ -347,6 +390,48 @@ impl Plugins {
     }
 
     #[cfg(windows)]
+    fn enabled(&self) -> bool {
+        self.saved
+            .quota_alerts
+            .as_ref()
+            .is_some_and(|installed| installed.enabled)
+    }
+
+    #[cfg(windows)]
+    fn running(&self) -> bool {
+        self.saved.plugins_enabled && self.enabled()
+    }
+
+    #[cfg(windows)]
+    fn enable(&mut self, enabled: bool) {
+        if self.saved.plugins_enabled {
+            self.edit(|saved| {
+                if let Some(installed) = &mut saved.quota_alerts {
+                    installed.enabled = enabled;
+                }
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    fn enable_all(&mut self, enabled: bool) {
+        self.edit(|saved| saved.plugins_enabled = enabled);
+    }
+
+    #[cfg(windows)]
+    fn uninstall(&mut self, keep_data: bool) {
+        self.remove();
+        if !keep_data
+            && !self.installed()
+            && self.settings_error.is_none()
+            && self.edit(|saved| saved.preferences = Preferences::default())
+            && self.quota.forget().is_err()
+        {
+            self.settings_error = Some("Could not delete the saved alert history.");
+        }
+    }
+
+    #[cfg(windows)]
     fn set_delivery(&mut self, enabled: bool) {
         if self.installed() {
             self.edit(|saved| saved.windows_quota_delivery = enabled);
@@ -366,7 +451,7 @@ impl Plugins {
     ) {
         self.close_quota_alert();
         let Some(reading) = reading else { return };
-        if self.saved.quota_alerts.is_none()
+        if !self.running()
             || !self.saved.windows_quota_delivery
             || !(self.saved.preferences.low_quota || self.saved.preferences.recovery)
         {
@@ -406,6 +491,8 @@ impl Plugins {
     }
 
     pub(crate) fn leave_settings(&mut self) {
+        #[cfg(windows)]
+        self.close_detail();
         self.threshold_draft = self.saved.preferences.threshold.to_string();
         self.focus_settings = false;
         self.settings_drawn = false;
@@ -430,7 +517,7 @@ impl Plugins {
         }
         match command {
             Command::Review => self.review(self.profile.join("plugin-review.tmplugin"), ctx),
-            Command::Add => self.add(),
+            Command::Add => self.add(true),
             Command::Remove => self.remove(),
             Command::Settings => return self.settings_action(),
             Command::Threshold(value) if self.installed() => self.threshold(Some(value)),
@@ -442,6 +529,12 @@ impl Plugins {
             }
             #[cfg(windows)]
             Command::Delivery(value) => self.set_delivery(value),
+            #[cfg(windows)]
+            Command::Enable(value) => self.enable(value),
+            #[cfg(windows)]
+            Command::EnableAll(value) => self.enable_all(value),
+            #[cfg(windows)]
+            Command::List => self.leave_settings(),
             _ => {}
         }
         None
@@ -495,44 +588,12 @@ impl Plugins {
         egui::ScrollArea::vertical()
             .id_salt("plugin-review")
             .show(ui, |ui| {
-                if let Some(report) = &self.preview {
+                if self.preview.is_some() {
                     ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("{} {}", report.name, report.version)).strong(),
-                    );
-                    for view in &report.views {
-                        let surfaces = view
-                            .surfaces
-                            .iter()
-                            .map(|surface| surface_label(*surface))
-                            .collect::<Vec<_>>();
-                        if !surfaces.is_empty() {
-                            ui.label(format!("{} · {}", view.title, surfaces.join(", ")));
-                        }
-                        if !view.targets.is_empty() {
-                            let mode = match view.mode {
-                                ViewMode::Append => "Appends",
-                                ViewMode::Replace => "Replaces",
-                                ViewMode::Decorate => "Decorates",
-                            };
-                            ui.small(format!("{mode} {}", view.targets.join(", ")));
-                        }
-                    }
-                    if report.host_settings {
-                        ui.small("Package settings declared");
-                    }
-                    match report.limits_modules {
-                        0 => {}
-                        1 => {
-                            ui.small("1 Limits module declared");
-                        }
-                        count => {
-                            ui.small(format!("{count} Limits modules declared"));
-                        }
-                    }
+                    self.preview_ui(ui);
                     if self.supported() {
                         if !self.installed() && ui.button("Add to Settings").clicked() {
-                            self.add();
+                            self.add(true);
                         }
                     } else {
                         ui.label("This package needs a native adapter.");
@@ -559,6 +620,44 @@ impl Plugins {
         action
     }
 
+    fn preview_ui(&self, ui: &mut Ui) {
+        let Some(report) = &self.preview else {
+            return;
+        };
+        ui.label(egui::RichText::new(format!("{} {}", report.name, report.version)).strong());
+        for view in &report.views {
+            let surfaces = view
+                .surfaces
+                .iter()
+                .map(|surface| surface_label(*surface))
+                .collect::<Vec<_>>();
+            if !surfaces.is_empty() {
+                ui.label(format!("{} · {}", view.title, surfaces.join(", ")));
+            }
+            if !view.targets.is_empty() {
+                let mode = match view.mode {
+                    ViewMode::Append => "Appends",
+                    ViewMode::Replace => "Replaces",
+                    ViewMode::Decorate => "Decorates",
+                };
+                ui.small(format!("{mode} {}", view.targets.join(", ")));
+            }
+        }
+        if report.host_settings {
+            ui.small("Package settings declared");
+        }
+        match report.limits_modules {
+            0 => {}
+            1 => {
+                ui.small("1 Limits module declared");
+            }
+            count => {
+                ui.small(format!("{count} Limits modules declared"));
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
     pub(crate) fn settings(&mut self, ui: &mut Ui) {
         if !self.installed() {
             ui.label("Add a supported package from Plugins.");
@@ -567,9 +666,8 @@ impl Plugins {
         }
         let heading = ui.heading("Quota alerts");
         if std::mem::take(&mut self.focus_settings) {
-            heading.scroll_to_me(Some(Align::TOP));
+            heading.scroll_to_me(Some(egui::Align::TOP));
         }
-        #[cfg(not(windows))]
         ui.small("Alert delivery is available in Windows Codex Limits.");
         let saved_threshold = self.saved.preferences.threshold.to_string();
         let save_threshold = ui
@@ -584,7 +682,7 @@ impl Plugins {
                     .accessible_name("Quota alert threshold");
                 let changed = self.threshold_draft != saved_threshold;
                 let enter = (field.has_focus() || field.lost_focus())
-                    && ui.input(|input| input.key_pressed(Key::Enter));
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 let save = ui.add_enabled(changed, egui::Button::new("Save threshold"));
                 changed && (save.clicked() || enter)
             })
@@ -602,24 +700,6 @@ impl Plugins {
         let mut recovery = self.saved.preferences.recovery;
         if ui.checkbox(&mut recovery, "Recovery alerts").changed() {
             self.change_preferences(|preferences| preferences.recovery = recovery);
-        }
-        #[cfg(windows)]
-        {
-            let mut enabled = self.saved.windows_quota_delivery;
-            if ui
-                .checkbox(&mut enabled, "Show alerts in Codex Limits")
-                .changed()
-            {
-                self.set_delivery(enabled);
-            }
-            if self.saved.windows_quota_delivery {
-                let preferences = self.saved.preferences;
-                ui.small(if preferences.low_quota || preferences.recovery {
-                    self.quota.status()
-                } else {
-                    "Choose at least one alert type."
-                });
-            }
         }
         self.settings_feedback(ui);
         self.settings_drawn = true;
@@ -649,6 +729,8 @@ impl Plugins {
         #[cfg(windows)]
         {
             let mut status = status;
+            status["enabled"] = json!(self.enabled());
+            status["pluginsEnabled"] = json!(self.saved.plugins_enabled);
             status["deliveryEnabled"] = json!(self.saved.windows_quota_delivery);
             status["quotaAlerts"] = self.quota.evidence();
             status
@@ -678,11 +760,12 @@ pub(crate) use picker::choose as choose_mac;
 mod tests {
     use super::*;
 
-    fn install(plugins: &mut Plugins) {
+    pub(super) fn install(plugins: &mut Plugins) {
         assert!(plugins.edit(|saved| {
             saved.quota_alerts = Some(Installation {
                 digest: QUOTA_ALERTS_DIGEST.into(),
                 placement: Surface::Settings,
+                enabled: true,
             });
         }));
     }
@@ -750,15 +833,19 @@ mod tests {
         install(&mut plugins);
         plugins.change_preferences(|preferences| preferences.low_quota = true);
         let mut previous = serde_json::to_value(&plugins.saved).unwrap();
-        previous
+        for field in ["windowsQuotaDelivery", "pluginsEnabled"] {
+            previous.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        previous["quotaAlerts"]
             .as_object_mut()
             .unwrap()
-            .remove("windowsQuotaDelivery");
+            .remove("enabled")
+            .unwrap();
         profile_json::write(&plugins.settings_path, &previous).unwrap();
 
         let mut plugins = Plugins::open(profile.path(), false);
         assert!(!plugins.saved.windows_quota_delivery);
-        assert!(plugins.saved.preferences.low_quota);
+        assert!(plugins.saved.preferences.low_quota && plugins.running());
         plugins.set_delivery(true);
         assert!(plugins.saved.windows_quota_delivery);
         plugins.remove();

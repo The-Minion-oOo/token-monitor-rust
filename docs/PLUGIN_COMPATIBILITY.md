@@ -12,7 +12,9 @@ The Rust package check reads format 2 manifests, verifies declared files, and re
 
 Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts package offers **Add to Settings**. Its three preferences stay local and carry over if you remove and add the view again.
 
-On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window. Removing the view turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
+On Windows, **Settings → Plugins** can also add the package with **Install from file**. Choose **Install and enable**, or **Install only** to leave it off. The switch on the card turns Quota alerts on or off, and **More plugin actions → Enable plugins** pauses every plugin without changing its own switch. Both choices are saved. **Settings** opens the preferences, where you can also restore the defaults or uninstall the plugin. **Keep saved plugin data** is on by default. Clear it to reset the preferences and delete the alert history as well.
+
+On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window while the plugin is enabled. Removing the plugin turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
 
 The review leaves the existing Settings view and preferences alone when a package needs an adapter. JavaScript views and backends, CSS and skins, and custom tray actions still need host support. [Plugin API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/plugins/README.md)
 

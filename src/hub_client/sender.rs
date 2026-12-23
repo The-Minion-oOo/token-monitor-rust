@@ -15,6 +15,7 @@ pub(crate) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ACK_BYTES: usize = 16 * 1024;
 const MIN_BACKOFF: Duration = Duration::from_millis(750);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
+const MAX_REJECTED_BACKOFF: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(PartialEq, Eq)]
@@ -71,6 +72,8 @@ pub(crate) enum UploadStatus {
     SessionWaiting,
     TitlesShared,
     TitlesWaiting,
+    /// The Hub turned session titles off, so it has the plain summary.
+    TitlesOff,
     TitleOwnerChanged(Arc<str>),
 }
 
@@ -200,7 +203,10 @@ pub(super) async fn run(
         }
         if matches!(
             result,
-            UploadStatus::Waiting | UploadStatus::SessionWaiting | UploadStatus::TitlesWaiting
+            UploadStatus::Waiting
+                | UploadStatus::Rejected
+                | UploadStatus::SessionWaiting
+                | UploadStatus::TitlesWaiting
         ) {
             let valid_for = (latest
                 .as_ref()
@@ -226,7 +232,11 @@ pub(super) async fn run(
                     }
                 }
             }
-            wait = (wait * 2).min(MAX_BACKOFF);
+            wait = (wait * 2).min(if result == UploadStatus::Rejected {
+                MAX_REJECTED_BACKOFF
+            } else {
+                MAX_BACKOFF
+            });
             continue;
         }
         if latest.as_ref() == Some(&sent) {
@@ -265,6 +275,7 @@ async fn publish_observation(
     completed: &mut Option<Completed>,
     binding: &mut Binding,
 ) -> UploadStatus {
+    let mut refused = false;
     let mode = if let Some(titles) = upload
         .titles
         .as_ref()
@@ -281,7 +292,10 @@ async fn publish_observation(
         {
             Outcome::Granted(generation) => Some((titles.owner.clone(), generation)),
             Outcome::OwnerChanged => return UploadStatus::TitleOwnerChanged(titles.owner.clone()),
-            _ => None,
+            outcome => {
+                refused = outcome == Outcome::Unsupported;
+                None
+            }
         }
     } else {
         None
@@ -314,7 +328,11 @@ async fn publish_observation(
             UploadStatus::DailySessionsShared | UploadStatus::SessionShared
         )
     {
-        return UploadStatus::TitlesWaiting;
+        return if refused {
+            UploadStatus::TitlesOff
+        } else {
+            UploadStatus::TitlesWaiting
+        };
     }
     result
 }
@@ -640,6 +658,132 @@ mod tests {
         drop(send);
         worker.await.unwrap();
         assert!(received.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_rejected_upload_is_tried_again_without_new_usage() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+        let (hits, mut received) = mpsc::channel(4);
+        let ingest = move || {
+            let hits = hits.clone();
+            async move {
+                let first = hits.capacity() == hits.max_capacity();
+                hits.send(()).await.unwrap();
+                let code = if first {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::OK
+                };
+                (
+                    code,
+                    Json(json!({"ok":true, "deviceId":"generated-sender"})),
+                )
+            }
+        };
+        let router = Router::new().route("/api/ingest", post(ingest));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (_send, requests) = watch::channel(upload(1));
+        let (report, mut status) = watch::channel(UploadStatus::Idle);
+        let worker = tokio::spawn(async move {
+            let client = Client::builder().no_proxy().build().unwrap();
+            run(&client, &endpoint, requests, report, &|| ()).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for expected in [UploadStatus::Rejected, UploadStatus::Shared] {
+                status.wait_for(|status| *status == expected).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            received.try_recv().unwrap();
+        }
+        assert!(received.try_recv().is_err());
+        worker.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_hub_with_titles_off_gets_the_plain_summary_once() {
+        use axum::routing::{get, put};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+        let (hits, mut received) = mpsc::channel(8);
+        let pages = hits.clone();
+        let router = Router::new()
+            .route(
+                "/api/ingest",
+                post(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.send("summary".to_owned()).await.unwrap();
+                        Json(json!({
+                            "ok": true, "deviceId": "generated-sender", "fixedRanges": 1,
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/sync/content",
+                get(|| async {
+                    Json(json!({
+                        "ok": true, "version": 1, "sharedSettings": true,
+                        "sessionTitles": {"enabled": false, "scopedCleanup": true},
+                    }))
+                }),
+            )
+            .route(
+                "/api/fixed-ranges",
+                put(move |body: String| {
+                    let pages = pages.clone();
+                    async move {
+                        pages.send(body).await.unwrap();
+                        Json(json!({"complete": true}))
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let plans = |body: &'static str| SessionUploads {
+            named: Some(RangeUpload {
+                revision: body.into(),
+                bodies: vec![Bytes::from_static(body.as_bytes())],
+            }),
+            daily: None,
+            omitted: [0, 0],
+        };
+        let (_send, requests) = watch::channel(Some(Arc::new(Upload {
+            device: "generated-sender".into(),
+            bytes: Bytes::from_static(b"{}"),
+            daily_bytes: None,
+            expires: Utc::now() + chrono::TimeDelta::seconds(15),
+            session_pages: SessionPages::Ready(plans("plain")),
+            titles: Some(TitleOffer {
+                owner: "generated-owner".into(),
+                plans: plans("titled"),
+            }),
+        })));
+        let (report, mut status) = watch::channel(UploadStatus::Idle);
+        let worker = tokio::spawn(async move {
+            let client = Client::builder().no_proxy().build().unwrap();
+            run(&client, &endpoint, requests, report, &|| ()).await;
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            status.wait_for(|status| *status == UploadStatus::TitlesOff),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // Two retries would have fitted here.
+        tokio::time::sleep(MIN_BACKOFF * 4).await;
+        assert_eq!(received.try_recv().unwrap(), "summary");
+        assert_eq!(received.try_recv().unwrap(), "plain");
+        assert!(received.try_recv().is_err());
+        worker.abort();
         server.abort();
     }
 

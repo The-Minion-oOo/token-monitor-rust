@@ -354,6 +354,7 @@ pub(super) fn expired(
 pub(crate) struct DeviceSummary {
     pub id: String,
     pub name: String,
+    pub system: String,
     pub today: Option<u64>,
     pub received_at: Option<DateTime<Utc>>,
     pub stale: bool,
@@ -524,6 +525,7 @@ impl DeviceSummary {
                 let mut device = Self {
                     id: id.to_owned(),
                     name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
+                    system: system(row),
                     today: None,
                     received_at,
                     stale: row["stale"] == true,
@@ -547,6 +549,38 @@ impl DeviceSummary {
             })
             .collect()
     }
+}
+
+/// The operating system and app a device reports.
+#[cfg(windows)]
+fn system(row: &Value) -> String {
+    let text = |key, limit| display_text(&row[key], limit).unwrap_or_default();
+    let platform = text("platform", 24);
+    let label = match platform
+        .to_lowercase()
+        .split('-')
+        .next()
+        .unwrap_or_default()
+    {
+        "darwin" => "macOS".to_owned(),
+        "win32" => "Windows".to_owned(),
+        "linux" => "Linux".to_owned(),
+        _ => platform,
+    };
+    let name = display_text(&row["osName"], 60).unwrap_or(label);
+    let runtime = match text("agentRuntime", 40).as_str() {
+        "electron-widget" => "Widget".to_owned(),
+        "headless-agent" => "Agent".to_owned(),
+        other => other.to_owned(),
+    };
+    let version =
+        display_text(&row["agentVersion"], 40).map_or_else(String::new, |v| format!("v{v}"));
+    let join = |parts: [String; 2], between: &str| {
+        let shown: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        shown.join(between)
+    };
+    let os = join([name, text("osVersion", 60)], " ");
+    join([os, join([runtime, version], " ")], " · ")
 }
 
 #[cfg(windows)]

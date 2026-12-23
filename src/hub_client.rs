@@ -65,10 +65,60 @@ impl Status {
     }
 }
 
+/// Why the last attempt to read the Hub ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    Refused,
+    Timeout,
+    Dns,
+    Unreachable,
+    Server(Option<u16>),
+    Dropped,
+    Network,
+}
+
+impl Failure {
+    fn of(error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            return Self::Timeout;
+        }
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            if cause.to_string().starts_with("dns error") {
+                return Self::Dns;
+            }
+            match cause.downcast_ref::<io::Error>().map(io::Error::kind) {
+                Some(io::ErrorKind::ConnectionRefused) => return Self::Refused,
+                Some(io::ErrorKind::TimedOut) => return Self::Timeout,
+                Some(io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable) => {
+                    return Self::Unreachable;
+                }
+                _ => source = cause.source(),
+            }
+        }
+        Self::Network
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Self::Refused => "Connection refused: hub not running or wrong port",
+            Self::Timeout => "Connection timed out: may be blocked by a firewall or unreachable",
+            Self::Dns => "Host not found: the URL may be wrong",
+            Self::Unreachable => "Network unreachable",
+            Self::Server(Some(status)) => return format!("Hub returned an error ({status})"),
+            Self::Server(None) => "Hub returned an error",
+            Self::Dropped => "Connection dropped, reconnecting",
+            Self::Network => "Connection failed",
+        }
+        .to_owned()
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct State {
     pub status: Status,
     pub snapshot: Option<Snapshot>,
+    pub failure: Option<Failure>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +215,7 @@ impl Connection {
         let socket = settings.socket();
         let (send, updates) = watch::channel(State {
             status: Status::Connecting,
-            snapshot: None,
+            ..State::default()
         });
         let (cancel, cancelled) = oneshot::channel();
         let (removals, commands) = mpsc::channel(1);
@@ -189,7 +239,7 @@ impl Connection {
                     .enable_all()
                     .build()
                 else {
-                    report(&send, Status::Rejected, None, &wake);
+                    report(&send, Status::Rejected, None, None, &wake);
                     return;
                 };
                 runtime.block_on(async {
@@ -302,9 +352,14 @@ fn report(
     send: &watch::Sender<State>,
     status: Status,
     snapshot: Option<Snapshot>,
+    failure: Option<Failure>,
     wake: &impl Fn(),
 ) {
-    let state = State { status, snapshot };
+    let state = State {
+        status,
+        snapshot,
+        failure,
+    };
     if send.send_if_modified(|latest| {
         if *latest == state {
             return false;
@@ -331,7 +386,7 @@ async fn run(
         .read_timeout(IDLE_WAIT)
         .build()
     else {
-        report(&send, Status::Rejected, None, &wake);
+        report(&send, Status::Rejected, None, None, &wake);
         return;
     };
     tokio::select! {
@@ -480,35 +535,38 @@ async fn connect(
             snapshot.connection_epoch = epoch;
             last = Some(snapshot.clone());
             retry = RETRY_START;
-            report(send, Status::Connected, Some(snapshot), wake);
+            report(send, Status::Connected, Some(snapshot), None, wake);
         })
         .await;
-        if failure.finished() {
-            report(send, failure, None, wake);
+        if failure.is_none() {
+            report(send, Status::Unauthorized, None, None, wake);
             return;
         }
-        report(send, Status::Reconnecting, last.clone(), wake);
+        report(send, Status::Reconnecting, last.clone(), failure, wake);
         sleep(retry).await;
         retry = (retry * 2).min(RETRY_MAX);
     }
 }
 
+/// Returns `None` when the Hub rejects the secret.
 async fn read_stream(
     client: &Client,
     endpoint: &Endpoint,
     mut update: impl FnMut(Snapshot),
-) -> Status {
+) -> Option<Failure> {
     let deadline = Instant::now() + INITIAL_WAIT;
     let request = client
         .get(endpoint.stream.clone())
         .header(AUTHORIZATION, endpoint.authorization.clone())
         .header(ACCEPT, "text/event-stream");
-    let Ok(Ok(mut response)) = timeout_at(deadline, request.send()).await else {
-        return Status::Reconnecting;
+    let mut response = match timeout_at(deadline, request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => return Some(Failure::of(&error)),
+        Err(_) => return Some(Failure::Timeout),
     };
     let status = response.status();
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        return Status::Unauthorized;
+        return None;
     }
     let event_stream = response
         .headers()
@@ -524,8 +582,11 @@ async fn read_stream(
         });
     // A proxy can answer with its own page or a redirect while the Hub restarts.
     // Redirects are never followed, so the secret stays with the saved address.
-    if status != StatusCode::OK || !event_stream {
-        return Status::Reconnecting;
+    if status != StatusCode::OK {
+        return Some(Failure::Server(Some(status.as_u16())));
+    }
+    if !event_stream {
+        return Some(Failure::Server(None));
     }
 
     let mut events = Events::default();
@@ -535,12 +596,12 @@ async fn read_stream(
             response.chunk().await
         } else {
             let Ok(chunk) = timeout_at(deadline, response.chunk()).await else {
-                return Status::Reconnecting;
+                return Some(Failure::Timeout);
             };
             chunk
         };
         let Ok(Some(chunk)) = chunk else {
-            return Status::Reconnecting;
+            return Some(Failure::Dropped);
         };
         if events
             .push(&chunk, |snapshot| {
@@ -549,7 +610,7 @@ async fn read_stream(
             })
             .is_err()
         {
-            return Status::Reconnecting;
+            return Some(Failure::Server(None));
         }
     }
 }
@@ -941,14 +1002,28 @@ mod tests {
         let mut connection = Connection::start(endpoint, move || seen.send(()).unwrap()).unwrap();
         let mut last = Status::Connecting;
         let mut connected = false;
+        let mut failures = Vec::new();
         while !last.finished() {
             statuses.recv_timeout(Duration::from_secs(15)).unwrap();
-            last = connection.state().status;
+            let state = connection.state();
+            last = state.status;
             if last == Status::Connected && !connected {
                 connected = true;
                 seen_connected.send(()).unwrap();
             }
+            if let Some(failure) = state.failure.filter(|new| failures.last() != Some(new)) {
+                failures.push(failure);
+            }
         }
+        assert_eq!(
+            failures,
+            [
+                Failure::Server(Some(302)),
+                Failure::Server(Some(404)),
+                Failure::Server(None),
+                Failure::Dropped,
+            ]
+        );
         assert_eq!(last, Status::Unauthorized);
         assert!(connected);
         let server = worker.join().unwrap();

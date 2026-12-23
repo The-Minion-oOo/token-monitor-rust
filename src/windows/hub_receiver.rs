@@ -5,16 +5,17 @@ mod projects_view;
 mod sessions_view;
 mod shared_form;
 mod shared_settings_view;
+mod sync_view;
 mod title_sharing;
 
-use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
+use crate::hub::LOCAL_DEVICE_ID;
 use crate::hub_client::{
     Connection, Endpoint, NamedRange, ProjectRange, State, Status, Upload, UploadStatus,
 };
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
-use chrono::{Local, NaiveDate};
-use eframe::egui::{ComboBox, Context, TextEdit, Ui};
+use chrono::NaiveDate;
+use eframe::egui::{Context, Ui};
 use history_view::HistoryView;
 use profiles::Profiles;
 use projects_view::ProjectsView;
@@ -25,11 +26,12 @@ use shared_settings_view::SharedSettingsView;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+pub(super) use sync_view::{Devices, online};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{BenchmarkEvent, emit_benchmark, format_tokens, model_settings};
+use super::{BenchmarkEvent, emit_benchmark};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -54,6 +56,13 @@ pub(super) enum Command {
     },
     ShareTitles {
         enabled: bool,
+    },
+    UploadInterval {
+        minutes: u8,
+    },
+    /// Opens the connection editor for a saved Hub, or for a new one.
+    Edit {
+        id: Option<u64>,
     },
     Inspect,
 }
@@ -81,8 +90,9 @@ pub(super) struct Receiver {
     state: State,
     route: [&'static str; 2],
     reported: (State, Option<u64>),
-    remote_removal: Option<String>,
-    hosted_removal: Option<String>,
+    remote_removal: Option<(String, Instant)>,
+    hosted_removal: Option<(String, Instant)>,
+    confirm_titles: bool,
     history: HistoryView,
     dashboard_history: DashboardHistory,
     projects: ProjectsView,
@@ -90,9 +100,24 @@ pub(super) struct Receiver {
     shared: SharedSettingsView,
     accounts: AccountSync,
     title_sharing: Sharing,
-    outbound: Option<(u64, u64, bool)>,
+    outbound: Option<(u64, u64, [bool; 2])>,
+    uploaded: Option<Uploaded>,
+    /// How long a new connection can wait for the scans of its first upload.
+    first_upload_by: Option<Instant>,
     outbound_connection: uuid::Uuid,
     own_hub: Option<SocketAddr>,
+}
+
+/// The wait stays short so that a failing scan can't stop uploads.
+const FIRST_UPLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// The last usage summary sent, with its connection and sharing choices.
+#[derive(Clone, Copy)]
+struct Uploaded {
+    at: Instant,
+    epoch: u64,
+    choices: [bool; 2],
+    complete: bool,
 }
 
 #[derive(Default)]
@@ -101,7 +126,7 @@ struct DashboardHistory {
     key: Option<crate::hub_client::DeviceHistoryKey>,
     requested: bool,
     ready: Option<Arc<crate::hub::history::dashboard::DeviceHistories>>,
-    retry: Option<std::time::Instant>,
+    retry: Option<Instant>,
 }
 
 impl Receiver {
@@ -124,6 +149,7 @@ impl Receiver {
             reported: (State::default(), None),
             remote_removal: None,
             hosted_removal: None,
+            confirm_titles: false,
             history: HistoryView::default(),
             dashboard_history: DashboardHistory::default(),
             projects: ProjectsView::default(),
@@ -132,6 +158,8 @@ impl Receiver {
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
             outbound: None,
+            uploaded: None,
+            first_upload_by: None,
             outbound_connection: uuid::Uuid::nil(),
             own_hub: None,
         };
@@ -149,164 +177,6 @@ impl Receiver {
 
     pub(super) fn route(&self) -> [&'static str; 2] {
         self.route
-    }
-
-    pub(super) fn summary(&self, hosting: bool) -> &'static str {
-        match (hosting, self.state.status) {
-            (true, Status::Connected) => "Hosting and connected",
-            (true, Status::Connecting | Status::Reconnecting) => "Hosting and connecting",
-            (true, _) => "Hub running",
-            (false, Status::Connected) => "Connected to Hub",
-            (false, Status::Connecting | Status::Reconnecting) => "Connecting to Hub",
-            (false, Status::Unauthorized | Status::Rejected) => "Connection needs attention",
-            (false, Status::Disconnected) => "Local only",
-        }
-    }
-
-    pub(super) fn ui(
-        &mut self,
-        ui: &mut Ui,
-        models: &mut model_settings::Settings,
-    ) -> model_settings::Change {
-        let mut change = model_settings::Change::None;
-        ui.heading("Connect to a Hub");
-        self.saved_ui(ui);
-        if self.editing.is_none()
-            && !self.adding
-            && self.connection.is_some()
-            && ui.button("Add another Hub").clicked()
-        {
-            self.clear_form();
-            self.adding = true;
-        }
-        if self.editing.is_some() || self.adding || self.connection.is_none() {
-            self.connection_form(ui);
-        }
-        if (self.connection.is_some() || self.profiles.resumes_on_startup())
-            && ui.button("Disconnect").clicked()
-        {
-            self.disconnect();
-        }
-        if let Some(hub) = self
-            .profiles
-            .hubs()
-            .iter()
-            .find(|hub| Some(hub.id) == self.active)
-        {
-            ui.strong(&hub.name);
-        } else if self.state.status != Status::Disconnected {
-            ui.strong("One-time connection");
-        }
-        ui.label(match self.state.status {
-            Status::Disconnected => "Disconnected",
-            Status::Connecting => "Connecting to Hub…",
-            Status::Connected => "Connected to Hub",
-            Status::Reconnecting if self.state.snapshot.is_none() => {
-                "Could not open a stats stream at this Hub address. Retrying…"
-            }
-            Status::Reconnecting => "Reconnecting to Hub…",
-            Status::Unauthorized => "Hub rejected the secret. Check it and connect again.",
-            Status::Rejected => "Could not start the Hub connection.",
-        });
-        self.sharing_ui(ui);
-        if self.profiles.cleanup_owners().next().is_some() {
-            ui.small("Waiting to remove previously shared titles from a Hub.");
-        }
-        if let Some(error) = self.title_sharing.error() {
-            ui.small(error);
-        }
-        if let Some(error) = self.error {
-            ui.label(error);
-        }
-        if let Some(snapshot) = &self.state.snapshot {
-            let label = if self.state.status == Status::Reconnecting {
-                "Last received Today usage"
-            } else {
-                "Remote Today usage"
-            };
-            let total = snapshot.today.map_or_else(
-                || "Unavailable".to_owned(),
-                |total| format!("{} tokens", format_tokens(total)),
-            );
-            ui.label(format!("{label} · {total}"));
-            ui.label(format!(
-                "Devices · {}",
-                format_tokens(snapshot.devices.len())
-            ));
-            if let Some(device) = device_rows(
-                ui,
-                &snapshot.devices,
-                self.state.status == Status::Connected,
-                &mut self.remote_removal,
-            ) {
-                self.remove_remote(device);
-            }
-            if self.state.status == Status::Connected {
-                self.history.ui(ui);
-                self.projects.ui(ui);
-                if let Some(connection) = &self.connection {
-                    change = self.shared.ui(ui, connection, models);
-                }
-            }
-        }
-        change
-    }
-
-    fn sharing_ui(&mut self, ui: &mut Ui) {
-        let Some(id) = self.active else {
-            return;
-        };
-        let mut enabled = self.profiles.usage_device(id).is_some();
-        let same_hub = self.sending_to_own_hub();
-        if ui.add_enabled(
-            enabled || !same_hub,
-            eframe::egui::Checkbox::new(&mut enabled, "Share local usage with this Hub"),
-        ).on_hover_text("Stopping uploads leaves previously shared usage on the Hub. Use Remove device to clear it.").changed() {
-            self.share_usage(enabled);
-        }
-        if same_hub {
-            ui.small("This app already publishes local usage to its own Hub.");
-        } else if enabled {
-            let mut sessions = self.profiles.shares_sessions(id);
-            if ui.checkbox(&mut sessions, "Share session usage").changed() {
-                self.share_sessions(sessions);
-            }
-            if sessions {
-                let mut titles = self.title_sharing.enabled(&self.profiles, id);
-                if ui.checkbox(&mut titles, "Share Codex session titles")
-                    .on_hover_text("Shares titles from the local Codex session index with this Hub. Titles can contain private information.")
-                    .changed()
-                {
-                    self.share_titles(titles);
-                }
-            }
-            let status = self
-                .connection
-                .as_ref()
-                .map_or(UploadStatus::Idle, Connection::upload_status);
-            ui.small(match status {
-                UploadStatus::Idle | UploadStatus::Waiting => "Waiting to share local usage",
-                UploadStatus::Sending => "Sharing local usage…",
-                UploadStatus::Shared => "Local usage shared",
-                UploadStatus::Rejected => "The Hub did not accept the local usage summary.",
-                UploadStatus::Unauthorized => "The Hub rejected the upload secret.",
-                UploadStatus::SessionPreparing => "Usage totals shared. Preparing session ranges…",
-                UploadStatus::SessionTooLarge => {
-                    "Usage totals shared. Session ranges exceed the upload limit."
-                }
-                UploadStatus::SessionShared => "Usage totals and session ranges shared",
-                UploadStatus::DailySessionsShared => "Usage totals and daily session ranges shared",
-                UploadStatus::SessionUnavailable => {
-                    "Usage totals shared. Session ranges are unavailable on this Hub."
-                }
-                UploadStatus::SessionWaiting => {
-                    "Usage totals shared. Waiting to finish session ranges…"
-                }
-                UploadStatus::TitlesShared => "Usage and Codex session titles shared",
-                UploadStatus::TitlesWaiting => "Waiting for the Hub to confirm shared titles…",
-                UploadStatus::TitleOwnerChanged(_) => "The Hub title owner changed.",
-            });
-        }
     }
 
     fn sending_to_own_hub(&self) -> bool {
@@ -361,7 +231,7 @@ impl Receiver {
                 ..DashboardHistory::default()
             };
         }
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         while let Some((reported, reply)) = connection.dashboard_history_reply() {
             if reported != key || !cache.requested {
                 continue;
@@ -371,7 +241,7 @@ impl Receiver {
                 .ok()
                 .filter(|history| history.matches(&snapshot.devices));
             if cache.ready.is_none() {
-                cache.retry = Some(now + std::time::Duration::from_secs(2));
+                cache.retry = Some(now + Duration::from_secs(2));
             }
         }
         if cache.ready.is_none() && !cache.requested {
@@ -379,14 +249,11 @@ impl Receiver {
                 cache.requested = connection.fetch_dashboard_history(key);
             }
             if !cache.requested {
-                ctx.request_repaint_after(cache.retry.map_or(
-                    std::time::Duration::from_secs(1),
-                    |retry| {
-                        retry
-                            .saturating_duration_since(now)
-                            .max(std::time::Duration::from_millis(100))
-                    },
-                ));
+                ctx.request_repaint_after(cache.retry.map_or(Duration::from_secs(1), |retry| {
+                    retry
+                        .saturating_duration_since(now)
+                        .max(Duration::from_millis(100))
+                }));
             }
         }
         cache.ready.clone()
@@ -439,6 +306,9 @@ impl Receiver {
 
     fn cancel_upload(&mut self) {
         self.outbound = None;
+        self.uploaded = None;
+        // What is still shared replaces the old summary without a wait.
+        self.first_upload_by = Some(Instant::now());
         if let Some(connection) = &self.connection {
             connection.offer_usage(None);
         }
@@ -461,13 +331,17 @@ impl Receiver {
         self.title_sharing.owner(&self.profiles, self.active?)
     }
 
+    /// `complete` is false while a scan that adds to the summary is missing.
     pub(super) fn offer_usage(
         &mut self,
         version: Option<u64>,
+        complete: bool,
         own_hub: Option<SocketAddr>,
         build: impl FnOnce(&str, bool, uuid::Uuid) -> Option<Upload>,
     ) {
         self.own_hub = own_hub;
+        let titled = self.title_owner(own_hub).is_some();
+        let due = self.upload_due();
         let Some(connection) = &self.connection else {
             return;
         };
@@ -478,34 +352,68 @@ impl Receiver {
             let epoch = self.state.snapshot.as_ref()?.connection_epoch;
             let active = self.active?;
             let id = self.profiles.usage_device(active)?;
-            Some(((version?, epoch, self.profiles.shares_sessions(active)), id))
+            let choices = [self.profiles.shares_sessions(active), titled];
+            Some(((version?, epoch, choices), id))
         };
         let scope = eligible();
         let next = scope.map(|(key, _)| key);
-        if next != self.outbound {
-            let upload = scope
-                .and_then(|((_, _, sessions), id)| build(id, sessions, self.outbound_connection))
-                .map(Arc::new);
-            connection.offer_usage(upload);
-            self.outbound = next;
+        // New usage waits for the chosen frequency. A new connection or sharing
+        // choice is sent at once, and so are an end to sharing and the first
+        // complete summary after an incomplete one.
+        let waits = due.is_some()
+            && next
+                .zip(self.uploaded)
+                .is_some_and(|((_, epoch, choices), last)| {
+                    (epoch, choices) == (last.epoch, last.choices) && (last.complete || !complete)
+                });
+        if next == self.outbound || waits {
+            return;
         }
+        // After a restart the Hub can still hold a complete summary, so the
+        // missing scans get a moment before an incomplete one replaces it.
+        let now = Instant::now();
+        let held = scope.is_some_and(|(_, id)| {
+            let devices = self.state.snapshot.as_ref().map(|state| &state.devices);
+            devices.is_some_and(|devices| devices.iter().any(|device| device.id == id))
+        });
+        if held && !complete && self.uploaded.is_none() {
+            let until = self.first_upload_by.unwrap_or(now + FIRST_UPLOAD_WAIT);
+            if now < until {
+                self.first_upload_by = Some(until);
+                return;
+            }
+        }
+        let upload = scope
+            .and_then(|((_, _, [sessions, _]), id)| build(id, sessions, self.outbound_connection))
+            .map(Arc::new);
+        // A pause in local readings keeps the slot unless the Hub never got the
+        // summary.
+        let undelivered = matches!(
+            connection.upload_status(),
+            UploadStatus::Sending | UploadStatus::Waiting | UploadStatus::Rejected
+        );
+        self.uploaded = upload
+            .as_ref()
+            .zip(next)
+            .map(|(_, (_, epoch, choices))| Uploaded {
+                at: now,
+                epoch,
+                choices,
+                complete,
+            })
+            .or(self.uploaded.filter(|_| next.is_none() && !undelivered));
+        connection.offer_usage(upload);
+        self.outbound = next;
     }
 
-    pub(super) fn hosted_devices(&mut self, ui: &mut Ui, hub: &Hub) {
-        ui.separator();
-        ui.heading("Hosted devices");
-        let devices = hub.devices();
-        if devices.is_empty() {
-            ui.label("Waiting for the first device report.");
-        }
-        if let Some(device) = device_rows(ui, &devices, true, &mut self.hosted_removal) {
-            hub.remove_device(&device);
-        }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    pub(super) fn upload_interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.profiles.upload_minutes()) * 60)
     }
 
-    pub(super) fn reset_hosted_removal(&mut self) {
-        self.hosted_removal = None;
+    fn upload_due(&self) -> Option<Instant> {
+        self.uploaded
+            .map(|last| last.at + self.upload_interval())
+            .filter(|due| *due > Instant::now())
     }
 
     pub(super) fn remove_remote(&mut self, device: String) {
@@ -526,101 +434,12 @@ impl Receiver {
         }
     }
 
-    fn saved_ui(&mut self, ui: &mut Ui) {
-        if self.profiles.hubs().is_empty() {
-            return;
-        }
-        let before = self.managed;
-        let label = self
-            .profiles
-            .hubs()
-            .iter()
-            .find(|hub| Some(hub.id) == self.managed)
-            .map_or("Choose a Hub", |hub| hub.name.as_str());
-        ComboBox::from_label("Saved Hubs")
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                for hub in self.profiles.hubs() {
-                    ui.selectable_value(
-                        &mut self.managed,
-                        Some(hub.id),
-                        format!("{} · {}", hub.name, hub.address),
-                    );
-                }
-            });
-        if self.managed != before {
-            self.clear_form();
-        }
-        if let Some(id) = self.managed {
-            ui.horizontal_wrapped(|ui| {
-                if (self.connection.is_none() || self.active != Some(id))
-                    && ui.button("Connect saved Hub").clicked()
-                {
-                    self.select(id, ui.ctx());
-                }
-                if ui.button("Edit saved Hub").clicked()
-                    && let Some(hub) = self.profiles.hubs().iter().find(|hub| hub.id == id)
-                {
-                    self.editing = Some(id);
-                    self.adding = false;
-                    self.name.clone_from(&hub.name);
-                    self.address.clone_from(&hub.address);
-                    self.secret.zeroize();
-                }
-                if ui.button("Remove saved Hub").clicked() {
-                    self.remove(id);
-                }
-            });
-        }
-    }
-
-    fn connection_form(&mut self, ui: &mut Ui) {
-        let address = ui.label("Hub address");
-        if ui
-            .add(TextEdit::singleline(&mut self.address).char_limit(2048))
-            .labelled_by(address.id)
-            .changed()
-        {
-            self.secret.zeroize();
-        }
-        let secret = ui.label("Hub secret");
-        let mut field = TextEdit::singleline(&mut *self.secret)
-            .id_salt("desktop-hub-secret")
-            .password(true)
-            .char_limit(512)
-            .hint_text(if self.editing.is_some() {
-                "Leave blank to keep the saved secret"
-            } else {
-                ""
-            })
-            .show(ui);
-        field.state.clear_undoer();
-        field.state.store(ui.ctx(), field.response.id);
-        field.response.response.labelled_by(secret.id);
-        let name = ui.label("Saved name (optional)");
-        ui.add(TextEdit::singleline(&mut self.name).char_limit(120))
-            .labelled_by(name.id);
-        ui.horizontal_wrapped(|ui| {
-            if self.editing.is_some() || self.adding {
-                if ui.button("Cancel").clicked() {
-                    self.clear_form();
-                }
-            } else if ui.button("Connect once").clicked() {
-                self.connect_once(ui.ctx());
-            }
-            if ui
-                .add_enabled(
-                    self.profiles.available(),
-                    eframe::egui::Button::new("Save and connect"),
-                )
-                .clicked()
-            {
-                self.save(ui.ctx());
-            }
-        });
-    }
-
     pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
+        let now = Instant::now();
+        let first = self.first_upload_by.filter(|due| *due > now);
+        if let Some(due) = self.upload_due().or(first) {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
         let mut lost_title_owner = None;
         if let Some(connection) = &mut self.connection {
             self.state = connection.state();
@@ -808,6 +627,8 @@ impl Receiver {
             Command::ShareUsage { enabled } => self.share_usage(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
             Command::ShareTitles { enabled } => self.share_titles(enabled),
+            Command::UploadInterval { minutes } => self.set_upload_minutes(minutes),
+            Command::Edit { id } => self.edit(id),
             Command::Inspect => (),
         }
         emit_benchmark(BenchmarkEvent::HubProfiles {
@@ -827,7 +648,43 @@ impl Receiver {
 
     fn pause_resume(&mut self) {
         if self.profiles.pause().is_err() {
-            self.error = Some("Could not turn off reconnect on startup. Try Disconnect again.");
+            self.error = Some("Could not turn off reconnect on startup. Try again.");
+        }
+    }
+
+    /// Whether Connect to a hub is the chosen sync method.
+    pub(super) fn is_client(&self) -> bool {
+        self.connection.is_some() || self.profiles.is_client()
+    }
+
+    /// Connects to the selected Hub, or turns the connection off. Saved Hubs
+    /// and their secrets stay for the next time.
+    pub(super) fn set_client(&mut self, client: bool, ctx: &Context) {
+        if !client {
+            self.stop();
+            self.clear_form();
+        }
+        if let Err(error) = self.profiles.set_client(client) {
+            self.error = Some(error);
+        } else if client && let Some(id) = self.profiles.selected() {
+            self.select(id, ctx);
+        }
+    }
+
+    fn set_upload_minutes(&mut self, minutes: u8) {
+        if let Err(error) = self.profiles.set_upload_minutes(minutes) {
+            self.error = Some(error);
+        }
+    }
+
+    /// Opens the editor for a saved Hub, or an empty one for a new Hub.
+    fn edit(&mut self, id: Option<u64>) {
+        self.clear_form();
+        self.adding = id.is_none();
+        if let Some(hub) = self.profiles.hubs().iter().find(|hub| Some(hub.id) == id) {
+            self.editing = id;
+            self.name.clone_from(&hub.name);
+            self.address.clone_from(&hub.address);
         }
     }
 
@@ -859,6 +716,9 @@ impl Receiver {
         self.history = HistoryView::default();
         self.projects = ProjectsView::default();
         self.outbound = None;
+        self.uploaded = None;
+        self.first_upload_by = None;
+        self.confirm_titles = false;
         self.sessions.new_connection();
         self.shared = SharedSettingsView::default();
         self.accounts.select(None);
@@ -881,7 +741,7 @@ impl Receiver {
     fn save(&mut self, ctx: &Context) {
         match self
             .profiles
-            .save(self.editing, &self.name, &self.address, &self.secret)
+            .save(self.editing, &self.name, &self.address, self.secret.trim())
         {
             Ok((id, endpoint)) => {
                 self.clear_form();
@@ -942,65 +802,11 @@ impl Receiver {
     }
 }
 
-fn device_rows(
-    ui: &mut Ui,
-    devices: &[DeviceSummary],
-    can_remove: bool,
-    pending: &mut Option<String>,
-) -> Option<String> {
-    if !can_remove
-        || pending
-            .as_ref()
-            .is_some_and(|id| !devices.iter().any(|row| &row.id == id))
-    {
-        *pending = None;
-    }
-    let mut confirmed = None;
-    for device in devices {
-        ui.push_id(&device.id, |ui| {
-            ui.group(|ui| {
-                ui.strong(&device.name);
-                ui.small(&device.id);
-                let today = device.today.map_or_else(
-                    || "Today usage unavailable".to_owned(),
-                    |total| format!("Today · {} tokens", format_tokens(total)),
-                );
-                ui.label(today);
-                if let Some(at) = device.received_at {
-                    ui.small(format!(
-                        "Last reported {}",
-                        at.with_timezone(&Local).format("%b %e, %H:%M")
-                    ));
-                }
-                if device.stale {
-                    ui.small("Stale");
-                }
-                if can_remove && device.id != LOCAL_DEVICE_ID {
-                    ui.horizontal_wrapped(|ui| {
-                        if pending.as_ref() == Some(&device.id) {
-                            if ui.button("Confirm removal").clicked() {
-                                confirmed = pending.take();
-                            }
-                            if ui.button("Cancel").clicked() {
-                                *pending = None;
-                            }
-                        } else if ui.button("Remove device").clicked() {
-                            *pending = Some(device.id.clone());
-                        }
-                    });
-                }
-            });
-        });
-    }
-    confirmed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
 
     #[test]
     fn a_proxy_change_reopens_only_a_hub_outside_the_local_network() {

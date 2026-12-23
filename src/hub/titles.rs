@@ -61,14 +61,19 @@ impl Store {
             None => Some(Policies::default()),
         };
         let mut store = Self {
-            enabled: enabled && path.is_some() && policies.is_some(),
+            enabled: false,
             path,
             policies: policies.map(Arc::new),
         };
-        if !enabled && store.suspend_all().is_err() {
-            store.policies = None;
-        }
+        store.accept(enabled);
         store
+    }
+
+    pub(super) fn accept(&mut self, enabled: bool) {
+        self.enabled = enabled && self.path.is_some() && self.policies.is_some();
+        if !enabled && self.suspend_all().is_err() {
+            self.policies = None;
+        }
     }
 
     pub(super) fn enabled(&self) -> bool {
@@ -397,6 +402,13 @@ mod tests {
         let mut rejoined = Store::open(Some(root.path()), true);
         assert_eq!(change(&mut rejoined, true, FIRST, false).0.generation, 5);
         assert!(!rejoined.permits(DEVICE, Some(3)));
+
+        // The Settings switch behaves like a restart without title sharing.
+        rejoined.accept(false);
+        assert!(!rejoined.permits(DEVICE, Some(5)));
+        rejoined.accept(true);
+        assert!(!rejoined.permits(DEVICE, Some(5)));
+        assert_eq!(change(&mut rejoined, true, FIRST, false).0.generation, 7);
     }
 
     #[test]

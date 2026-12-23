@@ -2,6 +2,7 @@ mod activity;
 mod activity_home;
 mod activity_stage;
 mod advanced_settings;
+mod android_sync;
 mod appearance;
 mod background_image;
 mod billing;
@@ -46,14 +47,16 @@ use crate::{atomic_file, profile_json};
 pub(crate) mod proxy;
 mod release_check;
 mod search_field;
+mod secret_clipboard;
 mod sessions;
 mod settings;
-mod settings_rows;
+pub(crate) mod settings_rows;
 mod shortcuts;
 mod startup;
 mod subscriptions;
 mod support_report;
 mod surface;
+mod sync_settings;
 mod theme;
 mod tool_limits;
 mod tools_usage;
@@ -61,7 +64,6 @@ mod top_ups;
 mod tray;
 mod workspace_views;
 
-use crate::android_sync::AndroidSync;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
@@ -121,6 +123,7 @@ enum Action {
     /// Opens the color groups, scrolled to Vendor Colors when true.
     SettingsColors(bool),
     CollectionChange(collection_settings::Change),
+    SyncMethod(sync_settings::Method, Option<u16>),
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
@@ -502,6 +505,17 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "show" => Action::Show,
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
+                "settings-plugins" => Action::SettingsSection(settings::Section::Plugins),
+                "settings-sync" => Action::SettingsSection(settings::Section::Sync),
+                "sync-local" => Action::SyncMethod(sync_settings::Method::Local, None),
+                "sync-client" => Action::SyncMethod(sync_settings::Method::Client, None),
+                // Hosts on this PC only, so a test can't open a network port.
+                line if line.starts_with("sync-host ") => {
+                    let Ok(port) = line["sync-host ".len()..].parse() else {
+                        continue;
+                    };
+                    Action::SyncMethod(sync_settings::Method::Host, Some(port))
+                }
                 "settings-tray" => Action::SettingsTray,
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
@@ -2197,7 +2211,7 @@ struct TrayApp {
     report_plugins_after_draw: bool,
     collector: Collector,
     hub: Option<Hub>,
-    android_sync: Option<AndroidSync>,
+    android_sync: Option<android_sync::AndroidSync>,
     hub_receiver: hub_receiver::Receiver,
     home_settings: home::Settings,
     appearance: appearance::Settings,
@@ -2334,7 +2348,7 @@ impl TrayApp {
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings.in_profile(&state_root))?))
         } else {
-            let (settings, hub) = AndroidSync::open(&state_root);
+            let (settings, hub) = android_sync::AndroidSync::open(&state_root);
             (Some(settings), hub)
         };
         let live_rate_enabled = home_settings.show_live_rate();
@@ -2481,7 +2495,7 @@ impl TrayApp {
     }
 
     fn open_plugin_settings(&mut self, ctx: &Context) {
-        self.settings.open_plugins();
+        self.settings.open(settings::Section::Plugins);
         self.set_page(Page::Settings, ctx);
     }
 
@@ -3278,15 +3292,29 @@ impl TrayApp {
             .as_ref()
             .zip(self.hub_observed_at)
             .filter(|_| freshness.snapshot && !self.quitting);
+        let upload_interval = self.hub_receiver.upload_interval();
+        let sessions_ready = !sharing_sessions
+            || observed.zip(self.hub_session_days.as_ref()).is_some_and(
+                |((snapshot, _), (day, rows))| {
+                    *day == snapshot.day && !matches!(rows, Err(SessionDayError::Unavailable))
+                },
+            );
+        let titles_ready = self.hub_title_owner.is_none() || self.hub_title_names.is_some();
+        let complete = freshness.history
+            && freshness.recent
+            && freshness.lifetime
+            && sessions_ready
+            && titles_ready;
         self.hub_receiver.offer_usage(
             observed.map(|_| self.hub_usage_version),
+            complete,
             own_hub,
             |id, share_sessions, connection| {
                 let (snapshot, stamp) = observed?;
                 if snapshot.day != Local::now().date_naive() {
                     return None;
                 }
-                let interval = self.collection_settings.interval();
+                let interval = self.collection_settings.interval().max(upload_interval);
                 let mut summary = crate::hub_wire::sender_device(
                     id,
                     snapshot,
@@ -4508,6 +4536,7 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Settings, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::SyncMethod(method, port) => self.benchmark_sync(method, port, ctx),
                 Action::TrayDisplay(layout) => {
                     if self.tray.apply_display(layout) {
                         self.sync_quota_sources();
