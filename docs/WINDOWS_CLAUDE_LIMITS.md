@@ -19,6 +19,8 @@ For a path containing spaces, use `& 'C:/My Tools/token-monitor-rust.exe' --clau
 
 After Claude Code replies, open the limits page or select **Refresh** to load the latest saved status line reading. The capture time is when the command ran. Claude Code can reuse its last response’s data when it redraws the status line. The page hides percentages after the window resets or five minutes after capture. Claude Code provides subscription rate limits when the plan and CLI session support them.
 
+If Claude Code sends a status line update without usable limits, the last reading for the same history profile stays with its original capture time. An update with only one window replaces the whole reading, because the missing window has no new value.
+
 The command saves the two windows and the capture time in `token-monitor-rust-limits.json` in the active Claude Code config folder. Set `CLAUDE_CONFIG_DIR` to the same folder when starting both apps if you use a custom folder. Separate config folders have separate readings. Provider sign-in stays in Claude Code. [Optional profile history](WINDOWS_QUOTA_HISTORY.md) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
 
 ## Windows replay

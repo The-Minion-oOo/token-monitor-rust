@@ -144,6 +144,36 @@ async fn copilot_checks_only_account_quota_over_stdio() {
     assert_eq!(response.rows[1].resets_at, None);
 }
 
+#[test]
+fn copilot_overage_keeps_the_row_and_rejects_non_finite_percentages() {
+    let read = |remaining: f64, used: i64| {
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../../../benchmarks/copilot_quota_fixtures.json"
+        ))
+        .unwrap();
+        fixture["sdk"]["quotaSnapshots"]["premium_interactions"]["usedRequests"] = used.into();
+        let mut result: AccountGetQuotaResult =
+            serde_json::from_value(fixture["sdk"].take()).unwrap();
+        result
+            .quota_snapshots
+            .get_mut("premium_interactions")
+            .unwrap()
+            .remaining_percentage = remaining;
+        snapshot(result).unwrap().rows.remove(0)
+    };
+    let overage = read(-30.0, 130);
+    assert_eq!(overage.label, "Premium requests");
+    assert_eq!(overage.amount, Amount::Used(100.0));
+    assert_eq!(
+        overage.detail.as_deref(),
+        Some("130% used · 130 of 100 requests used")
+    );
+    assert_eq!(read(120.0, 0).amount, Amount::Used(0.0));
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(read(invalid, 25).label, "Chat requests");
+    }
+}
+
 #[tokio::test]
 async fn copilot_checks_refuse_missing_protocol_and_cancellation() {
     let (client, server) = tokio::io::duplex(4096);

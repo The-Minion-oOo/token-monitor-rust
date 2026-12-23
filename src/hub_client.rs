@@ -908,6 +908,7 @@ mod tests {
         let target = elsewhere.local_addr().unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
+        let (seen_connected, close_stream) = results::channel();
         let worker = thread::spawn(move || {
             let page =
                 "Content-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup";
@@ -930,6 +931,9 @@ mod tests {
                     request.extend(byte);
                 }
                 socket.write_all(reply.as_bytes()).unwrap();
+                if reply.contains("event-stream") {
+                    close_stream.recv_timeout(Duration::from_secs(15)).unwrap();
+                }
             }
             server
         });
@@ -941,7 +945,10 @@ mod tests {
         while !last.finished() {
             statuses.recv_timeout(Duration::from_secs(15)).unwrap();
             last = connection.state().status;
-            connected |= last == Status::Connected;
+            if last == Status::Connected && !connected {
+                connected = true;
+                seen_connected.send(()).unwrap();
+            }
         }
         assert_eq!(last, Status::Unauthorized);
         assert!(connected);

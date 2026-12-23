@@ -6,6 +6,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -293,38 +294,45 @@ pub(super) struct Settings {
     input: String,
     pending: Option<Receiver<Result<RateCache, ()>>>,
     retry_at: Option<Instant>,
+    unreadable: bool,
     message: Option<&'static str>,
 }
 
 impl Settings {
     pub(super) fn open(root: &Path) -> Self {
-        let path = root.join("display-currency.json");
-        let (mut saved, message) = match profile_json::read::<Profile>(&path) {
-            Ok(profile) => (profile, None),
-            Err(_) => (
-                Profile::default(),
-                Some("Could not read saved currency settings."),
-            ),
+        let mut settings = Self {
+            path: root.join("display-currency.json"),
+            saved: Profile::default(),
+            draft: CURRENCIES[0],
+            input: String::new(),
+            pending: None,
+            retry_at: None,
+            unreadable: false,
+            message: None,
         };
+        if settings.load().is_err() {
+            settings.unreadable = true;
+            settings.message = Some("Could not read saved currency settings.");
+        }
+        settings
+    }
+
+    fn load(&mut self) -> io::Result<()> {
+        let mut saved = profile_json::read::<Profile>(&self.path)?;
         let draft = Currency::find(&saved.currency);
         draft.code.clone_into(&mut saved.currency);
         saved.overrides.retain(|code, rate| {
             Currency::find(code).code == code && code != "USD" && valid_rate(*rate)
         });
         saved.cache = saved.cache.filter(RateCache::is_complete);
-        let input = saved
+        self.input = saved
             .overrides
             .get(draft.code)
             .map_or_else(String::new, ToString::to_string);
-        Self {
-            path,
-            saved,
-            draft,
-            input,
-            pending: None,
-            retry_at: None,
-            message,
-        }
+        self.draft = draft;
+        self.saved = saved;
+        self.unreadable = false;
+        Ok(())
     }
 
     pub(super) fn display(&self) -> Display {
@@ -362,7 +370,7 @@ impl Settings {
         self.saved.currency != "USD" && !self.saved.overrides.contains_key(&self.saved.currency)
     }
 
-    fn save(&mut self) -> Result<(), &'static str> {
+    fn save(&mut self) -> Result<&'static str, &'static str> {
         let field = self.input.trim();
         let rate = if self.draft.code == "USD" || field.is_empty() {
             None
@@ -375,6 +383,23 @@ impl Settings {
                     .ok_or("Enter a positive rate or leave the field blank.")?,
             )
         };
+        let mut saved_message = "Currency saved.";
+        if self.unreadable {
+            // The file may hold manual rates that never reached this window.
+            match self.load() {
+                Ok(()) => {
+                    return Err("Loaded the saved currency settings. Check them and save again.");
+                }
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    profile_json::set_aside(&self.path)
+                        .map_err(|_| "Could not save currency settings.")?;
+                    self.unreadable = false;
+                    saved_message =
+                        "Currency saved. The unreadable settings file was kept beside the new one.";
+                }
+                Err(_) => return Err("Could not read saved currency settings. Try again."),
+            }
+        }
         let previous = self.saved.overrides.remove(self.draft.code);
         if let Some(rate) = rate {
             self.saved.overrides.insert(self.draft.code.into(), rate);
@@ -389,7 +414,7 @@ impl Settings {
             return Err("Could not save currency settings.");
         }
         self.retry_at = None;
-        Ok(())
+        Ok(saved_message)
     }
 
     fn refresh(&mut self, ctx: &Context) {
@@ -425,7 +450,7 @@ impl Settings {
             }
             Ok(cache) => {
                 self.saved.cache = Some(cache);
-                if profile_json::write(&self.path, &self.saved).is_ok() {
+                if !self.unreadable && profile_json::write(&self.path, &self.saved).is_ok() {
                     "Exchange rates refreshed."
                 } else {
                     "Exchange rates refreshed. Could not save them for offline use."
@@ -499,7 +524,7 @@ impl Settings {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Save currency").clicked() {
-                self.message = Some(self.save().err().unwrap_or("Currency saved."));
+                self.message = Some(self.save().unwrap_or_else(|error| error));
             }
             if ui
                 .add_enabled(
@@ -547,6 +572,56 @@ mod tests {
         }
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 400), "No pricing available");
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000 EUR");
+    }
+
+    #[test]
+    fn unreadable_settings_are_not_replaced_by_defaults() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        let path = settings.path.clone();
+        settings.draft = Currency::find("EUR");
+        settings.input = "0.9".into();
+        settings.save().unwrap();
+        let saved = fs::read(&path).unwrap();
+        let downloaded = || {
+            Ok(RateCache {
+                date: Utc::now().date_naive(),
+                fetched_at: Utc::now(),
+                rates: CURRENCIES
+                    .iter()
+                    .map(|c| (c.code.into(), c.initial_rate))
+                    .collect(),
+            })
+        };
+
+        let locked = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.draft = Currency::find("JPY");
+        assert!(settings.save().is_err());
+        drop(locked);
+        settings.finish(downloaded());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        // The first save after the file is readable loads it for review.
+        assert!(settings.save().is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(settings.display().cost(3.0, 400, 0), "€2.70 EUR");
+
+        fs::write(&path, "{\"overrides\":{\"EUR\":0.9}").unwrap();
+        let corrupt = fs::read(&path).unwrap();
+        let mut settings = Settings::open(root.path());
+        settings.finish(downloaded());
+        assert_eq!(fs::read(&path).unwrap(), corrupt);
+        settings.draft = Currency::find("JPY");
+        settings.save().unwrap();
+        let kept = root.path().join("display-currency.unreadable-1.json");
+        assert_eq!(fs::read(kept).unwrap(), corrupt);
+        assert_eq!(Settings::open(root.path()).saved.currency, "JPY");
     }
 
     #[test]

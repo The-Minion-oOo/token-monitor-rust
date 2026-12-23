@@ -1,4 +1,5 @@
 pub(crate) use crate::calendar::activity_start;
+use crate::profile_json;
 use crate::usage::{
     ByTool, Session, Snapshot, Tokens, Tool, dashboard_token_parts, empty_tool_counts,
 };
@@ -243,6 +244,11 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid local usage state")
 }
 
+// Another app version or source set can still read this file, so it stays in place.
+fn foreign() -> io::Error {
+    io::Error::other("Local usage state has another format or scope")
+}
+
 fn checked_tokens(tokens: &Tokens) -> io::Result<u64> {
     [
         tokens.input,
@@ -474,9 +480,15 @@ impl Store {
         if bytes.len() as u64 > FILE_LIMIT {
             return Err(invalid());
         }
-        let file: Scoped<T> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let file: Scoped<T> = serde_json::from_slice(&bytes).map_err(|error| {
+            if error.is_data() {
+                foreign()
+            } else {
+                invalid()
+            }
+        })?;
         if file.scope != self.scope {
-            return Err(invalid());
+            return Err(foreign());
         }
         Ok(file.value)
     }
@@ -486,7 +498,37 @@ impl Store {
         if data.day != day {
             return Err(invalid());
         }
+        data.total(&self.sources)?;
         Ok(data)
+    }
+
+    /// Reads a saved day, keeping corrupt content under another name so the day
+    /// can be rebuilt. Any other read error leaves the file alone. The caller
+    /// owns the scope lock.
+    fn recover_day(&self, day: NaiveDate) -> io::Result<Option<Day>> {
+        match self.read_day(day) {
+            Ok(data) => Ok(Some(data)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                profile_json::set_aside(&self.day_path(day))?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Days with a file kept by `recover_day`. Their counts may be incomplete.
+    fn set_aside_days(&self) -> Vec<NaiveDate> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                name.to_str()?.split_once(".unreadable-")?.0.parse().ok()
+            })
+            .collect()
     }
 
     fn lock(&self) -> io::Result<File> {
@@ -617,24 +659,20 @@ impl Store {
         }
         let _lock = self.lock()?;
         let day = snapshot.day;
-        let (mut data, new_day) = match self.read_day(day) {
-            Ok(data) => (data, false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (
-                Day {
-                    day,
-                    tools: BTreeMap::new(),
-                    cursor: BTreeMap::new(),
-                    antigravity: BTreeMap::new(),
-                    amp: BTreeMap::new(),
-                },
-                true,
-            ),
-            Err(error) => return Err(error),
-        };
+        let saved = self.recover_day(day)?;
+        let new_day = saved.is_none();
+        let mut data = saved.unwrap_or_else(|| Day {
+            day,
+            tools: BTreeMap::new(),
+            cursor: BTreeMap::new(),
+            antigravity: BTreeMap::new(),
+            amp: BTreeMap::new(),
+        });
         let changed = data.observe(snapshot, &self.sources)?;
         let mut total = data.total(&self.sources)?;
         let path = self.day_path(day);
-        if changed || new_day {
+        // Without current logs, a day set aside is unavailable rather than zero.
+        if changed || (new_day && !self.set_aside_days().contains(&day)) {
             let (bytes, kept_parts) = self.encode_day(&mut data, FILE_LIMIT)?;
             if !kept_parts {
                 total.parts = [0; 4];
@@ -685,8 +723,14 @@ impl Store {
             .checked_sub_days(Days::new(RETAIN_DAYS - 1))
             .unwrap_or(NaiveDate::MIN);
         let activity_start = crate::calendar::activity_scan_start(through);
-        let (mut history, unreadable) = self.history_since(first.min(activity_start), through);
-        let active_dates = unreadable.is_none().then(|| {
+        let first = first.min(activity_start);
+        let (mut history, unreadable) = self.history_since(first, through);
+        let set_aside = self.live.is_none()
+            && self
+                .set_aside_days()
+                .iter()
+                .any(|day| (first..=through).contains(day));
+        let active_dates = (unreadable.is_none() && !set_aside).then(|| {
             history
                 .days
                 .iter()
@@ -730,7 +774,10 @@ impl Store {
         let keep_from = through
             .checked_sub_days(Days::new(RETAIN_DAYS - 1))
             .unwrap_or(NaiveDate::MIN);
-        let mut limited = false;
+        let mut limited = self
+            .set_aside_days()
+            .iter()
+            .any(|day| (keep_from..=through).contains(day));
         let mut days: Vec<_> = entries
             .take_while(|_| !cancelled())
             .filter_map(|entry| match entry {
@@ -864,7 +911,10 @@ impl Store {
                     self.totals.insert(day, (stamp, metadata.len(), total));
                 }
                 days.push(total);
-            } else {
+            } else if !matches!(
+                self.lock().and_then(|_lock| self.recover_day(day)),
+                Ok(None)
+            ) {
                 unreadable = Some(day);
             }
         }
@@ -1439,19 +1489,64 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_day_is_omitted_and_preserved_on_disk() {
+    fn corrupt_days_are_kept_aside_and_rebuilt_from_current_logs() {
         let temp = Fixture::new();
         let mut store = temp.store();
-        let observation = snapshot("2026-12-11", &[]);
+        let today = snapshot("2026-12-11", &[(Tool::Codex, Some("current"), 42)]);
+        let yesterday = snapshot("2026-12-10", &[]);
+        let kept = |name: &str| fs::read(temp.store().dir.join(name)).unwrap();
+        for corrupt in ["first", "second"] {
+            fs::create_dir_all(&store.dir).unwrap();
+            fs::write(store.day_path(today.day), corrupt).unwrap();
+            let total = store.record(&today).unwrap();
+            assert_eq!(total.tokens, crate::usage::core_counts(42, 0));
+        }
+        assert_eq!(kept("2026-12-11.unreadable-1.json"), b"first");
+        assert_eq!(kept("2026-12-11.unreadable-2.json"), b"second");
+
+        // A past day whose logs are gone stays unavailable instead of becoming zero.
+        fs::write(store.day_path(yesterday.day), "").unwrap();
+        for _ in 0..2 {
+            let archive = store.activity(today.day);
+            assert!(archive.rolling_complete);
+            assert!(archive.active_dates.is_none());
+            assert_eq!(archive.history.days.len(), 1);
+            store.record(&yesterday).unwrap();
+        }
+        assert_eq!(kept("2026-12-10.unreadable-1.json"), b"");
+        assert!(!store.day_path(yesterday.day).exists());
+        assert!(store.retained_sessions(today.day, &[], || false).limited);
+    }
+
+    #[test]
+    fn failed_reads_and_other_formats_leave_the_saved_day_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = Fixture::new();
+        let mut store = temp.store();
+        let observation = snapshot("2026-12-11", &[(Tool::Codex, Some("saved"), 42)]);
         store.record(&observation).unwrap();
         let path = store.day_path(observation.day);
-        fs::write(&path, b"incomplete archive").unwrap();
-        assert!(store.history(observation.day).days.is_empty());
-        let archive = store.activity(observation.day);
-        assert!(archive.history.days.is_empty());
-        assert!(archive.active_dates.is_none());
-        assert!(!archive.rolling_complete);
+        let saved = fs::read(&path).unwrap();
+        let locked = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut reopened = temp.store();
+        assert!(reopened.record(&observation).is_err());
+        assert!(!reopened.activity(observation.day).rolling_complete);
+        drop(locked);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert!(reopened.activity(observation.day).active_dates.is_some());
+
+        let newer = store
+            .encode(serde_json::json!({ "day": "2026-12-11", "tools": { "future-tool": {} } }))
+            .unwrap();
+        fs::write(&path, &newer).unwrap();
         assert!(store.record(&observation).is_err());
-        assert_eq!(fs::read(path).unwrap(), b"incomplete archive");
+        assert!(!store.activity(observation.day).rolling_complete);
+        assert_eq!(fs::read(&path).unwrap(), newer);
+        assert!(store.set_aside_days().is_empty());
     }
 }

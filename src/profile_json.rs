@@ -40,7 +40,21 @@ pub(super) fn read_limited<T: DeserializeOwned>(path: &Path, limit: u64) -> io::
     if data.len() as u64 > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    serde_json::from_slice(&data).map_err(io::Error::other)
+    serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
+#[cfg(windows)]
+pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
+    let mut number = 1;
+    let kept = loop {
+        let kept = path.with_extension(format!("unreadable-{number}.json"));
+        if !kept.try_exists()? {
+            break kept;
+        }
+        number += 1;
+    };
+    fs::rename(path, kept)
 }
 
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {

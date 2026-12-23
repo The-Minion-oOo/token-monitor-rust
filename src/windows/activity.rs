@@ -203,7 +203,10 @@ impl ActivityView {
                 }
             });
         });
-        if let Some(warning) = self.warning {
+        // The archive withholds its active dates while a day in range is unreadable.
+        let incomplete = (saved && self.retained_active_dates.is_none())
+            .then_some("Some saved days could not be read. Older counts may be incomplete.");
+        if let Some(warning) = self.warning.or(incomplete) {
             ui.label(RichText::new(warning).color(palette.claude));
         }
         if self.loading {
