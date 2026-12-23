@@ -1445,6 +1445,8 @@ Tests cover the preset values, invalid colors, separate Light and Dark changes, 
 
 Open **Settings → Collection → Sources and export**. I matched the controls with the Javis v0.108.0 source:
 
+![Collection and AI Tool Limits settings.](assets/windows-collection-settings.png)
+
 | Javis control | Rust |
 | --- | --- |
 | Collection frequency | Same choices, default, and wording |
