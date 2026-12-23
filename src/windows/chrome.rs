@@ -3,6 +3,7 @@ use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Pres
 pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::tray::Presence;
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::rows::{menu, note, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
@@ -166,7 +167,7 @@ impl Chrome {
             );
         }
         if let Some(error) = self.window_error {
-            ui.small(error);
+            ui.small(phrase(ui, error));
         }
     }
 
@@ -182,7 +183,10 @@ impl Chrome {
             && self.next_taskbar_check.is_some()
             && !self.applied_hide_taskbar
         {
-            ui.small("The taskbar icon stays visible while the tray is unavailable.");
+            ui.small(phrase(
+                ui,
+                "The taskbar icon stays visible while the tray is unavailable.",
+            ));
         } else if self.hide_taskbar {
             note(
                 ui,
@@ -193,7 +197,7 @@ impl Chrome {
 
     pub(super) fn taskbar_error_ui(&self, ui: &mut Ui) {
         if let Some(error) = self.taskbar_error {
-            ui.small(error);
+            ui.small(phrase(ui, error));
         }
     }
 

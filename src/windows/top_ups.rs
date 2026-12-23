@@ -2,12 +2,14 @@ use super::{
     BenchmarkEvent, billing_calendar, currency, emit_benchmark, limit_settings::account_label,
     profile_json, subscriptions,
 };
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{frame, note};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 const MAX_RECORDS: usize = 512;
@@ -121,7 +123,7 @@ impl Draft {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        egui::ComboBox::from_label("Provider")
+        egui::ComboBox::from_label(phrase(ui, "Provider"))
             .selected_text(self.tool.name())
             .show_ui(ui, |ui| {
                 for tool in PROVIDERS {
@@ -130,7 +132,7 @@ impl Draft {
             });
         subscriptions::text(ui, "Account label", &mut self.account, 64);
         subscriptions::text(ui, "Amount", &mut self.amount, 32);
-        egui::ComboBox::from_label("Currency")
+        egui::ComboBox::from_label(phrase(ui, "Currency"))
             .selected_text(self.currency.as_str())
             .show_ui(ui, |ui| {
                 for code in currency::codes() {
@@ -314,12 +316,12 @@ impl Ledger {
                 frame(ui, |ui| {
                     ui.label(row.title(ui.ctx()));
                     let month = currency::recorded_price(&row.currency, row.summary.month);
-                    let last = row
-                        .summary
-                        .last
-                        .map_or_else(String::new, |day| format!(" · last {day}"));
-                    note(ui, format!("{month} this month{last}"));
-                    open |= ui.button("Edit top-ups").clicked();
+                    let mut text = fill(ui, "{total} this month", &[("total", &month)]);
+                    if let Some(day) = row.summary.last {
+                        text = format!("{text} · {}", fill(ui, "last {date}", &[("date", &day)]));
+                    }
+                    note(ui, text);
+                    open |= ui.button(phrase(ui, "Edit top-ups")).clicked();
                 })
             });
         }
@@ -443,15 +445,17 @@ impl Ledger {
         let owner = self.owner;
         let can_edit = self.owner.is_none_or(|owner| owner == viewport);
         if !can_edit {
-            ui.small("An edit is open in the other window.");
+            ui.small(phrase(ui, "An edit is open in the other window."));
         }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
-        ui.heading("Top-ups and balances");
+        ui.heading(phrase(ui, "Top-ups and balances"));
         if let Some(message) = self.message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
-        if self.reload_needed && self.owner.is_none() && ui.button("Reload saved ledger").clicked()
+        if self.reload_needed
+            && self.owner.is_none()
+            && ui.button(phrase(ui, "Reload saved ledger")).clicked()
         {
             match Self::read(&self.path) {
                 Ok(records) => {
@@ -485,7 +489,7 @@ impl Ledger {
             .id_salt("top-ups")
             .show(ui, |ui| {
                 ui.separator();
-                ui.heading("This month’s usage value");
+                ui.heading(phrase(ui, "This month’s usage value"));
                 let display = settings.display();
                 for expense in &expenses {
                     let title = expense.tool.name();
@@ -497,41 +501,44 @@ impl Ledger {
                         };
                         ui.label(format!("{title} · {display}"));
                     } else {
-                        ui.label(format!("{title} · Usage value unavailable"));
+                        let missing = phrase(ui, "Usage value unavailable");
+                        ui.label(format!("{title} · {missing}"));
                     }
                     if let Some(usage) = expense.api_cost_usd {
-                        ui.small(format!("Estimated API cost {}", display.cost(usage, 0, 0)));
+                        let cost = display.cost(usage, 0, 0);
+                        ui.small(fill(ui, "Estimated API cost {cost}", &[("cost", &cost)]));
                     }
                     if let (Some(plans), Some(topups)) =
                         (expense.monthly_plans_usd, expense.month_topups_usd)
                     {
-                        ui.small(format!(
-                            "Monthly plans {} · Recorded top-ups {}",
-                            display.cost(plans, 0, 0),
-                            display.cost(topups, 0, 0)
-                        ));
+                        let [plans, topups] = [plans, topups].map(|usd| display.cost(usd, 0, 0));
+                        let gaps: [(&str, &dyn Display); 2] =
+                            [("plans", &plans), ("topups", &topups)];
+                        let text = "Monthly plans {plans} · Recorded top-ups {topups}";
+                        ui.small(fill(ui, text, &gaps));
                     }
                 }
                 if !summary.is_empty() {
                     ui.separator();
-                    ui.heading("Recorded amounts by account");
+                    ui.heading(phrase(ui, "Recorded amounts by account"));
                     for row in &summary {
                         ui.label(row.title(ui.ctx()));
-                        ui.small(format!(
-                            "All top-ups {} · This month {}",
-                            currency::recorded_price(&row.currency, row.summary.total),
-                            currency::recorded_price(&row.currency, row.summary.month)
-                        ));
+                        let [total, month] = [row.summary.total, row.summary.month]
+                            .map(|amount| currency::recorded_price(&row.currency, amount));
+                        let gaps: [(&str, &dyn Display); 2] =
+                            [("total", &total), ("month", &month)];
+                        let text = "All top-ups {total} · This month {month}";
+                        ui.small(fill(ui, text, &gaps));
                         if let Some((day, balance)) = row.summary.balance {
-                            ui.small(format!(
-                                "Observed balance {} on {day}",
-                                currency::recorded_price(&row.currency, balance)
-                            ));
+                            let balance = currency::recorded_price(&row.currency, balance);
+                            let gaps: [(&str, &dyn Display); 2] =
+                                [("balance", &balance), ("day", &day)];
+                            ui.small(fill(ui, "Observed balance {balance} on {day}", &gaps));
                         }
                     }
                 }
                 if !self.records.is_empty() {
-                    ui.collapsing("Ledger entries", |ui| {
+                    ui.collapsing(phrase(ui, "Ledger entries"), |ui| {
                         for (index, record) in self.records.iter().enumerate().rev() {
                             ui.separator();
                             ui.label(format!(
@@ -543,7 +550,10 @@ impl Ledger {
                             ui.push_id(index, |ui| {
                                 ui.horizontal(|ui| {
                                     if ui
-                                        .add_enabled(can_edit, egui::Button::new("Edit"))
+                                        .add_enabled(
+                                            can_edit,
+                                            egui::Button::new(phrase(ui, "Edit")),
+                                        )
                                         .clicked()
                                     {
                                         self.owner = Some(viewport);
@@ -553,7 +563,10 @@ impl Ledger {
                                         self.message = None;
                                     }
                                     if ui
-                                        .add_enabled(can_edit, egui::Button::new("Remove"))
+                                        .add_enabled(
+                                            can_edit,
+                                            egui::Button::new(phrase(ui, "Remove")),
+                                        )
                                         .clicked()
                                     {
                                         self.owner = Some(viewport);
@@ -597,15 +610,15 @@ impl Ledger {
     fn dialogs(&mut self, ui: &Ui) {
         if let Some((index, mut draft)) = self.editor.take() {
             let modal = egui::Modal::new(egui::Id::unique("top-up-edit")).show(ui.ctx(), |ui| {
-                ui.heading(draft.kind.label());
+                ui.heading(phrase(ui, draft.kind.label()));
                 draft.ui(ui);
                 if let Some(message) = self.message {
-                    ui.label(message);
+                    ui.label(phrase(ui, message));
                 }
                 ui.horizontal(|ui| {
                     (
-                        ui.button("Save record").clicked(),
-                        ui.button("Cancel").clicked(),
+                        ui.button(phrase(ui, "Save record")).clicked(),
+                        ui.button(phrase(ui, "Cancel")).clicked(),
                     )
                 })
                 .inner
@@ -621,15 +634,13 @@ impl Ledger {
         } else if let Some(index) = self.remove {
             let modal = egui::Modal::new(egui::Id::unique("top-up-remove")).show(ui.ctx(), |ui| {
                 let entry = &self.records[index];
-                ui.label(format!(
-                    "Remove {} dated {}?",
-                    entry.label(ui.ctx()),
-                    entry.day
-                ));
+                let gaps: [(&str, &dyn Display); 2] =
+                    [("record", &entry.label(ui.ctx())), ("date", &entry.day)];
+                ui.label(fill(ui, "Remove {record} dated {date}?", &gaps));
                 ui.horizontal(|ui| {
                     (
-                        ui.button("Remove entry").clicked(),
-                        ui.button("Cancel").clicked(),
+                        ui.button(phrase(ui, "Remove entry")).clicked(),
+                        ui.button(phrase(ui, "Cancel")).clicked(),
                     )
                 })
                 .inner

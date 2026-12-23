@@ -6,6 +6,7 @@ use super::{
     Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_settings, ordered_rows,
     profile_json,
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
 use crate::{
@@ -819,7 +820,11 @@ impl Settings {
             self.draft.default_range.label(),
             |ui| {
                 for period in Period::HOME {
-                    ui.selectable_value(&mut self.draft.default_range, period, period.label());
+                    ui.selectable_value(
+                        &mut self.draft.default_range,
+                        period,
+                        phrase(ui, period.label()),
+                    );
                 }
             },
         );
@@ -875,10 +880,10 @@ impl Settings {
         }
         ui.add_space(4.0);
         let mut new_range = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let save = ui.add_enabled(
                 self.draft != self.saved || self.unreadable,
-                egui::Button::new("Save layout"),
+                egui::Button::new(phrase(ui, "Save layout")),
             );
             if save.clicked() {
                 match self.draft.save(&self.path) {
@@ -895,7 +900,7 @@ impl Settings {
                     Err(_) => self.message = Some("Could not save the Home layout. Try again."),
                 }
             }
-            if ui.button("Reset defaults").clicked() {
+            if ui.button(phrase(ui, "Reset defaults")).clicked() {
                 self.draft = Layout {
                     middle_range: self.saved.middle_range,
                     date_tabs: self.saved.date_tabs.clone(),

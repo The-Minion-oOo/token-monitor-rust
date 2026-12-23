@@ -2,10 +2,10 @@ use super::{
     Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
     surface::{Popup, popup_message},
 };
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{note, row};
 use eframe::egui::{Button, Context, Event, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc::Sender};
@@ -181,7 +181,7 @@ pub(super) struct Settings {
     draft: String,
     recording: bool,
     unreadable: bool,
-    message: Option<Cow<'static, str>>,
+    message: Option<Status>,
     receiver: Option<Popup<Receiver>>,
     sender: Sender<Action>,
     ctx: Context,
@@ -226,7 +226,7 @@ impl Settings {
             .and_then(|receiver| receiver.state.borrow().active)
     }
 
-    fn apply(&mut self, save: bool) -> Result<(), Cow<'static, str>> {
+    fn apply(&mut self, save: bool) -> Result<(), Status> {
         let chord = Chord::parse(&self.draft)?;
         let previous = self.active();
         let changed = chord != previous.map(|binding| binding.chord);
@@ -249,7 +249,7 @@ impl Settings {
                     self.receiver = None;
                 }
                 self.report("unavailable");
-                return Err(unavailable(&chord).into());
+                return Err(Status::Taken(chord.to_string()));
             }
             next = Some(Binding { id, chord });
         } else if changed {
@@ -350,16 +350,16 @@ impl Settings {
             self.save_draft();
         }
         row(ui, "Shortcut", None, 130.0, |ui, _| {
-            let clear = ui.add_enabled(self.can_clear(), Button::new("Clear"));
+            let clear = ui.add_enabled(self.can_clear(), Button::new(phrase(ui, "Clear")));
             if clear.clicked() {
                 self.stop_recording();
                 self.draft.clear();
                 self.save_draft();
             }
             let value = if self.recording {
-                "Recording..."
+                phrase(ui, "Recording...")
             } else if self.saved.is_empty() {
-                "Record"
+                phrase(ui, "Record")
             } else {
                 &self.saved
             };
@@ -372,16 +372,22 @@ impl Settings {
             }
         });
         let status = self.message.clone().unwrap_or_else(|| self.status());
-        note(ui, status);
+        match status {
+            Status::Text(text) => note(ui, text),
+            Status::Taken(shortcut) => {
+                let text = "Could not register {shortcut}. It may conflict with another app.";
+                note(ui, fill(ui, text, &[("shortcut", &shortcut)]));
+            }
+        }
     }
 
-    fn status(&self) -> Cow<'static, str> {
+    fn status(&self) -> Status {
         if self.recording {
             "Press a shortcut. Esc cancels.".into()
         } else if self.unreadable {
             "Could not read the saved shortcut.".into()
         } else if !self.saved.is_empty() && self.active().is_none() {
-            unavailable(&self.saved).into()
+            Status::Taken(self.saved.clone())
         } else {
             "Record a global shortcut to show or hide the window.".into()
         }
@@ -400,8 +406,18 @@ impl Settings {
     }
 }
 
-fn unavailable(shortcut: &impl Display) -> String {
-    format!("Could not register {shortcut}. It may conflict with another app.")
+/// The line under the shortcut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Status {
+    Text(&'static str),
+    /// Windows or another app uses this shortcut.
+    Taken(String),
+}
+
+impl From<&'static str> for Status {
+    fn from(text: &'static str) -> Self {
+        Self::Text(text)
+    }
 }
 
 impl Drop for Settings {
@@ -465,7 +481,7 @@ mod tests {
         let mut settings = Settings::open(&scratch.0, tx, ctx, false);
         assert!(!settings.can_clear());
         settings.saved = taken.to_string();
-        assert_eq!(settings.status(), unavailable(&taken));
+        assert_eq!(settings.status(), Status::Taken(taken.to_string()));
         settings.saved.clear();
         settings.draft = "Ctrl+Alt+Shift+F22".into();
         settings.apply(true).unwrap();

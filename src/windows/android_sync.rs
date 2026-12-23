@@ -1,5 +1,6 @@
 use super::appearance::Palette;
 use super::secret_clipboard;
+use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
 use crate::desktop_look::{Look, icons};
 use crate::dpapi;
@@ -169,12 +170,12 @@ fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
     Err(io::Error::from_raw_os_error(result as i32))
 }
 
-fn address_label(address: Ipv4Addr) -> String {
+fn address_label(address: Ipv4Addr, language: Language) -> String {
     if address.is_loopback() {
-        return format!("{address} (this PC only)");
+        return language.fill("{address} (this PC only)", &[("address", &address)]);
     }
     if is_tailscale(address) {
-        return format!("{address} (Tailscale range)");
+        return language.fill("{address} (Tailscale range)", &[("address", &address)]);
     }
     address.to_string()
 }
@@ -519,10 +520,13 @@ impl AndroidSync {
             match hub.as_ref() {
                 Some(hub) => {
                     let port = hub.address.port();
-                    ui.label(rows::heading(ui, format!("Listening on port {port}")));
+                    ui.label(rows::heading(
+                        ui,
+                        fill(ui, "Listening on port {port}", &[("port", &port)]),
+                    ));
                 }
                 None if self.message.is_none() => {
-                    ui.label(rows::heading(ui, "Hub stopped"));
+                    ui.label(rows::heading(ui, phrase(ui, "Hub stopped")));
                 }
                 None => {}
             }
@@ -537,8 +541,10 @@ impl AndroidSync {
             address_ui(ui, hub);
         }
         self.secret_ui(ui, hub.as_ref());
-        let addresses = self.addresses.iter().copied().map(address_label);
-        let selected = self.address.map(address_label).unwrap_or_default();
+        let language = desktop_locale::language(ui);
+        let label = |address| address_label(address, language);
+        let addresses = self.addresses.iter().copied().map(label);
+        let selected = self.address.map(label).unwrap_or_default();
         if let Some(index) = menu(ui, "Address", &selected, addresses) {
             self.address = self.addresses.get(index).copied();
         }
@@ -562,11 +568,14 @@ impl AndroidSync {
         ui.add_space(3.0);
         rows::actions(ui, |ui| {
             let ready = hub.is_none() || self.changed();
-            if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
+            if ui
+                .add_enabled(ready, egui::Button::new(phrase(ui, "Save")))
+                .clicked()
+            {
                 self.save(hub);
                 started = hub.is_some();
             }
-            if ui.button("Refresh addresses").clicked() {
+            if ui.button(phrase(ui, "Refresh addresses")).clicked() {
                 self.refresh_addresses();
             }
         });
@@ -575,7 +584,7 @@ impl AndroidSync {
 
     pub fn message_ui(&self, ui: &mut Ui) {
         if let Some((error, message)) = &self.message {
-            let text = RichText::new(message);
+            let text = RichText::new(phrase(ui, message));
             ui.label(if *error {
                 text.color(if ui.visuals().dark_mode {
                     Color32::LIGHT_RED
@@ -600,7 +609,7 @@ impl AndroidSync {
             rows::value(ui, secret, (ui.available_width() - buttons).max(60.0));
             let mut button = |icon, label| {
                 let button = rows::field_button(ui, icon, label);
-                button.on_hover_text(label).clicked()
+                button.on_hover_text(phrase(ui, label)).clicked()
             };
             let shown = self.revealed_secret.is_some();
             let toggle = if shown {
@@ -636,15 +645,18 @@ impl AndroidSync {
             }
         });
         if self.confirm_reset {
-            ui.label("A new secret disconnects paired devices. Pair them again with it.");
-            ui.horizontal(|ui| {
-                if ui.button("Regenerate secret").clicked() {
+            ui.label(phrase(
+                ui,
+                "A new secret disconnects paired devices. Pair them again with it.",
+            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(phrase(ui, "Regenerate secret")).clicked() {
                     self.message = Some(match self.rotate(hub) {
                         Ok(()) => (false, "Shared secret regenerated.".to_owned()),
                         Err(message) => (true, message.to_owned()),
                     });
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(phrase(ui, "Cancel")).clicked() {
                     self.confirm_reset = false;
                 }
             });
@@ -675,7 +687,9 @@ fn address_ui(ui: &mut Ui, hub: &Hub) {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let copy = rows::named_icon_button(ui, icons::COPY, "Copy");
-                    let copy = copy.on_hover_text(format!("Copy {url}")).clicked();
+                    let copy = copy
+                        .on_hover_text(fill(ui, "Copy {url}", &[("url", &url)]))
+                        .clicked();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(&url).truncate());
                     });

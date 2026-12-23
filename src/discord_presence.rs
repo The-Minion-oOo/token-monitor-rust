@@ -1,6 +1,7 @@
 mod ipc;
 mod worker;
 
+use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
 use crate::desktop_ui::compact_tokens;
 use crate::profile_json;
@@ -278,7 +279,8 @@ impl Presence {
         rows::fold_row(ui, "Application ID and details", "", None, |ui| {
             ui.add_enabled_ui(!next.enabled, |ui| {
                 let label = "Discord application ID";
-                let id = rows::text_edit(&mut self.application_input).hint_text("Application ID");
+                let id = rows::text_edit(&mut self.application_input)
+                    .hint_text(phrase(ui, "Application ID"));
                 rows::field(ui, label, id);
             });
             rows::switch_row(ui, "Include most-used tool", &mut next.include_tool);
@@ -312,13 +314,13 @@ impl Presence {
                 ui,
                 "Sharing stopped for this session. The change could not be saved.",
             );
-            if ui.button("Retry saving").clicked() {
+            if ui.button(phrase(ui, "Retry saving")).clicked() {
                 self.unsaved_opt_out = profile_json::write(&self.path, &self.saved).is_err();
                 self.preferences_error = self.unsaved_opt_out;
             }
         } else if self.preferences_error || self.worker_failed {
             rows::note(ui, "Discord sharing is unavailable.");
-            if ui.button("Retry access").clicked() {
+            if ui.button(phrase(ui, "Retry access")).clicked() {
                 self.preferences_error = false;
                 self.worker_failed = false;
                 ui.ctx().request_repaint();

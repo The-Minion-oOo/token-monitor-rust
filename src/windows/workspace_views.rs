@@ -1,9 +1,10 @@
 use super::{Page, model_settings};
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::{Look, bold, icons, paint, rows};
 use crate::profile_json;
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -176,11 +177,12 @@ impl Settings {
         }
     }
 
-    pub(super) fn summary(&self) -> String {
-        format!("{}/{} views", self.visible().count(), MENU.len())
+    pub(super) fn summary(&self, language: Language) -> String {
+        let shown = self.visible().count();
+        let gaps: [(&str, &dyn Display); 2] = [("visible", &shown), ("total", &MENU.len())];
+        language.fill("{visible}/{total} views", &gaps)
     }
 
-    /// `home` draws the settings of the Home view.
     /// Chooses the view whose settings show beside the list.
     pub(super) fn select(&mut self, view: Page) {
         self.selected = view;
@@ -234,8 +236,11 @@ impl Settings {
                 .scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
                     ui.horizontal(|ui| {
                         let name = desktop_locale::text(ui, label(view));
-                        let handle = super::ordered_rows::grip(ui, &format!("Reorder {name}"))
-                            .on_hover_text("Drag or use the arrow keys to reorder");
+                        let handle = super::ordered_rows::grip(
+                            ui,
+                            &fill(ui, "Reorder {name}", &[("name", &name)]),
+                        )
+                        .on_hover_text(phrase(ui, "Drag or use the arrow keys to reorder"));
                         handle.dnd_set_drag_payload(view);
                         if handle.clicked() {
                             handle.request_focus();
@@ -385,7 +390,7 @@ impl Settings {
         }
         ui.add_enabled(
             !self.saved.order.iter().copied().eq(default_order()),
-            egui::Button::new("Reset order"),
+            egui::Button::new(phrase(ui, "Reset order")),
         )
         .clicked()
         .then_some(Edit::Reset)

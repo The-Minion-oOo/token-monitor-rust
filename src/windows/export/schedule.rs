@@ -1,4 +1,5 @@
 use super::period_key;
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{menu_with, note, switch_row};
 use crate::windows::{
     Period,
@@ -163,7 +164,7 @@ impl Schedule {
         switch_row(ui, "Auto-export to a folder", &mut next.enabled);
         if self.enabled() {
             let accent = Palette::workspace(ui).accent;
-            ui.label(RichText::new("● Active").small().color(accent));
+            ui.label(RichText::new(phrase(ui, "● Active")).small().color(accent));
         } else if self.saved.value.enabled {
             note(ui, "Not set");
         }
@@ -177,7 +178,7 @@ impl Schedule {
                         .on_hover_text(folder);
                 }
             });
-            if ui.button("Choose folder…").clicked() {
+            if ui.button(phrase(ui, "Choose folder…")).clicked() {
                 match choose_folder(owner) {
                     Ok(Some(folder)) => next.folder = folder,
                     Ok(None) => (),
@@ -187,16 +188,20 @@ impl Schedule {
             let interval = next.interval.label();
             menu_with(ui, "Auto-export frequency", interval, |ui| {
                 for interval in Interval::ALL {
-                    ui.selectable_value(&mut next.interval, interval, interval.label());
+                    ui.selectable_value(&mut next.interval, interval, phrase(ui, interval.label()));
                 }
             });
             menu_with(ui, "Auto-export range", next.period.label(), |ui| {
                 for period in Period::HOME {
-                    ui.selectable_value(&mut next.period, period, period.label());
+                    ui.selectable_value(&mut next.period, period, phrase(ui, period.label()));
                 }
             });
             let key = period_key(next.period);
-            note(ui, format!("Updates token-monitor-{key}.csv and .json."));
+            let gaps: [(&str, &dyn std::fmt::Display); 1] = [("range", &key)];
+            note(
+                ui,
+                fill(ui, "Updates token-monitor-{range}.csv and .json.", &gaps),
+            );
         }
         self.save(|plan| *plan = next);
         if let Some(message) = self

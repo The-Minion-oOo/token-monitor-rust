@@ -1,9 +1,10 @@
 //! The connection, device and content cards of Multi-device Sync.
 
 use super::super::appearance::Palette;
-use super::super::{format_tokens, model_settings};
+use super::super::model_settings;
 use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
+use crate::desktop_locale::{self, Language, fill, phrase, tokens_label};
 use crate::desktop_look::rows::{
     self, Side, card, field, fold_row, menu, note, rule, switch_row, text_edit,
 };
@@ -15,6 +16,7 @@ use eframe::egui::{
     Align, Button, Color32, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 use std::cmp::Reverse;
+use std::fmt::Display;
 use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
@@ -34,12 +36,13 @@ pub(in crate::windows) enum Devices<'a> {
     Connected,
 }
 
-pub(in crate::windows) fn online(devices: &[DeviceSummary]) -> String {
+pub(in crate::windows) fn online(devices: &[DeviceSummary], language: Language) -> String {
     if devices.is_empty() {
         return String::new();
     }
     let online = devices.iter().filter(|device| !device.stale).count();
-    format!("{online}/{} online", devices.len())
+    let gaps: [(&str, &dyn Display); 2] = [("online", &online), ("total", &devices.len())];
+    language.fill("{online}/{total} online", &gaps)
 }
 
 impl Receiver {
@@ -57,7 +60,7 @@ impl Receiver {
 
     pub(in crate::windows) fn error_ui(&self, ui: &mut Ui) {
         if let Some(error) = self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, phrase(ui, error));
         }
     }
 
@@ -76,7 +79,7 @@ impl Receiver {
         };
         let bottom = rows::node(ui, icon, Some(color), |ui| {
             if editing {
-                ui.label(rows::heading(ui, status));
+                ui.label(rows::heading(ui, phrase(ui, status)));
             } else {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -89,20 +92,23 @@ impl Receiver {
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    rows::pill(ui, status, color, Look::of(ui).text);
+                    rows::pill(ui, phrase(ui, status), color, Look::of(ui).text);
                     if self.connection.is_none()
                         && let Some(id) = self.managed
-                        && ui.button("Connect").clicked()
+                        && ui.button(phrase(ui, "Connect")).clicked()
                     {
                         self.select(id, ui.ctx());
                     }
                     if self.local_device().is_some() {
-                        note(ui, self.upload_text(Utc::now()));
+                        note(
+                            ui,
+                            self.upload_text(desktop_locale::language(ui), Utc::now()),
+                        );
                     }
                 });
             }
             if let Some(detail) = detail {
-                ui.label(RichText::new(detail).small().color(error));
+                ui.label(RichText::new(phrase(ui, &detail)).small().color(error));
             }
             let status = self
                 .connection
@@ -131,13 +137,13 @@ impl Receiver {
                 hub.name.clone()
             })
         };
-        let selected = name(self.managed).unwrap_or_else(|| "Choose a Hub".to_owned());
+        let selected = name(self.managed).unwrap_or_else(|| phrase(ui, "Choose a Hub").to_owned());
         let mut chosen = None;
         let list = |ui: &mut Ui| {
             let options = hubs
                 .iter()
                 .filter_map(|hub| name(Some(hub.id)))
-                .chain(std::iter::once("Add Hub…".to_owned()));
+                .chain(std::iter::once(phrase(ui, "Add Hub…").to_owned()));
             for (index, name) in options.enumerate() {
                 if ui.selectable_label(name == selected, &name).clicked() {
                     chosen = Some(index);
@@ -188,7 +194,7 @@ impl Receiver {
         }
     }
 
-    fn upload_text(&self, now: DateTime<Utc>) -> String {
+    fn upload_text(&self, language: Language, now: DateTime<Utc>) -> String {
         let local = self.local_device();
         let uploaded = self
             .devices()
@@ -196,12 +202,12 @@ impl Receiver {
             .find(|device| Some(device.id.as_str()) == local)
             .and_then(|device| device.received_at)
             .map_or_else(
-                || "Not uploaded yet".to_owned(),
-                |at| format!("Last upload {}", age(at, now)),
+                || language.phrase("Not uploaded yet").to_owned(),
+                |at| language.fill("Last upload {age}", &[("age", &age(at, now, language))]),
             );
         match self.upload_label() {
             "Live" => uploaded,
-            interval => format!("{uploaded} · {interval}"),
+            interval => format!("{uploaded} · {}", language.phrase(interval)),
         }
     }
 
@@ -234,25 +240,28 @@ impl Receiver {
             // A typed secret belongs to the address it was entered for.
             self.secret.zeroize();
         }
-        let secret = ui.label("Secret");
+        let secret = ui.label(phrase(ui, "Secret"));
         ui.horizontal(|ui| {
             let mut field = text_edit(&mut self.secret)
                 .id_salt("desktop-hub-secret")
                 .password(true)
                 .char_limit(512)
-                .desired_width((ui.available_width() - 34.0).max(100.0))
-                .hint_text(if self.editing.is_some() {
-                    "Leave blank to keep the saved secret"
-                } else {
-                    "shared secret"
-                })
+                .desired_width((ui.available_width() - 36.0).max(100.0))
+                .hint_text(phrase(
+                    ui,
+                    if self.editing.is_some() {
+                        "Leave blank to keep the saved secret"
+                    } else {
+                        "shared secret"
+                    },
+                ))
                 .show(ui);
             field.state.clear_undoer();
             field.state.store(ui.ctx(), field.response.id);
             let id = field.response.id;
             field.response.response.labelled_by(secret.id);
             let paste = rows::field_button(ui, icons::PASTE, "Paste secret");
-            if paste.on_hover_text("Paste secret").clicked() {
+            if paste.on_hover_text(phrase(ui, "Paste secret")).clicked() {
                 self.secret.zeroize();
                 ui.memory_mut(|memory| memory.request_focus(id));
                 ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
@@ -261,16 +270,16 @@ impl Receiver {
         ui.add_space(3.0);
         let removable = self.editing.filter(|_| self.profiles.hubs().len() > 1);
         rows::actions(ui, |ui| {
-            let save = Button::new("Save");
+            let save = Button::new(phrase(ui, "Save"));
             let ready = self.profiles.available() && self.drafted();
             if ui.add_enabled(ready, save).clicked() {
                 self.save(ui.ctx());
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(phrase(ui, "Cancel")).clicked() {
                 self.clear_form();
                 self.error = None;
             }
-            let remove = RichText::new("Remove Hub").color(ui.visuals().error_fg_color);
+            let remove = RichText::new(phrase(ui, "Remove Hub")).color(ui.visuals().error_fg_color);
             if let Some(id) = removable
                 && ui.button(remove).clicked()
             {
@@ -325,7 +334,7 @@ impl Receiver {
                 ui.add_space(rows::NODE);
                 note(ui, "Devices");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    note(ui, online(devices));
+                    note(ui, online(devices, desktop_locale::language(ui)));
                 });
             });
         });
@@ -434,7 +443,8 @@ impl Receiver {
         let detail = if switches.is_empty() {
             String::new()
         } else {
-            format!("{on}/{} on", switches.len())
+            let gaps: [(&str, &dyn Display); 2] = [("count", &on), ("total", &switches.len())];
+            fill(ui, "{count}/{total} on", &gaps)
         };
         fold_row(ui, "Additional sync", &detail, None, |ui| {
             if switches.is_empty() {
@@ -455,13 +465,16 @@ impl Receiver {
                 }
             }
             if self.profiles.cleanup_owners().next().is_some() {
-                ui.label("Removal of previously shared titles is pending. Try again.");
-                if ui.button("Retry title removal").clicked() {
+                ui.label(phrase(
+                    ui,
+                    "Removal of previously shared titles is pending. Try again.",
+                ));
+                if ui.button(phrase(ui, "Retry title removal")).clicked() {
                     self.title_sharing.retry();
                 }
             }
             if let Some(error) = self.title_sharing.error() {
-                ui.label(error);
+                ui.label(phrase(ui, error));
             }
             if self.state.status == Status::Connected
                 && let Some(connection) = &self.connection
@@ -478,8 +491,11 @@ impl Receiver {
         if !self.profiles.title_grants().any(|(_, grant)| grant.armed) {
             return;
         }
-        ui.label("A saved Hub still holds session titles from this device.");
-        if ui.button("Remove shared titles").clicked() {
+        ui.label(phrase(
+            ui,
+            "A saved Hub still holds session titles from this device.",
+        ));
+        if ui.button(phrase(ui, "Remove shared titles")).clicked() {
             self.title_sharing.retire_all(&mut self.profiles);
         }
     }
@@ -509,15 +525,15 @@ impl Receiver {
             .hubs()
             .iter()
             .find(|hub| Some(hub.id) == self.active);
-        let destination = hub.map_or("this Hub", |hub| hub.name.as_str());
-        ui.strong("Share session titles?");
-        ui.label(format!("Send session titles to {destination}? Titles may reveal project, client or work information. The server administrator and devices with shared access can read them. Message bodies are never uploaded."));
-        ui.horizontal(|ui| {
-            if ui.button("Enable title sync").clicked() {
+        let destination = hub.map_or(phrase(ui, "this Hub"), |hub| hub.name.as_str());
+        ui.strong(phrase(ui, "Share session titles?"));
+        ui.label(fill(ui, "Send session titles to {destination}? Titles may reveal project, client or work information. The server administrator and devices with shared access can read them. Message bodies are never uploaded.", &[("destination", &destination)]));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(phrase(ui, "Enable title sync")).clicked() {
                 self.confirm_titles = false;
                 self.share_titles(true);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(phrase(ui, "Cancel")).clicked() {
                 self.confirm_titles = false;
             }
         });
@@ -535,11 +551,11 @@ impl Receiver {
             "Last received Today usage"
         };
         let total = snapshot.today.map_or_else(
-            || "Unavailable".to_owned(),
-            |total| format!("{} tokens", format_tokens(total)),
+            || phrase(ui, "Unavailable").to_owned(),
+            |total| tokens_label(ui, total),
         );
         card(ui, "Hub usage", |ui| {
-            ui.label(format!("{label} · {total}"));
+            ui.label(format!("{} · {total}", phrase(ui, label)));
             if connected {
                 self.history.ui(ui);
                 self.projects.ui(ui);
@@ -579,26 +595,26 @@ fn sorted<'a>(devices: &'a [DeviceSummary], local: Option<&str>) -> Vec<&'a Devi
     rows
 }
 
-fn age(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+fn age(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
     let seconds = (now - at).num_seconds().max(0);
     let minutes = (seconds + 30) / 60;
     let hours = (minutes + 30) / 60;
     match (seconds, minutes, hours) {
-        (..45, ..) => "just now".to_owned(),
-        (_, ..60, _) => format!("{minutes}m ago"),
-        (_, _, ..24) => format!("{hours}h ago"),
-        _ => format!("{}d ago", (hours + 12) / 24),
+        (..45, ..) => language.phrase("just now").to_owned(),
+        (_, ..60, _) => language.fill("{minutes}m ago", &[("minutes", &minutes)]),
+        (_, _, ..24) => language.fill("{hours}h ago", &[("hours", &hours)]),
+        _ => language.fill("{days}d ago", &[("days", &((hours + 12) / 24))]),
     }
 }
 
-fn presence(device: &DeviceSummary, local: bool, now: DateTime<Utc>) -> String {
+fn presence(device: &DeviceSummary, local: bool, now: DateTime<Utc>, language: Language) -> String {
     let synced = device
         .received_at
-        .map(|at| format!("Synced {}", age(at, now)));
+        .map(|at| language.fill("Synced {age}", &[("age", &age(at, now, language))]));
     match (synced, device.stale) {
-        (None, _) if local => "Not uploaded yet".to_owned(),
-        (Some(synced), true) => format!("Offline · {synced}"),
-        (None, true) => "Offline".to_owned(),
+        (None, _) if local => language.phrase("Not uploaded yet").to_owned(),
+        (Some(synced), true) => format!("{} · {synced}", language.phrase("Offline")),
+        (None, true) => language.phrase("Offline").to_owned(),
         (synced, false) => synced.unwrap_or_default(),
     }
 }
@@ -619,15 +635,15 @@ fn device_row(
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.spacing_mut().interact_size.y = 15.0;
             let today = device.today.map_or_else(
-                || "Today usage unavailable".to_owned(),
-                |total| format!("Today · {} tokens", format_tokens(total)),
+                || phrase(ui, "Today usage unavailable").to_owned(),
+                |total| format!("{} · {}", phrase(ui, "Today"), tokens_label(ui, total)),
             );
             ui.horizontal_wrapped(|ui| {
                 let color = if device.stale { look.muted } else { look.text };
                 ui.label(RichText::new(&device.name).color(color))
                     .on_hover_text(format!("{}\n{today}", device.id));
                 if local {
-                    rows::pill(ui, "This device", look.accent, look.accent);
+                    rows::pill(ui, phrase(ui, "This device"), look.accent, look.accent);
                 }
             });
             if !device.system.is_empty() {
@@ -642,7 +658,12 @@ fn device_row(
                     let online = Palette::workspace(ui).success();
                     ui.painter().circle_filled(rect.center(), 3.0, online);
                 }
-                let shown = RichText::new(presence(device, local, Utc::now()));
+                let shown = RichText::new(presence(
+                    device,
+                    local,
+                    Utc::now(),
+                    desktop_locale::language(ui),
+                ));
                 let shown = ui.label(shown.small().color(look.muted));
                 if let Some(at) = device.received_at {
                     let at = at.with_timezone(&Local).format("%b %e, %H:%M");
@@ -845,7 +866,7 @@ mod tests {
         assert!(offer(&mut receiver, Some(1)) && offer(&mut receiver, Some(2)));
         receiver.set_upload_minutes(10);
         assert_eq!(
-            receiver.upload_text(Utc::now()),
+            receiver.upload_text(Language::English, Utc::now()),
             "Not uploaded yet · Every 10 minutes"
         );
         assert!(!offer(&mut receiver, Some(3)));
@@ -969,7 +990,7 @@ mod tests {
             .map(|row| row.id.as_str())
             .collect();
         assert_eq!(order, ["local", "newer", "older", "offline"]);
-        assert_eq!(online(&devices), "3/4 online");
+        assert_eq!(online(&devices, Language::English), "3/4 online");
         assert_eq!(devices[0].system, "Windows 11 · Widget v0.108.0");
 
         for (index, local, removable) in [(0, false, true), (0, true, false), (1, false, false)] {
@@ -999,7 +1020,8 @@ mod tests {
             (60 * 60, "1h ago"),
             (36 * 3600, "2d ago"),
         ] {
-            assert_eq!(age(now - TimeDelta::seconds(seconds), now), text);
+            let at = now - TimeDelta::seconds(seconds);
+            assert_eq!(age(at, now, Language::English), text);
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Cards, rows and controls shared by the settings pages.
 
 use super::{Look, bold, icons, icons::Icon, paint};
+use crate::desktop_locale::phrase;
 use eframe::egui::{
     self, Align, Color32, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
     StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, vec2,
@@ -179,6 +180,7 @@ fn titled<R>(
 }
 
 fn caption(ui: &Ui, title: &str, color: Color32) -> RichText {
+    let title = phrase(ui, title);
     let size = TextStyle::Small.resolve(ui.style()).size * 0.95;
     RichText::new(title.to_uppercase())
         .size(size)
@@ -226,6 +228,7 @@ fn frame_with<R>(ui: &mut Ui, margins: [i8; 3], add: impl FnOnce(&mut Ui) -> R) 
 /// The title card of an optional surface. The introduction moves to the help
 /// mark while the surface is on.
 pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {
+    let [title, intro] = [title, intro].map(|text| phrase(ui, text));
     frame(ui, |ui| {
         ui.horizontal(|ui| {
             let size = TextStyle::Body.resolve(ui.style()).size * 1.14;
@@ -254,7 +257,8 @@ pub(crate) fn surface(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-pub(crate) fn note(ui: &mut Ui, text: impl Into<String>) {
+pub(crate) fn note(ui: &mut Ui, text: impl AsRef<str>) {
+    let text = phrase(ui, text.as_ref());
     let color = Look::of(ui).muted;
     let line = TextStyle::Small.resolve(ui.style()).size * 1.4;
     ui.label(
@@ -266,6 +270,7 @@ pub(crate) fn note(ui: &mut Ui, text: impl Into<String>) {
 }
 
 pub(crate) fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
+    let name = phrase(ui, name);
     let (rect, mut response) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -324,7 +329,7 @@ pub(crate) fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
 /// A switch whose accessible name says more than its label.
 pub(crate) fn switch_row_named(ui: &mut Ui, label: &str, name: &str, on: &mut bool) -> bool {
     divider(ui);
-    let title = |ui: &mut Ui| ui.add(egui::Label::new(label).wrap());
+    let title = |ui: &mut Ui| ui.add(egui::Label::new(phrase(ui, label)).wrap());
     split(ui, ROW, title, |ui| switch(ui, name, on))
 }
 
@@ -344,6 +349,7 @@ pub(crate) fn row(
     let control = |ui: &mut Ui, title: Id| {
         ui.scope_builder(builder.layout(*ui.layout()), |ui| control(ui, title));
     };
+    let title = phrase(ui, title);
     let heading = |ui: &mut Ui| {
         let title = ui.label(title).id;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
@@ -366,11 +372,21 @@ pub(crate) fn row(
 
 /// A row that ends in one button.
 pub(crate) fn button_row(ui: &mut Ui, title: &str, button: &str, enabled: bool) -> Response {
+    let button = phrase(ui, button);
     let mut response = None;
     row(ui, title, None, text_width(ui, button) + 20.0, |ui, _| {
         response = Some(ui.add_enabled(enabled, egui::Button::new(button)));
     });
     response.expect("Button")
+}
+
+/// Ends a wrapped row with controls at its right, on a line of their own when they don't fit.
+pub(crate) fn row_end<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if width > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    let layout = Layout::right_to_left(Align::Center);
+    ui.with_layout(layout, add).inner
 }
 
 pub(crate) fn text_width(ui: &Ui, text: &str) -> f32 {
@@ -383,11 +399,13 @@ pub(crate) fn text_width(ui: &Ui, text: &str) -> f32 {
 
 /// A small button with only an icon. `label` is its tooltip and accessible name.
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let label = phrase(ui, label);
     named_icon_button(ui, icon, label).on_hover_text(label)
 }
 
 /// An icon button without a tooltip.
 pub(crate) fn named_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let label = phrase(ui, label);
     let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let look = Look::of(ui);
@@ -402,6 +420,7 @@ pub(crate) fn named_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Respons
 
 /// An icon button with a border, for the end of a text field. `label` is its accessible name.
 pub(crate) fn field_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let label = phrase(ui, label);
     let (rect, response) = ui.allocate_exact_size(vec2(ROW, ROW), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let visuals = ui.style().interact(&response);
@@ -431,6 +450,7 @@ pub(crate) fn text_button(
     label: &str,
     color: Color32,
 ) -> Response {
+    let label = phrase(ui, label);
     let font = TextStyle::Body.resolve(ui.style());
     let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let size = vec2(text.size().x + 28.0, ui.spacing().interact_size.y);
@@ -459,7 +479,7 @@ pub(crate) fn text_button(
 
 /// Three dots that open a menu.
 pub(crate) fn more_menu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    let button = named_icon_button(ui, icons::MORE, label).on_hover_text(label);
+    let button = icon_button(ui, icons::MORE, label);
     egui::Popup::menu(&button).show(add);
 }
 
@@ -485,10 +505,10 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
     divider(ui);
     let width: f32 = options
         .iter()
-        .map(|(_, name)| text_width(ui, name) + 22.0)
+        .map(|(_, name)| text_width(ui, phrase(ui, name)) + 22.0)
         .sum();
     ui.horizontal_wrapped(|ui| {
-        ui.label(label);
+        ui.label(phrase(ui, label));
         let reset = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         ui.spacing_mut().item_spacing.x = 2.0;
         let space = ui.available_size_before_wrap().x - width;
@@ -522,7 +542,7 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)])
     for (option, name) in options {
         let selected = value == option;
         let color = if selected { look.text } else { look.muted };
-        let text = RichText::new(*name).color(color);
+        let text = RichText::new(phrase(ui, name)).color(color);
         chosen |= ui.selectable_value(value, *option, text).clicked();
     }
     chosen
@@ -557,7 +577,10 @@ pub(crate) fn menu<T: AsRef<str>>(
     menu_with(ui, label, selected, |ui| {
         for (index, name) in options.enumerate() {
             let name = name.as_ref();
-            if ui.selectable_label(name == selected, name).clicked() {
+            if ui
+                .selectable_label(name == selected, phrase(ui, name))
+                .clicked()
+            {
                 chosen = Some(index);
             }
         }
@@ -572,6 +595,7 @@ pub(crate) fn menu_with(
     selected: &str,
     list: impl FnOnce(&mut Ui),
 ) -> Response {
+    let selected = phrase(ui, selected);
     let width = menu_width(ui, selected);
     let mut response = None;
     row(ui, label, None, width, |ui, title| {
@@ -591,12 +615,18 @@ pub(crate) fn wide_menu(
 ) -> Response {
     let look = Look::of(ui);
     ui.add_space(3.0);
-    let title = ui.label(RichText::new(label).color(look.muted)).id;
+    let title = ui
+        .label(RichText::new(phrase(ui, label)).color(look.muted))
+        .id;
     ui.add_space(3.0);
     let font = TextStyle::Body.resolve(ui.style());
     let mut text = egui::text::LayoutJob::default();
     let indent = if icon.is_some() { 20.0 } else { 0.0 };
-    text.append(selected, indent, egui::TextFormat::simple(font, look.text));
+    text.append(
+        phrase(ui, selected),
+        indent,
+        egui::TextFormat::simple(font, look.text),
+    );
     let menu = combo(label, text).width(ui.available_width()).truncate();
     let response = menu.show_ui(ui, list).response.labelled_by(title);
     if let Some(icon) = icon {
@@ -622,7 +652,7 @@ pub(crate) fn text_edit(text: &mut String) -> egui::TextEdit<'_> {
 
 /// A labeled text field across the whole card.
 pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Response {
-    let title = ui.label(label);
+    let title = ui.label(phrase(ui, label));
     ui.add(text.desired_width(f32::INFINITY))
         .labelled_by(title.id)
 }
@@ -644,6 +674,7 @@ pub(crate) fn value(ui: &mut Ui, text: &str, width: f32) {
 /// A text link with an icon.
 pub(crate) fn link(icon: Icon, text: &str) -> impl egui::Widget {
     move |ui: &mut Ui| {
+        let text = phrase(ui, text);
         let color = ui.visuals().hyperlink_color;
         let font = egui::TextStyle::Small.resolve(ui.style());
         let label = ui.painter().layout_no_wrap(text.into(), font, color);
@@ -714,8 +745,9 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
             })
             .inner;
         for id in [number.id, track.id] {
+            let name = phrase(ui, title);
             ui.ctx()
-                .accesskit_node_builder(id, |node| node.set_label(title));
+                .accesskit_node_builder(id, |node| node.set_label(name));
         }
         let rail = Rect::from_center_size(
             track.rect.center(),
@@ -756,6 +788,7 @@ pub(crate) fn disclosure(
     expanded: bool,
     height: f32,
 ) -> Response {
+    let [badge, detail] = [badge, detail].map(|text| phrase(ui, text));
     let look = Look::of(ui);
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let mut response = ui.interact(rect, id, Sense::click());
@@ -913,7 +946,7 @@ pub(crate) fn fold_row(
     fold(
         ui,
         title,
-        RichText::new(title).color(Look::of(ui).muted),
+        RichText::new(phrase(ui, title)).color(Look::of(ui).muted),
         detail,
         open,
         ROW - 2.0,

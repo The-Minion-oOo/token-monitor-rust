@@ -2,10 +2,12 @@
 
 use super::codex_limits::burn_rate::BASE;
 use super::profile_json::{self, Stored};
+use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{card, choices, frame, menu_with, note, switch_row};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::fmt::Display;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -50,13 +52,17 @@ impl Saved {
         }
     }
 
-    fn refresh_label(self) -> String {
+    fn refresh_label(self, language: Language) -> String {
         if self.adaptive {
-            "Adaptive".into()
+            language.phrase("Adaptive").into()
         } else {
-            format!("{} min", self.refresh_minutes)
+            minutes_label(language, self.refresh_minutes)
         }
     }
+}
+
+fn minutes_label(language: Language, minutes: u64) -> String {
+    language.fill("{minutes} min", &[("minutes", &minutes)])
 }
 
 pub(super) struct Settings {
@@ -85,9 +91,11 @@ impl Settings {
         self.saved.value
     }
 
-    pub(super) fn summary(&self) -> String {
+    pub(super) fn summary(&self, language: Language) -> String {
         let enabled = usize::from(self.saved.value.codex) + usize::from(self.saved.value.claude);
-        format!("{enabled} enabled · {}", self.saved.value.refresh_label())
+        let refresh = self.saved.value.refresh_label(language);
+        let gaps: [(&str, &dyn Display); 2] = [("enabled", &enabled), ("refresh", &refresh)];
+        language.fill("{enabled} enabled · {refresh}", &gaps)
     }
 
     /// Returns true after a saved change.
@@ -101,8 +109,12 @@ impl Settings {
                 if count == 0 {
                     continue;
                 }
-                let group = if enabled { "Enabled" } else { "Disabled" };
-                note(ui, format!("{group} · {count}"));
+                let group = if enabled {
+                    "Enabled · {count}"
+                } else {
+                    "Disabled · {count}"
+                };
+                note(ui, fill(ui, group, &[("count", &count)]));
                 for ((name, on), value) in providers
                     .into_iter()
                     .zip([&mut next.codex, &mut next.claude])
@@ -114,12 +126,13 @@ impl Settings {
             }
         });
         card(ui, "Updates", |ui| {
-            menu_with(ui, "Refresh", &next.refresh_label(), |ui| {
-                ui.selectable_value(&mut next.adaptive, true, "Adaptive");
+            let language = desktop_locale::language(ui);
+            menu_with(ui, "Refresh", &next.refresh_label(language), |ui| {
+                ui.selectable_value(&mut next.adaptive, true, phrase(ui, "Adaptive"));
                 for minutes in REFRESH_MINUTES {
                     let selected = !next.adaptive && next.refresh_minutes == minutes;
                     if ui
-                        .selectable_label(selected, format!("{minutes} min"))
+                        .selectable_label(selected, minutes_label(language, minutes))
                         .clicked()
                     {
                         next.adaptive = false;
@@ -227,7 +240,7 @@ pub(super) mod tests {
     fn defaults_match_the_desktop_app_and_drawing_saves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
-        assert_eq!(settings.summary(), "2 enabled · 5 min");
+        assert_eq!(settings.summary(Language::English), "2 enabled · 5 min");
         assert!(!click_frame(None, |ui| settings.ui(ui)));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         let defaults = settings.saved();
@@ -264,12 +277,12 @@ pub(super) mod tests {
         let path = root.path().join("limits.json");
         std::fs::write(&path, r#"{"claude":false,"refresh_minutes":7}"#).unwrap();
         let settings = Settings::open(root.path());
-        assert_eq!(settings.summary(), "1 enabled · 5 min");
+        assert_eq!(settings.summary(Language::English), "1 enabled · 5 min");
         assert!(!settings.saved().claude);
 
         std::fs::write(&path, r#"{"adaptive":true,"refresh_minutes":30}"#).unwrap();
         let settings = Settings::open(root.path());
-        assert_eq!(settings.summary(), "2 enabled · Adaptive");
+        assert_eq!(settings.summary(Language::English), "2 enabled · Adaptive");
         assert_eq!(settings.saved().refresh_minutes, 30);
     }
 

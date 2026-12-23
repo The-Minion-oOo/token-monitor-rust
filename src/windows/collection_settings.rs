@@ -1,6 +1,9 @@
 use super::profile_json::{self, Stored};
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
-use crate::desktop_look::rows::{button_row, card, menu_with, note, switch_row, text_edit};
+use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_look::rows::{
+    button_row, card, menu_with, note, switch_row, text_edit, text_width,
+};
 use crate::usage::{Config, FullScan, Tool};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
@@ -256,16 +259,17 @@ impl Settings {
             let cadence = next.cadence.label();
             menu_with(ui, "Collection frequency", cadence, |ui| {
                 for cadence in Cadence::CHOICES {
-                    ui.selectable_value(&mut next.cadence, cadence, cadence.label())
-                        .on_hover_text(cadence.description());
+                    ui.selectable_value(&mut next.cadence, cadence, phrase(ui, cadence.label()))
+                        .on_hover_text(phrase(ui, cadence.description()));
                 }
             });
             note(ui, next.cadence.description());
-            let interval = format!("{}m", next.trend_minutes);
+            let language = desktop_locale::language(ui);
+            let label = |minutes| language.fill("{n}m", &[("n", &minutes)]);
+            let interval = label(next.trend_minutes);
             menu_with(ui, "Trend scan interval", &interval, |ui| {
                 for minutes in TREND_MINUTES {
-                    let label = format!("{minutes}m");
-                    ui.selectable_value(&mut next.trend_minutes, minutes, label);
+                    ui.selectable_value(&mut next.trend_minutes, minutes, label(minutes));
                 }
             });
             let running = self.scan == Scan::Running;
@@ -338,20 +342,24 @@ impl Settings {
             match self.retained {
                 None => String::new(),
                 Some(0) => "No archived sessions currently retained".into(),
-                Some(count) => format!("Archived sessions currently retained: {count}"),
+                Some(count) => fill(
+                    ui,
+                    "Archived sessions currently retained: {count}",
+                    &[("count", &count)],
+                ),
             }
         };
         if self.clear == Clear::Confirming {
             note(ui, &retained);
             ui.label(
-                "Clear the retained session usage of every set of folders and time zone? This cannot be undone.",
+                phrase(ui, "Clear the retained session usage of every set of folders and time zone? This cannot be undone."),
             );
             return ui
                 .horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(phrase(ui, "Cancel")).clicked() {
                         self.clear = Clear::Idle;
                     }
-                    ui.button("Clear").clicked()
+                    ui.button(phrase(ui, "Clear")).clicked()
                 })
                 .inner;
         }
@@ -370,7 +378,7 @@ impl Settings {
 
     fn folders_ui(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
-        ui.label("Cursor account exports")
+        ui.label(phrase(ui, "Cursor account exports"))
             .on_hover_text(self.base.cursor_cache.display().to_string());
         if let Some(message) = self.base.cursor_error {
             note(ui, message);
@@ -387,19 +395,20 @@ impl Settings {
                 ui.selectable_value(&mut self.tool, tool, tool.name());
             }
         });
-        let folder_label = ui.label("Extra source folder");
+        let folder_label = ui.label(phrase(ui, "Extra source folder"));
         ui.horizontal(|ui| {
+            let button = text_width(ui, phrase(ui, "Add folder")) + 28.0;
             ui.add(
                 text_edit(&mut self.input)
-                    .hint_text("Full folder path")
-                    .desired_width((ui.available_width() - 86.0).max(100.0))
+                    .hint_text(phrase(ui, "Full folder path"))
+                    .desired_width((ui.available_width() - button).max(100.0))
                     .char_limit(4096),
             )
             .labelled_by(folder_label.id);
             if ui
                 .add_enabled(
                     !self.input.trim().is_empty(),
-                    egui::Button::new("Add folder"),
+                    egui::Button::new(phrase(ui, "Add folder")),
                 )
                 .clicked()
             {
@@ -414,7 +423,7 @@ impl Settings {
             ui.label(tool.name());
             for (index, path) in folders.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(phrase(ui, "Remove")).clicked() {
                         remove = Some((tool, index));
                     }
                     let label = path.display().to_string();

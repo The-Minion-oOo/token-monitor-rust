@@ -1,4 +1,5 @@
 use super::{History, PROFILE_HISTORY, Preview, Sources};
+use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
 use crate::{desktop_locale, profile_json};
 use chrono::{Local, NaiveDate};
@@ -47,7 +48,7 @@ impl Wizard {
                     });
             });
         } else if self.history_error {
-            ui.label("Could not read the imported daily usage.");
+            ui.label(phrase(ui, "Could not read the imported daily usage."));
         }
         rows::card(ui, "Import from Token Monitor", |ui| {
             let form = self.form.get_or_insert_with(|| Form::new(&self.root));
@@ -150,7 +151,7 @@ impl Form {
             self.result = None;
             self.message = None;
         }
-        if ui.button("Preview import").clicked() {
+        if ui.button(phrase(ui, "Preview import")).clicked() {
             self.preview = None;
             self.result = None;
             let settings = PathBuf::from(&self.settings_folder);
@@ -164,40 +165,42 @@ impl Form {
         }
         if let Some(preview) = self.preview.clone() {
             if let Some(language) = preview.settings.language {
-                ui.label(format!("Language  {}", language.tag()));
+                ui.label(format!("{}  {}", phrase(ui, "Language"), language.tag()));
             }
             if cfg!(windows)
                 && let Some(size) = preview.settings.text_size
             {
-                ui.label(format!("Text size  {}", size.label()));
+                ui.label(format!("{}  {}", phrase(ui, "Text size"), size.label()));
             }
             if let Some(zoom) = preview.settings.zoom {
-                ui.label(format!("Zoom  {zoom}%"));
+                ui.label(format!("{}  {zoom}%", phrase(ui, "Zoom")));
             }
             if let Some(history) = &preview.history {
                 let language = desktop_locale::language(ui);
                 let days = history.days.len();
-                ui.label(format!("Archived days  {}", language.count(days)));
+                ui.label(format!(
+                    "{}  {}",
+                    phrase(ui, "Archived days"),
+                    language.count(days)
+                ));
                 if let Some((date, count)) = history.days.last_key_value() {
-                    ui.label(format!(
-                        "Most recent  {} · {} tokens",
-                        language.date(*date),
-                        language.count(count)
-                    ));
+                    let recent = phrase(ui, "Most recent");
+                    let tokens = desktop_locale::tokens_label(ui, count);
+                    ui.label(format!("{recent}  {} · {tokens}", language.date(*date)));
                 }
             }
             rows::note(
                 ui,
                 "Account credentials and connected services stay in the original profile.",
             );
-            if self.result.is_none() && ui.button("Create imported profile").clicked() {
+            if self.result.is_none() && ui.button(phrase(ui, "Create imported profile")).clicked() {
                 let destination = PathBuf::from(&self.destination);
                 self.start(ui, move || Done::Import(preview.import(&destination)));
             }
         }
         if let Some(result) = &self.result {
-            ui.label("The imported profile is ready.");
-            if ui.button("Open imported profile").clicked() {
+            ui.label(phrase(ui, "The imported profile is ready."));
+            if ui.button(phrase(ui, "Open imported profile")).clicked() {
                 self.message = launch(result)
                     .err()
                     .map(|_| "Could not open the imported profile.");

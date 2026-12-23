@@ -9,6 +9,7 @@ use super::{
     snapshot_totals,
     surface::{Display, Rect, displays},
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
 use crate::tray_quota::Observation;
@@ -364,7 +365,9 @@ impl Dock {
             ui,
             title,
             "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it.",
-            &format!("{} · {}", mode.label(), next.edge.label()),
+            &[mode.label(), next.edge.label()]
+                .map(|text| phrase(ui, text))
+                .join(" · "),
             &mut next.enabled,
         );
         surface(ui, next.enabled, |ui| {
@@ -419,10 +422,10 @@ impl Dock {
             ui.ctx().request_repaint();
         }
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
         if self.unavailable {
-            ui.label("Could not open the Edge Dock window.");
+            ui.label(phrase(ui, "Could not open the Edge Dock window."));
         }
         if self.enabled() {
             card(ui, "Local Codex quota", |ui| {

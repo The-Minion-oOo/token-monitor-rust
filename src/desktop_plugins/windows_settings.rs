@@ -1,6 +1,7 @@
 //! Settings → Plugins on Windows.
 
 use super::{PageAction, Plugins, Preferences};
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
 use crate::desktop_look::{Look, icons, paint};
 use eframe::egui::{
@@ -65,17 +66,18 @@ impl Plugins {
             .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label("Customize Token Monitor to suit your needs.");
+                ui.label(phrase(ui, "Customize Token Monitor to suit your needs."));
                 ui.add_space(6.0);
                 note(
                     ui,
                     "The plugin API is experimental and may change. Token Monitor Rust runs its own version of each supported plugin, so code inside a package never runs.",
                 );
                 ui.add_space(9.0);
-                let guide = RichText::new("User guide ↗").small();
+                let guide = RichText::new(phrase(ui, "User guide ↗")).small();
                 let guide = ui.hyperlink_to(guide, GUIDE);
+                let name = phrase(ui, "User guide");
                 ui.ctx()
-                    .accesskit_node_builder(guide.id, |node| node.set_label("User guide"));
+                    .accesskit_node_builder(guide.id, |node| node.set_label(name));
             });
         ui.add_space(6.0);
         let installed = self.installed();
@@ -90,14 +92,15 @@ impl Plugins {
             }
             return action;
         }
-        let menu = rows::combo("Plugin type", TYPES[self.view.kind]);
+        let menu = rows::combo("Plugin type", phrase(ui, TYPES[self.view.kind]));
         let menu = menu.width(ui.available_width()).show_ui(ui, |ui| {
             for (kind, name) in TYPES.into_iter().enumerate() {
-                ui.selectable_value(&mut self.view.kind, kind, name);
+                ui.selectable_value(&mut self.view.kind, kind, phrase(ui, name));
             }
         });
+        let name = phrase(ui, "Plugin type");
         ui.ctx()
-            .accesskit_node_builder(menu.response.id, |node| node.set_label("Plugin type"));
+            .accesskit_node_builder(menu.response.id, |node| node.set_label(name));
         ui.add_space(14.0);
         if ![0, AUTOMATION].contains(&self.view.kind) {
             note(ui, "No matching plugins.");
@@ -105,12 +108,17 @@ impl Plugins {
         }
         self.identity_ui(ui);
         ui.horizontal(|ui| {
-            let location = RichText::new("1 location").small().color(look.muted);
-            ui.label(location).on_hover_text("Settings");
+            let location = RichText::new(phrase(ui, "1 location"))
+                .small()
+                .color(look.muted);
+            ui.label(location).on_hover_text(phrase(ui, "Settings"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (icon, side) = (icons::CHEVRON_RIGHT, Side::Right);
                 let open = rows::text_button(ui, icon, side, "Settings", look.muted);
-                if open.on_hover_text(format!("Settings for {NAME}")).clicked() {
+                if open
+                    .on_hover_text(fill(ui, "Settings for {name}", &[("name", &NAME)]))
+                    .clicked()
+                {
                     self.view.detail = true;
                 }
             });
@@ -124,39 +132,36 @@ impl Plugins {
         let look = Look::of(ui);
         let installed = u8::from(self.installed());
         let row = ui.horizontal_wrapped(|ui| {
-            let label = format!("Installed ({installed})");
+            let label = format!("{} ({installed})", phrase(ui, "Installed"));
             let tab = ui
                 .horizontal(|ui| {
-                    ui.label("Installed");
+                    ui.label(phrase(ui, "Installed"));
                     note(ui, installed.to_string());
                 })
                 .response
                 .rect;
             let (_, name) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
             name.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
-            let count = if installed == 1 {
-                "1 plugin"
-            } else {
-                "0 plugins"
-            };
+            let count = phrase(ui, ["0 plugins", "1 plugin"][usize::from(installed)]);
             if self.saved.plugins_enabled {
                 let (_, status) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
                 status.widget_info(|| WidgetInfo::labeled(Role::Label, true, count));
             } else {
-                note(ui, format!("{count} · Paused"));
+                note(ui, format!("{count} · {}", phrase(ui, "Paused")));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let import = phrase(ui, "Install from file");
+            rows::row_end(ui, rows::text_width(ui, import) + 50.0, |ui| {
                 rows::more_menu(ui, "More plugin actions", |ui| {
                     let mut enabled = self.saved.plugins_enabled;
                     if switch_row(ui, "Enable plugins", &mut enabled) {
                         self.enable_all(enabled);
                     }
-                    if ui.button("Reload").clicked() {
+                    if ui.button(phrase(ui, "Reload")).clicked() {
                         self.reload();
                         ui.close();
                     }
                 });
-                let import = RichText::new("Install from file").color(look.muted);
+                let import = RichText::new(import).color(look.muted);
                 let import = Button::new(import).frame_when_inactive(false);
                 if ui.add_enabled(self.pending.is_none(), import).clicked() {
                     *action = Some(PageAction::Choose);
@@ -187,7 +192,14 @@ impl Plugins {
                     ui.horizontal(|ui| {
                         note(ui, "Javis603");
                         let line = look.line(0.18);
-                        rows::tag(ui, "Local", 3, Color32::TRANSPARENT, line, look.muted);
+                        rows::tag(
+                            ui,
+                            phrase(ui, "Local"),
+                            3,
+                            Color32::TRANSPARENT,
+                            line,
+                            look.muted,
+                        );
                     });
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -202,8 +214,8 @@ impl Plugins {
         });
         ui.add_space(5.0);
         let about = "Desktop alerts when session quota runs low, recovers or becomes full.";
-        ui.label(RichText::new(about).color(look.muted));
-        ui.horizontal(|ui| {
+        ui.label(RichText::new(phrase(ui, about)).color(look.muted));
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             note(ui, "v0.1.0");
             let kind = if ui.visuals().dark_mode {
@@ -211,7 +223,7 @@ impl Plugins {
             } else {
                 Color32::from_rgb(34, 107, 92)
             };
-            ui.label(RichText::new("Automation").small().color(kind));
+            ui.label(RichText::new(phrase(ui, "Automation")).small().color(kind));
         });
     }
 
@@ -222,7 +234,10 @@ impl Plugins {
             return;
         }
         if self.review_error {
-            ui.label("Could not review the package. Choose a valid local .tmplugin file.");
+            ui.label(phrase(
+                ui,
+                "Could not review the package. Choose a valid local .tmplugin file.",
+            ));
         }
         if self.preview.is_none() {
             return;
@@ -233,9 +248,9 @@ impl Plugins {
             self.preview_ui(ui);
             let ready = self.supported() && !self.installed();
             if !self.supported() {
-                ui.label("This package needs a native adapter.");
+                ui.label(phrase(ui, "This package needs a native adapter."));
             } else if !ready {
-                ui.label("This plugin is already installed.");
+                ui.label(phrase(ui, "This plugin is already installed."));
             } else {
                 note(
                     ui,
@@ -243,9 +258,12 @@ impl Plugins {
                 );
             }
             ui.horizontal_wrapped(|ui| {
-                close = ui.button("Cancel").clicked();
+                close = ui.button(phrase(ui, "Cancel")).clicked();
                 for (label, enabled) in [("Install only", false), ("Install and enable", true)] {
-                    if ui.add_enabled(ready, Button::new(label)).clicked() {
+                    if ui
+                        .add_enabled(ready, Button::new(phrase(ui, label)))
+                        .clicked()
+                    {
                         install = Some(enabled);
                     }
                 }
@@ -329,7 +347,7 @@ impl Plugins {
             );
         }
         let defaults = Preferences::default();
-        let button = Button::new("Use defaults");
+        let button = Button::new(phrase(ui, "Use defaults"));
         if ui
             .add_enabled(self.saved.preferences != defaults, button)
             .clicked()
@@ -340,19 +358,19 @@ impl Plugins {
 
     fn uninstall_ui(&mut self, ui: &mut Ui) {
         let Some(mut keep) = self.view.uninstall else {
-            if ui.button("Uninstall").clicked() {
+            if ui.button(phrase(ui, "Uninstall")).clicked() {
                 self.view.uninstall = Some(true);
             }
             return;
         };
-        ui.strong("Uninstall Quota alerts?");
-        ui.checkbox(&mut keep, "Keep saved plugin data");
+        ui.strong(phrase(ui, "Uninstall Quota alerts?"));
+        ui.checkbox(&mut keep, phrase(ui, "Keep saved plugin data"));
         self.view.uninstall = Some(keep);
         ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
+            if ui.button(phrase(ui, "Cancel")).clicked() {
                 self.view.uninstall = None;
             }
-            if ui.button("Uninstall").clicked() {
+            if ui.button(phrase(ui, "Uninstall")).clicked() {
                 self.uninstall(keep);
             }
         });

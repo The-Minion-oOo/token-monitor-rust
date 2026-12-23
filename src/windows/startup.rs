@@ -1,3 +1,4 @@
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{note, switch_row};
 use eframe::egui::{Button, Ui};
@@ -215,7 +216,9 @@ impl Settings {
                 ui,
                 "Another copy is registered. Enable this copy to update the entry.",
             );
-            remove_old = ui.add(Button::new("Remove old entry")).clicked();
+            remove_old = ui
+                .add(Button::new(phrase(ui, "Remove old entry")))
+                .clicked();
         }
         if toggled || remove_old {
             let changed = entry.update(RUN, enabled && !remove_old);

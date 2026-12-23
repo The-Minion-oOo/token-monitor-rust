@@ -1,3 +1,4 @@
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::{icons, rows};
 use eframe::egui::{self, Response, Sense, Ui};
 
@@ -36,10 +37,16 @@ pub(super) fn edit<const N: usize>(
                     (icons::CHEVRON_DOWN, "Down", index + 1 < N, index + 1),
                     (icons::CHEVRON_UP, "Up", index > 0, index.wrapping_sub(1)),
                 ] {
+                    let tooltip = if name == "Up" {
+                        "Move {name} up"
+                    } else {
+                        "Move {name} down"
+                    };
+                    let tooltip = fill(ui, tooltip, &[("name", &phrase(ui, label))]);
                     let button = ui
                         .add_enabled_ui(enabled, |ui| rows::named_icon_button(ui, icon, name))
                         .inner
-                        .on_hover_text(format!("Move {label} {}", name.to_lowercase()));
+                        .on_hover_text(tooltip);
                     if button.clicked() {
                         movement = Some((index, target));
                     }

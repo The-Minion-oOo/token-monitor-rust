@@ -1,6 +1,7 @@
 mod schedule;
 
-use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file, format_tokens};
+use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file};
+use crate::desktop_locale::{phrase, tokens_label};
 use crate::desktop_look::rows::{button_row, card, menu_with, note};
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
@@ -446,7 +447,7 @@ impl Settings {
         menu_with(ui, "Manual export range", selected.label(), |ui| {
             for period in Period::HOME {
                 if ui
-                    .selectable_value(&mut selected, period, period.label())
+                    .selectable_value(&mut selected, period, phrase(ui, period.label()))
                     .clicked()
                 {
                     self.period = Some(period);
@@ -465,7 +466,8 @@ impl Settings {
             } else {
                 "Costs unavailable"
             };
-            note(ui, format!("{} tokens · {price}", format_tokens(tokens)));
+            let count = tokens_label(ui, tokens);
+            note(ui, format!("{count} · {}", phrase(ui, price)));
         } else {
             note(ui, "Usage is unavailable for this range.");
         }

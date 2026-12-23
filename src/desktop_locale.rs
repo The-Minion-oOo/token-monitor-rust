@@ -76,7 +76,29 @@ impl Language {
     }
 
     pub(crate) const fn text(self, key: Text) -> &'static str {
-        key.translations()[match self {
+        key.translations()[self.column()]
+    }
+
+    pub(crate) fn phrase(self, text: &str) -> &str {
+        let column = self.column();
+        if column == 0 {
+            return text;
+        }
+        let found = catalog::PHRASES.binary_search_by_key(&text, |row| row[0]);
+        found.map_or(text, |row| catalog::PHRASES[row][column])
+    }
+
+    pub(crate) fn fill(self, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
+        let mut text = self.phrase(text).to_owned();
+        for (name, value) in gaps {
+            text = text.replace(&format!("{{{name}}}"), &value.to_string());
+        }
+        text
+    }
+
+    /// Where the catalog keeps this language.
+    const fn column(self) -> usize {
+        match self {
             Self::System | Self::English => 0,
             Self::TraditionalChinese => 1,
             Self::SimplifiedChinese => 2,
@@ -84,7 +106,7 @@ impl Language {
             Self::Japanese => 4,
             Self::Portuguese => 5,
             Self::Spanish => 6,
-        }]
+        }
     }
 
     fn from_preference(tag: &str) -> Option<Self> {
@@ -263,6 +285,21 @@ pub(crate) fn text(ui: &Ui, key: Text) -> &'static str {
     language(ui).text(key)
 }
 
+/// `text` in the chosen language. English without a translation stays as it is.
+pub(crate) fn phrase<'a>(ui: &Ui, text: &'a str) -> &'a str {
+    language(ui).phrase(text)
+}
+
+/// A [`phrase`] with its `{named}` gaps filled in.
+pub(crate) fn fill(ui: &Ui, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
+    language(ui).fill(text, gaps)
+}
+
+pub(crate) fn tokens_label(ui: &Ui, count: impl Display) -> String {
+    let count = language(ui).count(count);
+    fill(ui, "{count} tokens", &[("count", &count)])
+}
+
 #[derive(Default, Deserialize, Serialize)]
 struct Saved {
     language: Language,
@@ -435,6 +472,25 @@ mod tests {
     }
 
     #[test]
+    fn phrases_are_sorted_and_keep_their_gaps() {
+        assert!(catalog::PHRASES.is_sorted_by(|a, b| a[0] < b[0]));
+        let gaps = |text: &str| {
+            let mut gaps: Vec<_> = text
+                .split('{')
+                .skip(1)
+                .map(|part| part.split('}').next().unwrap().to_owned())
+                .collect();
+            gaps.sort();
+            gaps
+        };
+        for row in catalog::PHRASES {
+            for text in row {
+                assert_eq!(gaps(text), gaps(row[0]), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn translated_controls_and_dates_have_glyphs() {
         let profile = tempfile::tempdir().unwrap();
         let date = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
@@ -448,7 +504,9 @@ mod tests {
             let mut output = ctx.run_ui(RawInput::default(), |ui| {
                 let body = FontId::proportional(15.0);
                 let mono = FontId::monospace(15.0);
-                for value in catalog::ALL_TEXT.iter().map(|key| selected.text(*key)) {
+                let phrases = catalog::PHRASES.iter().map(|row| row[selected.column()]);
+                let labels = catalog::ALL_TEXT.iter().map(|key| selected.text(*key));
+                for value in labels.chain(phrases) {
                     assert!(
                         ui.fonts_mut(|fonts| fonts.has_glyphs(&body, value)),
                         "{} {value}",

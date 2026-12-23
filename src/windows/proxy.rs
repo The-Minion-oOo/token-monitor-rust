@@ -1,4 +1,5 @@
 use super::profile_json;
+use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{field, note, text_edit};
 use crate::outbound::{Policy, unquote};
 use axum::http::{Uri, uri::Authority};
@@ -198,7 +199,7 @@ impl Settings {
     /// Returns true after a save, when open connections need the new route.
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         let mut saved = false;
-        ui.label("Network proxy");
+        ui.label(phrase(ui, "Network proxy"));
         let status = match &self.route {
             Ok(Some(_)) => "Using this proxy",
             Ok(None) if policy().follows_system() => "Using system proxy",
@@ -215,9 +216,9 @@ impl Settings {
             .char_limit(LIMIT + 1);
         field(ui, "Bypass proxy for", bypass);
         ui.horizontal_wrapped(|ui| {
-            let candidate = if ui.button("Save proxy").clicked() {
+            let candidate = if ui.button(phrase(ui, "Save proxy")).clicked() {
                 Some(self.draft.clone())
-            } else if ui.button("Clear proxy").clicked() {
+            } else if ui.button(phrase(ui, "Clear proxy")).clicked() {
                 Some(Saved::default())
             } else {
                 None

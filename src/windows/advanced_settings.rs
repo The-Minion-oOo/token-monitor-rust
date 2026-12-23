@@ -1,4 +1,5 @@
 use super::tool_limits::read_cli_version;
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{button_row, fold_card, note};
 use eframe::egui::{self, Context, Ui, ViewportId};
 use semver::Version;
@@ -73,7 +74,8 @@ impl Settings {
                     ("Checking the installed version…".to_owned(), false)
                 }
                 VersionCheck::Checked(Some(version)) => {
-                    (format!("Installed version {version}"), true)
+                    let gaps: [(&str, &dyn std::fmt::Display); 1] = [("version", version)];
+                    (fill(ui, "Installed version {version}", &gaps), true)
                 }
                 VersionCheck::Checked(None) => ("Installed version unavailable".to_owned(), true),
             };
@@ -82,7 +84,7 @@ impl Settings {
             }
             note(ui, &message);
             ui.hyperlink_to(
-                egui::RichText::new("Tokscale project").small(),
+                egui::RichText::new(phrase(ui, "Tokscale project")).small(),
                 "https://github.com/junhoyeo/tokscale",
             );
             if button_row(ui, "Profile", "Open profile folder", true).clicked() {

@@ -1,5 +1,6 @@
 use super::super::{Period, date_tab_label};
 use crate::desktop_locale;
+use crate::desktop_locale::phrase;
 use crate::desktop_look::{Look, rows::note};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
@@ -134,7 +135,7 @@ pub(super) fn edit(
     let focus = ui.data_mut(|data| data.remove_temp::<Option<Period>>(focus_key).flatten());
     let mut change = None;
 
-    ui.label("Date tabs");
+    ui.label(phrase(ui, "Date tabs"));
     for visible in [true, false] {
         note(ui, if visible { "Shown" } else { "Available" });
         ui.horizontal_wrapped(|ui| {
@@ -199,7 +200,7 @@ pub(super) fn edit(
         ui,
         "Choose 3 to 6 tabs. Drag or use Alt+Left and Alt+Right to reorder.",
     );
-    if !saved.is_empty() && ui.button("Reset date tabs").clicked() {
+    if !saved.is_empty() && ui.button(phrase(ui, "Reset date tabs")).clicked() {
         change = Some(Edit::Reset);
     }
     let change = change?;

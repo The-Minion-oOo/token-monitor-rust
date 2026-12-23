@@ -3,6 +3,7 @@
 use super::hub_receiver::{Devices, online};
 use super::model_settings::Change;
 use super::{TrayApp, hub_receiver};
+use crate::desktop_locale::{Language, phrase};
 use crate::desktop_look::{
     icons,
     rows::{heading, node, note, rule, value, wide_frame, wide_menu},
@@ -60,7 +61,7 @@ fn method_ui(ui: &mut Ui, method: Method, can_host: bool) -> Option<Method> {
     wide_menu(ui, "Sync method", Some(method.icon()), name, |ui| {
         for option in Method::ALL {
             let [name, detail] = option.text();
-            let row = Button::selectable(option == method, name);
+            let row = Button::selectable(option == method, phrase(ui, name));
             let row = ui.add_enabled(can_host || option != Method::Host, row);
             // Choosing the current method again changes nothing.
             if row.clicked() && option != method {
@@ -74,7 +75,7 @@ fn method_ui(ui: &mut Ui, method: Method, can_host: bool) -> Option<Method> {
     rule(ui);
     if method == Method::Local {
         node(ui, icons::LINK, None, |ui| {
-            ui.label(heading(ui, "No Hub yet"));
+            ui.label(heading(ui, phrase(ui, "No Hub yet")));
             note(
                 ui,
                 "Connect to or host a Hub to combine usage from your other devices.",
@@ -85,12 +86,17 @@ fn method_ui(ui: &mut Ui, method: Method, can_host: bool) -> Option<Method> {
     chosen
 }
 
-fn summary(method: Method, hosted: Option<&Hub>, receiver: &hub_receiver::Receiver) -> String {
+fn summary(
+    method: Method,
+    hosted: Option<&Hub>,
+    receiver: &hub_receiver::Receiver,
+    language: Language,
+) -> String {
     let online = match hosted {
-        Some(hub) if method != Method::Client => online(&hub.devices()),
-        _ => online(receiver.devices()),
+        Some(hub) if method != Method::Client => online(&hub.devices(), language),
+        _ => online(receiver.devices(), language),
     };
-    let name = method.text()[0];
+    let name = language.phrase(method.text()[0]);
     if online.is_empty() {
         name.to_owned()
     } else {
@@ -107,8 +113,13 @@ impl TrayApp {
         Method::of(hosting, self.hub_receiver.is_client())
     }
 
-    pub(super) fn sync_summary(&self) -> String {
-        summary(self.sync_method(), self.hub.as_ref(), &self.hub_receiver)
+    pub(super) fn sync_summary(&self, language: Language) -> String {
+        summary(
+            self.sync_method(),
+            self.hub.as_ref(),
+            &self.hub_receiver,
+            language,
+        )
     }
 
     /// Only one method runs at a time. Switching keeps saved Hubs and secrets.
@@ -164,7 +175,7 @@ impl TrayApp {
                 }
             } else if let Some(hub) = &self.hub {
                 rule(ui);
-                ui.label("This Hub was started from the command line.");
+                ui.label(phrase(ui, "This Hub was started from the command line."));
                 let address = format!("http://{}", hub.address);
                 value(ui, &address, ui.available_width());
             }
@@ -292,6 +303,9 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let receiver = hub_receiver::Receiver::open(root.path(), &Context::default());
-        assert_eq!(summary(Method::Local, None, &receiver), "Local only");
+        assert_eq!(
+            summary(Method::Local, None, &receiver, Language::English),
+            "Local only"
+        );
     }
 }

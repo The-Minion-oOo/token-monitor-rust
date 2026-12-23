@@ -1,10 +1,12 @@
+use crate::desktop_locale::{self, fill, phrase, tokens_label};
 use crate::hub::history::{RangeTotal, parse_date};
 use crate::hub_client::{Connection, HistoryReply, State, Status};
 use chrono::{Days, Local, NaiveDate};
 use eframe::egui::{CollapsingHeader, TextEdit, Ui};
+use std::fmt::Display;
 use std::sync::Arc;
 
-use super::super::{BenchmarkEvent, emit_benchmark, format_tokens};
+use super::super::{BenchmarkEvent, emit_benchmark};
 
 #[derive(Clone, Copy, PartialEq)]
 struct DateRange {
@@ -24,7 +26,7 @@ pub(super) struct HistoryView {
 
 impl HistoryView {
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        CollapsingHeader::new("Hub history").show(ui, |ui| {
+        CollapsingHeader::new(phrase(ui, "Hub history")).show(ui, |ui| {
             if self.from.is_empty() && self.through.is_empty() && self.selected.is_none() {
                 let today = Local::now().date_naive();
                 self.from = today
@@ -34,14 +36,14 @@ impl HistoryView {
                 self.through = today.to_string();
             }
             ui.horizontal_wrapped(|ui| {
-                let from = ui.label("From");
+                let from = ui.label(phrase(ui, "From"));
                 ui.add(
                     TextEdit::singleline(&mut self.from)
                         .desired_width(94.0)
                         .char_limit(10),
                 )
                 .labelled_by(from.id);
-                let through = ui.label("Through");
+                let through = ui.label(phrase(ui, "Through"));
                 ui.add(
                     TextEdit::singleline(&mut self.through)
                         .desired_width(94.0)
@@ -49,47 +51,54 @@ impl HistoryView {
                 )
                 .labelled_by(through.id);
             });
-            if ui.button("Show Hub usage").clicked() {
+            if ui.button(phrase(ui, "Show Hub usage")).clicked() {
                 self.select();
                 ui.ctx().request_repaint();
             }
             let Some(range) = self.selected else {
                 if self.date_range().is_none() {
-                    ui.label("Enter dates in YYYY-MM-DD format with From on or before Through.");
+                    ui.label(phrase(
+                        ui,
+                        "Enter dates in YYYY-MM-DD format with From on or before Through.",
+                    ));
                 }
                 return;
             };
             match self.reply.as_ref().map(|(_, result)| result) {
                 Some(Ok(history)) => {
                     if let Some(total) = history.range(range.first, range.through) {
-                        ui.label(format!("{} through {}", range.first, range.through));
+                        let gaps: [(&str, &dyn Display); 2] =
+                            [("first", &range.first), ("last", &range.through)];
+                        ui.label(fill(ui, "{first} through {last}", &gaps));
                         if total.reported_days == 0 {
-                            ui.label("The Hub has no daily rows for this range.");
+                            ui.label(phrase(ui, "The Hub has no daily rows for this range."));
                         } else {
-                            ui.label(format!(
-                                "{} tokens · ${:.4} reported cost",
-                                format_tokens(total.tokens),
-                                total.cost
-                            ));
+                            let tokens = tokens_label(ui, total.tokens);
+                            let cost = format!("${:.4}", total.cost);
+                            let cost = fill(ui, "{cost} reported cost", &[("cost", &cost)]);
+                            ui.label(format!("{tokens} · {cost}"));
                             if total.unpriced_tokens > 0 {
-                                ui.label(format!(
-                                    "{} tokens without a price",
-                                    format_tokens(total.unpriced_tokens)
-                                ));
+                                let count =
+                                    desktop_locale::language(ui).count(total.unpriced_tokens);
+                                let text = "{count} tokens without a price";
+                                ui.label(fill(ui, text, &[("count", &count)]));
                             }
                         }
                         if !total.complete {
-                            ui.label("Some device history or dates are missing or unverified.");
+                            ui.label(phrase(
+                                ui,
+                                "Some device history or dates are missing or unverified.",
+                            ));
                         }
                     } else {
-                        ui.label("The Hub could not total this range.");
+                        ui.label(phrase(ui, "The Hub could not total this range."));
                     }
                 }
                 Some(Err(error)) => {
-                    ui.label(*error);
+                    ui.label(phrase(ui, error));
                 }
                 None => {
-                    ui.label("Reading Hub history…");
+                    ui.label(phrase(ui, "Reading Hub history…"));
                 }
             }
         });

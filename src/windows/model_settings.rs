@@ -1,4 +1,5 @@
 use super::profile_json::{read, write};
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows;
 use crate::hub::shared_settings::{Kind as SharedKind, RATES as SHARED_RATES};
@@ -390,6 +391,12 @@ impl Settings {
         cost.is_finite().then_some(cost)
     }
 
+    #[cfg(test)]
+    pub(super) fn edit(&mut self, model: &str) {
+        self.model = model.into();
+        self.load_model().unwrap();
+    }
+
     fn load_model(&mut self) -> Result<(), &'static str> {
         self.editor = None;
         let model = self.model.trim();
@@ -502,12 +509,12 @@ impl Settings {
             self.model = model;
             self.message = self.load_model().err();
         }
-        let model_label = ui.label("Model ID");
-        ui.horizontal(|ui| {
+        let model_label = ui.label(phrase(ui, "Model ID"));
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add(
                     rows::text_edit(&mut self.model)
-                        .hint_text("Model ID")
+                        .hint_text(phrase(ui, "Model ID"))
                         .desired_width(220.0)
                         .char_limit(96),
                 )
@@ -517,7 +524,7 @@ impl Settings {
                 self.editor = None;
                 self.message = None;
             }
-            if ui.button("Load model").clicked() {
+            if ui.button(phrase(ui, "Load model")).clicked() {
                 self.message = self.load_model().err();
             }
         });
@@ -525,18 +532,18 @@ impl Settings {
         let mut rates = None;
         if let Some(editor) = &mut self.editor {
             ui.add_space(8.0);
-            let name_label = ui.label("Model display name");
-            ui.horizontal(|ui| {
+            let name_label = ui.label(phrase(ui, "Model display name"));
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     rows::text_edit(&mut editor.alias)
-                        .hint_text("Display name")
+                        .hint_text(phrase(ui, "Display name"))
                         .desired_width(200.0)
                         .char_limit(64),
                 )
                 .labelled_by(name_label.id);
                 alias = ui
-                    .button("Save name")
-                    .on_hover_text("Leave blank to use the model ID.")
+                    .button(phrase(ui, "Save name"))
+                    .on_hover_text(phrase(ui, "Leave blank to use the model ID."))
                     .clicked();
             });
             ui.add_space(10.0);
@@ -545,21 +552,21 @@ impl Settings {
                 .spacing([10.0, 5.0])
                 .show(ui, |ui| {
                     for ((name, _, _), field) in RATES.iter().zip(&mut editor.rates) {
-                        let rate_label = ui.label(*name);
+                        let rate_label = ui.label(phrase(ui, name));
                         ui.add(rows::text_edit(field).desired_width(95.0).char_limit(32))
                             .labelled_by(rate_label.id);
                         ui.end_row();
                     }
                 });
             rows::note(ui, "Blank uses Tokscale’s default behavior. Zero is free.");
-            ui.horizontal(|ui| {
-                if ui.button("Save rates").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(phrase(ui, "Save rates")).clicked() {
                     rates = Some(false);
                 }
                 if ui
                     .add_enabled(
                         editor.original_rates.is_some(),
-                        egui::Button::new("Remove custom rates"),
+                        egui::Button::new(phrase(ui, "Remove custom rates")),
                     )
                     .clicked()
                 {

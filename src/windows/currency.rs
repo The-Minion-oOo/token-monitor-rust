@@ -1,7 +1,7 @@
 mod feed;
 
 use super::profile_json;
-use crate::desktop_locale::{Language, Text};
+use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{menu_with, note, text_edit};
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
@@ -201,12 +201,12 @@ impl Display {
         self.dashboard_cost(language, usd)
     }
 
-    pub(super) fn source_label(self) -> String {
+    pub(super) fn source_label(self, language: Language) -> String {
         let label = match self.source {
-            Source::Usd => return "Costs in USD".into(),
-            Source::Manual => "Manual rate".into(),
-            Source::Saved(day) => format!("Downloaded rate · {day}"),
-            Source::Initial => "Built-in estimate".into(),
+            Source::Usd => return language.phrase("Costs in USD").into(),
+            Source::Manual => language.phrase("Manual rate").into(),
+            Source::Saved(day) => language.fill("Downloaded rate · {day}", &[("day", &day)]),
+            Source::Initial => language.phrase("Built-in estimate").into(),
         };
         format!("{label} · 1 USD = {} {}", self.rate, self.currency.code)
     }
@@ -475,12 +475,16 @@ impl Settings {
                 .map_or_else(String::new, ToString::to_string);
         }
         if self.draft.code != "USD" {
-            let rate_label = ui.label(format!("Manual exchange rate to {}", self.draft.code));
+            let rate_label = ui.label(fill(
+                ui,
+                "Manual exchange rate to {currency}",
+                &[("currency", &self.draft.code)],
+            ));
             ui.horizontal(|ui| {
                 ui.label("1 USD =");
                 ui.add(
                     text_edit(&mut self.input)
-                        .hint_text("Automatic")
+                        .hint_text(phrase(ui, "Automatic"))
                         .desired_width(115.0)
                         .char_limit(32),
                 )
@@ -488,21 +492,24 @@ impl Settings {
                 ui.label(self.draft.code);
             });
         }
-        ui.horizontal(|ui| {
-            if ui.button("Save currency").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(phrase(ui, "Save currency")).clicked() {
                 self.message = Some(self.save().unwrap_or_else(|error| error));
             }
             if ui
                 .add_enabled(
                     self.automatic() && self.pending.is_none(),
-                    egui::Button::new("Refresh rates"),
+                    egui::Button::new(phrase(ui, "Refresh rates")),
                 )
                 .clicked()
             {
                 self.refresh(ui.ctx());
             }
         });
-        note(ui, self.display().source_label());
+        note(
+            ui,
+            self.display().source_label(desktop_locale::language(ui)),
+        );
         if let Some(message) = self.message {
             note(ui, message);
         }

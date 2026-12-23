@@ -16,7 +16,7 @@ FONTS = {
     'kr': (3, '년월일', '6bcb2a0703aa137e874fc2dffa85f6c21ba9a67fa329e81b8c801663af7e992a'),
     'jp': (4, '年月日', '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5'),
 }
-ROW = re.compile(r'=>\s*(\[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\])')
+ROW = re.compile(r'(?m)(?:=>|^)\s*(\[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\])')
 
 
 def translations(catalog):

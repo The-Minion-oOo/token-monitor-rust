@@ -3,6 +3,7 @@ use super::{
     BenchmarkEvent, Page, PluginPageAction, TrayApp, UsageView, collection_settings::Change,
     emit_benchmark, frame_window, model_settings,
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
 use crate::desktop_look::{Look, bold, icons};
@@ -122,15 +123,15 @@ impl TrayApp {
         let palette = Palette::workspace(ui);
         let previous = self.settings.section;
         let scroll_to = self.settings.scroll_to.take();
-        let count = self.workspace_views.summary();
+        let count = self.workspace_views.summary(language);
         let theme = self.appearance.summary(language);
-        let limits = self.limit_settings.summary();
+        let limits = self.limit_settings.summary(language);
         let billing = self
             .billing
             .lock()
             .expect("Billing")
-            .settings_summary(self.currency.billing_rates());
-        let sync = self.sync_summary();
+            .settings_summary(self.currency.billing_rates(), language);
+        let sync = self.sync_summary(language);
         let sections = [
             (
                 Section::General,
@@ -153,7 +154,11 @@ impl TrayApp {
                 language.text(Text::Collection),
                 "Sources, models and export",
             ),
-            (Section::Limits, "AI Tool Limits", limits.as_str()),
+            (
+                Section::Limits,
+                language.phrase("AI Tool Limits"),
+                limits.as_str(),
+            ),
             (
                 Section::Subscriptions,
                 language.text(Text::Subscriptions),
@@ -167,7 +172,7 @@ impl TrayApp {
             ),
             (
                 Section::Import,
-                "Import",
+                language.phrase("Import"),
                 "Token Monitor settings and usage",
             ),
         ];
@@ -397,13 +402,19 @@ impl TrayApp {
                 let saved = self.limit_settings.saved();
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(saved.codex, egui::Button::new("Open Codex limits"))
+                        .add_enabled(
+                            saved.codex,
+                            egui::Button::new(phrase(ui, "Open Codex limits")),
+                        )
                         .clicked()
                     {
                         self.set_page(Page::CodexLimits, ui.ctx());
                     }
                     if ui
-                        .add_enabled(saved.claude, egui::Button::new("Open Claude Code limits"))
+                        .add_enabled(
+                            saved.claude,
+                            egui::Button::new(phrase(ui, "Open Claude Code limits")),
+                        )
                         .clicked()
                     {
                         self.set_page(Page::ClaudeLimits, ui.ctx());
@@ -419,10 +430,10 @@ impl TrayApp {
                     self.set_page(Page::TopUps, ui.ctx());
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Open subscriptions").clicked() {
+                    if ui.button(phrase(ui, "Open subscriptions")).clicked() {
                         self.set_page(Page::Subscriptions, ui.ctx());
                     }
-                    if ui.button("Open top-ups and balances").clicked() {
+                    if ui.button(phrase(ui, "Open top-ups and balances")).clicked() {
                         self.set_page(Page::TopUps, ui.ctx());
                     }
                 });

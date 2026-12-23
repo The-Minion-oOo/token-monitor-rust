@@ -1681,6 +1681,103 @@ mod tests {
     }
 
     #[test]
+    fn settings_sections_fit_a_narrow_window_in_every_language() {
+        use super::super::*;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let (sender, _receiver) = mpsc::channel();
+        for language in [
+            Language::English,
+            Language::TraditionalChinese,
+            Language::SimplifiedChinese,
+            Language::Korean,
+            Language::Japanese,
+            Language::Portuguese,
+            Language::Spanish,
+        ] {
+            let ctx = Context::default();
+            let mut locale = desktop_locale::Settings::open(path, &ctx, true);
+            assert!(locale.choose(language, &ctx));
+            let mut look = Settings::open(path, &ctx);
+            look.draft.text_size = TextSize::Largest;
+            look.draft.preview(&ctx, None);
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            // A 340-point window less its margins and the section's own.
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(292.0, 4000.0));
+            let check = |name: &str, draw: &mut dyn FnMut(&mut Ui)| {
+                for _ in 0..3 {
+                    let mut width = 0.0;
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        draw(ui);
+                        width = ui.min_rect().right();
+                    });
+                    output.textures_delta.clear();
+                    assert!(width <= 292.5, "{language:?} {name} {width}");
+                }
+            };
+            let mut models = model_settings::Settings::open(path, path);
+            let mut views = workspace_views::Settings::open(path);
+            check("views", &mut |ui| views.ui(ui, &mut models, |_, _| {}));
+            models.edit("gpt-5.4");
+            check("models", &mut |ui| {
+                models.ui(ui, std::iter::empty());
+            });
+            let mut collection = collection_settings::Settings::open(Config::fixture(path));
+            check("collection", &mut |ui| {
+                collection.ui(ui);
+            });
+            let mut limits = limit_settings::Settings::open(path);
+            check("limits", &mut |ui| {
+                limits.ui(ui);
+            });
+            let mut dock = edge_dock::Dock::open(path, sender.clone(), true);
+            check("dock", &mut |ui| {
+                dock.ui(ui, None);
+            });
+            let mut bubble = bubble::Bubble::open(path, sender.clone(), true);
+            check("bubble", &mut |ui| bubble.ui(ui));
+            let mut money = currency::Settings::open(path);
+            check("currency", &mut |ui| money.ui(ui));
+            let mut billing = billing::Billing::open(path);
+            check("billing", &mut |ui| {
+                billing.settings_ui(ui, money.billing_rates());
+            });
+            let mut home = home::Settings::open(path);
+            check("home", &mut |ui| {
+                home.ui(ui);
+                home.date_tab_settings(ui, &mut Period::Today);
+            });
+            let mut proxy = proxy::Settings::open(path.join("proxy.json"));
+            check("proxy", &mut |ui| {
+                proxy.ui(ui);
+            });
+            let mut releases = release_check::Settings::open(path, true);
+            check("releases", &mut |ui| releases.ui(ui));
+            let mut status = crate::desktop_status::Status::open(path, true);
+            check("status", &mut |ui| status.settings(ui));
+            let mut discord = crate::discord_presence::Presence::open(path, true);
+            check("discord", &mut |ui| discord.settings(ui, None));
+            let mut plugins = crate::desktop_plugins::Plugins::open(path, true);
+            check("plugins", &mut |ui| {
+                plugins.windows_settings(ui);
+            });
+            let mut import = crate::desktop_import::Wizard::open(path);
+            check("import", &mut |ui| import.ui(ui, |_| Ok(())));
+            let mut receiver = hub_receiver::Receiver::open(path, &ctx);
+            check("sync", &mut |ui| {
+                receiver.connection_ui(ui);
+                receiver.this_device_ui(ui);
+                receiver.additional_ui(ui, &mut models, None, |_| {});
+            });
+        }
+    }
+
+    #[test]
     fn a_drag_continues_after_the_reset_button_appears() {
         let ctx = Context::default();
         let mut value = 35;

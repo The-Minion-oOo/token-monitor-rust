@@ -5787,7 +5787,7 @@ fn show_cost_metric(ui: &mut Ui, (label, unpriced, currency): (&str, u128, curre
     let language = desktop_locale::language(ui);
     let muted = Palette::workspace(ui).secondary;
     ui.horizontal_wrapped(|ui| {
-        let source = currency.source_label();
+        let source = currency.source_label(language);
         ui.label(RichText::new(label).size(cost_size(ui)).color(muted))
             .on_hover_text(format!("{} · {source}", language.text(Text::EstimatedCost)));
         if unpriced > 0 {

@@ -1,6 +1,7 @@
 mod data;
 mod worker;
 
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::{icons, rows};
 use chrono::Local;
 use data::PROVIDERS;
@@ -257,7 +258,7 @@ impl Status {
         ui.add_enabled_ui(next.enabled, |ui| {
             rows::menu_with(ui, "Refresh status", &next.refresh.label(), |ui| {
                 for choice in Refresh::ALL {
-                    ui.selectable_value(&mut next.refresh, choice, choice.label());
+                    ui.selectable_value(&mut next.refresh, choice, phrase(ui, &choice.label()));
                 }
             });
             let mut ordered = next.ordered();
@@ -276,18 +277,18 @@ impl Status {
                         for (icon, way, enabled, target) in [
                             (
                                 icons::CHEVRON_DOWN,
-                                "down",
+                                "Move {name} down",
                                 position + 1 < ordered.len(),
                                 position + 1,
                             ),
                             (
                                 icons::CHEVRON_UP,
-                                "up",
+                                "Move {name} up",
                                 position > 0,
                                 position.wrapping_sub(1),
                             ),
                         ] {
-                            let name = format!("Move {} {way}", provider.label);
+                            let name = fill(ui, way, &[("name", &provider.label)]);
                             let button =
                                 ui.add_enabled_ui(enabled, |ui| rows::icon_button(ui, icon, &name));
                             if button.inner.clicked() {
@@ -304,29 +305,41 @@ impl Status {
                     .map(|&index| PROVIDERS[index].id.into())
                     .collect();
             }
-            if !next.order.is_empty() && ui.button("Reset provider order").clicked() {
+            if !next.order.is_empty() && ui.button(phrase(ui, "Reset provider order")).clicked() {
                 next.order.clear();
             }
         });
         self.save(next);
         if self.settings_error {
             if self.owner.is_none() {
-                ui.label("Provider status settings are in use or unavailable.");
+                ui.label(phrase(
+                    ui,
+                    "Provider status settings are in use or unavailable.",
+                ));
             } else {
-                ui.label("Could not read or save provider status settings.");
+                ui.label(phrase(
+                    ui,
+                    "Could not read or save provider status settings.",
+                ));
             }
         }
     }
 
     pub(crate) fn page(&mut self, ui: &mut Ui) {
-        ui.heading("Provider status");
+        ui.heading(phrase(ui, "Provider status"));
         if !self.saved.enabled {
-            ui.label("Enable provider status in Settings to check public status pages.");
+            ui.label(phrase(
+                ui,
+                "Enable provider status in Settings to check public status pages.",
+            ));
             return;
         }
         if self.owner.is_none() {
-            ui.label("Provider status is in use or its settings folder is unavailable.");
-            if ui.button("Retry access").clicked() {
+            ui.label(phrase(
+                ui,
+                "Provider status is in use or its settings folder is unavailable.",
+            ));
+            if ui.button(phrase(ui, "Retry access")).clicked() {
                 self.claim();
                 ui.ctx().request_repaint();
             }
@@ -334,29 +347,28 @@ impl Status {
         }
         let sources = self.saved.shown();
         if sources.is_empty() {
-            ui.label("Choose a provider in Settings.");
+            ui.label(phrase(ui, "Choose a provider in Settings."));
             return;
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Check now"))
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::Button::new(phrase(ui, "Check now")),
+                )
                 .clicked()
             {
                 self.check(ui.ctx());
             }
             if self.pending.is_some() {
                 ui.spinner();
-                ui.label("Checking status…");
+                ui.label(phrase(ui, "Checking status…"));
             } else if self.unavailable {
-                ui.label("Could not start the status check.");
+                ui.label(phrase(ui, "Could not start the status check."));
             } else if let Some(report) = &self.report {
-                ui.small(format!(
-                    "Checked {}",
-                    report
-                        .checked
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M")
-                ));
+                let time = report.checked.with_timezone(&Local);
+                let time = time.format("%Y-%m-%d %H:%M");
+                ui.small(fill(ui, "Checked {time}", &[("time", &time)]));
             }
         });
         egui::ScrollArea::vertical()
@@ -382,32 +394,28 @@ impl Status {
                             Some(None) => "Status unavailable",
                             None => "Waiting for first check",
                         };
-                        ui.label(RichText::new(label).strong());
+                        ui.label(RichText::new(phrase(ui, label)).strong());
                     });
                     if let Some(Some(reading)) = reading {
                         if let Some(title) = &reading.incident {
                             ui.label(title);
                         }
                         if reading.incidents != 0 {
-                            ui.small(format!(
-                                "{} open {}",
-                                reading.incidents,
-                                if reading.incidents == 1 {
-                                    "incident"
-                                } else {
-                                    "incidents"
-                                }
-                            ));
+                            let text = if reading.incidents == 1 {
+                                "{count} open incident"
+                            } else {
+                                "{count} open incidents"
+                            };
+                            ui.small(fill(ui, text, &[("count", &reading.incidents)]));
                         }
                         if reading.maintenance_active && reading.health != data::Health::Operational
                         {
-                            ui.small("Maintenance in progress");
+                            ui.small(phrase(ui, "Maintenance in progress"));
                         }
                         if reading.scheduled_maintenance != 0 {
-                            ui.small(format!(
-                                "Scheduled maintenance ({})",
-                                reading.scheduled_maintenance
-                            ));
+                            let count = reading.scheduled_maintenance;
+                            let text = "Scheduled maintenance ({count})";
+                            ui.small(fill(ui, text, &[("count", &count)]));
                         }
                         if !reading.components.is_empty() {
                             ui.small(reading.components.join(", "));

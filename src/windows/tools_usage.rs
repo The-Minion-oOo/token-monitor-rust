@@ -4,6 +4,7 @@ use super::{
     show_cost_metric, usage_bar,
 };
 use crate::desktop_locale;
+use crate::desktop_locale::phrase;
 use crate::scanner_report::ModelUsage;
 use crate::usage::Tool;
 use eframe::egui::{self, RichText, Ui};
@@ -107,7 +108,7 @@ impl TrayApp {
             .into_iter()
             .flatten()
         {
-            ui.small(message);
+            ui.small(phrase(ui, message));
         }
         let Some(totals) = usage.totals else {
             if range_error.is_none() && self.message.is_none() {

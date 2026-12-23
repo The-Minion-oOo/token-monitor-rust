@@ -4,6 +4,7 @@ use super::{
     currency, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings, profile_json,
     surface::Rect,
 };
+use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
@@ -325,11 +326,11 @@ impl Settings {
             self.save(next);
         }
         if let Some(message) = self.message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
-        ui.label("Live preview");
+        ui.label(phrase(ui, "Live preview"));
         if rows.is_empty() {
-            ui.monospace("Icon only");
+            ui.monospace(phrase(ui, "Icon only"));
         }
         for row in rows {
             ui.monospace(row);
@@ -613,9 +614,9 @@ impl Surface {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
         let quota = self.shows_quota();
         let mut presence = self.presence();
-        let mut summary = String::from(self.settings.label());
+        let mut summary = String::from(phrase(ui, self.settings.label()));
         if presence.tray_only {
-            summary.push_str(" · Tray-only mode");
+            summary = format!("{summary} · {}", phrase(ui, "Tray-only mode"));
         }
         hero(
             ui,
@@ -640,7 +641,7 @@ impl Surface {
             self.set_presence(presence);
         }
         if let Some(message) = self.settings.presence_message {
-            ui.label(message);
+            ui.label(phrase(ui, message));
         }
         quota != self.shows_quota()
     }
