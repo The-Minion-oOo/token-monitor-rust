@@ -1453,6 +1453,59 @@ fn copied_sessions_and_workspaces_are_added_even_when_the_main_report_leaves_the
     );
 }
 
+#[test]
+fn detection_lists_distributions_and_the_tools_in_running_ones() {
+    use detection::{DetectedTool, State, describe, detect};
+    let mut fixture = Fixture::new();
+    let names = || vec!["Sample".to_owned(), "Stopped".to_owned()];
+    let look = |fixture: &Fixture| describe(&fixture.config, names(), &|| false).unwrap();
+    let models = |rows: &[Value]| json!({"groupBy": "client,model", "entries": rows});
+    // Opening this folder would start the distribution.
+    fs::create_dir_all(fixture.mount("Stopped").join("root/.codex/sessions")).unwrap();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    fs::create_dir_all(fixture.home().join(".hermes")).unwrap();
+    fs::create_dir_all(fixture.home().join(".claude/projects")).unwrap();
+
+    fixture.scanner(&models(&[]), &models(&[]));
+    // The panel uses the collector's copies and never makes its own.
+    let early = describe(&fixture.config, names(), &|| false);
+    assert_eq!(early.unwrap_err(), "WSL usage hasn't been read yet.");
+    fixture.read();
+    let found = look(&fixture);
+    assert_eq!(found.state.label(), "No data detected");
+    let messages: Vec<_> = found
+        .distributions
+        .iter()
+        .map(|distribution| (distribution.name.as_str(), distribution.message()))
+        .collect();
+    let stopped = Some("The WSL distribution is stopped.");
+    assert_eq!(messages, [("Sample", None), ("Stopped", stopped)]);
+
+    fixture.scanner(&models(&[]), &models(&[row("kilo", "", 40)]));
+    fixture.write(".local/share/kilo/kilo.db", &database(b"more rows"));
+    fixture.refresh();
+    let found = look(&fixture);
+    assert_eq!(found.state, State::Active);
+    let tool = |tool, has_data| DetectedTool { tool, has_data };
+    let mut expected = [
+        tool(Tool::Claude, false),
+        tool(Tool::Hermes, false),
+        tool(Tool::Kilo, true),
+    ];
+    expected.sort_by_key(|found| found.tool);
+    assert_eq!(found.tools, expected);
+
+    fixture.run(&[]);
+    let found = look(&fixture);
+    assert_eq!((found.state, found.tools.len()), (State::NotRunning, 0));
+    assert_eq!(found.distributions.len(), 2);
+    fixture.config.scan_wsl = false;
+    assert_eq!(
+        detect(&fixture.config, &|| false).unwrap().state,
+        State::Disabled
+    );
+}
+
 fn tree(folder: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
@@ -1714,4 +1767,10 @@ fn copied_homes_match_the_pinned_scanner() {
         totals,
         expected.map(|(id, sum)| (id.to_owned(), sum)).into()
     );
+
+    let found = detection::describe(&fixture.config, vec!["Fixture".into()], &|| false).unwrap();
+    assert_eq!(found.state, detection::State::Active);
+    assert!(found.tools.iter().all(|found| found.has_data), "{found:?}");
+    // The aliases for Antigravity, Devin, Kilo and MiMo belong to one tool each.
+    assert_eq!(found.tools.len(), expected.len() - 4);
 }

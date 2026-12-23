@@ -20,6 +20,9 @@ use crate::history::Claim;
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Halted, Home, LIMITS};
+// The Collection settings panel will call this.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod detection;
 mod merge;
 mod minimax;
 mod reports;
@@ -329,6 +332,14 @@ impl Sources {
         }
     }
 
+    /// The distributions, homes and folders of the last read, unless one is under way.
+    fn current(&self) -> Option<(Vec<Mount>, Vec<PathBuf>, Roots)> {
+        let state = self.state.try_lock().ok()?;
+        let homes = state.homes.iter().map(|home| home.path.clone()).collect();
+        state.read_at?;
+        Some((state.mounts.clone(), homes, state.roots.clone()))
+    }
+
     /// Claude Code sessions that OpenCode ran, for homes that were counted.
     pub(super) fn claims(&self) -> Vec<Claim> {
         let state = self.lock();
@@ -417,6 +428,10 @@ pub(super) fn clean_leftovers(cache: &Path) {
 
 /// Lists the running distributions without starting any.
 fn running_distros() -> Result<Vec<String>, NoAnswer> {
+    list(&["--list", "--running", "--quiet"])
+}
+
+fn list(arguments: &[&str]) -> Result<Vec<String>, NoAnswer> {
     // Tests never ask this computer's WSL.
     if cfg!(test) || !installed() {
         return Ok(Vec::new());
@@ -426,7 +441,7 @@ fn running_distros() -> Result<Vec<String>, NoAnswer> {
         .filter(|exe| exe.is_absolute())
         .ok_or(NoAnswer)?;
     let mut command = Command::new(exe);
-    command.args(["--list", "--running", "--quiet"]);
+    command.args(arguments);
     list_distros(command)
 }
 
