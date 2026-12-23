@@ -3356,6 +3356,7 @@ impl TrayApp {
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y -= 1.5;
                 let mut previous = None;
                 for section in self.home_settings.sections() {
                     let joined = [home::Section::Activity, home::Section::Trends];
@@ -4813,7 +4814,7 @@ fn show_models(
     ui.horizontal_wrapped(|ui| {
         let width = (ui.available_width() - 120.0).max(80.0);
         ui.add(
-            egui::TextEdit::singleline(query)
+            crate::desktop_look::rows::text_edit(query)
                 .hint_text(language.text(Text::SearchModels))
                 .char_limit(256)
                 .desired_width(width),

@@ -292,13 +292,14 @@ fn session_row(
     } else {
         palette.text
     };
-    let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size + 1.0);
+    let font = egui::FontId::monospace(egui::TextStyle::Body.resolve(ui.style()).size);
+    let small = egui::FontId::monospace(font.size * 10.0 / 11.0);
     let height = (font.size + 5.0).max(16.0);
     let active = state != State::Idle;
     let (bounds, _) = ui.allocate_exact_size(
         egui::vec2(
             ui.available_width(),
-            if active { height * 2.0 } else { height },
+            if active { height * 2.0 - 2.5 } else { height },
         ),
         egui::Sense::hover(),
     );
@@ -354,8 +355,7 @@ fn session_row(
             (false, true) => model,
             (true, _) => age,
         };
-        let lower = top.translate(egui::vec2(0.0, height));
-        let small = egui::FontId::monospace(font.size - 1.0);
+        let lower = top.translate(egui::vec2(0.0, height - 1.5));
         let status_top = egui::pos2(right, lower.center().y - small.size * 0.6);
         let status = paint_status(ui, status_top, &small, RowLive::of(row, now), palette);
         text_column(
@@ -363,7 +363,7 @@ fn session_row(
             lower,
             bounds.left() + 17.0..status.map_or(right, |status| status.left() - 6.0),
             &details,
-            &font,
+            &small,
             palette.secondary,
             egui::Align::Min,
         );
@@ -373,7 +373,7 @@ fn session_row(
             top,
             title_right..count_left - 7.0,
             &age,
-            &font,
+            &small,
             palette.secondary,
             egui::Align::Max,
         );

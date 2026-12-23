@@ -83,6 +83,7 @@ pub(crate) const TRENDS: Icon = view(
     2.24,
     "M12 16v5M16 14.639V21M20 10.656V21M22 3l-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15M4 18.463V21M8 14.656V21",
 );
+pub(crate) const OVERVIEW: Icon = line("M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3");
 pub(crate) const CHEVRON_DOWN: Icon = line("m6 9 6 6 6-6");
 pub(crate) const CHEVRON_UP: Icon = line("m6 15 6-6 6 6");
 pub(crate) const CIRCLE: Icon = line("M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0");
@@ -362,6 +363,7 @@ mod tests {
             PROJECTS,
             SESSIONS,
             TRENDS,
+            OVERVIEW,
             CHEVRON_DOWN,
             CHEVRON_UP,
             UNDO,

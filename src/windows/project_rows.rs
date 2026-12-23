@@ -1,5 +1,5 @@
 use super::{detail_tokens, motion, overflow_text, project_shares::Share};
-use crate::desktop_look::{Look, icons};
+use crate::desktop_look::{Look, icons, outlined};
 use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::hash::Hash;
@@ -138,7 +138,7 @@ impl Row<'_> {
         if !self.expanded {
             draw_rule(ui, track.x_range(), track.bottom() + 10.0);
         }
-        if row.has_focus() {
+        if outlined(&row) {
             let ring = egui::Stroke::new(1.0, look.tint(look.accent, 0.5));
             let around = head.union(track).expand2(egui::vec2(0.0, 2.0));
             ui.painter()

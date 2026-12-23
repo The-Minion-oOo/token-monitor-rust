@@ -1,9 +1,9 @@
 //! The date tabs every view shares.
 
-use super::footer::{menu_frame, menu_item};
+use super::footer::{menu_frame, menu_item, shaded};
 use super::{Period, motion};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::{Look, rows::text_width};
+use crate::desktop_look::{Look, pointer_last, rows::text_width};
 use eframe::egui::{self, Key, Modifiers, Popup, RichText, SetOpenCommand, Ui};
 
 const HEIGHT: f32 = 22.0;
@@ -107,6 +107,7 @@ impl DateControl {
         // Javis blurs what lies behind each tab, which draws the surface a second time.
         let behind = ui.painter().add(egui::Shape::Noop);
         let marker = ui.painter().add(egui::Shape::Noop);
+        let active = ui.visuals().widgets.active;
         let tabs: Vec<_> = self
             .tabs
             .iter()
@@ -114,6 +115,11 @@ impl DateControl {
                 let tab = egui::Button::selectable(period == previous, text(period, language))
                     .wrap_mode(egui::TextWrapMode::Extend)
                     .min_size(egui::vec2(width, HEIGHT));
+                // egui outlines a focused button by itself.
+                let clicked = pointer_last(ui.ctx());
+                let plain = ui.visuals().widgets.inactive;
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.active = if clicked { plain } else { active };
                 let tab = ui.add(tab).on_hover_text(language.text(period.title()));
                 if tab.clicked() {
                     *selected = period;
@@ -200,22 +206,32 @@ fn range_menu(
         .gap(6.0)
         .frame(menu_frame(ui))
         .show(|ui| {
-            let labels = Period::MIDDLE.map(|period| language.text(period.title()));
-            let widths = labels.map(|label| 14.0 + text_width(ui, label).ceil());
-            let width = widths.into_iter().fold(122.0, f32::max);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let mut index = 0;
-            let items = labels.map(|label| {
-                index += 1;
-                menu_item(ui, width, None, label, Period::MIDDLE[index - 1] == middle)
-            });
-            if let Some(index) = items.iter().position(egui::Response::clicked) {
-                ui.close();
-                tab.request_focus();
-                return Some(Period::MIDDLE[index]);
-            }
-            menu_keys(ui, &items, focus);
-            None
+            shaded(ui, |ui| {
+                let labels = Period::MIDDLE.map(|period| {
+                    let label = language.text(period.title());
+                    // The other languages already write these like a sentence.
+                    let (first, rest) =
+                        label.split_at(label.chars().next().map_or(0, char::len_utf8));
+                    format!("{first}{}", rest.to_lowercase())
+                });
+                let widths = labels
+                    .each_ref()
+                    .map(|label| 14.0 + text_width(ui, label).ceil());
+                let width = widths.into_iter().fold(122.0, f32::max);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let mut index = 0;
+                let items = labels.map(|label| {
+                    index += 1;
+                    menu_item(ui, width, None, &label, Period::MIDDLE[index - 1] == middle)
+                });
+                if let Some(index) = items.iter().position(egui::Response::clicked) {
+                    ui.close();
+                    tab.request_focus();
+                    return Some(Period::MIDDLE[index]);
+                }
+                menu_keys(ui, &items, focus);
+                None
+            })
         })
         .and_then(|popup| popup.inner)
 }
@@ -339,13 +355,13 @@ mod tests {
         let output = frame(&ctx, &mut periods, Vec::new());
         let output = click(&ctx, &mut periods, label(&output, "WEEK").unwrap());
         assert_eq!(periods.0, Period::Week);
-        assert!(label(&output, "Last 30 Days").is_none());
+        assert!(label(&output, "Last 30 days").is_none());
 
         let output = click(&ctx, &mut periods, label(&output, "WEEK").unwrap());
-        let item = label(&output, "Last 30 Days").unwrap();
+        let item = label(&output, "Last 30 days").unwrap();
         let output = click(&ctx, &mut periods, item);
         assert_eq!(periods, (Period::Last30, Period::Last30));
-        assert!(label(&output, "Last 30 Days").is_none());
+        assert!(label(&output, "Last 30 days").is_none());
 
         let output = click(&ctx, &mut periods, label(&output, "DAY").unwrap());
         assert_eq!(periods, (Period::Today, Period::Last30));
@@ -355,7 +371,7 @@ mod tests {
         key(&ctx, &mut periods, egui::Key::Tab);
         let output = key(&ctx, &mut periods, egui::Key::ArrowDown);
         assert_eq!(periods.0, Period::Today);
-        assert!(label(&output, "Last 30 Days").is_some());
+        assert!(label(&output, "Last 30 days").is_some());
         key(&ctx, &mut periods, egui::Key::Enter);
         assert_eq!(periods, (Period::Month, Period::Month));
 
@@ -373,18 +389,18 @@ mod tests {
         key(&ctx, &mut periods, egui::Key::Home);
         key(&ctx, &mut periods, egui::Key::ArrowUp);
         let output = key(&ctx, &mut periods, egui::Key::Escape);
-        assert!(label(&output, "Last 30 Days").is_none());
+        assert!(label(&output, "Last 30 days").is_none());
         let output = key(&ctx, &mut periods, egui::Key::Enter);
-        assert!(label(&output, "Last 30 Days").is_some());
+        assert!(label(&output, "Last 30 days").is_some());
         let output = key(&ctx, &mut periods, egui::Key::Tab);
-        assert!(label(&output, "Last 30 Days").is_none());
+        assert!(label(&output, "Last 30 days").is_none());
         let output = key(&ctx, &mut periods, egui::Key::Enter);
         assert_eq!(periods, (Period::AllTime, Period::Last30));
 
         click(&ctx, &mut periods, label(&output, "30D").unwrap());
         key(&ctx, &mut periods, egui::Key::ArrowUp);
         let output = key_with_modifiers(&ctx, &mut periods, egui::Key::Tab, Modifiers::SHIFT);
-        assert!(label(&output, "Last 30 Days").is_none());
+        assert!(label(&output, "Last 30 days").is_none());
         key(&ctx, &mut periods, egui::Key::Enter);
         assert_eq!(periods, (Period::Today, Period::Last30));
     }

@@ -646,7 +646,9 @@ impl OverviewFrame {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let hero = |ui: &mut Ui| {
-                    usage_card(ui, totals, &cost, &ribbon, metrics, running_in_hero);
+                    // The main window shows the total above every view.
+                    let total = preferences.is_some().then_some((totals, cost.as_str()));
+                    usage_card(ui, total, &ribbon, metrics, running_in_hero);
                 };
                 let velocity = |ui: &mut Ui| {
                     if velocity::card(
@@ -1058,8 +1060,8 @@ pub(super) fn draw_device_usage(
     let cost = hero_cost(language, currency, usage.price);
     let ribbon = Ribbon::new(Some(grouping), usage.parts, usage.tools.as_ref());
     data_card(ui, |ui| {
-        let metrics = OverviewCounts::default();
-        usage_card(ui, usage.tokens, &cost, &ribbon, metrics, 0);
+        let total = Some((usage.tokens, cost.as_str()));
+        usage_card(ui, total, &ribbon, OverviewCounts::default(), 0);
     });
     if usage.partial() {
         ui.small(language.text(Text::DashboardPartialDevices));
@@ -1084,8 +1086,7 @@ fn hero_cost(
 /// The contents of the first card.
 fn usage_card(
     ui: &mut Ui,
-    total: Option<u128>,
-    cost: &str,
+    total: Option<(Option<u128>, &str)>,
     ribbon: &Ribbon,
     metrics: OverviewCounts,
     running: usize,
@@ -1093,18 +1094,23 @@ fn usage_card(
     let palette = Palette::workspace(ui);
     let language = desktop_locale::language(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.horizontal(|ui| {
-        ui.set_min_height(18.0);
-        let title = language.text(Text::TotalTokens).to_uppercase();
-        ui.label(bold(ui, title).size(11.0).color(palette.secondary));
-        if running > 0 {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                running_label(ui, language, running);
-            });
-        }
-    });
-    ui.add_space(9.0);
+    if total.is_some() || running > 0 {
+        ui.horizontal(|ui| {
+            ui.set_min_height(18.0);
+            if total.is_some() {
+                let title = language.text(Text::TotalTokens).to_uppercase();
+                ui.label(bold(ui, title).size(11.0).color(palette.secondary));
+            }
+            if running > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    running_label(ui, language, running);
+                });
+            }
+        });
+        ui.add_space(9.0);
+    }
     let figures = |ui: &mut Ui| {
+        let Some((total, cost)) = total else { return };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let size = (ui.ctx().viewport_rect().width() * 0.036).clamp(30.0, 46.0);
@@ -1154,7 +1160,7 @@ fn usage_card(
             &messages,
         );
     };
-    if ui.available_width() < 480.0 {
+    if total.is_none() || ui.available_width() < 480.0 {
         figures(ui);
         ui.add_space(6.0);
         ui.horizontal_wrapped(details);
@@ -1949,8 +1955,7 @@ mod tests {
                         |ui| {
                             usage_card(
                                 ui,
-                                Some(tokens),
-                                "—",
+                                Some((Some(tokens), "—")),
                                 &Ribbon::new(None, None, None),
                                 metrics,
                                 0,

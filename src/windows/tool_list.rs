@@ -6,7 +6,7 @@ use super::ordered_rows;
 use super::profile_json::{self, Stored};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::icons::{self, Icon, paint};
-use crate::desktop_look::{Look, bold, rows};
+use crate::desktop_look::{Look, bold, outlined, rows};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{
     self, Align, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextStyle,
@@ -356,7 +356,7 @@ fn group_label(ui: &Ui, text: String) -> RichText {
 }
 
 fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
-    if response.has_focus() {
+    if outlined(response) {
         let line = Stroke::new(1.5, Look::of(ui).accent);
         ui.painter().rect_stroke(rect, 6, line, StrokeKind::Inside);
     }

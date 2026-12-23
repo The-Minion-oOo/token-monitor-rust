@@ -21,7 +21,7 @@ const VIEWS: [View; 15] = [
     View::shown(Page::Sessions, Text::Sessions, icons::SESSIONS),
     View::shown(Page::Devices, Text::DashboardDevices, icons::DEVICES),
     View::shown(Page::Trends, Text::Trends, icons::TRENDS),
-    View::shown(Page::Dashboard, Text::Dashboard, icons::TRENDS),
+    View::shown(Page::Dashboard, Text::Overview, icons::OVERVIEW),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
     View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
     View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),

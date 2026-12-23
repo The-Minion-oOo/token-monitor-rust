@@ -3,6 +3,7 @@
 use super::date_control::menu_keys;
 use super::*;
 use crate::desktop_locale::{fill, phrase};
+use crate::desktop_look::outlined;
 use eframe::egui::{Key, Modifiers, PointerButton, Popup, Rect, Response, Sense, Stroke};
 use std::time::Duration;
 
@@ -128,7 +129,7 @@ impl Switcher {
             painter.rect(shape, corners, fill, stroke, egui::StrokeKind::Inside);
         }
         for (part, corners) in [&label, &arrow].into_iter().zip(sides) {
-            if part.has_focus() {
+            if outlined(part) {
                 let ring = Stroke::new(2.0, look.tint(look.accent, 0.9));
                 painter.rect_stroke(part.rect, corners, ring, egui::StrokeKind::Inside);
             }
@@ -161,7 +162,7 @@ impl Switcher {
                 .gap(6.0)
                 .frame(menu_frame(ui))
                 .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-                .show(|ui| menu(ui, views, current, rect.width(), focus));
+                .show(|ui| shaded(ui, |ui| menu(ui, views, current, rect.width(), focus)));
             if let Some(popup) = popup {
                 self.menu = Some(popup.response.rect);
                 if popup.inner.is_some() {
@@ -260,7 +261,7 @@ fn galley(ui: &Ui, text: &str, width: f32) -> Arc<egui::Galley> {
 pub(super) fn menu_frame(ui: &Ui) -> egui::Frame {
     let look = Look::of(ui);
     egui::Frame::popup(ui.style())
-        .fill(look.panel.lerp_to_gamma(look.overlay, 0.05))
+        .fill(look.panel)
         .stroke(Stroke::new(1.0, look.line(0.22)))
         .corner_radius(7)
         .inner_margin(4)
@@ -270,6 +271,28 @@ pub(super) fn menu_frame(ui: &Ui) -> egui::Frame {
             spread: 0,
             color: egui::Color32::from_black_alpha(51),
         })
+}
+
+/// Draws the shade of a menu behind its lines. It is lighter at the bottom.
+pub(super) fn shaded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let shade = ui.painter().add(egui::Shape::Noop);
+    let result = add(ui);
+    let look = Look::of(ui);
+    let rect = ui.min_rect().expand(4.0);
+    let mut edge = Vec::new();
+    let shape = egui::epaint::RoundedRect::new(rect, 6.0);
+    egui::epaint::tessellator::path::rounded_rectangle(&mut edge, shape);
+    let mut mesh = egui::Mesh::default();
+    for point in std::iter::once(&rect.center()).chain(&edge) {
+        let down = (point.y - rect.top()) / rect.height();
+        mesh.colored_vertex(*point, look.overlay(egui::lerp(0.075..=0.025, down)));
+    }
+    let count = edge.len() as u32;
+    for index in 0..count {
+        mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+    }
+    ui.painter().set(shade, mesh);
+    result
 }
 
 /// One line of those menus. An icon shows at its given size.
@@ -292,7 +315,7 @@ pub(super) fn menu_item(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 5, fill);
-    if item.has_focus() {
+    if outlined(&item) {
         let ring = Stroke::new(1.5, look.accent);
         painter.rect_stroke(rect, 5, ring, egui::StrokeKind::Inside);
     }
@@ -317,7 +340,7 @@ fn menu(
     const EDGES: f32 = 2.0 * MENU_PADDING + 23.0;
     let screen = ui.ctx().content_rect().size();
     let room = screen.x - 24.0 - 10.0;
-    let window = desktop_locale::text(ui, Text::OpenDashboardWindow);
+    let window = desktop_locale::text(ui, Text::Dashboard);
     let items = views
         .iter()
         .map(|&(page, label)| {
@@ -354,6 +377,12 @@ fn menu(
                 }
                 let selected = choice == Choice::View(current);
                 let item = menu_item(ui, width, Some(icon), label, selected);
+                if choice == Choice::DashboardWindow {
+                    let name = desktop_locale::text(ui, Text::OpenDashboardWindow);
+                    item.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::MenuItem, true, false, name)
+                    });
+                }
                 if item.clicked() {
                     picked = Some(choice);
                 }
@@ -509,7 +538,7 @@ impl Refresh {
         let stroke = Stroke::new(1.0, border);
         painter.rect(rect, 7, fill, stroke, egui::StrokeKind::Inside);
         painter.add(look.inset(rect, 7.0, 0.08));
-        if response.has_focus() {
+        if outlined(&response) {
             let ring = Stroke::new(1.5, look.accent);
             painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);
         }

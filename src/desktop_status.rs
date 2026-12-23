@@ -2,7 +2,7 @@ mod data;
 mod worker;
 
 use crate::desktop_locale::{self, fill, phrase};
-use crate::desktop_look::{Look, bold, icons, rows};
+use crate::desktop_look::{Look, bold, icons, outlined, rows};
 use chrono::Utc;
 use data::{Health, PROVIDERS, Provider};
 use eframe::egui::{
@@ -503,7 +503,6 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
     let note = note.collect::<Vec<_>>().join(" · ");
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_description(note.as_str()));
-    let hovered = response.hovered();
     if response.clicked() {
         ui.ctx().open_url(OpenUrl::new_tab(provider.page));
     }
@@ -548,12 +547,11 @@ fn provider_row(ui: &mut Ui, provider: &Provider, row: Row) {
             paint.galley(pos2(rect.left(), y), text, color);
         };
         let top = rect.top() + head + 5.0;
-        let shown = if hovered { look.text } else { look.readable() };
-        line(top, headline, &row.headline, 11.0, shown);
+        line(top, headline, &row.headline, 11.0, look.text);
         line(top + headline + 5.0, about, &row.about, 10.0, look.muted);
         let rule = Stroke::new(1.0, look.line(0.06));
         paint.hline(rect.x_range(), rect.bottom(), rule);
-        if response.has_focus() {
+        if outlined(&response) {
             let ring = Stroke::new(1.0, look.tint(look.accent, 0.5));
             paint.rect_stroke(rect.shrink2(vec2(0.0, 1.0)), 5, ring, StrokeKind::Inside);
         }
