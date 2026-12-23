@@ -27,7 +27,6 @@ pub(crate) fn run() -> eframe::Result {
         profile,
         benchmark,
     } = LaunchArgs::parse().map_err(app_error)?;
-    let isolated_profile = profile.is_some();
     let import_scanner = scanner.clone();
     let exe = std::env::current_exe().ok();
     let image = exe.as_deref().and_then(appimage::AppImage::detect);
@@ -47,10 +46,11 @@ pub(crate) fn run() -> eframe::Result {
             "The Linux application state folder is unavailable.",
         ))
     })?;
-    let _instance = isolated_profile
-        .then(|| crate::profile_json::lock_directory(&profile, "app.lock"))
-        .transpose()
-        .map_err(app_error)?;
+    let _instance = match crate::profile_json::lock_directory(&profile, "app.lock") {
+        // A second launch leaves the profile to the running app, as on Windows.
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        lock => lock.map_err(app_error)?,
+    };
     eframe::run_native(
         TITLE,
         eframe::NativeOptions {

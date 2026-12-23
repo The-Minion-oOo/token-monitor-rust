@@ -79,3 +79,18 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_profile_lock_reports_would_block_until_released() {
+        let root = tempfile::tempdir().unwrap();
+        let first = lock_directory(root.path(), "app.lock").unwrap();
+        let second = lock_directory(root.path(), "app.lock").unwrap_err();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        lock_directory(root.path(), "app.lock").unwrap();
+    }
+}
