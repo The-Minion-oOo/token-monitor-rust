@@ -3,8 +3,9 @@ use super::currency;
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
 use super::{Period, SessionView, detail_tokens, format_tokens, home, scroll_offset_for_row};
-use crate::desktop_locale::{self, Text};
+use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::icons;
+use crate::desktop_look::rows::{self, Side};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
@@ -310,11 +311,14 @@ impl SessionView {
             return;
         }
         let cleared = self.search.button(ui, "Search sessions");
-        let label = if self.by_tokens {
-            "Most tokens"
-        } else {
-            "Newest"
-        };
+        let label = phrase(
+            ui,
+            if self.by_tokens {
+                "Most tokens"
+            } else {
+                "Newest"
+            },
+        );
         let sort = action_button(ui, icons::SORT, Some(label), label, false);
         if sort.clicked() {
             self.by_tokens = !self.by_tokens;
@@ -551,10 +555,11 @@ impl SessionView {
                 ui.ctx().request_repaint();
             }
         } else if !query.is_empty() || count == 0 {
-            let label = match count {
-                0 => "No sessions in this date range.".to_owned(),
-                1 => "1 matching session".to_owned(),
-                count => format!("{} matching sessions", format_tokens(count)),
+            let label = if query.is_empty() {
+                "No sessions in this date range.".to_owned()
+            } else {
+                let count = desktop_locale::language(ui).count(count);
+                fill(ui, "Results: {count}", &[("count", &count)])
             };
             ui.small(RichText::new(label).color(palette.secondary));
         }
@@ -741,15 +746,15 @@ impl SessionView {
         let group = self.group_at(head).expect("an open group is in the period");
         let kind = group.kind;
         let palette = Palette::workspace(ui);
-        let title = group_title(&index.rows[head], group, aliases);
+        let title = group_title(ui, &index.rows[head], group, aliases);
         let back = session_detail_heading(ui, &title, "Sessions", None);
         let mut opened = None;
         let closed = back.clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape));
         ui.horizontal(|ui| {
             let count = group.members.len();
             let caption = match kind {
-                GroupKind::Subagents => "Total tokens".to_owned(),
-                _ => group_count(kind, count),
+                GroupKind::Subagents => phrase(ui, "Total tokens").to_owned(),
+                _ => group_count(ui, kind, count),
             };
             ui.small(RichText::new(caption).color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -782,8 +787,8 @@ impl SessionView {
                     if kind == GroupKind::Subagents && place < 2 {
                         let count = group.members.len() - 1;
                         let heading = match place {
-                            0 => "Main session".to_owned(),
-                            _ => format!("Subagent · {count}"),
+                            0 => phrase(ui, "Main session").to_owned(),
+                            _ => format!("{} · {count}", phrase(ui, "Subagent")),
                         };
                         ui.small(RichText::new(heading).color(palette.secondary));
                     }
@@ -878,7 +883,7 @@ impl SessionView {
         {
             ui.ctx().request_repaint_after(expiry);
             if let Some(state) = process.state(now_ms) {
-                ui.small(activity_name(state));
+                ui.small(phrase(ui, activity_name(state)));
             }
         }
         ui.label("Tokens unavailable until usage is recorded.");
@@ -925,7 +930,7 @@ impl SessionView {
         let back_to = self
             .open_group()
             .and_then(|head| Some((head, self.group_at(head)?)))
-            .map(|(head, group)| group_title(&index.rows[head], group, &models.aliases));
+            .map(|(head, group)| group_title(ui, &index.rows[head], group, &models.aliases));
         let order =
             (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
                 .then_some(&mut self.prompts_by_tokens);
@@ -1003,9 +1008,12 @@ impl SessionView {
         match turns {
             Some(Ok(turns)) => {
                 if self.prompts.groups.is_empty() {
-                    ui.small("No activity in this period.");
+                    ui.small(phrase(ui, "No activity in this period."));
                 } else if !measured {
-                    ui.small("Per-turn token data is unavailable for this session.");
+                    ui.small(phrase(
+                        ui,
+                        "Per-turn token data is unavailable for this session.",
+                    ));
                 } else if unavailable {
                     ui.small("Partial usage in this date range.");
                 }
@@ -1019,10 +1027,10 @@ impl SessionView {
                 );
             }
             Some(Err(error)) => {
-                ui.label(*error);
+                ui.label(phrase(ui, error));
             }
             None if row.transcript.is_none() => {
-                ui.label("Transcript not found on this machine.");
+                ui.label(phrase(ui, "Transcript not found on this machine."));
             }
             None => {
                 ui.label("Reading turn usage…");
@@ -1040,7 +1048,11 @@ fn session_detail_heading(
     let back_id = ui.make_persistent_id("session-detail-back");
     let back = |ui: &mut Ui| {
         ui.scope_builder(egui::UiBuilder::new().scope_id(back_id), |ui| {
-            let name = format!("Back to {back_to} · {title}");
+            let name = fill(
+                ui,
+                "{title} — Back to {destination}",
+                &[("title", &title), ("destination", &phrase(ui, back_to))],
+            );
             let response = ui
                 .add(
                     egui::Button::new(RichText::new(format!("‹ {title}")).monospace())
@@ -1058,11 +1070,11 @@ fn session_detail_heading(
         return back(ui);
     };
 
-    let label = if *by_tokens { "Most tokens" } else { "Newest" };
-    let sort_width = spaced_button_width(ui, label);
+    let label = phrase(ui, if *by_tokens { "Most tokens" } else { "Newest" });
+    let color = Palette::workspace(ui).secondary;
+    let sort_width = rows::text_width(ui, label) + 28.0 + ui.spacing().item_spacing.x;
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
-        if ui
-            .add(egui::Button::new(label).frame_when_inactive(false))
+        if rows::text_button(ui, icons::SORT, Side::Left, label, color)
             .on_hover_text("Change prompt order")
             .clicked()
         {
@@ -1156,16 +1168,6 @@ fn dated_session_prefix(value: &[u8]) -> bool {
     })
 }
 
-fn spaced_button_width(ui: &Ui, label: &str) -> f32 {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, ui.visuals().text_color())
-        .size()
-        .x;
-    text_width + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
-}
-
 fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
     let copy_state = ui.make_persistent_id("session-id-copy-feedback");
     let current_id = ui.make_persistent_id(("session-copy-id", id));
@@ -1194,26 +1196,12 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
                     .on_hover_text(id);
                 },
             );
-            let copy = ui
-                .add_sized(
-                    [20.0, 20.0],
-                    egui::Button::new("").frame_when_inactive(false),
-                )
-                .on_hover_text(if copied { "Copied" } else { "Copy session ID" });
-            let color = if copy.hovered() || copy.has_focus() {
-                palette.text
+            let (icon, label) = if copied {
+                (icons::CHECK, "Copied")
             } else {
-                palette.secondary
+                (icons::COPY, "Copy session ID")
             };
-            if copied {
-                paint_check(ui, copy.rect.center(), 7.0, color);
-            } else {
-                paint_copy(ui, copy.rect.center(), color);
-            }
-            copy.widget_info(|| {
-                let name = if copied { "Copied" } else { "Copy session ID" };
-                egui::WidgetInfo::labeled(egui::Role::Button, true, name)
-            });
+            let copy = rows::icon_button(ui, icon, label);
             if copy.clicked() {
                 ui.ctx().copy_text(id.to_owned());
                 ui.data_mut(|data| data.insert_temp(copy_state, (current_id, now + 0.9)));
@@ -1419,7 +1407,7 @@ fn claude_process_row(
     let (_, area) = ui.allocate_space(egui::vec2(width, layout.height()));
     let id = ui.make_persistent_id(("session-result", Tool::Claude.index(), id));
     let response = ui.interact(area, id, egui::Sense::click());
-    let status = activity_name(state);
+    let status = phrase(ui, activity_name(state));
     let name = format!("{title} · {status} · Tokens unavailable");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     if response.hovered() {
@@ -1598,7 +1586,8 @@ fn model_tooltip(ui: &mut Ui, session: &Session, setup: &Setup, aliases: &Aliase
         .as_deref()
         .map(|name| scanner_model(session, name));
     if let Some(latest) = latest {
-        ui.small(format!("Last used: {}", model_label(aliases, latest)));
+        let label = phrase(ui, "Last used");
+        ui.small(format!("{label}: {}", model_label(aliases, latest)));
     }
     let mut models: Vec<_> = used_models(session).collect();
     models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
@@ -1609,7 +1598,7 @@ fn model_tooltip(ui: &mut Ui, session: &Session, setup: &Setup, aliases: &Aliase
     egui::Grid::new("session-models").show(ui, |ui| {
         let rest = (total > named).then_some(("Unclassified", total - named));
         for (name, tokens) in models.into_iter().chain(rest) {
-            ui.small(model_label(aliases, name));
+            ui.small(phrase(ui, model_label(aliases, name)));
             ui.small(mode.count(tokens, language));
             ui.small(share_text(tokens as f64 / total as f64, 0.01));
             ui.end_row();
@@ -1658,23 +1647,24 @@ fn session_title(row: &IndexedSession, range: SessionRange, aliases: &Aliases) -
     tool_and_model(row.session.provider_name(), &model)
 }
 
-fn group_title(head: &IndexedSession, group: &SessionGroup, aliases: &Aliases) -> String {
+fn group_title(ui: &Ui, head: &IndexedSession, group: &SessionGroup, aliases: &Aliases) -> String {
     match group.kind {
         GroupKind::Subagents if head.titled => head.title.clone(),
         GroupKind::Subagents => {
             let model = model_text(&group.usage, &head.setup, aliases);
             tool_and_model(head.session.provider_name(), &model)
         }
-        kind => kind.name().to_owned(),
+        kind => phrase(ui, kind.name()).to_owned(),
     }
 }
 
-fn group_count(kind: GroupKind, members: usize) -> String {
-    match kind {
-        GroupKind::Subagents => format!("{} subagents", members - 1),
-        GroupKind::Reviews => format!("{members} background runs"),
-        GroupKind::GrokBot => format!("{members} activity records"),
-    }
+fn group_count(ui: &Ui, kind: GroupKind, members: usize) -> String {
+    let (text, count) = match kind {
+        GroupKind::Subagents => ("{count} subagents", members - 1),
+        GroupKind::Reviews => ("{count} background runs", members),
+        GroupKind::GrokBot => ("{count} activity records", members),
+    };
+    fill(ui, text, &[("count", &count)])
 }
 
 enum RowLine {
@@ -1716,7 +1706,7 @@ fn row_text(
         .group
         .filter(|group| group.kind != GroupKind::Subagents)
     {
-        let mut latest = format!("Latest {}", time());
+        let mut latest = fill(ui, "Latest {time}", &[("time", &time())]);
         if let Some((_, newest)) = row.coverage(view.range, view.today)
             && group.kind == GroupKind::Reviews
         {
@@ -1724,8 +1714,9 @@ fn row_text(
             let newest = mode.count(newest.min(tokens), desktop_locale::language(ui));
             let _ = write!(latest, " · {newest}");
         }
-        let count = group_count(group.kind, group.members.len());
-        return plain(group.kind.name().to_owned(), [Line(latest), Line(count)]);
+        let count = group_count(ui, group.kind, group.members.len());
+        let title = phrase(ui, group.kind.name()).to_owned();
+        return plain(title, [Line(latest), Line(count)]);
     }
     let setup = view.live.setup.unwrap_or(&row.setup);
     let model = model_text(usage, setup, aliases);
@@ -1746,7 +1737,7 @@ fn row_text(
     }
     let count = view
         .group
-        .map(|group| group_count(group.kind, group.members.len()));
+        .map(|group| group_count(ui, group.kind, group.members.len()));
     let provider = row.session.provider_name();
     let full = tool_and_model(provider, &model);
     let project = row
@@ -1798,40 +1789,6 @@ fn context_color(left: u8, palette: Palette) -> Option<egui::Color32> {
     }
 }
 
-fn success_color(palette: Palette) -> egui::Color32 {
-    if palette.dark {
-        egui::Color32::from_rgb(0xb7, 0xea, 0xd4)
-    } else {
-        egui::Color32::from_rgb(0x18, 0x79, 0x4e)
-    }
-}
-
-fn paint_check(ui: &Ui, center: egui::Pos2, size: f32, color: egui::Color32) {
-    let at = |x: f32, y: f32| center + egui::vec2(x, y) * size;
-    let points = vec![at(-0.5, 0.0), at(-0.12, 0.38), at(0.5, -0.36)];
-    ui.painter()
-        .add(egui::Shape::line(points, egui::Stroke::new(1.3, color)));
-}
-
-fn paint_copy(ui: &Ui, center: egui::Pos2, color: egui::Color32) {
-    let stroke = egui::Stroke::new(1.0, color);
-    let sheet = |x: f32, y: f32| {
-        egui::Rect::from_center_size(center + egui::vec2(x, y), egui::vec2(6.5, 7.5))
-    };
-    let front = sheet(1.5, 1.5);
-    let back = sheet(-1.5, -1.5);
-    let hidden = [
-        egui::pos2(front.left() - 1.0, back.bottom()),
-        back.left_bottom(),
-        back.left_top(),
-        back.right_top(),
-        egui::pos2(back.right(), front.top() - 1.0),
-    ];
-    ui.painter()
-        .rect_stroke(front, 1, stroke, egui::StrokeKind::Middle);
-    ui.painter().add(egui::Shape::line(hidden.to_vec(), stroke));
-}
-
 /// Marks a running, waiting or finished session on the corner of its tool's mark.
 fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palette) {
     let center = tool_mark + egui::vec2(4.0, 4.0);
@@ -1841,7 +1798,7 @@ fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palet
     }
     match live.state {
         State::Running => {
-            paint.circle_filled(center, 2.5, success_color(palette));
+            paint.circle_filled(center, 2.5, palette.success());
         }
         State::Waiting => {
             paint.circle_filled(center, 3.5, palette.warning);
@@ -1849,7 +1806,10 @@ fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palet
             paint.vline(center.x, center.y - 2.2..=center.y + 0.5, stroke);
             paint.circle_filled(center + egui::vec2(0.0, 1.9), 0.7, palette.panel);
         }
-        State::Idle if live.finished => paint_check(ui, center, 6.0, success_color(palette)),
+        State::Idle if live.finished => {
+            let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
+            icons::paint(paint, icons::CHECK, mark, palette.success());
+        }
         State::Idle => {}
     }
 }
@@ -1895,7 +1855,8 @@ fn paint_status(
         return Some(area);
     }
     let minutes = live.cache_minutes?;
-    let text = layout(format!("Cache {minutes}m"), palette.secondary);
+    let text = fill(ui, "Cache {minutes}m", &[("minutes", &minutes)]);
+    let text = layout(text, palette.secondary);
     let min = right_top - egui::vec2(text.size().x, 0.0);
     let area = egui::Rect::from_min_size(min, text.size());
     ui.painter().galley(min, text, palette.secondary);
@@ -1911,7 +1872,7 @@ fn status_tooltip(ui: &mut Ui, live: RowLive<'_>) {
         ));
     }
     if let Some(minutes) = live.cache_minutes {
-        ui.small(format!("Cache ~{minutes}m left"));
+        ui.small(fill(ui, "Cache ~{minutes}m left", &[("minutes", &minutes)]));
     }
 }
 
@@ -1948,12 +1909,14 @@ fn tool_subtotal(
     let small = |text: String| RichText::new(text).small();
     line(
         ui,
-        RichText::new(format!("{} subtotal", tool.name())),
+        RichText::new(fill(ui, "{tool} subtotal", &[("tool", &tool.name())])),
         RichText::new(tokens).monospace().color(palette.text),
     );
     line(
         ui,
-        small(share.map_or_else(String::new, |share| format!("{share} of total"))),
+        small(share.map_or_else(String::new, |share| {
+            fill(ui, "{percent} of total", &[("percent", &share)])
+        })),
         small(price.unwrap_or_else(|| "—".to_owned())).color(palette.secondary),
     );
     ui.separator();
@@ -2001,7 +1964,7 @@ fn session_row(
         .unwrap_or_else(|| row.activity.clone());
     let subagent = row.session.metadata.parent.is_some() && view.page.is_none();
     let activity = if subagent {
-        format!("Subagent · {time}")
+        format!("{} · {time}", phrase(ui, "Subagent"))
     } else {
         time
     };
@@ -2027,7 +1990,7 @@ fn session_row(
         name.push_str(part);
     };
     if let Some(state) = live.name() {
-        say(state);
+        say(phrase(ui, state));
     }
     if has_usage {
         say(&format!("{} tokens", format_tokens(tokens)));
@@ -2040,7 +2003,7 @@ fn session_row(
     }
     let members = view
         .group
-        .map(|group| group_count(group.kind, group.members.len()));
+        .map(|group| group_count(ui, group.kind, group.members.len()));
     for part in [&calls, &speed, &price, &members].into_iter().flatten() {
         say(part);
     }
@@ -2049,9 +2012,13 @@ fn session_row(
     }
     if let Some(context) = live.context {
         let used = 100 - context.percent_left();
-        say(&format!("{used}% of context used"));
+        say(&fill(
+            ui,
+            "{percent}% of context used",
+            &[("percent", &used)],
+        ));
     } else if let Some(minutes) = live.cache_minutes {
-        say(&format!("Cache {minutes}m"));
+        say(&fill(ui, "Cache {minutes}m", &[("minutes", &minutes)]));
     }
     if !row.titled && view.group.is_none() {
         say(&row.session.id);
@@ -2270,15 +2237,20 @@ fn show_turns(
     let partial = matches!(groups.pricing, ReplyPricing::Share { partial: true, .. });
     if let Some((tokens, price)) = groups.other {
         let mode = detail_tokens::Mode::read(ui);
-        let mut line = format!(
-            "Subagents and other usage · {} tokens",
-            mode.count(tokens, desktop_locale::language(ui))
+        let count = mode.count(tokens, desktop_locale::language(ui));
+        let mut line = fill(
+            ui,
+            "Subagents and other usage · {count} tokens",
+            &[("count", &count)],
         );
         if let Some(price) = detail_price_text(currency, price, partial) {
             let _ = write!(line, " · {price}");
         }
         ui.label(RichText::new(line).small().color(palette.secondary))
-            .on_hover_text("The part of the session's total that these replies did not record.");
+            .on_hover_text(phrase(
+                ui,
+                "The part of the session's total that these replies did not record.",
+            ));
     }
     let height = detail_row_height(ui);
     let peak = groups
@@ -2319,7 +2291,7 @@ fn show_turns(
                                 _ => "Reported reply cost",
                             };
                             let price = detail_price_text(currency, price, partial)
-                                .map(|text| (text, origin));
+                                .map(|text| (text, phrase(ui, origin)));
                             ui.scope_builder(
                                 egui::UiBuilder::new().scope_id(egui::Id::unique((
                                     "session-reply-counts",
@@ -2337,7 +2309,6 @@ fn show_turns(
                     let expanded = groups.is_expanded(group.source);
                     let prompt = &turns.groups[group.source];
                     ui.horizontal(|ui| {
-                        let icon = if expanded { "⌄" } else { "›" };
                         let title = prompt.title.as_deref().unwrap_or("(session start)");
                         let mode = detail_tokens::Mode::read(ui);
                         let display = || mode.count(group.tokens, desktop_locale::language(ui));
@@ -2401,21 +2372,30 @@ fn show_turns(
                             let font = egui::TextStyle::Monospace.resolve(ui.style());
                             label.append(text, 0.0, egui::TextFormat::simple(font, color));
                         };
-                        add(&format!("{icon}  "), palette.secondary);
                         if prompt.title.is_some() {
-                            add("You", you_color(palette));
+                            add(phrase(ui, "You"), you_color(palette));
                             add(" › ", palette.secondary);
                         }
                         add(title, palette.text);
                         let title_text = egui::WidgetText::from(label).into_galley(
                             ui,
                             Some(egui::TextWrapMode::Truncate),
-                            width - 12.0,
+                            width - 28.0,
                             egui::TextStyle::Body,
                         );
+                        let icon = if expanded {
+                            icons::CHEVRON_DOWN
+                        } else {
+                            icons::CHEVRON_RIGHT
+                        };
+                        let mark = egui::Rect::from_center_size(
+                            rect.left_center() + egui::vec2(12.0, 0.0),
+                            egui::Vec2::splat(12.0),
+                        );
+                        icons::paint(ui.painter(), icon, mark, palette.secondary);
                         ui.painter().galley(
                             egui::pos2(
-                                rect.left() + 6.0,
+                                rect.left() + 22.0,
                                 rect.center().y - title_text.size().y / 2.0,
                             ),
                             title_text,
@@ -2500,7 +2480,7 @@ fn show_turns(
                         egui::vec2(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
-                    paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.accent);
+                    paint_bar(ui, area, group.tokens as f32 / peak as f32, palette.chart_bar);
                 });
                 debug_assert!(
                     row.response.rect.height() <= height + 0.5,
@@ -2579,7 +2559,7 @@ fn reply_ui(
     ui: &mut Ui,
     turn: &Turn,
     number: usize,
-    price: Option<(String, &'static str)>,
+    price: Option<(String, &str)>,
     palette: Palette,
     aliases: &Aliases,
 ) {
@@ -2822,12 +2802,15 @@ mod tests {
                 assert!(!labels(&initial, "Newest"));
                 assert!(initial.platform_output.commands.is_empty());
                 let (ready, _) = frame(Vec::new(), true, None);
-                let checked = |output: &egui::FullOutput| {
-                    output.shapes.iter().any(
-                        |draw| matches!(&draw.shape, Shape::Path(path) if path.points.len() == 3),
-                    )
+                // The sort arrows and the check mark are lines through three points.
+                let corners = |output: &egui::FullOutput| {
+                    let corner = |shape: &Shape| matches!(shape, Shape::Path(path) if path.points.len() == 3);
+                    output
+                        .shapes
+                        .iter()
+                        .filter(|draw| corner(&draw.shape))
+                        .count()
                 };
-                assert!(!checked(&ready));
                 let sort_right = ready
                     .shapes
                     .iter()
@@ -2854,7 +2837,7 @@ mod tests {
                     [OutputCommand::CopyText(conversation.to_owned())]
                 );
                 let (confirmation, _) = frame(Vec::new(), true, None);
-                assert!(checked(&confirmation));
+                assert!(corners(&confirmation) > corners(&ready));
                 assert!(confirmation.platform_output.commands.is_empty());
             }
         }
@@ -3838,10 +3821,10 @@ mod tests {
         assert!(page.name("Read the charts").contains("Running"));
         page.click("Check depths");
         assert_eq!(page.view.selected, Some(2));
-        page.name("Back to Plan the harbor · Check depths");
+        page.name("Check depths — Back to Plan the harbor");
         page.escape();
         assert!(page.view.selected.is_none());
-        page.name("Back to Sessions · Plan the harbor");
+        page.name("Plan the harbor — Back to Sessions");
         page.escape();
         assert!(page.view.group.is_none());
         page.name("Codex Auto Review");
@@ -3864,7 +3847,7 @@ mod tests {
         let mut page = Page::new(vec![codex, claude], Default::default());
         page.view.tool = Some(Tool::Codex);
         let texts = page.texts();
-        for label in ["Codex subtotal", "<1% of total", "2", "$1.25 USD"] {
+        for label in ["Codex subtotal", "<1% of total", "2", "$1.2500"] {
             assert!(
                 texts.iter().any(|text| text == label),
                 "{label} in {texts:?}"

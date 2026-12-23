@@ -111,6 +111,7 @@ pub(crate) const PASTE: Icon = line(
 pub(crate) const EDIT: Icon = line(
     "M13 21h8M15 5l4 4M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
 );
+pub(crate) const CHECK: Icon = Icon(0.0, 24.0, 3.0, "M20 6 9 17l-5-5");
 pub(crate) const REMOVE: Icon = line(
     "M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
 );
