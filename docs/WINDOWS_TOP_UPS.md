@@ -1,15 +1,23 @@
 # Top-ups and usage value on Windows
 
-Open **Home → Top-ups** or **Settings → Subscriptions → Open top-ups and balances**. Settings also lists each account with top-ups, its total this month, and the last date. **Edit top-ups** opens the ledger. Add a dated payment with the tool, account label and billing currency. Use **Record balance** to save an amount you observed, including zero. The ledger groups payments and observations by tool, account label and currency and shows the observation date beside the latest balance.
+Open **Home → Top-ups**, or choose **Top-ups** when adding a record on the Dashboard’s **Subscriptions** tab. Settings lists each ledger with its total this month and the last date, and **Edit top-ups** opens this page.
 
-Codex’s App Server can also report credits. Open **Codex limits** to see its current number of credits or **Unlimited**. Credits are displayed in provider units. Manually recorded balances appear in their original currency on the ledger.
+A top-up has a date and the amount paid. **Credited** is optional, for services that add a different amount or use another currency. **Balance left** saves an amount you observed on that date, including zero. Something typed but not added yet is included when you save.
+
+The row shows the latest balance and the share of the credited money that is left. From the pace since the first top-up it also estimates when the balance runs out. Credits in another currency are converted for that estimate.
+
+Codex’s App Server can also report credits. Open **Codex limits** to see its current number of credits or **Unlimited**. Credits are displayed in provider units. Balances you record stay in the ledger’s own currency.
 
 ## Usage value
 
-The comparison uses each tool’s estimated API cost for the current calendar month. It divides that estimate by the tool’s active monthly plan equivalent plus its top-ups recorded this month. The comparison is per provider because local usage totals are available for Codex and Claude Code as tools. It uses the app’s display currency rates to compare amounts entered in different currencies. A missing, stale, or partly priced usage report makes the comparison unavailable for the affected provider.
+A service’s multiple divides its estimated API cost this calendar month by the monthly share of its active plans plus the top-ups made this month. Local usage counts for the whole service, so accounts of one service share a multiple. Amounts in different currencies are converted with the app’s display rates.
 
-In a generated example, a $40 monthly plan and a $20 top-up make a $60 denominator. With $150 in equivalent API usage, the comparison is 2.5×. A payment from a previous month stays in the ledger total and drops out of this comparison.
+The comparison disappears while this month’s usage is missing or stale. If only some models have no price, the usage amount is marked as partial and the multiple as a minimum.
+
+In a generated example, a $40 monthly plan and a $20 top-up add up to $60. With $150 in equivalent API usage, the comparison is 2.5×. A payment from a previous month stays in the ledger total and drops out of this comparison.
 
 ## Windows replay
 
-I checked the ledger total, monthly top-ups, and value calculation against Javis v0.108.0. The replay also checks an observed zero balance, multiple currencies for one account, rollover, incomplete pricing, a failed scan, restart, and Codex balances of 12.5 credits and Unlimited. [Javis reference calculations](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/subscriptionDisplay.js) · [Replay script](../benchmarks/windows_top_ups.py) · [Raw results](../benchmarks/windows_top_ups_results.json)
+An earlier build was replayed against Javis v0.108.0 for the ledger total, monthly top-ups, value calculation, a zero balance, several currencies, rollover, incomplete pricing, a failed scan, restart, and Codex balances of 12.5 credits and Unlimited. The [raw results](../benchmarks/windows_top_ups_results.json) are from that build. The [replay script](../benchmarks/windows_top_ups.py) now uses the shared file format and has not been run again yet.
+
+[Javis reference calculations](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)
