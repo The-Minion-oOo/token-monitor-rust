@@ -25,9 +25,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
-#[cfg(windows)]
-use tokio::sync::oneshot;
 use tokio::sync::{Semaphore, watch};
+#[cfg(windows)]
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 mod devices;
@@ -423,9 +423,61 @@ impl Server {
     }
 }
 
+/// The part of the local usage that a Hub shares.
+#[cfg(windows)]
+pub(crate) struct LocalUsage {
+    snapshot: Snapshot,
+    history: Option<History>,
+    lifetime: Option<ModelReport>,
+    recent: Option<RecentModelReports>,
+}
+
+#[cfg(windows)]
+impl LocalUsage {
+    /// Copies the totals per tool and model, not the sessions.
+    pub(crate) fn new(
+        snapshot: &Snapshot,
+        history: Option<&History>,
+        lifetime: Option<&ModelReport>,
+        recent: Option<&RecentModelReports>,
+    ) -> Self {
+        Self {
+            snapshot: Snapshot {
+                day: snapshot.day,
+                total: snapshot.total,
+                tools: snapshot.tools.clone(),
+                sessions: Vec::new(),
+            },
+            history: history.cloned(),
+            lifetime: lifetime.cloned(),
+            recent: recent.map(|recent| RecentModelReports {
+                today: recent.today.clone(),
+                month: recent.month.clone(),
+                overview: Default::default(),
+                ranges: Vec::new(),
+                dashboard_week: None,
+                graph_matched: recent.graph_matched,
+            }),
+        }
+    }
+}
+
+#[cfg(windows)]
+type Change = Box<dyn FnOnce(&ServerState) + Send>;
+
+/// Applies the changes from the window one after another, away from its thread.
+#[cfg(windows)]
+async fn apply_changes(state: ServerState, mut changes: mpsc::UnboundedReceiver<Change>) {
+    while let Some(change) = changes.recv().await {
+        let state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || change(&state)).await;
+    }
+}
+
 #[cfg(windows)]
 pub struct Hub {
     pub address: SocketAddr,
+    changes: mpsc::UnboundedSender<Change>,
     latest: watch::Sender<LatestSnapshot>,
     uploads: Arc<Mutex<uploads::Uploads>>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -451,9 +503,12 @@ impl Hub {
         let latest = server.state.latest.clone();
         let uploads = Arc::clone(&server.state.uploads);
         let (shutdown, stopping) = oneshot::channel();
+        let (changes, queue) = mpsc::unbounded_channel();
+        let applied = apply_changes(server.state.clone(), queue);
         let worker = thread::Builder::new()
             .name("token-monitor-hub".into())
             .spawn(move || {
+                runtime.spawn(applied);
                 let _ = runtime.block_on(server.serve(async {
                     let _ = stopping.await;
                     Ok(())
@@ -461,6 +516,7 @@ impl Hub {
             })?;
         Ok(Self {
             address,
+            changes,
             latest,
             uploads,
             shutdown: Some(shutdown),
@@ -474,40 +530,67 @@ impl Hub {
         self.max_age_ms = STALE_AFTER_MS.max(interval.as_millis() as i64 + 60_000);
     }
 
-    pub fn publish(
-        &self,
-        snapshot: &Snapshot,
-        observed: DateTime<Utc>,
-        history: Option<&History>,
-        lifetime: Option<&ModelReport>,
-        recent: Option<&RecentModelReports>,
-        stale: bool,
-    ) {
-        if snapshot.day != Local::now().date_naive() {
-            return;
-        }
-        let mut observation = Observation {
-            at: observed,
-            stale,
-            max_age_ms: self.max_age_ms,
-            published: Arc::new(hub_wire::snapshot(
-                snapshot, history, lifetime, recent, observed,
-            )),
-        };
-        let now = Utc::now();
-        observation.mark_stale(stale || observation.expired(now));
-        change(&self.latest, &self.uploads, |latest, uploads| {
-            latest.local = Some((snapshot.day, observation));
-            latest.refresh(snapshot.day, now, uploads)
+    /// Returns at once. Usage and resets reach the readers in the order of these calls.
+    pub(crate) fn publish(&self, usage: LocalUsage, observed: DateTime<Utc>, stale: bool) {
+        let max_age_ms = self.max_age_ms;
+        self.queue(move |state| {
+            let day = usage.snapshot.day;
+            if day != Local::now().date_naive() {
+                return;
+            }
+            let mut observation = Observation {
+                at: observed,
+                stale,
+                max_age_ms,
+                published: Arc::new(hub_wire::snapshot(
+                    &usage.snapshot,
+                    usage.history.as_ref(),
+                    usage.lifetime.as_ref(),
+                    usage.recent.as_ref(),
+                    observed,
+                )),
+            };
+            let now = Utc::now();
+            observation.mark_stale(stale || observation.expired(now));
+            state.change(|latest, uploads| {
+                latest.local = Some((day, observation));
+                latest.refresh(day, now, uploads)
+            });
         });
     }
 
     pub fn reset(&self) {
-        change(&self.latest, &self.uploads, |latest, uploads| {
-            latest.reset_local();
-            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
-            true
+        self.queue(|state| {
+            state.change(|latest, uploads| {
+                latest.reset_local();
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+                true
+            });
         });
+    }
+
+    fn queue(&self, change: impl FnOnce(&ServerState) + Send + 'static) {
+        let _ = self.changes.send(Box::new(change));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_and_wait(
+        &self,
+        snapshot: &Snapshot,
+        observed: DateTime<Utc>,
+        stale: bool,
+    ) {
+        let usage = LocalUsage::new(snapshot, None, None, None);
+        self.publish(usage, observed, stale);
+        self.settle();
+    }
+
+    /// Waits until the readers have what was published before this call.
+    #[cfg(test)]
+    fn settle(&self) {
+        let (done, applied) = std::sync::mpsc::channel();
+        self.queue(move |_| done.send(()).unwrap());
+        applied.recv().unwrap();
     }
 
     pub fn replace_secret(&self, secret: &str) {
@@ -864,7 +947,7 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![],
         };
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         for path in [
             "/api/stats",
             "/api/devices",
@@ -886,10 +969,10 @@ mod tests {
                 .get("revision")
                 .is_none()
         );
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         read_event(&mut stream, "stats");
         hub.reset();
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         let mut remaining = String::new();
         stream.read_to_string(&mut remaining).unwrap();
         assert!(!remaining.contains("event: stats"));
@@ -907,7 +990,7 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![],
         };
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
         read_event(&mut stream, "snapshot");
 
@@ -944,18 +1027,11 @@ mod tests {
             sessions: vec![],
         };
         let connect = |hub: &Hub| BufReader::new(request(hub, "GET", "/api/stats/stream", &auth));
-        hub.publish(&snapshot, observed, None, None, None, false);
+        hub.publish_and_wait(&snapshot, observed, false);
         let mut stream = connect(&hub);
         let first = read_event(&mut stream, "snapshot");
         assert_eq!(first["stats"]["periods"]["today"]["totalTokens"], 46);
-        hub.publish(
-            &snapshot,
-            observed + TimeDelta::seconds(1),
-            None,
-            None,
-            None,
-            false,
-        );
+        hub.publish_and_wait(&snapshot, observed + TimeDelta::seconds(1), false);
         let clocks = read_event(&mut stream, "freshness");
         assert_eq!(clocks["baseRevision"], first["revision"]);
         assert_eq!(clocks["stats"]["devices"][0]["deviceId"], "rust-desktop");
@@ -963,14 +1039,7 @@ mod tests {
 
         snapshot.total = 100;
         snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 100;
-        hub.publish(
-            &snapshot,
-            observed + TimeDelta::seconds(2),
-            None,
-            None,
-            None,
-            false,
-        );
+        hub.publish_and_wait(&snapshot, observed + TimeDelta::seconds(2), false);
         let delta = read_event(&mut stream, "delta");
         assert_eq!(delta["baseRevision"], clocks["revision"]);
         assert_eq!(
@@ -984,14 +1053,7 @@ mod tests {
 
         snapshot.total = 150;
         snapshot.tools.get_mut(&Tool::Codex).unwrap().input = 150;
-        hub.publish(
-            &snapshot,
-            observed + TimeDelta::seconds(3),
-            None,
-            None,
-            None,
-            false,
-        );
+        hub.publish_and_wait(&snapshot, observed + TimeDelta::seconds(3), false);
         let mut stream = connect(&hub);
         let recovered = read_event(&mut stream, "snapshot");
         assert_eq!(recovered["stats"]["periods"]["today"]["totalTokens"], 150);
@@ -1005,7 +1067,7 @@ mod tests {
         assert!(!remaining.contains("event:"));
 
         let restarted = Hub::start(settings()).unwrap();
-        restarted.publish(&snapshot, observed, None, None, None, false);
+        restarted.publish_and_wait(&snapshot, observed, false);
         let first_after_restart = read_event(&mut connect(&restarted), "snapshot");
         assert_eq!(first_after_restart["revision"], first["revision"]);
         assert_eq!(
@@ -1025,12 +1087,12 @@ mod tests {
             sessions: vec![],
         };
         let observed = Utc::now();
-        hub.publish(&snapshot, observed, None, None, None, true);
+        hub.publish_and_wait(&snapshot, observed, true);
         for path in ["/api/stats", "/api/devices"] {
             assert!(response(&hub, "GET", path, &auth).contains("\"stale\":true"));
         }
         assert_eq!(hub.latest.borrow().local.as_ref().unwrap().1.at, observed);
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         assert!(response(&hub, "GET", "/api/stats", &auth).contains("\"stale\":false"));
         hub.latest.send_modify(|latest| {
             assert!(latest.refresh(
@@ -1053,7 +1115,7 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![],
         };
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         let (started, running) = std::sync::mpsc::channel();
         let (finish, finished) = std::sync::mpsc::channel();
         let (latest, uploads) = (hub.latest.clone(), Arc::clone(&hub.uploads));
@@ -1083,6 +1145,40 @@ mod tests {
     }
 
     #[test]
+    fn the_window_never_waits_and_its_changes_stay_in_order() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let usage = |input| {
+            let tokens = Tokens {
+                input,
+                ..Tokens::default()
+            };
+            let snapshot = Snapshot {
+                day: Local::now().date_naive(),
+                total: input,
+                tools: BTreeMap::from([(Tool::Codex, tokens)]),
+                sessions: vec![],
+            };
+            LocalUsage::new(&snapshot, None, None, None)
+        };
+        let upload = hub.uploads.lock().unwrap();
+        for input in 1..=20 {
+            hub.publish(usage(input), Utc::now(), false);
+        }
+        hub.reset();
+        assert!(hub.devices().is_empty());
+        drop(upload);
+        hub.settle();
+        assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
+        for input in 21..=40 {
+            hub.publish(usage(input), Utc::now(), false);
+        }
+        hub.settle();
+        let stats = response(&hub, "GET", "/api/stats", &auth);
+        assert!(stats.contains("\"totalTokens\":40"), "{stats}");
+    }
+
+    #[test]
     fn longer_collection_intervals_extend_hub_freshness() {
         let auth = format!("Authorization: Bearer {SECRET}\r\n");
         let mut hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
@@ -1094,12 +1190,12 @@ mod tests {
         };
         let observed = Utc::now() - chrono::TimeDelta::minutes(20);
         hub.set_collection_interval(Duration::from_secs(30 * 60));
-        hub.publish(&snapshot, observed, None, None, None, false);
+        hub.publish_and_wait(&snapshot, observed, false);
         let stats = response(&hub, "GET", "/api/stats", &auth);
         assert!(stats.contains("\"staleAfterMs\":1860000"));
         assert!(stats.contains("\"stale\":false"));
         hub.set_collection_interval(Duration::from_secs(5 * 60));
-        hub.publish(&snapshot, observed, None, None, None, false);
+        hub.publish_and_wait(&snapshot, observed, false);
         let stats = response(&hub, "GET", "/api/stats", &auth);
         assert!(stats.contains("\"staleAfterMs\":600000"));
         assert!(stats.contains("\"stale\":true"));

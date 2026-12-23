@@ -722,7 +722,7 @@ mod tests {
             tools: BTreeMap::new(),
             sessions: vec![],
         };
-        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
         hub
     }
 

@@ -973,7 +973,7 @@ systemFreeMemoryMb: 16000.0
         );
 
         let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
-        hub.publish(&snapshot, now, None, None, None, false);
+        hub.publish_and_wait(&snapshot, now, false);
         let device = serde_json::json!({
             "deviceId": "private-device-id", "hostname": "PRIVATE-HOST",
             "platform": "private-platform", "deviceKind": "private-kind",

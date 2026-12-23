@@ -3250,14 +3250,13 @@ impl TrayApp {
             && !self.snapshot_saved
         {
             hub.set_collection_interval(self.collection_settings.interval());
-            hub.publish(
+            let usage = crate::hub::LocalUsage::new(
                 snapshot,
-                observed,
                 self.history.as_ref(),
                 self.lifetime.as_ref(),
                 self.recent_models.as_ref(),
-                self.hub_stale,
             );
+            hub.publish(usage, observed, self.hub_stale);
         }
     }
 
