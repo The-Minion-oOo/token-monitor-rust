@@ -2,7 +2,10 @@
 //! `scripts/packaging/licenses/interface-icons.txt`.
 
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
+use std::rc::Rc;
 
 /// An SVG view box (its corner and size), a stroke width and a path.
 #[derive(Clone, Copy)]
@@ -146,20 +149,30 @@ pub(crate) const DIAGNOSTICS: Icon = line(
     "M11 2v2M5 2v2M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1M8 15a6 6 0 0 0 12 0v-3M18 10a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
 );
 
+type Lines = Rc<[(Vec<Pos2>, bool)]>;
+thread_local! {
+    static LINES: RefCell<HashMap<&'static str, Lines>> = RefCell::default();
+}
+
 /// Paints the icon in the largest square around the center of `rect`.
 pub(crate) fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let Icon(corner, extent, width, path) = icon;
     let scale = rect.width().min(rect.height()) / extent;
     let origin = rect.center() - Vec2::splat(extent * scale / 2.0);
     let stroke = Stroke::new(width * scale, color);
-    for (points, closed) in lines(path) {
+    // Each path is read once for the life of the window's thread.
+    let lines = LINES.with_borrow_mut(|known| {
+        let entry = known.entry(path);
+        entry.or_insert_with(|| lines(path).into()).clone()
+    });
+    for (points, closed) in lines.iter() {
         let place = |point: Pos2| origin + (point - pos2(corner, corner)) * scale;
         if points.len() == 2 && points[0].distance(points[1]) < 0.1 {
             painter.circle_filled(place(points[0]), stroke.width * 0.55, color);
             continue;
         }
-        let points = points.into_iter().map(place).collect();
-        painter.add(if closed {
+        let points = points.iter().copied().map(place).collect();
+        painter.add(if *closed {
             Shape::closed_line(points, stroke)
         } else {
             Shape::line(points, stroke)
@@ -318,6 +331,9 @@ mod tests {
             BELL,
             CHEVRON_LEFT,
             CHEVRON_RIGHT,
+            CIRCLE,
+            ARROW_UP,
+            ARROW_DOWN,
             DEVICE,
             LINK,
             HOST,

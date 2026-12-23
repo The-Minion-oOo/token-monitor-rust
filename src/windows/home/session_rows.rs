@@ -247,7 +247,7 @@ fn session_row(
     let state_marker = egui::pos2(bounds.left() + 21.0, marker_y);
     let paint = ui.painter();
     match state {
-        State::Running => running_ring(ui, state_marker, palette.text),
+        State::Running => running_ring(ui, state_marker, palette.text, client_animations_enabled()),
         State::Waiting => {
             for x in [-1.4, 1.4] {
                 paint.line_segment(
@@ -326,15 +326,14 @@ fn session_row(
         .then(|| Open::Session(*tool, id.clone()))
 }
 
-/// An open ring that turns while the row is in view. Nothing else on Home animates, so an
-/// idle or hidden window schedules no frames.
-fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32) {
+/// An open ring that turns while the row is in view and the window has focus. Every step
+/// draws the whole window again, so it takes ten a second and rests behind another window.
+fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: bool) {
     const TURN: f64 = 1.4;
-    const STEPS: f64 = 21.0;
+    const STEPS: f64 = 14.0;
     let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-    let hidden = ui.input(|input| input.viewport().minimized == Some(true));
-    let turns = ui.is_rect_visible(shown) && !hidden && client_animations_enabled();
-    let step = if turns {
+    let front = ui.input(|input| input.focused && input.viewport().visible() != Some(false));
+    let step = if front && animated && ui.is_rect_visible(shown) {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
         (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS
@@ -385,6 +384,48 @@ fn next_age(stamp: i64, now_ms: i64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_running_ring_only_turns_in_view_of_the_front_window() {
+        let wait = |focused, covered, minimized, y, animated| {
+            let ctx = egui::Context::default();
+            let mut wait = Duration::MAX;
+            // The first frames settle the fonts and layout.
+            for _ in 0..20 {
+                let mut input = egui::RawInput {
+                    focused,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 100.0),
+                    )),
+                    ..Default::default()
+                };
+                let root = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                root.minimized = Some(minimized);
+                root.occluded = Some(covered);
+                let mut output = ctx.run_ui(input, |ui| {
+                    let scroll = egui::ScrollArea::vertical().vertical_scroll_offset(0.0);
+                    scroll.show(ui, |ui| {
+                        ui.set_height(900.0);
+                        running_ring(ui, egui::pos2(50.0, y), egui::Color32::BLACK, animated);
+                    });
+                });
+                output.textures_delta.clear();
+                wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            wait
+        };
+        assert!(wait(true, false, false, 50.0, true) <= Duration::from_millis(100));
+        for (state, wait) in [
+            ("unfocused", wait(false, false, false, 50.0, true)),
+            ("covered", wait(true, true, false, 50.0, true)),
+            ("minimised", wait(true, false, true, 50.0, true)),
+            ("scrolled out", wait(true, false, false, 500.0, true)),
+            ("reduced motion", wait(true, false, false, 50.0, false)),
+        ] {
+            assert_eq!(wait, Duration::MAX, "{state}");
+        }
+    }
 
     #[test]
     fn session_ages_redraw_exactly_when_the_label_changes() {
