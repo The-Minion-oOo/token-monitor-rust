@@ -1,11 +1,12 @@
 use std::env;
+use std::fs;
 use std::future::Future;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use copilot_sdk::{Client, ClientMode, rpc::AccountGetQuotaResult};
@@ -31,9 +32,32 @@ use super::{
 
 const AUTH_ENV: &str = "COPILOT_SDK_AUTH_TOKEN";
 const PROTOCOL_VERSION: u32 = 4;
+/// The start of the name of the folder each check gives the CLI as its home.
+const HOME: &str = "token-monitor-copilot-";
+/// A check ends long before this, so an older folder isn't in use.
+const LEFT_BEHIND: Duration = Duration::from_secs(10 * 60);
 
 #[cfg(test)]
 mod tests;
+
+/// Removes the folders that checks left in `temp` when the app ended before them.
+pub(super) fn clean_up(temp: &Path, now: SystemTime) {
+    for folder in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = folder.file_name();
+        let suffix = name.to_str().and_then(|name| name.strip_prefix(HOME));
+        let ours = suffix.is_some_and(|suffix| {
+            suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+        // A link to a folder isn't a folder here.
+        let old = folder.metadata().is_ok_and(|data| {
+            let age = data.modified().map(|at| now.duration_since(at));
+            data.is_dir() && matches!(age, Ok(Ok(age)) if age > LEFT_BEHIND)
+        });
+        if ours && old {
+            let _ = fs::remove_dir_all(folder.path());
+        }
+    }
+}
 
 pub(super) fn valid_token(token: &str) -> bool {
     ["gho_", "ghu_", "github_pat_"].into_iter().any(|prefix| {
@@ -66,7 +90,7 @@ pub(super) fn check(token: &str, cancelled: &AtomicBool) -> Result<Snapshot, Err
 
 async fn read(exe: &Path, token: &str, cancelled: &AtomicBool) -> Result<Snapshot, Error> {
     let home = tempfile::Builder::new()
-        .prefix("token-monitor-copilot-")
+        .prefix(HOME)
         .tempdir()
         .map_err(|_| Error::Unavailable)?;
     let home = home.path();

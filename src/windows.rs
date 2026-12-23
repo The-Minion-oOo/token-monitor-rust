@@ -2528,6 +2528,9 @@ impl TrayApp {
             reported_appearance: None,
         };
         app.configure_limits();
+        if !options.benchmark {
+            thread::spawn(tool_limits::clean_up);
+        }
         app.show_page(app.workspace_views.first(), &ctx);
         Ok(app)
     }

@@ -194,6 +194,33 @@ async fn a_token_github_refused_is_told_from_a_failed_request() {
 }
 
 #[test]
+fn only_old_folders_of_this_app_are_cleaned_up() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .prefix(HOME)
+        .tempdir_in(root.path())
+        .unwrap();
+    let home = home.keep();
+    fs::write(home.join("config.json"), "{}").unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("kept"), "").unwrap();
+    let path = |name: &str| root.path().join(name);
+    let link = path("token-monitor-copilot-link00");
+    let linked = std::os::windows::fs::symlink_dir(&elsewhere, &link).is_ok();
+    fs::write(path("token-monitor-copilot-file00"), "").unwrap();
+    fs::create_dir(path("token-monitor-copilot-notes-2026")).unwrap();
+    let now = SystemTime::now();
+    clean_up(root.path(), now);
+    assert!(home.exists(), "a check can still use it");
+    clean_up(root.path(), now + LEFT_BEHIND * 2);
+    assert!(!home.exists() && elsewhere.join("kept").exists());
+    assert!(path("token-monitor-copilot-file00").exists());
+    assert!(path("token-monitor-copilot-notes-2026").exists());
+    assert!(!linked || link.symlink_metadata().is_ok());
+}
+
+#[test]
 fn copilot_overage_keeps_the_row_and_rejects_non_finite_percentages() {
     let read = |remaining: f64, used: i64| {
         let mut fixture: Value = serde_json::from_str(include_str!(

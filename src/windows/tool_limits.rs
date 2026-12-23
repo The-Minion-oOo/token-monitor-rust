@@ -90,6 +90,11 @@ impl Provider {
     }
 }
 
+/// Clears away what a check left when the app ended before it.
+pub(super) fn clean_up() {
+    copilot::clean_up(&std::env::temp_dir(), std::time::SystemTime::now());
+}
+
 /// The id and label of a check.
 pub(super) fn provider(id: &str) -> Option<(&'static str, &'static str)> {
     Provider::find(id).map(|provider| (provider.id, provider.label))
