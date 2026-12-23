@@ -1,7 +1,7 @@
 use crate::history::RetainedSessions;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
-use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -54,15 +54,16 @@ pub struct IndexedSession {
     day: Option<NaiveDate>,
     haystack: String,
     retained: Vec<(NaiveDate, u64)>,
+    /// Usage in each range after `AllDates`, and the day those ranges end.
+    ranges: Option<(NaiveDate, RangeUsage)>,
 }
+
+type RangeUsage = [Option<Box<Session>>; 6];
 
 impl IndexedSession {
     fn new(mut session: Session, source: SessionSource) -> Self {
-        let timestamp = session
-            .seen_ms()
-            .and_then(|ms| Local.timestamp_millis_opt(ms).single());
-        let day = timestamp.as_ref().map(|time| time.date_naive());
-        let activity = timestamp
+        let day = local_day(&session);
+        let activity = local_time(&session)
             .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "No activity date".to_owned());
         let provider = session.provider_name();
@@ -89,7 +90,25 @@ impl IndexedSession {
             day,
             haystack: metadata.to_lowercase(),
             retained: Vec::new(),
+            ranges: None,
         }
+    }
+
+    fn in_range(&self, range: SessionRange, today: NaiveDate) -> Option<Option<&Session>> {
+        let (_, ranges) = self.ranges.as_ref().filter(|(day, _)| *day == today)?;
+        let usage = ranges.get((range as usize).checked_sub(1)?)?;
+        Some(usage.as_deref())
+    }
+
+    /// The session's usage in the range and the range it covers, which is every
+    /// date for sources the scanner does not read, and after midnight until the
+    /// next scan.
+    pub fn usage(&self, range: SessionRange, today: NaiveDate) -> (&Session, SessionRange) {
+        self.in_range(range, today)
+            .flatten()
+            .map_or((&self.session, SessionRange::AllDates), |usage| {
+                (usage, range)
+            })
     }
 
     pub fn is_retained(&self) -> bool {
@@ -101,6 +120,9 @@ impl IndexedSession {
         range: SessionRange,
         today: NaiveDate,
     ) -> Option<(Option<NaiveDate>, u64)> {
+        if let Some(usage) = self.in_range(range, today) {
+            return usage.map(|usage| (local_day(usage), usage.total()));
+        }
         if !self.is_retained() {
             return range
                 .includes(today, self.day)
@@ -123,6 +145,14 @@ impl IndexedSession {
         let (day, total) = self.retained[end - 1];
         Some((Some(day), total - before))
     }
+}
+
+pub(crate) fn local_time(session: &Session) -> Option<DateTime<Local>> {
+    Local.timestamp_millis_opt(session.seen_ms()?).single()
+}
+
+fn local_day(session: &Session) -> Option<NaiveDate> {
+    local_time(session).map(|time| time.date_naive())
 }
 
 pub(crate) fn default_title(session: &Session) -> String {
@@ -150,18 +180,18 @@ pub struct SessionTotals {
 }
 
 impl SessionTotals {
-    fn add(&mut self, row: &IndexedSession, tokens: u64) {
-        if !row.session.usage_available() {
+    fn add(&mut self, row: &IndexedSession, session: &Session, tokens: u64) {
+        if !session.usage_available() {
             self.has_missing_usage = true;
             return;
         }
         self.has_known_usage = true;
         self.tokens += u128::from(tokens);
-        self.cost_usd += row.session.local_cost.usd;
+        self.cost_usd += session.local_cost.usd;
         self.unpriced += u128::from(if row.is_retained() {
             tokens
         } else {
-            row.session.local_cost.unpriced
+            session.local_cost.unpriced
         });
     }
 }
@@ -219,6 +249,31 @@ impl SessionIndex {
         }
     }
 
+    /// Adds what each session used in the ranges ending on `day`.
+    pub(crate) fn add_ranges(
+        &mut self,
+        day: NaiveDate,
+        ranges: impl IntoIterator<Item = (SessionRange, Vec<Session>)>,
+    ) {
+        let mut usage = BTreeMap::<_, RangeUsage>::new();
+        for (range, sessions) in ranges {
+            let Some(slot) = (range as usize).checked_sub(1) else {
+                continue;
+            };
+            for session in sessions {
+                let key = (session.tool, session.id.clone());
+                usage.entry(key).or_default()[slot] = Some(session.into());
+            }
+        }
+        for row in &mut self.rows {
+            let key = (row.session.tool, row.session.id.clone());
+            // Reasonix sessions come from their own files.
+            if row.session.tool != Tool::Reasonix && !row.is_retained() {
+                row.ranges = Some((day, usage.remove(&key).unwrap_or_default()));
+            }
+        }
+    }
+
     pub(crate) fn add_retained(&mut self, retained: RetainedSessions, mut titles: Sources) {
         self.retained_limited = retained.limited;
         for record in retained.rows {
@@ -265,6 +320,7 @@ impl SessionIndex {
                 day: Some(day),
                 haystack,
                 retained: samples,
+                ranges: None,
             });
         }
     }
@@ -327,10 +383,11 @@ impl SessionIndex {
             .iter()
             .filter_map(|row| row.coverage(range, today).map(|(_, tokens)| (row, tokens)))
         {
-            report.total.add(row, tokens);
+            let (session, _) = row.usage(range, today);
+            report.total.add(row, session, tokens);
             report.tools[row.session.tool.index()]
                 .get_or_insert_with(SessionTotals::default)
-                .add(row, tokens);
+                .add(row, session, tokens);
         }
         report
     }

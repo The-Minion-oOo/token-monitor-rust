@@ -84,15 +84,23 @@ pub(super) enum ReplyPricing {
 }
 
 impl ReplyPricing {
-    fn new(turns: &Turns, session: &Session) -> Self {
+    /// The replies are the ones the session's usage covers.
+    fn new<'a>(
+        turns: &'a Turns,
+        session: &Session,
+        replies: impl Iterator<Item = &'a Turn>,
+    ) -> Self {
         let cost = &session.local_cost;
-        let complete = turns.complete && turns.rows.iter().all(|row| !row.unavailable);
-        let tokens = if complete {
-            turns.total
-        } else {
+        let mut complete = turns.complete;
+        let mut tokens = 0;
+        for reply in replies {
+            complete &= !reply.unavailable;
+            tokens += reply.total();
+        }
+        if !complete {
             // The missing replies keep their part of the cost.
-            turns.total.max(session.total().into())
-        };
+            tokens = tokens.max(session.total().into());
+        }
         match session.tool {
             Tool::Reasonix => Self::Hidden,
             Tool::OpenCode => Self::Reported,
@@ -176,7 +184,7 @@ impl PromptRows {
     pub(super) fn prepare(
         &mut self,
         turns: &Turns,
-        session: &Session,
+        (session, covers): (&Session, SessionRange),
         scope: (SessionRange, NaiveDate),
         order: bool,
     ) {
@@ -185,20 +193,25 @@ impl PromptRows {
             return;
         }
         self.scope = Some(view);
-        self.pricing = ReplyPricing::new(turns, session);
         self.groups.clear();
-        let window = scope.0.bounds(scope.1);
+        let within = |range: SessionRange| {
+            let window = range.bounds(scope.1);
+            move |turn: &Turn| {
+                window.is_none_or(|(first, last)| {
+                    turn.time.is_some_and(|time| {
+                        (first..=last).contains(&time.with_timezone(&Local).date_naive())
+                    })
+                })
+            }
+        };
+        let (shown, covered) = (within(scope.0), within(covers));
+        let replies = turns.rows.iter().filter(|turn| covered(turn));
+        self.pricing = ReplyPricing::new(turns, session, replies);
         for (source, group, occurrence) in prompts_with_occurrence(turns) {
             let replies: Vec<_> = group
                 .replies
                 .clone()
-                .filter(|&index| {
-                    window.is_none_or(|(first, last)| {
-                        turns.rows[index].time.is_some_and(|time| {
-                            (first..=last).contains(&time.with_timezone(&Local).date_naive())
-                        })
-                    })
-                })
+                .filter(|&index| shown(&turns.rows[index]))
                 .collect();
             if replies.is_empty() {
                 continue;
@@ -353,6 +366,7 @@ impl PromptRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_history::SessionIndex;
     use crate::transcripts::PromptGroup;
     use crate::usage::SessionCost;
     use chrono::{TimeZone, Timelike};
@@ -445,7 +459,12 @@ mod tests {
         today: NaiveDate,
     ) -> Vec<(Option<f64>, u128)> {
         let mut view = PromptRows::default();
-        view.prepare(turns, session, (range, today), false);
+        view.prepare(
+            turns,
+            (session, SessionRange::AllDates),
+            (range, today),
+            false,
+        );
         for group in &view.groups {
             let replies = group
                 .replies
@@ -466,7 +485,7 @@ mod tests {
         let session = priced(Tool::Claude, 2.0, 0);
         let all = prices(&turns, &session, SessionRange::AllDates, today);
         assert_eq!(all, [(Some(1.2), 0), (Some(0.8), 0)]);
-        // A shorter range keeps the same price for each reply.
+        // Without its own cost, a shorter range shows its part of the whole.
         let range = prices(&turns, &session, SessionRange::Today, today);
         assert_eq!(range, all[..1]);
 
@@ -482,7 +501,8 @@ mod tests {
 
         let mut view = PromptRows::default();
         let scope = (SessionRange::AllDates, today);
-        view.prepare(&turns, &priced(Tool::Codex, 2.0, 300), scope, false);
+        let session = priced(Tool::Codex, 2.0, 300);
+        view.prepare(&turns, (&session, SessionRange::AllDates), scope, false);
         assert!(matches!(
             view.pricing,
             ReplyPricing::Share { partial: true, .. }
@@ -498,6 +518,55 @@ mod tests {
         let free = priced(Tool::LmStudio, 0.0, 0);
         let free = prices(&turns, &free, SessionRange::AllDates, today);
         assert_eq!(free, [(Some(0.0), 0), (Some(0.0), 0)]);
+    }
+
+    #[test]
+    fn replies_add_up_to_what_the_list_shows_for_each_range() {
+        let (turns, today) = costed([None; 4]);
+        // Yesterday's model costs a tenth of today's.
+        let used = |tokens, usd| {
+            let mut session = priced(Tool::Claude, usd, 0);
+            session.native_total = Some(tokens);
+            session
+        };
+        let mut index = SessionIndex::new(vec![used(1_000, 3.2)], Default::default());
+        index.add_ranges(
+            today,
+            [
+                (SessionRange::Today, vec![used(600, 3.0)]),
+                (SessionRange::Yesterday, vec![used(400, 0.2)]),
+                (SessionRange::ThisMonth, vec![used(1_000, 3.2)]),
+            ],
+        );
+        let row = &index.rows[0];
+        for (range, expected) in [
+            (SessionRange::Today, vec![3.0]),
+            (SessionRange::Yesterday, vec![0.2]),
+            (SessionRange::ThisMonth, vec![1.92, 1.28]),
+            (SessionRange::AllDates, vec![1.92, 1.28]),
+        ] {
+            let mut view = PromptRows::default();
+            view.prepare(&turns, row.usage(range, today), (range, today), false);
+            let prices: Vec<_> = view
+                .groups
+                .iter()
+                .map(|group| (group.price.0.unwrap() * 1e6).round() / 1e6)
+                .collect();
+            assert_eq!(prices, expected);
+            let shown: f64 = prices.iter().sum();
+            let total = index.period(range, today).total;
+            assert!((shown - total.cost_usd).abs() < 1e-6);
+            assert_eq!(
+                total.tokens,
+                view.groups.iter().map(|group| group.tokens).sum()
+            );
+        }
+        // The session was not used this week, and tomorrow the ranges are out of date.
+        assert!(row.coverage(SessionRange::ThisWeek, today).is_none());
+        let tomorrow = today.succ_opt().unwrap();
+        let (usage, covers) = row.usage(SessionRange::Yesterday, tomorrow);
+        assert_eq!(usage.total(), 1_000);
+        assert!(covers == SessionRange::AllDates);
     }
 
     #[test]
@@ -530,21 +599,21 @@ mod tests {
             ("Reading", vec![reply(day, 3, 250, "Read")]),
         ]);
         let mut view = PromptRows::default();
-        view.prepare(&turns, &session(), scope, true);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, true);
         view.toggle(0, &turns);
         view.remember_scroll(&turns, 95.0, 26.0, 30.0);
 
         turns.rows[1].input = 300;
         view.invalidate();
         view.keep_expanded_after(Some(&turns));
-        view.prepare(&turns, &session(), scope, true);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, true);
         assert_eq!(view.restored_scroll(&turns, 30.0), Some(65.0));
         assert_eq!(view.restored_scroll(&turns, 30.0), None);
 
         view.remember_scroll(&turns, 28.0, 26.0, 30.0);
         turns.rows[2].input = 400;
         view.keep_expanded_after(Some(&turns));
-        view.prepare(&turns, &session(), scope, true);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, true);
         assert_eq!(view.restored_scroll(&turns, 30.0), Some(58.0));
     }
 
@@ -566,13 +635,18 @@ mod tests {
         };
         let first = make_turns(false);
         let mut view = PromptRows::default();
-        view.prepare(&first, &session(), scope, true);
+        view.prepare(&first, (&session(), SessionRange::AllDates), scope, true);
         view.toggle(0, &first);
         view.remember_scroll(&first, 65.0, 26.0, 30.0);
 
         let refreshed = make_turns(true);
         view.keep_expanded_after(Some(&refreshed));
-        view.prepare(&refreshed, &session(), scope, true);
+        view.prepare(
+            &refreshed,
+            (&session(), SessionRange::AllDates),
+            scope,
+            true,
+        );
         assert!(view.is_expanded(0));
         assert_eq!(view.restored_scroll(&refreshed, 30.0), Some(35.0));
     }
@@ -592,7 +666,7 @@ mod tests {
             ("Repeated prompt", vec![missing_time(160)]),
         ]);
         let mut view = PromptRows::default();
-        view.prepare(&turns, &session(), scope, false);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, false);
         view.toggle(2, &turns);
         view.remember_scroll(&turns, 33.0, 26.0, 30.0);
 
@@ -602,7 +676,12 @@ mod tests {
             ("New prompt", vec![reply(day, 4, 60, "Read")]),
         ]);
         view.keep_expanded_after(Some(&refreshed));
-        view.prepare(&refreshed, &session(), scope, false);
+        view.prepare(
+            &refreshed,
+            (&session(), SessionRange::AllDates),
+            scope,
+            false,
+        );
         assert!(view.is_expanded(1));
         assert!(!view.is_expanded(0));
         assert_eq!(view.restored_scroll(&refreshed, 30.0), Some(63.0));
@@ -610,7 +689,12 @@ mod tests {
         view.remember_scroll(&refreshed, 63.0, 26.0, 30.0);
         refreshed.groups[1].title = Some("Replacement".to_owned());
         view.keep_expanded_after(Some(&refreshed));
-        view.prepare(&refreshed, &session(), scope, false);
+        view.prepare(
+            &refreshed,
+            (&session(), SessionRange::AllDates),
+            scope,
+            false,
+        );
         assert_eq!(view.restored_scroll(&refreshed, 30.0), None);
     }
 
@@ -623,17 +707,22 @@ mod tests {
             ("Later", vec![reply(day, 3, 20, "Read")]),
         ]);
         let mut view = PromptRows::default();
-        view.prepare(&turns, &session(), scope, false);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, false);
         view.remember_scroll(&turns, 0.0, 26.0, 30.0);
         view.keep_expanded_after(Some(&turns));
-        view.prepare(&turns, &session(), scope, false);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, false);
         assert_eq!(view.restored_scroll(&turns, 30.0), None);
 
         view.remember_scroll(&turns, 34.0, 26.0, 30.0);
-        view.prepare(&turns, &session(), scope, true);
+        view.prepare(&turns, (&session(), SessionRange::AllDates), scope, true);
         assert_eq!(view.restored_scroll(&turns, 30.0), None);
         view.keep_expanded_after(Some(&turns));
-        view.prepare(&turns, &session(), (SessionRange::Today, day), true);
+        view.prepare(
+            &turns,
+            (&session(), SessionRange::AllDates),
+            (SessionRange::Today, day),
+            true,
+        );
         assert_eq!(view.restored_scroll(&turns, 30.0), None);
     }
 
@@ -673,7 +762,12 @@ mod tests {
             (SessionRange::Yesterday, 60),
             (SessionRange::Today, 290),
         ] {
-            view.prepare(&turns, &session(), (range, today), false);
+            view.prepare(
+                &turns,
+                (&session(), SessionRange::AllDates),
+                (range, today),
+                false,
+            );
             assert_eq!(
                 view.groups.iter().map(|group| group.tokens).sum::<u128>(),
                 expected
@@ -713,7 +807,12 @@ mod tests {
         turns.groups[2].replies.end += 1;
         view.invalidate();
         view.keep_expanded_after(Some(&turns));
-        view.prepare(&turns, &session(), (SessionRange::Today, today), true);
+        view.prepare(
+            &turns,
+            (&session(), SessionRange::AllDates),
+            (SessionRange::Today, today),
+            true,
+        );
         assert!(view.is_expanded(1) && view.is_expanded(2));
         assert!(view.rows.iter().any(|row| matches!(
             row,
@@ -728,10 +827,20 @@ mod tests {
 
         turns.rows[2].unavailable = true;
         view.invalidate();
-        view.prepare(&turns, &session(), (SessionRange::Today, today), false);
+        view.prepare(
+            &turns,
+            (&session(), SessionRange::AllDates),
+            (SessionRange::Today, today),
+            false,
+        );
         let inherited = view.groups.iter().find(|group| group.source == 1).unwrap();
         assert!(!inherited.measured && inherited.unavailable);
-        view.prepare(&turns, &session(), (SessionRange::ThisMonth, today), false);
+        view.prepare(
+            &turns,
+            (&session(), SessionRange::AllDates),
+            (SessionRange::ThisMonth, today),
+            false,
+        );
         let inherited = view.groups.iter().find(|group| group.source == 1).unwrap();
         assert!(inherited.measured && inherited.unavailable);
         assert_eq!(inherited.tokens, 60);

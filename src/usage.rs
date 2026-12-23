@@ -71,7 +71,7 @@ const MODEL_SPACING: Duration = Duration::from_secs(30);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
-const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
+const REPORT_LIMIT: u64 = 40 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
@@ -993,17 +993,41 @@ fn scan_sessions(
     project_roots: &mut ProjectRoots,
     cancelled: impl Fn() -> bool,
 ) -> Result<SessionIndex, &'static str> {
+    // One scan reports every range the list can show.
+    let ranges = BASE_MODEL_WINDOWS
+        .into_iter()
+        .chain(EXTRA_MODEL_WINDOWS)
+        .filter_map(|(name, range)| Some((name, range, range.bounds(calendar.day)?)));
+    let windows = ranges
+        .clone()
+        .map(|(name, _, (first, last))| format!("{name}:{first}:{last}"))
+        .chain(["all::".to_owned()])
+        .flat_map(|window| ["--window".to_owned(), window]);
     let bytes = run_report(
         config,
         &calendar.zone,
         SESSION_WORKSPACE_GROUP,
-        std::iter::empty::<&str>(),
+        windows,
         &cancelled,
     )?;
-    let report: Report = serde_json::from_slice(&bytes)
+    let batch: WindowBatch<Report> = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable session history.")?;
+    let mut windows = batch.windows;
+    let report = windows
+        .remove("all")
+        .filter(|_| batch.schema_version == 1)
+        .ok_or("The scanner did not return session history.")?;
     let projects = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
     let mut snapshot = read_usage(report, calendar.day, Some(&projects), None)?;
+    let ranges = ranges
+        .map(|(name, range, _)| {
+            let report = windows
+                .remove(name)
+                .ok_or("The scanner did not return every session range.")?;
+            let usage = read_usage(report, calendar.day, Some(&projects), None)?;
+            Ok((range, usage.sessions))
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
     let mut catalog = titles.scan(
         config,
         session_source_roots(config, agents, &cancelled),
@@ -1028,6 +1052,7 @@ fn scan_sessions(
         &cancelled,
     );
     let mut index = SessionIndex::new(snapshot.sessions, catalog.sources);
+    index.add_ranges(calendar.day, ranges);
     index.add_retained(retained, retained_titles);
     index.more_titles = catalog.more_titles;
     Ok(index)

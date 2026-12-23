@@ -6,10 +6,10 @@ use super::{Period, SessionView, detail_tokens, format_tokens, home, scroll_offs
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::icons;
 use crate::session_activity::State;
-use crate::session_history::{IndexedSession, SessionRange};
+use crate::session_history::{IndexedSession, SessionRange, local_time};
 use crate::transcripts::{Turn, Turns, is_conversation_uuid};
 use crate::usage::{ClaudeProcessSession, HomeSession, Session, Tokens, Tool};
-use chrono::{Local, NaiveDate, TimeZone, Utc};
+use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -342,11 +342,8 @@ impl SessionView {
                     time.then(tokens)
                 })
                 .then_with(|| {
-                    right
-                        .session
-                        .local_cost
-                        .usd
-                        .total_cmp(&left.session.local_cost.usd)
+                    let cost = |row: &IndexedSession| row.usage(scope.0, scope.1).0.local_cost.usd;
+                    cost(right).total_cmp(&cost(left))
                 })
                 .then_with(|| left.title.cmp(&right.title))
                 .then_with(|| {
@@ -708,8 +705,12 @@ impl SessionView {
         if let Some(Ok(turns)) = turns
             && !row.is_retained()
         {
-            self.prompts
-                .prepare(turns, &row.session, scope, self.prompts_by_tokens);
+            self.prompts.prepare(
+                turns,
+                row.usage(scope.0, scope.1),
+                scope,
+                self.prompts_by_tokens,
+            );
         }
         let order =
             (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
@@ -747,8 +748,12 @@ impl SessionView {
             return;
         }
         let (tokens, measured, unavailable) = if let Some(Ok(turns)) = turns {
-            self.prompts
-                .prepare(turns, &row.session, scope, self.prompts_by_tokens);
+            self.prompts.prepare(
+                turns,
+                row.usage(scope.0, scope.1),
+                scope,
+                self.prompts_by_tokens,
+            );
             self.prompts.groups.iter().fold(
                 (0, false, false),
                 |(total, measured, unavailable), group| {
@@ -1128,7 +1133,7 @@ impl SessionRowLayout {
 }
 
 fn compact_activity(session: &Session, today: NaiveDate) -> Option<String> {
-    let timestamp = Local.timestamp_millis_opt(session.seen_ms()?).single()?;
+    let timestamp = local_time(session)?;
     let format = if timestamp.date_naive() == today {
         "%H:%M"
     } else {
@@ -1239,6 +1244,7 @@ fn session_row(
 ) -> egui::Response {
     let palette = Palette::workspace(ui);
     let color = palette.tool_color(row.session.tool);
+    let (session, _) = row.usage(range, today);
     let mode = detail_tokens::Mode::read(ui);
     let bounds = ui.available_rect_before_wrap();
     let width = (bounds.right().min(ui.clip_rect().right()) - bounds.left()).max(0.0);
@@ -1258,12 +1264,15 @@ fn session_row(
         State::Idle => "",
     };
     let retained_date = day.filter(|_| retained).map(|day| day.to_string());
-    let full_date = retained_date.as_deref().unwrap_or(&row.activity);
     let time = (!retained)
-        .then(|| compact_activity(&row.session, today))
+        .then(|| compact_activity(session, today))
         .flatten();
-    let activity = format!("{state}{}", time.as_deref().unwrap_or(full_date));
-    let has_usage = row.session.usage_available();
+    let date = time
+        .as_deref()
+        .or(retained_date.as_deref())
+        .unwrap_or(&row.activity);
+    let activity = format!("{state}{date}");
+    let has_usage = session.usage_available();
     let amount = if has_usage {
         mode.count(tokens, desktop_locale::language(ui))
     } else {
@@ -1272,12 +1281,12 @@ fn session_row(
     let cache = if retained {
         None
     } else {
-        session_cache_label(&row.session)
+        session_cache_label(session)
     };
-    let calls = call_label(&row.session);
-    let price = session_cost(currency, &row.session);
+    let calls = call_label(session);
+    let price = session_cost(currency, session);
     let mut name = format!(
-        "{} · {} · {} · {state}{full_date}{}",
+        "{} · {} · {} · {activity}{}",
         row.title,
         row.session.provider_name(),
         if has_usage {
@@ -1288,7 +1297,7 @@ fn session_row(
         if retained { " · Retained usage" } else { "" },
     );
     if let Some(calls) = &calls {
-        let _ = write!(name, " · {calls} across the session");
+        let _ = write!(name, " · {calls}");
     }
     if let Some(cache) = &cache {
         let _ = write!(name, " · {cache} cache hit");
@@ -2226,7 +2235,7 @@ mod tests {
                                 }
                             });
                     } else {
-                        groups.prepare(turns, &session, scope, false);
+                        groups.prepare(turns, (&session, scope.0), scope, false);
                         show_turns(ui, turns, &session, &Aliases::default(), currency, groups);
                     }
                 },
@@ -2464,6 +2473,8 @@ mod tests {
 
     #[test]
     fn compact_activity_uses_local_day_and_omits_invalid_times() {
+        use chrono::TimeZone;
+
         let day = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
         let timestamp = Local
             .from_local_datetime(&day.and_hms_opt(13, 45, 0).unwrap())
@@ -3059,7 +3070,12 @@ mod tests {
             metadata: Default::default(),
         };
         let mut groups = PromptRows::default();
-        groups.prepare(&turns, &session, (SessionRange::AllDates, day), false);
+        groups.prepare(
+            &turns,
+            (&session, SessionRange::AllDates),
+            (SessionRange::AllDates, day),
+            false,
+        );
         groups.toggle(0, &turns);
         let text_scale = std::cell::Cell::new(1.2);
         let mut frame = |width, events| {
