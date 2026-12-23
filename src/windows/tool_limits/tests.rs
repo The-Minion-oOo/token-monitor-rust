@@ -813,15 +813,14 @@ fn a_saved_key_follows_the_servers_answers() {
     };
     let settle = |checks: &Checks, status, has_reading| {
         let start = Instant::now();
-        loop {
+        let state = loop {
             let state = checks.states().pop();
-            if state.is_some_and(|state| state.status == status) {
-                break;
+            if let Some(state) = state.filter(|state| state.status == status) {
+                break state;
             }
             assert!(start.elapsed() < Duration::from_secs(10), "{status:?}");
             std::thread::sleep(Duration::from_millis(5));
-        }
-        let state = checks.states().pop().unwrap();
+        };
         assert_eq!(
             (state.quota.is_some(), state.account),
             (has_reading, Some(1))
