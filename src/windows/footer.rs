@@ -279,7 +279,10 @@ fn menu(
         .fold(min_width, f32::max)
         .min(room);
     ui.spacing_mut().item_spacing.y = 2.0;
-    let scroll = egui::ScrollArea::vertical().max_height((screen.y - 84.0).max(60.0));
+    // egui would stop a popup at 400 points, which is less than a full list of views.
+    let height = (screen.y - 84.0).max(60.0);
+    ui.set_max_height(height);
+    let scroll = egui::ScrollArea::vertical().max_height(height);
     scroll
         .show(ui, |ui| {
             let mut responses = Vec::with_capacity(items.len());
@@ -805,6 +808,37 @@ mod tests {
         window.key(Key::Enter);
         assert_eq!(window.choice, Some(Choice::View(Page::Usage)));
         assert!(!window.switcher.open);
+    }
+
+    #[test]
+    fn a_tall_window_shows_every_view_without_scrolling() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 900.0));
+        let views = [VIEWS[0]; 13];
+        let mut inside = Rect::NOTHING;
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let at = Rect::from_min_size(pos2(14.0, 856.0), egui::vec2(90.0, 30.0));
+                let popup = Popup::new(
+                    egui::Id::unique("menu"),
+                    ui.ctx().clone(),
+                    at,
+                    ui.layer_id(),
+                )
+                .align(egui::RectAlign::TOP_START)
+                .show(|ui| menu(ui, &views, Page::Usage, 90.0, false));
+                inside = popup.unwrap().response.rect;
+            });
+            output.textures_delta.clear();
+        }
+        // Thirteen views, the line and the Dashboard window, with a gap between each two.
+        let content = 14.0 * 28.0 + 9.0 + 14.0 * 2.0;
+        assert!(inside.height() >= content, "{inside:?}");
+        assert!(screen.contains_rect(inside), "{inside:?}");
     }
 
     #[test]
