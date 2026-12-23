@@ -1,7 +1,8 @@
-//! The limit readings the app already has, in one shape for the Edge Dock, the
-//! floating bubble and the tray. Nothing here starts a request.
+//! The limit readings the app already has, in one shape for Home, the Dashboard, the
+//! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
-use super::{appearance::Palette, limit_settings, tool_limits};
+use super::hub_receiver::AccountIdentity;
+use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
 use crate::tray_quota::{self, Observation, duration_label};
 use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
@@ -20,15 +21,19 @@ impl Provider {
         [Self::CODEX, Self::CLAUDE]
             .into_iter()
             .find(|provider| provider.0 == id)
-            .or_else(|| tool_limits::provider(id).map(|(id, _, _)| Self(id)))
+            .or_else(|| tool_limits::provider(id).map(|(id, _)| Self(id)))
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::CODEX => "Codex",
-            Self::CLAUDE => "Claude Code",
-            Self(id) => tool_limits::provider(id).map_or(id, |(_, label, _)| label),
+            Self::CODEX | Self::CLAUDE => self.entry().settings_label,
+            Self(id) => tool_limits::provider(id).map_or(id, |(_, label)| label),
         }
+    }
+
+    /// The tool in the catalogue this provider belongs to.
+    pub(super) fn entry(self) -> &'static limit_providers::Entry {
+        limit_providers::find(self.0).expect("every provider is in the catalogue")
     }
 
     pub(super) fn short_label(self) -> &'static str {
@@ -36,7 +41,7 @@ impl Provider {
     }
 
     fn vendor(self) -> &'static str {
-        tool_limits::provider(self.0).map_or(self.0, |(_, _, vendor)| vendor)
+        self.entry().color
     }
 
     pub(super) fn color(self, palette: Palette) -> eframe::egui::Color32 {
@@ -122,8 +127,54 @@ impl Choice {
     ];
 }
 
+/// How the last check of a provider ended.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Status {
+    /// Nothing has been read and no check is on its way.
+    #[default]
+    Idle,
+    /// The first check has not finished yet.
+    Pending,
+    Ready,
+    SignedOut,
+    /// Its CLI or its local source is missing or too old.
+    NotSetUp,
+    RateLimited,
+    Unavailable,
+}
+
+impl Status {
+    /// Whether the last good reading stays, as an old one, until a later check.
+    pub(super) fn passes(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Unavailable)
+    }
+}
+
+/// An enabled provider with its last good reading, which can be out of date.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct State {
+    pub(super) provider: Provider,
+    pub(super) status: Status,
+    pub(super) quota: Option<Quota>,
+}
+
+/// One account behind a reading. The key identifies it on the paired Hub, so it
+/// stays out of logs and reports.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Account {
+    pub(super) key: Option<AccountIdentity>,
+    pub(super) plan: Option<String>,
+    /// A prepaid balance, or `∞`.
+    pub(super) credits: Option<String>,
+    pub(super) reset_credits: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
+    /// Its account's place in `Quota::accounts`.
+    pub(super) owner: usize,
+    /// What the provider adds, such as `USD 5.00 used of 20.00`.
+    pub(super) detail: Option<String>,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
@@ -142,6 +193,8 @@ pub(super) struct Window {
 impl Window {
     pub(super) fn timed(minutes: u32, used: f64, reset: Option<DateTime<Utc>>) -> Self {
         Self {
+            owner: 0,
+            detail: None,
             label: duration_label(minutes),
             minutes,
             kind: Kind::from_minutes(minutes.into()),
@@ -172,6 +225,8 @@ impl Window {
         let (pool, name) = label.rsplit_once(" · ").unwrap_or(("", &label));
         let named = Kind::from_name(name);
         Self {
+            owner: 0,
+            detail: None,
             kind: minutes.map_or(named, Kind::from_minutes),
             // Factory calls the account's own pool Standard.
             account: named != Kind::Other && matches!(pool, "" | "Standard"),
@@ -226,6 +281,9 @@ impl Window {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Quota {
     pub(super) provider: Provider,
+    /// Empty when the source names no account.
+    pub(super) accounts: Vec<Account>,
+    /// The windows of every account.
     pub(super) windows: Vec<Window>,
     pub(super) checked: DateTime<Utc>,
     /// When the reading is too old.
@@ -243,15 +301,25 @@ impl Quota {
         windows: impl IntoIterator<Item = Window>,
         now: DateTime<Utc>,
     ) -> Option<Self> {
+        Self::read(provider, checked, max_age, windows).current(now)
+    }
+
+    /// The reading as it came, even without a window that still counts.
+    pub(super) fn read(
+        provider: Provider,
+        checked: DateTime<Utc>,
+        max_age: TimeDelta,
+        windows: impl IntoIterator<Item = Window>,
+    ) -> Self {
         let expires = checked + max_age;
         Self {
             provider,
+            accounts: Vec::new(),
             windows: windows.into_iter().collect(),
             checked,
             expires,
             until: expires,
         }
-        .current(now)
     }
 
     /// The same reading later, without the windows that have reset.

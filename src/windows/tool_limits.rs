@@ -21,8 +21,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
-use super::limit_readings::{self, Quota};
-use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, limit_settings, usage_bar};
+use super::limit_readings::{self, Quota, Status};
+use super::{
+    BenchmarkEvent, appearance::Palette, emit_benchmark, limit_providers, limit_settings, usage_bar,
+};
 use readings::{Amount, Reading, Snapshot};
 
 pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
@@ -81,25 +83,47 @@ impl Provider {
         Self { id, label, source }
     }
 
-    /// The Vendor Colors row for this provider.
-    fn vendor(&self) -> &'static str {
-        match self.source {
-            Source::Factory => "droid",
-            Source::ThirdParty(_) => "thirdparty",
-            _ => self
-                .id
-                .split_once('-')
-                .map_or(self.id, |(vendor, _)| vendor),
-        }
+    fn find(id: &str) -> Option<&'static Self> {
+        PROVIDERS.iter().find(|provider| provider.id == id)
     }
 }
 
-/// The id, label and Vendor Colors row of a provider.
-pub(super) fn provider(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    PROVIDERS
-        .iter()
-        .find(|provider| provider.id == id)
-        .map(|provider| (provider.id, provider.label, provider.vendor()))
+/// The id and label of a check.
+pub(super) fn provider(id: &str) -> Option<(&'static str, &'static str)> {
+    Provider::find(id).map(|provider| (provider.id, provider.label))
+}
+
+#[cfg(test)]
+pub(super) fn ids() -> Vec<&'static str> {
+    PROVIDERS.iter().map(|provider| provider.id).collect()
+}
+
+#[cfg(test)]
+pub(super) fn reads_a_cli(id: &str) -> bool {
+    Provider::find(id).is_some_and(|provider| provider.source.local_command().is_some())
+}
+
+/// Whether the CLI of a tool with local usage is on this computer. Volcengine and
+/// Alibaba Cloud have no local usage to find, so a new profile leaves them off.
+pub(super) fn installed(id: &str) -> bool {
+    match id {
+        "antigravity" => cli::executable("agy").is_some(),
+        "muse" => cli::executable("muse").is_some(),
+        _ => false,
+    }
+}
+
+/// Reads a signed-in CLI without a pasted credential.
+pub(super) fn check_cli(
+    id: &str,
+    max_age: TimeDelta,
+    cancel: &AtomicBool,
+) -> Result<Quota, Status> {
+    let provider = Provider::find(id)
+        .filter(|provider| provider.source.local_command().is_some())
+        .ok_or(Status::NotSetUp)?;
+    let snapshot = check(provider.source, "", &Team::default(), cancel).map_err(Error::status)?;
+    Ok(snapshot.quota(provider.id, max_age))
 }
 
 const PROVIDERS: &[Provider] = &[
@@ -269,6 +293,17 @@ enum Error {
 }
 
 impl Error {
+    fn status(self) -> Status {
+        match self {
+            Self::Unauthorized | Self::CliSignedOut => Status::SignedOut,
+            Self::MissingCli | Self::OldCli | Self::CopilotCliVersion | Self::Forbidden => {
+                Status::NotSetUp
+            }
+            Self::Throttled => Status::RateLimited,
+            _ => Status::Unavailable,
+        }
+    }
+
     fn message(self) -> &'static str {
         match self {
             Self::Unavailable => "No quota or balance was available.",
@@ -523,30 +558,21 @@ impl Limits {
     }
 
     fn finish(&mut self, result: Result<Snapshot, Error>) {
-        let provider = limit_readings::Provider::find(PROVIDERS[self.selected].id);
-        if let Some(provider) = provider {
+        let id = PROVIDERS[self.selected].id;
+        if let Some(provider) = limit_readings::Provider::find(id) {
             match &result {
-                Ok(snapshot) => self.remember(provider, snapshot),
-                Err(Error::Unauthorized | Error::CliSignedOut) => {
+                Ok(snapshot) => {
+                    let quota = snapshot.quota(id, TimeDelta::from_std(FRESH_FOR).unwrap());
+                    self.recent.retain(|quota| quota.provider != provider);
+                    self.recent.extend(quota.current(Utc::now()));
+                }
+                Err(error) if error.status() == Status::SignedOut => {
                     self.recent.retain(|quota| quota.provider != provider);
                 }
                 Err(_) => (),
             }
         }
         self.result = Some(result);
-    }
-
-    fn remember(&mut self, provider: limit_readings::Provider, snapshot: &Snapshot) {
-        let windows = snapshot.rows.iter().map(Reading::window);
-        let quota = Quota::new(
-            provider,
-            snapshot.observed,
-            TimeDelta::from_std(FRESH_FOR).unwrap(),
-            windows,
-            Utc::now(),
-        );
-        self.recent.retain(|quota| quota.provider != provider);
-        self.recent.extend(quota);
     }
 
     pub(super) fn recent(&self) -> &[Quota] {
@@ -628,7 +654,9 @@ impl Limits {
     fn form(&mut self, ui: &mut Ui, checks_enabled: bool, hub: &mut HubReceiver, benchmark: bool) {
         let before = self.selected;
         ui.heading("Tool quotas");
-        let color = Palette::workspace(ui).vendor(PROVIDERS[self.selected].vendor());
+        let color = limit_providers::find(PROVIDERS[self.selected].id)
+            .map_or("default", |entry| entry.color);
+        let color = Palette::workspace(ui).vendor(color);
         ui.horizontal(|ui| {
             let size = egui::vec2(10.0, ui.spacing().interact_size.y);
             let (mark, _) = ui.allocate_exact_size(size, egui::Sense::hover());

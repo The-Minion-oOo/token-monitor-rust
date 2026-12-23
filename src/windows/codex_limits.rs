@@ -1,17 +1,19 @@
 pub(super) mod accounts;
-pub(super) mod burn_rate;
 pub(super) mod claude;
 pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
-use super::limit_readings::{Provider, Quota, Window};
+use super::hub_receiver::{AccountIdentity, AccountProvider};
+use super::limit_checks::{self, Timing};
+use super::limit_readings::{Account, Provider, Quota, State as ProviderState, Status, Window};
 use super::{BenchmarkEvent, emit_benchmark, home, limit_settings, proxy};
 use crate::desktop_plugins::QuotaReading;
 use crate::usage::Tool;
 use accounts::{Action, Choice, Profiles};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, RichText, Ui};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -61,7 +63,11 @@ pub(super) struct Limits {
     /// A timed read that keeps the last reading on screen until it finishes.
     polling: Option<Request>,
     attempted: Option<Instant>,
-    burn: burn_rate::BurnRate,
+    timing: Timing,
+    /// Keep checking while the page is closed.
+    background: bool,
+    /// How the last check ended, and when.
+    outcome: Option<(Status, DateTime<Utc>)>,
     accounts: Option<Profiles>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
@@ -120,7 +126,9 @@ impl Limits {
             settings,
             polling: None,
             attempted: None,
-            burn: Default::default(),
+            timing: Timing::default(),
+            background: false,
+            outcome: None,
             accounts,
             proxy,
             switching: None,
@@ -133,7 +141,7 @@ impl Limits {
         self.state = State::Idle;
         self.polling = None;
         self.attempted = None;
-        self.burn = Default::default();
+        self.timing = Timing::default();
         self.switching = None;
         if let Some(accounts) = &mut self.accounts {
             accounts.cancel();
@@ -141,12 +149,33 @@ impl Limits {
         self.reported = None;
     }
 
-    pub fn configure(&mut self, settings: limit_settings::Saved) {
+    /// Ends the page's own work. A background check carries on.
+    pub fn leave(&mut self) {
+        if !self.background {
+            self.close();
+        } else if let Some(accounts) = &mut self.accounts {
+            accounts.cancel();
+            self.switching = None;
+        }
+    }
+
+    pub fn configure(&mut self, settings: limit_settings::Saved, background: bool) {
         self.settings = settings;
+        self.background = background && self.enabled();
         if !self.enabled() {
             self.close();
             self.latest = Latest::Unknown;
+            self.outcome = None;
         }
+    }
+
+    pub fn in_background(&self) -> bool {
+        self.background
+    }
+
+    /// Brings the next background check forward.
+    pub fn check_again(&mut self) {
+        self.timing.refresh();
     }
 
     fn enabled(&self) -> bool {
@@ -158,7 +187,14 @@ impl Limits {
 
     /// Reads the limits again once the refresh interval has passed.
     pub fn refresh_when_due(&mut self, ctx: &Context) {
-        let Some(attempted) = self.attempted else {
+        let now = Instant::now();
+        let due = if self.background {
+            self.timing.due(self.settings, now)
+        } else {
+            let interval = self.timing.interval(self.settings);
+            self.attempted.map(|attempted| attempted + interval)
+        };
+        let Some(due) = due else {
             return;
         };
         if self.polling.is_some()
@@ -167,21 +203,13 @@ impl Limits {
         {
             return;
         }
-        let interval = if self.settings.adaptive {
-            self.burn.interval()
-        } else {
-            self.settings.interval()
-        };
-        if let Some(wait) = interval
-            .checked_sub(attempted.elapsed())
-            .filter(|wait| !wait.is_zero())
-        {
-            ctx.request_repaint_after(wait);
+        if due > now {
+            ctx.request_repaint_after(due - now);
             return;
         }
         match self.read_current(ctx) {
             Ok(request) => self.polling = Some(request),
-            Err(error) => self.state = State::Failed(error),
+            Err(error) => self.fail(error),
         }
     }
 
@@ -206,15 +234,17 @@ impl Limits {
             Some(request) => Ok(request),
             None => self.read_current(ctx),
         };
-        self.state = match request {
-            Ok(request) => State::Reading(request),
-            Err(error) => State::Failed(error),
-        };
+        match request {
+            Ok(request) => self.state = State::Reading(request),
+            Err(error) => self.fail(error),
+        }
         true
     }
 
     fn read_current(&mut self, ctx: &Context) -> Result<Request, rpc::Error> {
-        self.attempted = Some(Instant::now());
+        let now = Instant::now();
+        self.attempted = Some(now);
+        self.timing.started(now);
         if self
             .accounts
             .as_ref()
@@ -313,26 +343,38 @@ impl Limits {
             _ => return false,
         };
         match request.result.try_recv() {
-            Ok(Ok(reading)) => {
-                let snapshot = &reading.snapshot;
-                self.burn.record(snapshot.checked, &snapshot.windows);
-                self.load(reading);
-            }
-            Ok(Err(error)) => {
-                match error {
-                    rpc::Error::SignedOut => self.latest = Latest::SignedOut(Utc::now()),
-                    rpc::Error::DifferentAccount => self.latest = Latest::OtherAccount,
-                    _ => (),
-                }
-                self.state = State::Failed(error);
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.state = State::Failed(rpc::Error::Unavailable)
-            }
+            Ok(Ok(reading)) => self.load(reading),
+            Ok(Err(error)) => self.fail(error),
+            Err(mpsc::TryRecvError::Disconnected) => self.fail(rpc::Error::Unavailable),
             Err(mpsc::TryRecvError::Empty) => return false,
         }
         self.polling = None;
         true
+    }
+
+    fn fail(&mut self, error: rpc::Error) {
+        let status = match error {
+            rpc::Error::SignedOut => {
+                self.latest = Latest::SignedOut(Utc::now());
+                Status::SignedOut
+            }
+            rpc::Error::DifferentAccount => {
+                self.latest = Latest::OtherAccount;
+                Status::NotSetUp
+            }
+            rpc::Error::Unavailable | rpc::Error::TimedOut => Status::Unavailable,
+            _ => Status::NotSetUp,
+        };
+        self.finish_timing(Err(status));
+        self.outcome = Some((status, Utc::now()));
+        self.state = State::Failed(error);
+    }
+
+    fn finish_timing(&mut self, result: Result<&Quota, Status>) {
+        let now = Instant::now();
+        let started = self.attempted.unwrap_or(now);
+        self.timing
+            .finished(result, started, now, limit_checks::random());
     }
 
     fn start_switch(&mut self, action: Action, ctx: &Context) {
@@ -404,7 +446,7 @@ impl Limits {
                     if switching.commit {
                         match accounts.activate(switching.target, account) {
                             Ok(()) => {
-                                self.burn = Default::default();
+                                self.timing = Timing::default();
                                 accounts.message = Some("Switched the Codex limits profile.");
                                 self.load(reading);
                                 status = "active";
@@ -540,14 +582,57 @@ impl Limits {
         let windows = snapshot.windows.iter().map(|window| {
             Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
         });
-        let provider = match self.source {
+        let age = self.max_age();
+        let mut quota = Quota::read(self.provider(), snapshot.checked, age, windows);
+        let key = snapshot.account.as_ref();
+        quota.accounts = vec![Account {
+            key: key
+                .and_then(|account| account.presentation_key.clone())
+                .map(|key| AccountIdentity {
+                    provider: AccountProvider::Codex,
+                    key,
+                }),
+            plan: snapshot.plan.clone(),
+            credits: snapshot.credits.map(|credits| match credits {
+                rpc::Credits::Balance(balance) => balance.to_string(),
+                rpc::Credits::Unlimited => "∞".into(),
+            }),
+            reset_credits: snapshot.reset_credits.map(NonZeroU64::get),
+        }];
+        self.finish_timing(Ok(&quota));
+        self.outcome = Some((Status::Ready, Utc::now()));
+        self.latest = Latest::Read(quota);
+        self.state = State::Loaded(reading);
+    }
+
+    fn provider(&self) -> Provider {
+        match self.source {
             Source::Codex => Provider::CODEX,
             Source::Claude => Provider::CLAUDE,
-        };
-        let age = self.max_age();
-        let quota = Quota::new(provider, snapshot.checked, age, windows, Utc::now());
-        self.latest = quota.map_or(Latest::Unknown, Latest::Read);
-        self.state = State::Loaded(reading);
+        }
+    }
+
+    /// The provider as the limits views show it. `None` while it is turned off.
+    pub(super) fn state(&self, local: Option<Quota>, now: DateTime<Utc>) -> Option<ProviderState> {
+        self.enabled().then(|| {
+            let current = self.choose(local, now);
+            let newer = |quota: &Quota| self.outcome.is_none_or(|(_, at)| quota.checked > at);
+            let status = match self.outcome {
+                _ if current.as_ref().is_some_and(newer) => Status::Ready,
+                Some((status, _)) => status,
+                None if self.background => Status::Pending,
+                None => Status::Idle,
+            };
+            let last = || match &self.latest {
+                Latest::Read(quota) => Some(quota.clone()),
+                _ => None,
+            };
+            ProviderState {
+                provider: self.provider(),
+                status,
+                quota: current.or_else(last),
+            }
+        })
     }
 
     /// The reading every surface shows: the newer of the last check and
@@ -570,10 +655,14 @@ impl Limits {
             Latest::Read(quota) => quota.current(now),
             _ => None,
         };
-        local
+        // Local files know the windows but not the plan or the credits.
+        let accounts = read.as_ref().map(|quota| quota.accounts.clone());
+        let mut newest = local
             .into_iter()
             .chain(read)
-            .max_by_key(|quota| quota.checked)
+            .max_by_key(|quota| quota.checked)?;
+        newest.accounts = accounts.unwrap_or_default();
+        Some(newest)
     }
 
     /// A reading stays on screen until the next timed read has had a minute to finish.
@@ -972,10 +1061,70 @@ mod tests {
         wait(&mut limits);
         assert!(limits.polling.is_none());
 
-        limits.configure(settings(r#"{"claude":false}"#));
+        limits.configure(settings(r#"{"claude":false}"#), true);
         assert!(!limits.refresh(&ctx));
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_none() && matches!(limits.state, State::Idle));
+    }
+
+    #[test]
+    fn a_background_check_outlives_the_page_and_stops_on_sign_out() {
+        let root = tempfile::tempdir().unwrap();
+        let input =
+            r#"{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":4102444800}}}"#;
+        claude::record(root.path(), None, input.as_bytes(), std::io::sink()).unwrap();
+        let ctx = Context::default();
+        let saved = limit_settings::Saved::default();
+        // The local Claude Code file stands in for the Codex request.
+        let mut limits = Limits::new(
+            Source::Claude,
+            root.path().into(),
+            root.path().join("history.json"),
+            saved,
+        );
+        let status = |limits: &Limits| limits.state(None, Utc::now()).unwrap().status;
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+        assert_eq!(status(&limits), Status::Idle);
+        limits.configure(saved, true);
+        assert_eq!(status(&limits), Status::Pending);
+        limits.refresh_when_due(&ctx);
+        limits.leave();
+        while !limits.poll(false) {
+            thread::yield_now();
+        }
+        assert_eq!(status(&limits), Status::Ready);
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+
+        // A failure keeps the last reading and tries again after a short wait.
+        limits.fail(rpc::Error::TimedOut);
+        let state = limits.state(None, Utc::now()).unwrap();
+        assert_eq!(state.status, Status::Unavailable);
+        assert!(state.quota.is_some());
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+        limits.check_again();
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.take().is_some());
+
+        limits.fail(rpc::Error::SignedOut);
+        limits.attempted = Instant::now().checked_sub(std::time::Duration::from_secs(3600));
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+        let state = limits.state(None, Utc::now()).unwrap();
+        assert_eq!((state.status, state.quota), (Status::SignedOut, None));
+        limits.check_again();
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_some());
+        limits.configure(settings_off(), true);
+        assert!(limits.polling.is_none() && limits.state(None, Utc::now()).is_none());
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+    }
+
+    fn settings_off() -> limit_settings::Saved {
+        serde_json::from_str(r#"{"codex":false,"claude":false}"#).unwrap()
     }
 
     #[test]
@@ -1005,8 +1154,9 @@ mod tests {
                     }],
                     quota_session: None,
                     account: Some(account(name)),
-                    credits: None,
-                    reset_credits: None,
+                    plan: Some("plus".into()),
+                    credits: Some(rpc::Credits::Balance(12.5)),
+                    reset_credits: NonZeroU64::new(2),
                 },
                 history: None,
             })
@@ -1041,6 +1191,13 @@ mod tests {
         assert_eq!(used(&limits, None), Some(20.0));
         assert_eq!(used(&limits, local(90)), Some(20.0));
         assert_eq!(used(&limits, local(30)), Some(10.0));
+        // Newer local windows keep the plan and the credits of the last check.
+        let account = &limits.choose(local(30), now).unwrap().accounts[0];
+        assert_eq!(
+            (account.plan.as_deref(), account.credits.as_deref()),
+            (Some("plus"), Some("12.5"))
+        );
+        assert_eq!(account.reset_credits, Some(2));
         // A failed check keeps the last reading. A sign-out drops both.
         finish(&mut limits, Err(rpc::Error::Unavailable));
         assert_eq!(used(&limits, None), Some(20.0));
@@ -1049,9 +1206,9 @@ mod tests {
         finish(&mut limits, Err(rpc::Error::DifferentAccount));
         assert_eq!(used(&limits, local(30)), None);
 
-        limits.configure(settings(r#"{"codex":false}"#));
+        limits.configure(settings(r#"{"codex":false}"#), false);
         assert_eq!(used(&limits, local(30)), None);
-        limits.configure(settings("{}"));
+        limits.configure(settings("{}"), false);
         assert_eq!(used(&limits, local(30)), Some(10.0));
 
         // Local sessions belong to the default profile.

@@ -308,6 +308,7 @@ impl TrayApp {
                     .ui(ui, |ui| self.codex_limits.proxy_ui(ui));
                 if proxy_saved {
                     self.hub_receiver.reconnect(ui.ctx());
+                    self.refresh_limits();
                 }
                 rows::frame(ui, |ui| self.about_ui(ui, language));
             }

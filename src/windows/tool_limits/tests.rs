@@ -493,7 +493,10 @@ fn every_vendor_color_row_is_used() {
     let mut used: Vec<_> = Tool::ALL.into_iter().map(Tool::id).collect();
     used.extend(models.map(|model| theme::model_vendor(model).unwrap()));
     for provider in PROVIDERS {
-        let vendor = provider.vendor();
+        let vendor = limit_readings::Provider::find(provider.id)
+            .unwrap()
+            .entry()
+            .color;
         assert_eq!(theme::VENDORS[theme::vendor_index(vendor)].0, vendor);
         used.push(vendor);
     }
@@ -593,5 +596,66 @@ fn surfaces_keep_a_reading_until_the_provider_refuses_the_sign_in() {
         view.finish(import());
         view.finish(Err(error));
         assert!(view.recent().is_empty());
+    }
+}
+
+#[test]
+fn a_reading_keeps_its_accounts_details_balances_and_age() {
+    let tools = fixture();
+    let factory = parse(Source::Factory, &tools["factory"]).unwrap();
+    let quota = factory.quota("factory", TimeDelta::minutes(10));
+    assert_eq!(quota.windows.len(), factory.rows.len());
+    assert_eq!(quota.accounts.len(), 1);
+    let balance = quota.windows.iter().find(|window| window.used.is_none());
+    assert!(balance.is_some());
+    let old = quota.checked + TimeDelta::minutes(10);
+    assert!(quota.current(old).is_none());
+
+    let account = |key: &str| {
+        Some(AccountIdentity {
+            provider: AccountProvider::Volcengine,
+            key: key.into(),
+        })
+    };
+    let mut plans = parse(Source::Muse, &tools["muse"]).unwrap();
+    plans.rows[0].account = account("first");
+    plans.rows[0].detail = Some("USD 5.00 used of 20.00".into());
+    plans.rows[1].account = account("second");
+    let mut third = readings::meter("Weekly", Amount::Used(10.0), None);
+    third.account = account("first");
+    plans.rows.push(third);
+    let quota = plans.quota("volcengine", TimeDelta::minutes(10));
+    let keys: Vec<_> = quota
+        .accounts
+        .iter()
+        .map(|known| known.key.clone())
+        .collect();
+    assert_eq!(keys, [account("first"), account("second")]);
+    let owners: Vec<_> = quota.windows.iter().map(|window| window.owner).collect();
+    assert_eq!(owners, [0, 1, 0]);
+    let detail = quota.windows[0].detail.as_deref();
+    assert_eq!(detail, Some("USD 5.00 used of 20.00"));
+}
+
+#[test]
+fn only_a_signed_in_cli_is_checked_without_a_credential() {
+    let cancelled = AtomicBool::new(true);
+    let check = |id| check_cli(id, TimeDelta::minutes(10), &cancelled);
+    // A pasted key is never needed, and a cancelled check starts nothing.
+    for id in ["deepseek", "copilot", "kiro", "zed", "newapi-key", "codex"] {
+        assert_eq!(check(id), Err(Status::NotSetUp), "{id}");
+    }
+    assert_eq!(check("muse"), Err(Status::Unavailable));
+    for (error, status) in [
+        (Error::CliSignedOut, Status::SignedOut),
+        (Error::Unauthorized, Status::SignedOut),
+        (Error::Throttled, Status::RateLimited),
+        (Error::MissingCli, Status::NotSetUp),
+        (Error::OldCli, Status::NotSetUp),
+        (Error::Timeout, Status::Unavailable),
+        (Error::CliFailed, Status::Unavailable),
+        (Error::Invalid, Status::Unavailable),
+    ] {
+        assert_eq!(error.status(), status, "{error:?}");
     }
 }

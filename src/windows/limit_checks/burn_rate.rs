@@ -1,6 +1,6 @@
 //! Estimates how fast each quota window is being used, for the adaptive refresh.
 
-use super::rpc::Window;
+use crate::windows::limit_readings::Window;
 use chrono::{DateTime, Utc};
 use std::time::Duration;
 
@@ -12,8 +12,8 @@ const RELEASE_WEIGHT: f64 = 0.3;
 #[derive(Default)]
 pub(super) struct BurnRate {
     at: Option<DateTime<Utc>>,
-    /// Each window with its use in percent per second.
-    windows: Vec<(Window, f64)>,
+    /// Each window with a percentage, that percentage and its use in percent per second.
+    windows: Vec<(Window, f64, f64)>,
 }
 
 impl BurnRate {
@@ -23,19 +23,19 @@ impl BurnRate {
             Some(previous) => (at - previous).as_seconds_f64(),
             None => 0.0,
         };
-        let rate = |window: &Window| {
-            let Some((old, rate)) = self
+        let rate = |window: &Window, used: f64| {
+            let Some((old, old_used, rate)) = self
                 .windows
                 .iter()
-                .find(|(old, _)| old.bucket == window.bucket && old.minutes == window.minutes)
+                .find(|(old, ..)| old.label == window.label)
             else {
                 return 0.0;
             };
             // A new period starts from a new baseline and keeps the last estimate.
-            if old.reset != window.reset || window.used < old.used {
+            if old.reset != window.reset || used < *old_used {
                 return *rate;
             }
-            let latest = (window.used - old.used) / elapsed;
+            let latest = (used - old_used) / elapsed;
             if latest >= *rate {
                 latest
             } else {
@@ -44,7 +44,10 @@ impl BurnRate {
         };
         self.windows = windows
             .iter()
-            .map(|window| (window.clone(), rate(window)))
+            .filter_map(|window| {
+                let used = window.used?;
+                Some((window.clone(), used, rate(window, used)))
+            })
             .collect();
         self.at = Some(at);
     }
@@ -53,8 +56,8 @@ impl BurnRate {
     pub(super) fn interval(&self) -> Duration {
         self.windows
             .iter()
-            .filter(|(window, rate)| *rate > 0.0 && window.used < 100.0)
-            .map(|(window, rate)| (100.0 - window.used) / rate / SAMPLES_AHEAD)
+            .filter(|(_, used, rate)| *rate > 0.0 && *used < 100.0)
+            .map(|(_, used, rate)| (100.0 - used) / rate / SAMPLES_AHEAD)
             .filter(|seconds| *seconds < BASE.as_secs_f64())
             .map(|seconds| Duration::from_secs_f64(seconds).max(FLOOR))
             .min()
@@ -70,12 +73,7 @@ mod tests {
         let mut burn = BurnRate::default();
         for &(minute, used, reset) in readings {
             let at = DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap();
-            let window = Window {
-                bucket: None,
-                minutes: 300,
-                used,
-                reset: DateTime::from_timestamp(reset, 0),
-            };
+            let window = Window::timed(300, used, DateTime::from_timestamp(reset, 0));
             burn.record(at, &[window]);
         }
         burn.interval()

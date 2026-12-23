@@ -205,7 +205,6 @@ struct WindowContent {
     devices: devices::State,
     reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
-    claude_quota: Option<DashboardQuota>,
     pane: Pane,
     period: Period,
     range_buttons: Vec<Period>,
@@ -242,7 +241,6 @@ impl WindowContent {
             devices: devices::State::default(),
             reported_scope: None,
             background: None,
-            claude_quota: None,
             pane: Pane::Overview,
             period,
             range_buttons,
@@ -567,7 +565,6 @@ impl Window {
                         activity_metric: Some(activity_metric),
                         ..content.preferences
                     };
-                    let claude_quota = content.claude_quota;
                     let scoped = content.devices.scoped();
                     let WindowContent {
                         frame,
@@ -595,14 +592,8 @@ impl Window {
                             } else if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
-                                open = frame.draw(
-                                    ui,
-                                    overview,
-                                    benchmark,
-                                    Some(preferences),
-                                    claude_quota,
-                                    pointer,
-                                );
+                                open =
+                                    frame.draw(ui, overview, benchmark, Some(preferences), pointer);
                             } else {
                                 ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
@@ -826,15 +817,7 @@ impl Window {
         wanted: bool,
     ) -> Option<DashboardQuota> {
         let active = enabled && (wanted || self.show_limits());
-        let current = self.claude_source.sync(ctx, active);
-        let mut content = self.content.lock().expect("Dashboard content");
-        if content.claude_quota != current {
-            content.claude_quota = current;
-            if self.reading() {
-                ctx.request_repaint_of(id());
-            }
-        }
-        current
+        self.claude_source.sync(ctx, active)
     }
 
     pub(super) fn preferred_limits(&self) -> Option<Provider> {

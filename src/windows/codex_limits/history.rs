@@ -210,6 +210,7 @@ mod tests {
                 }],
                 quota_session: None,
                 account: None,
+                plan: None,
                 credits: None,
                 reset_credits: None,
             };

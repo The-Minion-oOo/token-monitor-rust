@@ -26,6 +26,25 @@ Grok Build credits uses the OAuth access token and user ID from the same Grok Bu
 
 Qoder credits takes the request URL and Cookie from the same Qoder usage request. In the browser Network panel, copy the request URL and Cookie value for personal or team credits from the matching Qoder dashboard. Windows checks that single URL on `qoder.com` or `qoder.com.cn` and shows the allowance and its reset when returned. [Qoder reference](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/providers/qoder/limits.js)
 
+## Background checks
+
+A new profile starts with the tools the app finds on the computer: Codex and Claude Code by their session folders, Antigravity and Muse by their installed program. If none is there, only Codex starts on. While a tool is on, the app checks it at start and then at the interval under **Settings → AI Tool Limits → Refresh**.
+
+| Tool | What a background check does |
+| --- | --- |
+| Codex | Asks the installed Codex for its account limits, with its own sign-in |
+| Claude Code | Reads the status line file on this computer and sends nothing |
+| Antigravity | Runs the `agy` usage command |
+| Muse Code | Runs the `muse` usage command |
+
+Each command uses the sign-in that tool already saved and the network proxy from Settings. Volcengine and Alibaba can also be checked this way but start off. Every other tool needs a pasted key, so it is only checked from this page.
+
+A profile from an earlier version keeps the tools it had on. It gets no background requests, and Codex is still asked only while its page is open.
+
+After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart.
+
+The choices are saved in `limit-providers.json` in the app’s state folder.
+
 ## Checks in this build
 
 | Provider | Connection | Reports |

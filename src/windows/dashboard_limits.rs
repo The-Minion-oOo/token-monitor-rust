@@ -1,16 +1,13 @@
 pub(super) mod claude_source;
 
 use super::appearance::Palette;
-use super::codex_limits::claude::DashboardQuota;
 use super::limit_readings::Quota;
-use super::{BenchmarkEvent, emit_benchmark, home, limit_settings};
+use super::{BenchmarkEvent, emit_benchmark, home};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::bold;
 use crate::usage::Tool;
-use chrono::Utc;
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,40 +172,18 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(
         ui: &Ui,
-        codex: Option<&Quota>,
-        claude: Option<DashboardQuota>,
+        quotas: &[Option<Quota>; 2],
         preferences: super::dashboard_window::Preferences,
         stacked: bool,
     ) -> Self {
         let visible = preferences.show_limits;
-        let claude_rows = claude.filter(|_| visible).map_or([None, None], |quota| {
-            let now = Utc::now();
-            let show_used = limit_settings::show_used(ui.ctx());
-            let (windows, next) = quota.current(now);
-            if let Some(wait) = next {
-                ui.ctx()
-                    .request_repaint_after(wait.min(Duration::from_secs(30)));
-            }
-            windows.map(|window| {
-                window.map(|row| {
-                    home::LimitRow::from_window(
-                        row.minutes,
-                        row.used,
-                        Some(row.reset),
-                        show_used,
-                        now,
-                    )
-                })
-            })
-        });
-        let claude = Group {
-            provider: Provider::Claude,
-            rows: claude_rows,
+        let group = |provider, quota: &Option<Quota>| Group {
+            provider,
+            rows: home::limit_rows(ui, quota.as_ref().filter(|_| visible)),
         };
-        let codex = Group {
-            provider: Provider::Codex,
-            rows: home::limit_rows(ui, codex.filter(|_| visible)),
-        };
+        let [codex, claude] = quotas;
+        let codex = group(Provider::Codex, codex);
+        let claude = group(Provider::Claude, claude);
         let preferred = preferences.preferred_limit_provider;
         let first =
             preferred.unwrap_or_else(|| automatic_first(claude.remaining(), codex.remaining()));

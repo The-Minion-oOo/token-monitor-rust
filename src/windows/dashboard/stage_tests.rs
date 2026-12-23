@@ -189,7 +189,7 @@ fn frame(directory: &std::path::Path, live: bool) -> OverviewFrame {
         velocity: velocity(live),
         rate_unit: RateUnit::TokensPerSecond,
         home_sessions: Arc::new([]),
-        quota: None,
+        quotas: [None, None],
         history_summary: Some(summary(&report)),
         attribution: Some(dashboard_attribution::Frame::new(
             Some(totals),
@@ -244,7 +244,6 @@ impl Stage {
                     &mut self.overview,
                     false,
                     Some(self.preferences),
-                    None,
                     Default::default(),
                 );
             });

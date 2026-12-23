@@ -1,6 +1,6 @@
 //! Which AI tool limits are read, how often, and how they are shown.
 
-use super::codex_limits::burn_rate::BASE;
+use super::limit_checks::burn_rate::BASE;
 use super::profile_json::{self, Stored};
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{card, choices, frame, menu_with, note, switch_row};
@@ -89,6 +89,12 @@ impl Settings {
 
     pub(super) fn saved(&self) -> Saved {
         self.saved.value
+    }
+
+    /// The two switches follow the saved provider list.
+    pub(super) fn set_enabled(&mut self, codex: bool, claude: bool) {
+        self.saved.value.codex = codex;
+        self.saved.value.claude = claude;
     }
 
     pub(super) fn summary(&self, language: Language) -> String {

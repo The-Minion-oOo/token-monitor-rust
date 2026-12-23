@@ -1,9 +1,9 @@
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::{Error, Source};
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::Window;
+use crate::windows::limit_readings::{Account, Provider, Quota, Window};
 
 mod cloud;
 mod coding;
@@ -28,7 +28,6 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    /// The reading as the dock, the bubble and the tray show it.
     pub fn window(&self) -> Window {
         let (used, amount) = match &self.amount {
             Amount::Used(used) => (Some(*used), None),
@@ -53,6 +52,35 @@ pub(super) struct Snapshot {
     pub observed: DateTime<Utc>,
     pub spending_enabled: Option<bool>,
     pub notices: Vec<&'static str>,
+}
+
+impl Snapshot {
+    /// The reading in the shape the rest of the app shows, with its rows under their accounts.
+    pub fn quota(&self, id: &str, max_age: TimeDelta) -> Quota {
+        let mut accounts: Vec<Account> = Vec::new();
+        let windows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let known = accounts.iter().position(|known| known.key == row.account);
+                let owner = known.unwrap_or_else(|| {
+                    accounts.push(Account {
+                        key: row.account.clone(),
+                        ..Default::default()
+                    });
+                    accounts.len() - 1
+                });
+                let mut window = row.window();
+                window.owner = owner;
+                window.detail.clone_from(&row.detail);
+                window
+            })
+            .collect();
+        let provider = Provider::find(id).expect("a known check");
+        let mut quota = Quota::read(provider, self.observed, max_age, windows);
+        quota.accounts = accounts;
+        quota
+    }
 }
 
 pub(super) fn parse(

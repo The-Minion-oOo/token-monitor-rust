@@ -225,7 +225,7 @@ impl TrayApp {
         details: OverviewDetails<'_>,
     ) -> Option<Destination> {
         self.prepare_dashboard_overview(period, details, false)
-            .draw(ui, overview, self.benchmark, None, None, Default::default())
+            .draw(ui, overview, self.benchmark, None, Default::default())
     }
 
     pub(super) fn prepare_dashboard_overview(
@@ -324,7 +324,7 @@ impl TrayApp {
             }),
             rate_unit: self.home_settings.rate_unit(),
             home_sessions: Arc::clone(&self.home_sessions),
-            quota: self.codex_quota().cloned(),
+            quotas: self.limit_quotas(),
             history_summary,
             attribution,
             aliases: if standalone {
@@ -458,7 +458,8 @@ pub(super) struct OverviewFrame {
     velocity: crate::live_rate::Velocity,
     rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
-    quota: Option<super::limit_readings::Quota>,
+    /// The Codex and Claude Code limits.
+    quotas: [Option<super::limit_readings::Quota>; 2],
     history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.
@@ -498,7 +499,7 @@ impl PartialEq for OverviewFrame {
             velocity,
             rate_unit,
             home_sessions,
-            quota,
+            quotas,
             history_summary,
             attribution,
             aliases,
@@ -521,7 +522,7 @@ impl PartialEq for OverviewFrame {
             && self.velocity == *velocity
             && self.rate_unit == *rate_unit
             && self.home_sessions == *home_sessions
-            && self.quota == *quota
+            && self.quotas == *quotas
             && self.history_summary == *history_summary
             && self.attribution == *attribution
             && self.aliases == *aliases
@@ -538,7 +539,6 @@ impl OverviewFrame {
         overview: &mut Overview,
         benchmark: bool,
         preferences: Option<super::dashboard_window::Preferences>,
-        claude_quota: Option<super::codex_limits::claude::DashboardQuota>,
         pointer: super::dashboard_display_mode::PointerFrame,
     ) -> Option<Destination> {
         let show_velocity = preferences.is_none_or(|prefs| prefs.show_velocity);
@@ -662,15 +662,8 @@ impl OverviewFrame {
                     }
                 };
                 let wide = ui.available_width() > 930.0;
-                let limits = preferences.map(|prefs| {
-                    dashboard_limits::Panel::new(
-                        ui,
-                        self.quota.as_ref(),
-                        claude_quota,
-                        prefs,
-                        !wide,
-                    )
-                });
+                let limits = preferences
+                    .map(|prefs| dashboard_limits::Panel::new(ui, &self.quotas, prefs, !wide));
                 if benchmark && let Some(panel) = &limits {
                     panel.report(&mut overview.reported_limits);
                 }
@@ -766,7 +759,7 @@ impl OverviewFrame {
                         panel.draw(ui);
                     } else {
                         open_limits =
-                            home::limits(ui, self.quota.as_ref(), home::LimitDisplay::Default);
+                            home::limits(ui, self.quotas[0].as_ref(), home::LimitDisplay::Default);
                     }
                 };
                 let split = show_limits
