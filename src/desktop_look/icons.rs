@@ -146,6 +146,17 @@ const fn thin(path: &'static str) -> Icon {
     Icon(0.0, 24.0, 1.6, path)
 }
 pub(crate) const DEVICE: Icon = thin("M5 4h14v12H5zM2 20h20l-3-4H5z");
+pub(crate) const DEVICES: Icon = view(
+    2.0,
+    "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4",
+);
+/// Four window panes, drawn as wide lines.
+pub(crate) const WINDOWS: Icon = Icon(
+    0.0,
+    24.0,
+    9.2,
+    "M2 6.6h9.2M12.8 6.6h9.2M2 17.4h9.2M12.8 17.4h9.2",
+);
 pub(crate) const LINK: Icon = thin(
     "M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2",
 );
@@ -375,6 +386,8 @@ mod tests {
             ARROW_UP,
             ARROW_DOWN,
             DEVICE,
+            DEVICES,
+            WINDOWS,
             LINK,
             HOST,
             LINKED,

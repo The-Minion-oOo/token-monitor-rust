@@ -434,7 +434,7 @@ fn dashboard_history_report(
     }
 }
 
-fn dashboard_price(range: &super::RangeUsage<'_>) -> Option<(f64, u128, u128)> {
+pub(super) fn dashboard_price(range: &super::RangeUsage<'_>) -> Option<(f64, u128, u128)> {
     range.pricing.map(|pricing| {
         let total = pricing.tool_totals().into_iter().sum();
         let (usd, unpriced) = pricing.pricing_totals();

@@ -25,7 +25,7 @@ pub(in crate::windows) struct Feed {
 }
 
 impl Feed {
-    fn peers(&self) -> impl Iterator<Item = &DeviceSummary> {
+    pub fn peers(&self) -> impl Iterator<Item = &DeviceSummary> {
         self.devices
             .iter()
             .filter(|device| self.local_id.as_deref() != Some(&device.id))
@@ -116,7 +116,7 @@ impl Usage {
         }
     }
 
-    fn add(&mut self, usage: Option<&DeviceAccounting>) {
+    pub fn add(&mut self, usage: Option<&DeviceAccounting>) {
         self.sources += 1;
         let Some(usage) = usage else { return };
         self.reported += 1;
@@ -386,12 +386,10 @@ impl State {
         local: Usage,
         now: DateTime<Utc>,
     ) -> Usage {
-        let key = match period {
-            Period::Today => "today",
-            Period::Month => "month",
-            Period::AllTime => "allTime",
-            _ => return Usage::default(),
-        };
+        if period.derived().is_some() {
+            return Usage::default();
+        }
+        let key = period.hub_key();
         let Some(feed) = &self.feed else {
             return local;
         };

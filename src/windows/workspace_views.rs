@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 14] = [
+const VIEWS: [View; 15] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
     View::shown(Page::CodexLimits, Text::CodexLimits, icons::LIMITS),
     View::shown(Page::ClaudeLimits, Text::ClaudeLimits, icons::LIMITS),
@@ -19,6 +19,7 @@ const VIEWS: [View; 14] = [
     View::shown(Page::Models, Text::Models, icons::MODELS),
     View::shown(Page::Projects, Text::Projects, icons::PROJECTS),
     View::shown(Page::Sessions, Text::Sessions, icons::SESSIONS),
+    View::shown(Page::Devices, Text::DashboardDevices, icons::DEVICES),
     View::shown(Page::Trends, Text::Trends, icons::TRENDS),
     View::shown(Page::Dashboard, Text::Dashboard, icons::TRENDS),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
@@ -518,6 +519,7 @@ mod tests {
             Page::CodexLimits,
             Page::ClaudeLimits,
             Page::ToolLimits,
+            Page::Devices,
             Page::Trends,
             Page::ProviderStatus,
             Page::Plugins,

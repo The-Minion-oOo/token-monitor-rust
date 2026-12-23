@@ -263,7 +263,13 @@ impl TrayApp {
     }
 
     fn headline(&self, view: Page) -> Headline {
-        let usage = || self.period_headline(self.view_period(view));
+        let usage = || {
+            let local = self.period_headline(self.view_period(view));
+            match view {
+                Page::Devices => self.devices.headline(local),
+                _ => local,
+            }
+        };
         headline(
             view,
             Local::now().date_naive(),

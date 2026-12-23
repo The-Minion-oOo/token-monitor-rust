@@ -27,7 +27,7 @@ const UPLOAD_LABELS: [&str; 4] = [
     "Every 30 minutes",
 ];
 const CONFIRM_FOR: Duration = Duration::from_secs(3);
-const AGE_REFRESH: Duration = Duration::from_secs(30);
+pub(in crate::windows) const AGE_REFRESH: Duration = Duration::from_secs(30);
 
 /// Which device list to show.
 #[derive(Clone, Copy)]
@@ -607,10 +607,16 @@ fn age(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
     }
 }
 
+pub(in crate::windows) fn synced(
+    at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    language: Language,
+) -> String {
+    language.fill("Synced {age}", &[("age", &age(at, now, language))])
+}
+
 fn presence(device: &DeviceSummary, local: bool, now: DateTime<Utc>, language: Language) -> String {
-    let synced = device
-        .received_at
-        .map(|at| language.fill("Synced {age}", &[("age", &age(at, now, language))]));
+    let synced = device.received_at.map(|at| synced(at, now, language));
     match (synced, device.stale) {
         (None, _) if local => language.phrase("Not uploaded yet").to_owned(),
         (Some(synced), true) => format!("{} · {synced}", language.phrase("Offline")),

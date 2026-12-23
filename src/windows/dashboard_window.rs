@@ -1076,6 +1076,13 @@ impl Window {
             .map(|(_, ready)| Arc::clone(ready))
     }
 
+    /// The devices of the Hub on this computer, read at most once a second.
+    pub(super) fn hub_devices(&mut self, hub: &crate::hub::Hub) -> DeviceFeed {
+        self.hosted_feed(Instant::now(), chrono::Utc::now(), || {
+            hub.dashboard_inventory()
+        })
+    }
+
     fn hosted_feed(
         &mut self,
         now: Instant,
@@ -1128,9 +1135,7 @@ impl Window {
             self.hosted_devices = None;
             feed
         } else if let Some(hub) = hosted {
-            let feed = self.hosted_feed(Instant::now(), chrono::Utc::now(), || {
-                hub.dashboard_inventory()
-            });
+            let feed = self.hub_devices(hub);
             ctx.request_repaint_after(Duration::from_secs(1));
             Some(feed)
         } else {

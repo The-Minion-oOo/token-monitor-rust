@@ -37,6 +37,7 @@ mod dashboard_window;
 mod dashboard_work;
 mod date_control;
 mod detail_tokens;
+mod devices;
 mod edge_dock;
 mod export;
 pub(crate) mod file_picker;
@@ -83,7 +84,7 @@ use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{self, PageAction as PluginPageAction};
 use crate::desktop_ui::{compact_tokens, format_tokens, icon_pixels};
 use crate::history::{History, SessionDay, SessionDayError};
-use crate::hub::{self, Hub, HubSettings};
+use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
 use crate::projects::{ProjectHeadline, ProjectRange, ProjectReport};
 use crate::session_history::{GroupKind, SessionIndex, SessionPeriod, SessionRange};
@@ -168,6 +169,7 @@ enum Action {
     Language(Language),
     Subscriptions(Option<NaiveDate>, Option<serde_json::Value>),
     Dashboard,
+    Devices,
     Trends,
     OpenDashboardWindow,
     CloseDashboardWindow,
@@ -602,6 +604,7 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     };
                     Action::Overview(period)
                 }
+                "devices" => Action::Devices,
                 "trends" => Action::Trends,
                 "dashboard-window" => Action::OpenDashboardWindow,
                 "dashboard-window-close" => Action::CloseDashboardWindow,
@@ -1283,6 +1286,26 @@ enum Period {
 }
 
 impl Period {
+    /// The Hub's name for a range that every device reports as a whole.
+    fn hub_key(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Month => "month",
+            _ => "allTime",
+        }
+    }
+
+    /// The range to add up from the days that another device reported.
+    fn derived(self) -> Option<DerivedRange> {
+        match self {
+            Self::Yesterday => Some(DerivedRange::Yesterday),
+            Self::Week => Some(DerivedRange::Week),
+            Self::Last7 => Some(DerivedRange::Last7),
+            Self::Last30 => Some(DerivedRange::Last30),
+            Self::Today | Self::Month | Self::AllTime => None,
+        }
+    }
+
     const HOME: [Self; 7] = [
         Self::Today,
         Self::Yesterday,
@@ -1573,6 +1596,7 @@ enum Page {
     TopUps,
     Dashboard,
     Trends,
+    Devices,
     #[serde(other)]
     Settings,
 }
@@ -2189,6 +2213,7 @@ struct TrayApp {
     release_check: release_check::Settings,
     support_report: support_report::Panel,
     workspace_views: workspace_views::Settings,
+    devices: devices::View,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
     switcher: footer::Switcher,
@@ -2368,6 +2393,7 @@ impl TrayApp {
             advanced_settings,
             release_check: release_check::Settings::open(&state_root, options.benchmark),
             support_report: support_report::Panel::default(),
+            devices: devices::View::default(),
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing: Arc::clone(&billing),
             page: Page::Usage,
@@ -2976,16 +3002,10 @@ impl TrayApp {
         let shares_detail = self.dashboard_window.shares_detail(self.detail_view);
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
-                let derived = match period {
-                    Period::Yesterday => Some(hub::history::dashboard::DerivedRange::Yesterday),
-                    Period::Week => Some(hub::history::dashboard::DerivedRange::Week),
-                    Period::Last7 => Some(hub::history::dashboard::DerivedRange::Last7),
-                    Period::Last30 => Some(hub::history::dashboard::DerivedRange::Last30),
-                    _ => None,
-                };
-                let external = self
-                    .hub_receiver
-                    .dashboard_history(derived.is_some() && !scope.uses_hosted_hub(), ctx);
+                let derived = period.derived();
+                let needed = derived.is_some() && !scope.uses_hosted_hub();
+                let needed = needed || self.devices_need_history();
+                let external = self.hub_receiver.dashboard_history(needed, ctx);
                 let local = if scope.local_usage() {
                     self.dashboard_device_accounting(period, derived)
                 } else {
@@ -3070,9 +3090,8 @@ impl TrayApp {
         } else if let Some(query) = self.dashboard_window.trend_query() {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let today = Local::now().date_naive();
-                let external = self
-                    .hub_receiver
-                    .dashboard_history(!scope.uses_hosted_hub(), ctx);
+                let needed = !scope.uses_hosted_hub() || self.devices_need_history();
+                let external = self.hub_receiver.dashboard_history(needed, ctx);
                 let source = if scope.uses_hosted_hub() {
                     self.dashboard_window.dashboard_hosted_history()
                 } else {
@@ -4291,6 +4310,10 @@ impl eframe::App for TrayApp {
                     self.set_page(Page::Dashboard, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::Devices => {
+                    self.set_page(Page::Devices, ctx);
+                    self.set_visible(ctx, true);
+                }
                 Action::Trends => {
                     self.set_page(Page::Trends, ctx);
                     self.set_visible(ctx, true);
@@ -4534,6 +4557,9 @@ impl eframe::App for TrayApp {
                 if self.page != page {
                     return;
                 }
+                if page == Page::Devices {
+                    self.read_devices(ui.ctx());
+                }
                 if page != Page::Settings {
                     self.headline_ui(ui, view);
                     if self.back_row(ui) {
@@ -4609,6 +4635,10 @@ impl eframe::App for TrayApp {
                             }
                             None => {}
                         }
+                        return;
+                    }
+                    Page::Devices => {
+                        self.devices_ui(ui);
                         return;
                     }
                     Page::Trends => {

@@ -209,7 +209,7 @@ fn system_memory() -> Option<[f64; 2]> {
         .then(|| [status.ullTotalPhys, status.ullAvailPhys].map(megabytes))
 }
 
-fn os_version() -> Option<[u64; 3]> {
+pub(super) fn os_version() -> Option<[u64; 3]> {
     let mut info = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()

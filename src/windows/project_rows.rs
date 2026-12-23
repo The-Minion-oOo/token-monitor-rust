@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::ops::Range;
 
 const BAR_HEIGHT: f32 = 6.0;
-const ROW_FOOTER: f32 = 13.0;
+pub(super) const ROW_FOOTER: f32 = 15.0;
 
 pub(super) fn row_height(ui: &Ui) -> f32 {
     heading_height(ui) + ui.spacing().item_spacing.y + BAR_HEIGHT + ROW_FOOTER
@@ -22,7 +22,8 @@ pub(super) struct Row<'a> {
     pub(super) title: &'a str,
     /// A short tag after the name.
     pub(super) badge: Option<&'a str>,
-    pub(super) tokens: u64,
+    /// `None` when the device did not report the range.
+    pub(super) tokens: Option<u64>,
     pub(super) cost: &'a str,
     pub(super) expanded: bool,
     pub(super) quiet: bool,
@@ -37,11 +38,15 @@ impl Row<'_> {
     pub(super) fn show(self, ui: &mut Ui, key: impl Hash + std::fmt::Debug) -> Response {
         const TEXT: f32 = 18.0;
         let look = Look::of(ui);
+        // One step larger than the text around it.
+        let size = TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0;
         let width = ui.available_width().max(0.0);
         let mode = detail_tokens::Mode::read(ui);
         let main = if self.quiet { look.muted } else { look.text };
-        let count = mode.count(self.tokens, desktop_locale::language(ui));
-        let count = RichText::new(count).color(main);
+        let language = desktop_locale::language(ui);
+        let count = self.tokens.map(|tokens| mode.count(tokens, language));
+        let count = count.unwrap_or_else(|| "—".into());
+        let count = RichText::new(count).size(size).color(main);
         let cost = RichText::new(self.cost).small().color(look.muted);
         let measure = |ui: &Ui, text: RichText| {
             egui::WidgetText::from(text)
@@ -88,7 +93,7 @@ impl Row<'_> {
         let tag = badge.as_ref().map_or(0.0, |badge| badge.size().x + 18.0);
         let mut name = head.with_min_x((head.left() + TEXT).min(metrics_left));
         name.max.x = (metrics_left - ui.spacing().item_spacing.x - tag).max(name.left());
-        let title = RichText::new(self.title).color(main);
+        let title = RichText::new(self.title).size(size).color(main);
         overflow_text::inside(ui, name, title.clone());
         if let Some(badge) = badge {
             let left = name.left() + measure(ui, title).min(name.width()) + 8.0;
@@ -115,8 +120,8 @@ impl Row<'_> {
             count = count.sense(egui::Sense::click());
         }
         let count = metrics.add(count);
-        if mode.enabled() {
-            mode.decorate(&metrics, count, || format_tokens(self.tokens))
+        if let Some(tokens) = self.tokens.filter(|_| mode.enabled()) {
+            mode.decorate(&metrics, count, || format_tokens(tokens))
                 .on_hover_text(mode.hint());
         }
         metrics.add(egui::Label::new(cost).truncate().selectable(false));
@@ -131,7 +136,7 @@ impl Row<'_> {
             look,
         );
         if !self.expanded {
-            draw_rule(ui, track.x_range(), track.bottom() + 8.0);
+            draw_rule(ui, track.x_range(), track.bottom() + 10.0);
         }
         if row.has_focus() {
             let ring = egui::Stroke::new(1.0, look.tint(look.accent, 0.5));
@@ -159,7 +164,7 @@ pub(super) fn show(
         icon: icons::PROJECTS,
         title,
         badge: None,
-        tokens,
+        tokens: Some(tokens),
         cost: estimate,
         expanded: selected,
         quiet: false,
@@ -173,7 +178,7 @@ pub(super) fn show(
     .show(ui, &project.key)
 }
 
-pub(super) fn draw_rule(ui: &Ui, width: egui::Rangef, y: f32) {
+pub(super) fn draw_rule(ui: &Ui, width: impl Into<egui::Rangef>, y: f32) {
     ui.painter()
         .hline(width, y, egui::Stroke::new(1.0, Look::of(ui).line(0.06)));
 }
@@ -495,7 +500,7 @@ mod tests {
     fn viewport_skips_large_hidden_project_and_share_lists() {
         let viewport = Viewport::new(60.0, 25.0, 10_000, Some((200, 1_000)));
         assert_eq!(viewport.row_top(200), 12_000.0);
-        assert_eq!(viewport.detail_row_top(200, 0), 12_047.0);
+        assert_eq!(viewport.detail_row_top(200, 0), 12_045.0);
         assert_eq!(viewport.row_top(201), 37_060.0);
         assert_eq!(viewport.height(), 625_000.0);
         let before = 1_000.0..1_500.0;

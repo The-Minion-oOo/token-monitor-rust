@@ -411,6 +411,7 @@ impl MenuCommands {
         views.append(&item("Projects", || Action::Projects(ProjectRange::Today)))?;
         views.append(&item("Sessions", || Action::Sessions))?;
         views.append(&item("Limits", || Action::CodexLimits))?;
+        views.append(&item("Devices", || Action::Devices))?;
         views.append(&item("Trends", || Action::Trends))?;
         views.append(&item("Status", || Action::ProviderStatus))?;
         let display = Submenu::new("Tray Display", true);
@@ -833,8 +834,8 @@ mod tests {
             let submenu = unsafe { GetSubMenu(root, 1) };
             assert_eq!(unsafe { GetMenuItemCount(root) }, expected_count);
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
-            (0..7)
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
+            (0..8)
                 .map(|index| unsafe { GetMenuItemID(submenu, index) })
                 .collect::<Vec<_>>()
         };
@@ -847,7 +848,7 @@ mod tests {
                 .iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            7
+            8
         );
         let rows = (1..=5)
             .map(|index| MenuItem::new(format!("Readout {index}"), false, None))
@@ -874,6 +875,7 @@ mod tests {
                         | ("Projects", Action::Projects(ProjectRange::Today))
                         | ("Sessions", Action::Sessions)
                         | ("Limits", Action::CodexLimits)
+                        | ("Devices", Action::Devices)
                         | ("Trends", Action::Trends)
                         | ("Status", Action::ProviderStatus)
                 ),
@@ -889,6 +891,7 @@ mod tests {
                 "Projects",
                 "Sessions",
                 "Limits",
+                "Devices",
                 "Trends",
                 "Status"
             ]

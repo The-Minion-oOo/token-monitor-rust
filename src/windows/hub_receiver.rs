@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub(super) use sync_view::{Devices, online};
+pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
