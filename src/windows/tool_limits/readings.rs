@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::{Error, Source};
 use crate::windows::hub_receiver::AccountIdentity;
+use crate::windows::limit_readings::Window;
 
 mod cloud;
 mod coding;
@@ -24,6 +25,26 @@ pub(super) struct Reading {
     pub minutes: Option<f64>,
     pub detail: Option<String>,
     pub account: Option<AccountIdentity>,
+}
+
+impl Reading {
+    /// The reading as the dock, the bubble and the tray show it.
+    pub fn window(&self) -> Window {
+        let (used, amount) = match &self.amount {
+            Amount::Used(used) => (Some(*used), None),
+            Amount::Unlimited => (None, Some("∞".into())),
+            Amount::NoKeyCap => (None, None),
+            Amount::QuotaUnits(total) => (None, Some(total.clone())),
+            Amount::Balance { currency, total } => (None, Some(format!("{currency} {total}"))),
+        };
+        Window::named(
+            self.label.clone(),
+            self.minutes,
+            used,
+            amount,
+            self.resets_at,
+        )
+    }
 }
 
 #[derive(Debug, PartialEq)]

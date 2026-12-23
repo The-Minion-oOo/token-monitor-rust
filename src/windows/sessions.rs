@@ -1325,7 +1325,7 @@ fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
     }
 }
 
-fn cache_hit_label(tokens: Tokens) -> Option<String> {
+pub(super) fn cache_hit_label(tokens: Tokens) -> Option<String> {
     let input = u128::from(tokens.input);
     let read = u128::from(tokens.cache_read);
     let write = u128::from(tokens.cache_write);

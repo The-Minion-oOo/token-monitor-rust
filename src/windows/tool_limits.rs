@@ -8,7 +8,7 @@ mod tests;
 mod third_party;
 mod web;
 
-use chrono::{Local, Utc};
+use chrono::{Local, TimeDelta, Utc};
 use eframe::egui::{self, Context, Ui};
 use std::sync::{
     Arc,
@@ -21,6 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
+use super::limit_readings::{self, Quota};
 use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, limit_settings, usage_bar};
 use readings::{Amount, Reading, Snapshot};
 
@@ -91,6 +92,14 @@ impl Provider {
                 .map_or(self.id, |(vendor, _)| vendor),
         }
     }
+}
+
+/// The id, label and Vendor Colors row of a provider.
+pub(super) fn provider(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    PROVIDERS
+        .iter()
+        .find(|provider| provider.id == id)
+        .map(|provider| (provider.id, provider.label, provider.vendor()))
 }
 
 const PROVIDERS: &[Provider] = &[
@@ -405,6 +414,8 @@ pub(super) struct Limits {
     task: Option<Task>,
     result: Option<Result<Snapshot, Error>>,
     reported_accounts: Option<Vec<String>>,
+    /// The latest reading of each provider for the desktop surfaces. It outlives the page.
+    recent: Vec<Quota>,
 }
 
 struct Task {
@@ -506,9 +517,31 @@ impl Limits {
             Err(TryRecvError::Disconnected) => Err(Error::Unavailable),
         };
         if !task.cancelled.load(Ordering::Relaxed) {
+            if let Ok(snapshot) = &result {
+                self.remember(snapshot);
+            }
             self.result = Some(result);
         }
         self.task = None;
+    }
+
+    fn remember(&mut self, snapshot: &Snapshot) {
+        let provider = limit_readings::Provider::find(PROVIDERS[self.selected].id);
+        let Some(provider) = provider else { return };
+        let windows = snapshot.rows.iter().map(Reading::window);
+        let quota = Quota::new(
+            provider,
+            snapshot.observed,
+            TimeDelta::from_std(FRESH_FOR).unwrap(),
+            windows,
+            Utc::now(),
+        );
+        self.recent.retain(|quota| quota.provider != provider);
+        self.recent.extend(quota);
+    }
+
+    pub(super) fn recent(&self) -> &[Quota] {
+        &self.recent
     }
 
     pub fn finishing_on_quit(&mut self, ctx: &Context) -> bool {

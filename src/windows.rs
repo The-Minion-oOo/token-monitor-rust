@@ -47,6 +47,7 @@ mod http;
 mod hub_receiver;
 mod installed_tools;
 mod launch;
+mod limit_readings;
 mod limit_settings;
 mod model_chart;
 mod model_settings;
@@ -69,6 +70,7 @@ mod startup;
 mod subscriptions;
 mod support_report;
 mod surface;
+mod surface_facts;
 mod sync_settings;
 mod theme;
 mod token_rate;
@@ -104,6 +106,7 @@ use appearance::{Palette, TextSize, muted};
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
+use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search_field::SearchField;
@@ -1138,9 +1141,9 @@ enum BenchmarkEvent {
         rows: Vec<String>,
     },
     DockReadouts {
-        rail: [String; 3],
-        cards: [Vec<String>; 3],
-        order: [&'static str; 3],
+        rail: Vec<String>,
+        cards: Vec<Vec<String>>,
+        order: Vec<&'static str>,
     },
     DockPlacement {
         bounds: [i32; 4],
@@ -2186,6 +2189,10 @@ struct TrayApp {
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
+    /// The local Claude Code reading while a dashboard or a desktop surface uses it.
+    claude_quota: Option<codex_limits::claude::DashboardQuota>,
+    /// The limits and live rate the desktop surfaces last drew.
+    surface_readings: (Vec<Quota>, Option<live_rate::Reading>),
     quota_enabled: bool,
     limit_settings: limit_settings::Settings,
     codex_limits: codex_limits::Limits,
@@ -2355,7 +2362,7 @@ impl TrayApp {
             move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
         );
         let quota_enabled = limits.codex
-            && (home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled());
+            && (home_settings.show_limits() || tray.shows_quota() || edge_dock.wants()[0]);
         if quota_enabled {
             collector.set_tray_quota(true);
         }
@@ -2369,6 +2376,8 @@ impl TrayApp {
             shortcuts,
             startup,
             quota: None,
+            claude_quota: None,
+            surface_readings: Default::default(),
             quota_enabled,
             limit_settings,
             codex_limits,
@@ -2567,6 +2576,29 @@ impl TrayApp {
         if !matches!(missing, ModelWatch::Off) {
             self.collector.request_models(missing);
         }
+    }
+
+    /// The limits already read by Home, the limits pages or a local file.
+    fn limit_readings(&self) -> Vec<Quota> {
+        let now = Utc::now();
+        let saved = self.limit_settings.saved();
+        let codex = self
+            .codex_limits
+            .reading(now)
+            .or_else(|| Quota::local_codex(self.quota.as_ref()?, now));
+        let claude = self
+            .claude_limits
+            .reading(now)
+            .or_else(|| self.claude_quota?.quota(now));
+        let tools = self.tool_limits.recent().iter();
+        [
+            codex.filter(|_| saved.codex),
+            claude.filter(|_| saved.claude),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(tools.filter(|quota| quota.until > now).cloned())
+        .collect()
     }
 
     fn usage_freshness(&self) -> export::Freshness {
@@ -2844,6 +2876,7 @@ impl TrayApp {
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
             || self.dashboard_window.needs_flow_rate()
+            || self.edge_dock.wants()[2]
             || (visible && overview);
         if live_rate != self.live_rate_enabled {
             self.live_rate_enabled = live_rate;
@@ -3568,7 +3601,7 @@ impl TrayApp {
         let enabled = self.limit_settings.saved().codex
             && (self.home_settings.show_limits()
                 || self.tray.shows_quota()
-                || self.edge_dock.enabled()
+                || self.edge_dock.wants()[0]
                 || self.dashboard_window.show_limits());
         if enabled != self.quota_enabled {
             self.quota_enabled = enabled;
@@ -4423,8 +4456,11 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
-        self.dashboard_window
-            .sync_claude_limits(ctx, self.limit_settings.saved().claude);
+        self.claude_quota = self.dashboard_window.sync_claude_limits(
+            ctx,
+            self.limit_settings.saved().claude,
+            self.edge_dock.wants()[1],
+        );
         if !self.quitting
             && self.view_visible(ctx)
             && let Some(limits) = self.limits(self.page)
@@ -4488,6 +4524,16 @@ impl eframe::App for TrayApp {
                         || billing,
                 ),
         );
+        let fresh = self.usage_freshness();
+        let readings = (
+            self.limit_readings(),
+            self.live_rate.reading(Instant::now()),
+        );
+        if self.surface_readings != readings {
+            self.surface_readings = readings;
+            self.edge_dock.invalidate();
+        }
+        let (quotas, rate) = &self.surface_readings;
         let usage = || {
             UsageView::current(
                 Local::now().date_naive(),
@@ -4509,14 +4555,15 @@ impl eframe::App for TrayApp {
             }
             readout
         });
+        let facts = || surface_facts::Facts {
+            usage: usage(),
+            fresh,
+            retained_days: &self.retained_history_days,
+            quotas,
+            rate: *rate,
+        };
         self.edge_dock
-            .update(ctx, currency, self.appearance.text_size(), || {
-                (
-                    snapshot,
-                    self.recent_models.as_ref().map(|reports| &reports.today),
-                    self.quota,
-                )
-            });
+            .update(ctx, currency, self.appearance.text_size(), facts);
         if self.tray.update(ctx, currency, self.quota, usage) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),

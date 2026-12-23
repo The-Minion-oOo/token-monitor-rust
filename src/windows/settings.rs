@@ -359,7 +359,8 @@ impl TrayApp {
                         update_quota
                     }
                     WindowSection::EdgeDock => {
-                        let update_quota = self.edge_dock.ui(ui, self.quota);
+                        let update_quota =
+                            self.edge_dock.ui(ui, self.quota, &self.limit_readings());
                         self.tray.sync_dock(&self.edge_dock);
                         update_quota
                     }

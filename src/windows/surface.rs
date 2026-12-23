@@ -265,6 +265,74 @@ pub(super) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
     unsafe { EndPaint(window, &paint) };
 }
 
+/// A picture in memory for the same drawing code as a window.
+#[cfg(test)]
+pub(super) struct Canvas {
+    pub dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+#[cfg(test)]
+impl Canvas {
+    pub fn new(width: i32, height: i32) -> Option<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = null_mut();
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                previous: SelectObject(dc, bitmap),
+                pixels: pixels.cast(),
+                width,
+                height,
+            })
+        }
+    }
+
+    /// Blue, green, red and an unused byte for each pixel, from the top row.
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.pixels, (self.width * self.height * 4) as usize)
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
 fn colorref(color: Color32) -> COLORREF {
     u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
 }
@@ -376,8 +444,47 @@ pub(super) fn text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Draws off screen and returns RGB pixels. Set `TOKEN_MONITOR_PICTURES` to
+    /// a folder to keep the picture as well.
+    pub(in crate::windows) fn picture(
+        name: &str,
+        (width, height): (i32, i32),
+        draw: impl FnOnce(HDC),
+    ) -> Vec<[u8; 3]> {
+        let canvas = Canvas::new(width, height).unwrap();
+        draw(canvas.dc);
+        let pixels: Vec<_> = canvas
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[b, g, r, _]| [r, g, b])
+            .collect();
+        if let Some(folder) = std::env::var_os("TOKEN_MONITOR_PICTURES") {
+            let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+            image::save_buffer(
+                path,
+                pixels.as_flattened(),
+                width as u32,
+                height as u32,
+                image::ColorType::Rgb8,
+            )
+            .unwrap();
+        }
+        pixels
+    }
+
+    /// GDI and USER objects held by this process.
+    pub(in crate::windows) fn handles() -> [u32; 2] {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        [GR_GDIOBJECTS, GR_USEROBJECTS]
+            .map(|kind| unsafe { GetGuiResources(GetCurrentProcess(), kind) })
+    }
 
     #[test]
     fn saved_display_follows_the_target_through_source_renumbering() {

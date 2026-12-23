@@ -120,3 +120,88 @@ pub(super) fn edit<const N: usize>(
     }
     movement
 }
+
+/// A list to reorder by dragging or with the arrow keys. Clicking a name shows
+/// its options below it.
+pub(super) fn compose<T>(
+    ui: &mut Ui,
+    salt: &str,
+    items: &mut Vec<T>,
+    name: impl Fn(&T) -> &'static str,
+    mut options: impl FnMut(&mut Ui, &mut T),
+) {
+    let id = ui.make_persistent_id(salt);
+    let mut open: Option<usize> = ui.data(|data| data.get_temp(id)).flatten();
+    let mut moved = None;
+    let mut dropped = None;
+    let mut removed = None;
+    let mut centers = Vec::new();
+    let mut handles = Vec::new();
+    let filter = egui::EventFilter {
+        vertical_arrows: true,
+        ..Default::default()
+    };
+    for index in 0..items.len() {
+        ui.push_id(index, |ui| {
+            let label = name(&items[index]);
+            let row = ui.horizontal(|ui| {
+                let handle = grip(ui, &format!("Reorder {label}"));
+                handles.push(handle.id);
+                if handle.clicked() {
+                    handle.request_focus();
+                }
+                if handle.has_focus() {
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(handle.id, filter));
+                    let pressed =
+                        |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+                    if pressed(egui::Key::ArrowUp) && index > 0 {
+                        moved = Some((index, index - 1));
+                    } else if pressed(egui::Key::ArrowDown) && index + 1 < items.len() {
+                        moved = Some((index, index + 1));
+                    }
+                }
+                if handle.drag_stopped() {
+                    let at = ui.input(|input| input.pointer.latest_pos());
+                    dropped = at.map(|at| (index, at.y));
+                }
+                if ui.selectable_label(open == Some(index), label).clicked() {
+                    open = (open != Some(index)).then_some(index);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let remove = ui.small_button("✕").on_hover_text("Remove");
+                    remove.widget_info(|| {
+                        let text = format!("Remove {label}");
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text)
+                    });
+                    if remove.clicked() {
+                        removed = Some(index);
+                    }
+                });
+            });
+            centers.push(row.response.rect.center().y);
+            if open == Some(index) {
+                ui.indent("options", |ui| options(ui, &mut items[index]));
+            }
+        });
+    }
+    if let Some((from, y)) = dropped {
+        let above = |(index, center): (usize, &f32)| index != from && *center < y;
+        moved = Some((
+            from,
+            centers.iter().enumerate().filter(|row| above(*row)).count(),
+        ));
+    }
+    if let Some((from, to)) = moved.filter(|(from, to)| from != to) {
+        let item = items.remove(from);
+        items.insert(to, item);
+        open = None;
+        if dropped.is_none() {
+            ui.memory_mut(|memory| memory.request_focus(handles[to]));
+        }
+    }
+    if let Some(index) = removed {
+        items.remove(index);
+        open = None;
+    }
+    ui.data_mut(|data| data.insert_temp(id, open));
+}

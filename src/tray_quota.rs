@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-const MAX_AGE: TimeDelta = TimeDelta::minutes(15);
+pub const MAX_AGE: TimeDelta = TimeDelta::minutes(15);
 const MAX_FILES: usize = 8;
 const MAX_TAIL: u64 = 192 * 1024;
 

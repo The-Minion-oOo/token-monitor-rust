@@ -818,8 +818,14 @@ impl Window {
         }
     }
 
-    pub(super) fn sync_claude_limits(&mut self, ctx: &Context, enabled: bool) {
-        let active = enabled && self.show_limits();
+    /// `wanted` keeps the local reading going for a desktop surface.
+    pub(super) fn sync_claude_limits(
+        &mut self,
+        ctx: &Context,
+        enabled: bool,
+        wanted: bool,
+    ) -> Option<DashboardQuota> {
+        let active = enabled && (wanted || self.show_limits());
         let current = self.claude_source.sync(ctx, active);
         let mut content = self.content.lock().expect("Dashboard content");
         if content.claude_quota != current {
@@ -828,6 +834,7 @@ impl Window {
                 ctx.request_repaint_of(id());
             }
         }
+        current
     }
 
     pub(super) fn set_limit_provider_order(&mut self, ctx: &Context, preferred: Option<Provider>) {

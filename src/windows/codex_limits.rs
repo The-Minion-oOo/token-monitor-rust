@@ -5,6 +5,7 @@ pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
+use super::limit_readings::{Provider, Quota, Window};
 use super::{BenchmarkEvent, emit_benchmark, home, limit_settings, proxy};
 use crate::desktop_plugins::QuotaReading;
 use crate::usage::Tool;
@@ -509,6 +510,22 @@ impl Limits {
             reset,
             remaining: 100.0 - session.used,
         })
+    }
+
+    /// The loaded windows for the desktop surfaces, without starting a read.
+    pub(super) fn reading(&self, now: DateTime<Utc>) -> Option<Quota> {
+        let State::Loaded(reading) = &self.state else {
+            return None;
+        };
+        let snapshot = &reading.snapshot;
+        let windows = snapshot.windows.iter().map(|window| {
+            Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
+        });
+        let provider = match self.source {
+            Source::Codex => Provider::CODEX,
+            Source::Claude => Provider::CLAUDE,
+        };
+        Quota::new(provider, snapshot.checked, self.max_age(), windows, now)
     }
 
     /// A reading stays on screen until the next timed read has had a minute to finish.
