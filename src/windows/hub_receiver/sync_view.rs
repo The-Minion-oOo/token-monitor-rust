@@ -914,14 +914,13 @@ mod tests {
         assert!(!receiver.is_client() && receiver.connection.is_none());
     }
 
-    /// Whether a summary was built and handed to the sender.
     fn offer(receiver: &mut Receiver, version: Option<u64>, complete: bool) -> bool {
+        offer_summary(receiver, version, Summary::new(complete, false, true))
+    }
+
+    /// Whether a summary was built and handed to the sender.
+    fn offer_summary(receiver: &mut Receiver, version: Option<u64>, summary: Summary) -> bool {
         let mut sent = false;
-        let summary = if complete {
-            Summary::Complete
-        } else {
-            Summary::TodayOnly
-        };
         receiver.offer_usage(version, summary, None, |device, _, _| {
             sent = true;
             Offer::new(
@@ -971,9 +970,17 @@ mod tests {
         assert!(!offer(&mut receiver, Some(9), false));
         let until = receiver.totals_due.unwrap();
         assert!(until <= Instant::now() + super::super::TOTALS_WAIT);
+        assert_eq!(receiver.next_offer(Instant::now()), Some(until));
         receiver.totals_due = Some(Instant::now());
         assert!(offer(&mut receiver, Some(9), false));
         assert!(offer(&mut receiver, Some(10), true));
+
+        // A Hub that connects again within the slot waits for the scans, not for the slot.
+        receiver.uploaded.as_mut().unwrap().epoch += 1;
+        assert!(!offer(&mut receiver, Some(11), false));
+        assert!(receiver.totals_due < receiver.upload_due());
+        assert_eq!(receiver.next_offer(Instant::now()), receiver.totals_due);
+        assert!(offer(&mut receiver, Some(11), true));
 
         // New prices or sources start the scans again while the app runs.
         receiver.set_upload_minutes(0);
@@ -981,10 +988,15 @@ mod tests {
         assert!(offer(&mut receiver, Some(12), true));
         assert!(receiver.totals_due.is_none());
 
+        // With This Month and All Time there is nothing to wait for.
+        let partial = Summary::new(false, true, true);
+        assert!(offer_summary(&mut receiver, Some(13), partial));
+        assert!(offer(&mut receiver, Some(14), true));
+
         // Turning a sharing choice off is never held back.
         restart(&mut receiver);
         receiver.cancel_upload();
-        assert!(offer(&mut receiver, Some(13), false));
+        assert!(offer(&mut receiver, Some(15), false));
     }
 
     #[test]

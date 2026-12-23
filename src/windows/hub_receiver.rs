@@ -121,6 +121,16 @@ pub(super) enum Summary {
     TodayOnly,
 }
 
+impl Summary {
+    pub(super) fn new(complete: bool, month: bool, all_time: bool) -> Self {
+        match (complete, month && all_time) {
+            (true, _) => Self::Complete,
+            (false, true) => Self::Partial,
+            (false, false) => Self::TodayOnly,
+        }
+    }
+}
+
 /// The last usage summary sent, with its connection and sharing choices.
 #[derive(Clone, Copy)]
 struct Uploaded {
@@ -429,6 +439,13 @@ impl Receiver {
             .filter(|due| *due > Instant::now())
     }
 
+    /// When the next summary can go out: at the chosen frequency, or once the wait for missing
+    /// totals ends.
+    fn next_offer(&self, now: Instant) -> Option<Instant> {
+        let totals = self.totals_due.filter(|due| *due > now);
+        self.upload_due().into_iter().chain(totals).min()
+    }
+
     pub(super) fn remove_remote(&mut self, device: String) {
         if device == LOCAL_DEVICE_ID
             || self.state.status != Status::Connected
@@ -449,8 +466,7 @@ impl Receiver {
 
     pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
         let now = Instant::now();
-        let first = self.totals_due.filter(|due| *due > now);
-        if let Some(due) = self.upload_due().or(first) {
+        if let Some(due) = self.next_offer(now) {
             ctx.request_repaint_after(due.saturating_duration_since(now));
         }
         let mut lost_title_owner = None;
