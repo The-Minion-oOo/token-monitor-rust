@@ -26,15 +26,21 @@ Some tools keep usage in SQLite or in a folder the scanner only looks for inside
 | ZCode | `db.sqlite` and project logs |
 | Zed | `threads.db` |
 
-A copy includes the database and its write-ahead log, so recent rows are counted before the tool checkpoints them. I copy the database first and the log second, then compare both with how they looked before. Rows added to the same log are fine, because SQLite ignores a partly copied transaction. If the database itself changed or the log started over, I copy again, up to three times. After that, or with an unfinished rollback journal, the last good copy stays in use until the next check. An empty, damaged or unreadable database is skipped.
+A copy includes the database and its write-ahead log, so recent rows are counted before the tool checkpoints them. I copy the database first and the log second, then compare both with how they looked before. Rows added to the same log are fine, because SQLite ignores a partly copied transaction. If the database itself changed or the log started over, I copy again, up to three times. After that, with an unfinished rollback journal, or when the file can't be read, the last good copy stays in use until the next check. An empty file, or one that isn't a SQLite database, is skipped.
 
 - Copies are checked every five minutes, when the running distributions change, and when you select **Refresh**. If nothing changed, nothing is copied and the last scanner report is used again.
-- Each Linux home can use up to 1 GiB of copies, and each tool up to 65,536 files and folders. A tool that doesn't fit is left out, and Home names it: **Too large to copy from WSL, so not counted**. Claude is copied last.
+- Each Linux home can use up to 1 GiB of copies, and each tool up to 65,536 files and folders. A tool that doesn't fit is left out, and Home names it: **Too large to copy from WSL, so not counted**. If only OpenCode's older message files don't fit, its database still counts and Home names the message files. Claude is copied last. If only Claude Desktop doesn't fit, Claude Code still counts from its own logs.
 - Claude Code's logs are read in place unless Claude Desktop has sessions too, or OpenCode ran some of them. The scanner drops those repeats only when it reads both tools together. If Claude doesn't fit beside OpenCode, I leave OpenCode out, so a session never counts twice.
-- If the scanner can't read a copy, the last report from the same day stays in use. Without one, Home shows **Could not read some WSL usage, so totals may be low.** A scan that failed slowly is tried again after five minutes or on **Refresh**.
-- The app checks that a distribution is running before each home and tool, before each database copy and after a read error. It stops with that distribution as soon as it isn't running.
+- Between two copies, a session that OpenCode just started can already be in Claude Code's logs and be saved in the daily history under Claude. When the next copy shows that OpenCode ran it, the history drops the Claude entry on every day it records again, which is about the last month. If OpenCode is left out later, the Claude entry replaces OpenCode's in the same way.
+- Home also names a tool when a file has no copy at all: **Could not copy every file from WSL, so totals may be low**. That covers a database that was busy the first time, a full disk, a name Windows can't hold, and a path too long for SQLite. I keep the copied folder names short to leave room for the path.
+- If the scanner can't read a copy, the last report from the same day stays in use. Without one, Home shows **Could not read some WSL usage, so totals may be low.** The message goes away after the next report that works, or after an hour. A scan that failed slowly is tried again after five minutes or on **Refresh**.
+- The app asks WSL which distributions are running before each home, after a read error and before the scan. Between files it asks again once a second, so a distribution that stops can be read for up to a second more. That can start it again. Asking before every file would take one `wsl.exe` run for each.
+- If WSL doesn't answer within five seconds, that pass counts Windows only and keeps the copies. Home shows **WSL didn't answer, so its usage isn't counted now.**
+- Folders and files that are links are skipped, inside the distribution and in the app's own staging folder.
 - The copies can hold conversation text, because a database is copied whole. They stay in the app's cache folder in two folders per Linux home, which take turns. They are removed on a normal exit or when the distribution stops. After a crash, the next start removes them, even with WSL collection off.
 - Active time still comes from the main scan, so a copied source adds tokens and cost only.
+- Two homes that hold the same session, for example in a cloned distribution, both count. All-time, model and daily graph reports have no session IDs, so I can't remove a repeat there. Removing it only from the reports that have them would make the totals disagree.
+- Windows files and WSL logs are read by the same scanner run, so Windows totals wait for the WSL checks and copies.
 
 When a distribution stops, its copies are removed and live totals drop to what is still readable. Recorded daily history stays. When it starts again, the next scan brings its usage back.
 
@@ -76,11 +82,14 @@ I timed a refresh with nothing changed on a generated Linux home of 54 MB in 2,0
 
 | Refresh with nothing changed | Before | Now |
 | --- | ---: | ---: |
-| Time | 3,782 ms | 245 ms |
+| Time | 3,782 ms | 170 ms |
 | Read from disk or cache | 8.09 MB | 0.04 MB |
 | Scanner runs | 2 | 1 |
+| `wsl.exe` runs for one home | 39 | 3 |
 
-"Before" is the first version that copied databases. The scanner now runs only for the Windows files and the logs read in place. Adding 5,000 copied rows to 5,000 different ones took 5,032 ms before and takes 14 ms now, as the median of seven runs. Other builds were running on the computer, so the times are rough.
+The generated home has no real `wsl.exe` behind it, so the times leave out those runs. I counted them separately: one to list, one for the home and one before the scan, plus one for each second of reading. Each further report within 30 seconds asks once. A first copy of 300 databases asked 339 times before and three times now, plus once a second.
+
+"Before" is the first version that copied databases, except in the last row, which compares with the version before this change. The scanner now runs only for the Windows files and the logs read in place. Adding 5,000 copied rows to 5,000 different ones took 5,032 ms before and takes 14 ms now, as the median of seven runs. I measured the two versions at different times with other builds running, so the times are rough.
 
 ## Earlier WSL2 checks
 
