@@ -1131,6 +1131,33 @@ pub(super) struct Frame {
     tool_rows: ToolRows,
 }
 
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            query,
+            today,
+            days,
+            history_error,
+            extended_status,
+            model_report,
+            model_error,
+            aliases,
+            currency,
+            tool_rows,
+        } = other;
+        self.query == *query
+            && self.today == *today
+            && self.days == *days
+            && self.history_error == *history_error
+            && self.extended_status == *extended_status
+            && super::dashboard::same_report(&self.model_report, model_report)
+            && self.model_error == *model_error
+            && self.aliases == *aliases
+            && self.currency == *currency
+            && self.tool_rows == *tool_rows
+    }
+}
+
 impl TrayApp {
     pub(super) fn prepare_trends(
         &self,

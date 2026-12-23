@@ -414,20 +414,14 @@ impl Profile {
         ctx.set_theme(self.theme.preference());
         self.text_size.apply(ctx);
         ctx.set_zoom_factor(f32::from(self.zoom.0) / 100.0);
-        let depth_changed = ctx.data_mut(|data| {
-            let previous = data.get_temp::<u8>(depth_id()).unwrap_or(0);
-            data.insert_temp(depth_id(), self.glass_depth);
-            previous != self.glass_depth
-        });
-        if depth_changed {
-            ctx.request_repaint_of(super::dashboard_window::id());
-        }
+        ctx.data_mut(|data| data.insert_temp(depth_id(), self.glass_depth));
         detail_tokens::configure(
             ctx,
             self.detail_tokens_use_compact_units,
             self.compact_token_units,
         );
         ctx.request_repaint();
+        ctx.request_repaint_of(super::dashboard_window::id());
     }
 }
 

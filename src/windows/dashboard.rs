@@ -470,6 +470,67 @@ pub(super) struct OverviewFrame {
     pub(super) work_error: bool,
 }
 
+pub(super) fn same_report<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
+}
+
+impl PartialEq for ChartDay {
+    fn eq(&self, other: &Self) -> bool {
+        self.date == other.date && self.tokens == other.tokens
+    }
+}
+
+/// Matching frames draw the same content. Reports compare by identity because
+/// each update publishes a new one.
+impl PartialEq for OverviewFrame {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            period,
+            totals,
+            by_tool,
+            metrics,
+            parts,
+            separate_parts,
+            days,
+            model_report,
+            projects,
+            status,
+            cost,
+            currency,
+            reading,
+            sampled,
+            home_sessions,
+            quota,
+            history_summary,
+            attribution,
+            activity,
+            work,
+            work_error,
+        } = other;
+        self.period == *period
+            && self.totals == *totals
+            && self.by_tool == *by_tool
+            && self.metrics == *metrics
+            && self.parts == *parts
+            && self.separate_parts == *separate_parts
+            && self.days == *days
+            && same_report(&self.model_report, model_report)
+            && same_report(&self.projects, projects)
+            && self.status == *status
+            && self.cost == *cost
+            && self.currency == *currency
+            && self.reading == *reading
+            && self.sampled == *sampled
+            && self.home_sessions == *home_sessions
+            && self.quota == *quota
+            && self.history_summary == *history_summary
+            && self.attribution == *attribution
+            && same_report(&self.activity, activity)
+            && same_report(&self.work, work)
+            && self.work_error == *work_error
+    }
+}
+
 impl OverviewFrame {
     pub(super) fn draw(
         &self,

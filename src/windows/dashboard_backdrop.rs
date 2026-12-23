@@ -1,11 +1,15 @@
 use super::dashboard_display_mode;
 use crate::desktop_locale::Text;
+use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
     mem::size_of,
     ptr,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::HWND;
@@ -158,6 +162,25 @@ impl Presentation {
     }
 }
 
+const POLICY_CHECK: Duration = Duration::from_secs(30);
+const POLICY_RECHECK: Duration = Duration::from_secs(2);
+
+static POLICY_CHANGES: AtomicU32 = AtomicU32::new(0);
+static POLICY_WAKE: OnceLock<Context> = OnceLock::new();
+
+pub(super) fn wake_on_policy_change(ctx: &Context) {
+    let _ = POLICY_WAKE.set(ctx.clone());
+}
+
+/// Windows sends WM_SETTINGCHANGE for transparency, contrast and animation changes.
+pub(super) fn settings_changed() {
+    POLICY_CHANGES.fetch_add(1, Ordering::Relaxed);
+    if let Some(ctx) = POLICY_WAKE.get() {
+        ctx.request_repaint_of(ViewportId::ROOT);
+        ctx.request_repaint_of(super::dashboard_window::id());
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Native {
     window: Option<HWND>,
@@ -166,6 +189,7 @@ pub(super) struct Native {
     accent_needs_cleanup: bool,
     retry_after: Option<Instant>,
     next_policy_read: Option<Instant>,
+    policy_changes: u32,
     transparency_allowed: bool,
 }
 
@@ -214,9 +238,20 @@ impl Native {
             };
         }
         let now = Instant::now();
-        if self.next_policy_read.is_none_or(|due| now >= due) {
+        let changes = POLICY_CHANGES.load(Ordering::Relaxed);
+        let announced = changes != self.policy_changes;
+        if announced || self.next_policy_read.is_none_or(|due| now >= due) {
+            self.policy_changes = changes;
             self.transparency_allowed = system_transparency();
-            self.next_policy_read = Some(now + Duration::from_secs(2));
+            // Read again soon after a broadcast in case the value is saved after it.
+            // The slow check covers changes that Windows did not announce.
+            self.next_policy_read = Some(
+                now + if announced {
+                    POLICY_RECHECK
+                } else {
+                    POLICY_CHECK
+                },
+            );
         }
         let target = requested.effective(
             inherited,

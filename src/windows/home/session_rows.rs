@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 pub(in crate::windows) enum Open {
     List,
@@ -136,6 +137,13 @@ pub(in crate::windows) fn show(
         .min()
     {
         ui.ctx().request_repaint_after(expiry);
+    }
+    if let Some(wait) = rows
+        .iter()
+        .filter_map(|row| next_age(row.last_active_ms?, now_ms))
+        .min()
+    {
+        ui.ctx().request_repaint_after(wait);
     }
     for (row, state) in &active {
         let target = match row {
@@ -335,9 +343,33 @@ fn ago(value: Option<i64>, now: DateTime<Utc>) -> String {
     }
 }
 
+/// Time until `ago` can show the next minute.
+fn next_age(stamp: i64, now_ms: i64) -> Option<Duration> {
+    let delta = now_ms.saturating_sub(stamp);
+    let wait = if delta < 60_000 {
+        60_000_i64.saturating_sub(delta)
+    } else {
+        60_000 - delta.saturating_add(30_000) % 60_000
+    };
+    u64::try_from(wait).ok().map(Duration::from_millis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_ages_redraw_exactly_when_the_label_changes() {
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        for age in [0, 1, 59_999, 60_000, 89_999, 90_000, 149_999, 150_000] {
+            let stamp = now_ms - age;
+            let wait = next_age(stamp, now_ms).unwrap().as_millis() as i64;
+            let label = |after| ago(Some(stamp), now + chrono::TimeDelta::milliseconds(after));
+            assert_eq!(label(0), label(wait - 1));
+            assert_ne!(label(0), label(wait));
+        }
+    }
     use crate::usage::{Session, Tokens};
 
     #[test]

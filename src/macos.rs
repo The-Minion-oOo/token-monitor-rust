@@ -43,7 +43,6 @@ struct Options {
     benchmark: bool,
     login_changes: bool,
     benchmark_profile: bool,
-    isolated_profile: bool,
     scanner_override: Option<PathBuf>,
 }
 
@@ -54,7 +53,6 @@ impl Options {
             profile,
             benchmark,
         } = LaunchArgs::parse()?;
-        let isolated_profile = profile.is_some();
         let scanner_override = scanner.clone();
         let scanner = scanner
             .or_else(|| {
@@ -79,7 +77,6 @@ impl Options {
             benchmark,
             login_changes,
             benchmark_profile,
-            isolated_profile,
             scanner_override,
         })
     }
@@ -87,11 +84,11 @@ impl Options {
 
 pub(crate) fn run() -> eframe::Result {
     let options = Options::parse().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
-    let _instance = options
-        .isolated_profile
-        .then(|| crate::profile_json::lock_directory(&options.profile, "app.lock"))
-        .transpose()
-        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let _instance = match crate::profile_json::lock_directory(&options.profile, "app.lock") {
+        // A second launch leaves the profile to the running app, as on Windows.
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        lock => lock.map_err(|error| eframe::Error::AppCreation(Box::new(error)))?,
+    };
     let initial = Preferences::read(&options.profile);
     eframe::run_native(
         TITLE,

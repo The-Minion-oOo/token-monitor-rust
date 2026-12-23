@@ -94,11 +94,12 @@ impl Window {
         }
         if changed_data {
             state.data = Some(data);
-            invalidate(window);
         }
         if changed || state.geometry.is_none() {
             state.displays = displays();
             state.reflow(window, true);
+        } else if changed_data {
+            state.reflow(window, false);
         }
     }
 }
@@ -117,7 +118,11 @@ impl State {
             self.layout.edge,
             self.dpi,
             self.hover.view == View::Peek,
-            self.hover.view.card().is_some(),
+            self.hover.view.card().map(|card| {
+                self.data
+                    .as_ref()
+                    .map_or(0, |data| data.cards[card.index()].len())
+            }),
         );
         if Some(geometry) == self.geometry {
             invalidate(window);
@@ -267,7 +272,7 @@ impl State {
                     {
                         emit_benchmark(BenchmarkEvent::DockCard { card: card.label() });
                     }
-                    invalidate(window);
+                    self.reflow(window, false);
                 }
                 Change::Hide(start) => {
                     self.reflow(window, false);
@@ -369,8 +374,16 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
     }
-    fill(dc, rect(geometry.rail), palette.card);
     let rail = geometry.rail;
+    fill(
+        dc,
+        rect(Rect {
+            y: 0,
+            height: geometry.window.height,
+            ..rail
+        }),
+        palette.card,
+    );
     for (index, card) in state.layout.order.into_iter().enumerate() {
         let std::ops::Range {
             start: top,
@@ -429,32 +442,41 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             palette.secondary,
         );
         let gutter = scale(15);
-        let top = scale(12);
-        let line = scale(26);
-        let mut row = RECT {
+        let row = |span: std::ops::Range<i32>| RECT {
             left: bounds.left + gutter,
-            top,
+            top: span.start,
             right: bounds.right - gutter,
-            bottom: top + line,
+            bottom: span.end,
         };
         let title = match active {
             Card::Usage => "Today's usage",
             Card::Sessions => "Recent sessions",
             Card::Limits => "Codex quota (local)",
         };
-        text(dc, &value, row, title, palette.text, false);
-        for text_label in &data.cards[active.index()] {
-            row.top += line;
-            row.bottom += line;
-            text(dc, &detail, row, text_label, palette.text, false);
+        text(
+            dc,
+            &value,
+            row(geometry.card_row(0)),
+            title,
+            palette.text,
+            false,
+        );
+        for (index, text_label) in data.cards[active.index()].iter().enumerate() {
+            let bounds = row(geometry.card_row(index + 1));
+            text(dc, &detail, bounds, text_label, palette.text, false);
         }
-        row.top = bounds.bottom - scale(29);
-        row.bottom = bounds.bottom - scale(5);
         let hint = if active == Card::Sessions {
             "Click to open Session history"
         } else {
             "Click to open Home"
         };
-        text(dc, &label, row, hint, palette.secondary, false);
+        text(
+            dc,
+            &label,
+            row(geometry.card_hint()),
+            hint,
+            palette.secondary,
+            false,
+        );
     }
 }

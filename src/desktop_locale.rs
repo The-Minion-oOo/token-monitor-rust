@@ -326,6 +326,10 @@ impl Settings {
         self.choice = choice;
         self.active = next;
         ctx.data_mut(|data| data.insert_temp(language_id(), next));
+        let viewports: Vec<_> = ctx.input(|input| input.raw.viewports.keys().copied().collect());
+        for viewport in viewports {
+            ctx.request_repaint_of(viewport);
+        }
     }
 
     pub(crate) fn choose(&mut self, choice: Language, ctx: &Context) -> bool {
