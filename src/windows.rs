@@ -2313,7 +2313,9 @@ impl TrayApp {
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
         let startup = startup::Settings::new(options.benchmark, options.isolated_profile);
-        if let Some(captures) = captures::Captures::new(options.benchmark) {
+        if !cfg!(test)
+            && let Some(captures) = captures::Captures::new(options.benchmark)
+        {
             listen_for_benchmark(captures, sender.clone(), ctx.clone());
         }
         let wake = ctx.clone();
@@ -5374,6 +5376,114 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::core_counts;
+
+    #[test]
+    fn no_settled_view_keeps_drawing() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("usage");
+        std::fs::create_dir(&state).unwrap();
+        let limits = r#"{"codex":false,"claude":false}"#;
+        std::fs::write(state.join("limits.json"), limits).unwrap();
+        let ctx = Context::default();
+        let options = Options {
+            config: Config::fixture(root.path()),
+            benchmark: true,
+            claude_statusline: false,
+            claude_history_profile: None,
+            tray_start: false,
+            hub: None,
+            isolated_profile: true,
+            new_profile: true,
+            scanner_override: None,
+        };
+        assert_eq!(options.config.state_root(), state);
+        let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
+        // Only these readings arrive, whatever the scanner finds.
+        let (publish, updates) = mpsc::channel();
+        app.collector.updates = updates;
+        let today = Local::now().date_naive();
+        let day = |ago: u32| {
+            let used = u64::from(9_000 + 700 * ago);
+            DailyTotal::new(
+                today - chrono::Days::new(ago.into()),
+                core_counts(used, used / 3),
+            )
+        };
+        publish
+            .send(Update::History {
+                history: History {
+                    through: today,
+                    days: (0..60).rev().map(day).collect(),
+                },
+                reconciled: true,
+                retained_days: Vec::new(),
+            })
+            .unwrap();
+        let scan = |total: u64| Update::Data {
+            snapshot: Snapshot {
+                day: today,
+                total,
+                tools: BTreeMap::from([(
+                    Tool::Codex,
+                    crate::usage::Tokens {
+                        input: total,
+                        ..Default::default()
+                    },
+                )]),
+                sessions: Vec::new(),
+            },
+            refresh: 0,
+            models: None,
+            archived: None,
+            rate: None,
+        };
+        publish.send(scan(9_000)).unwrap();
+
+        let mut time = 0.0;
+        let mut frame = eframe::Frame::_new_kittest();
+        // Whether the frame asks for the next one at once.
+        let mut draws_on = |app: &mut TrayApp, focused| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 900.0),
+                )),
+                time: Some(time),
+                focused,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                eframe::App::logic(app, &ctx, &mut frame);
+                eframe::App::ui(app, ui, &mut frame);
+            });
+            output.textures_delta.clear();
+            let root = &output.viewport_output[&egui::ViewportId::ROOT];
+            root.repaint_delay.is_zero()
+        };
+        // Animations end within two seconds, and a reply in the background may draw a frame.
+        let mut settles = |app: &mut TrayApp, focused| {
+            let mut quiet = 0;
+            (0..240).any(|_| {
+                quiet = if draws_on(app, focused) { 0 } else { quiet + 1 };
+                quiet == 60
+            })
+        };
+        let pages = workspace_views::pages().chain([Page::Settings]);
+        for page in pages {
+            app.set_page(page, &ctx);
+            assert!(settles(&mut app, true), "{page:?}");
+            if page != Page::Settings {
+                assert_eq!(app.page, page);
+            }
+            for (source, focused) in [(1, true), (2, false)] {
+                publish.send(scan(9_000 + 100 * source)).unwrap();
+                assert!(settles(&mut app, focused), "{page:?} after new usage");
+            }
+        }
+    }
 
     #[test]
     fn models_view_ranks_tokens_and_costs_and_searches_display_aliases() {
