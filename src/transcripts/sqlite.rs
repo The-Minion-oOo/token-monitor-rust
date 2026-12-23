@@ -163,21 +163,20 @@ impl Statement<'_> {
     }
 }
 
-/// Whether OpenCode ran Claude Code sessions, which Claude Code also saves itself.
-pub(crate) fn claims_claude_sessions(path: &Path) -> bool {
+/// Whether OpenCode ran Claude Code sessions, which Claude Code also saves itself. An
+/// unfinished check counts as yes, since that can't count a session twice.
+pub(crate) fn claims_claude_sessions(path: &Path, cancelled: impl Fn() -> bool) -> bool {
     let Some(db) = Database::open(path) else {
         return false;
     };
-    let mut claimed = false;
-    if let Some(mut statement) = db.prepare(
-        c"SELECT 1 FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%' LIMIT 1",
-    ) {
-        statement.scan("assistant", |_| {
-            claimed = true;
-            false
-        });
-    }
-    claimed
+    db.with_progress(&cancelled, || {
+        let Some(mut statement) = db.prepare(
+            c"SELECT 1 FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%' LIMIT 1",
+        ) else {
+            return false;
+        };
+        !statement.scan("assistant", |_| false)
+    })
 }
 
 pub(super) fn titles(

@@ -1037,14 +1037,14 @@ fn session_source_roots<'a>(
     agents: &'a agent_sources::AgentRoots,
     cancelled: &impl Fn() -> bool,
 ) -> impl Iterator<Item = (Tool, PathBuf)> + 'a {
-    let wsl_files = if config.scan_wsl {
-        config.wsl_sources.read(&config.cache, cancelled).roots
+    let wsl = if config.scan_wsl {
+        config.wsl_sources.read(&config.cache, cancelled)
     } else {
-        Vec::new()
+        wsl::Roots::default()
     };
     config
         .roots()
-        .chain(wsl_files)
+        .chain(wsl.title_roots())
         .chain(agents.transcripts.iter().cloned())
         .chain(source_paths::buddy_roots(&config.scanner_home))
 }
@@ -1419,51 +1419,7 @@ fn scan_with_sources(
     if cursor && !config.cursor_ready() {
         return Err("Cursor export folders changed while the scanner was reading them.");
     }
-    add_wsl_copies(config, &arguments, &wsl, result, cancelled)
-}
-
-/// Scans each copied WSL home with the same arguments and adds it to the report.
-fn add_wsl_copies(
-    config: &Config,
-    arguments: &[std::ffi::OsString],
-    wsl: &wsl::Roots,
-    report: Vec<u8>,
-    cancelled: impl Fn() -> bool,
-) -> Result<Vec<u8>, &'static str> {
-    let mut merged = None;
-    for copy in wsl
-        .snapshots
-        .iter()
-        .filter(|copy| !copy.clients().is_empty())
-    {
-        let mut command = Command::new(&config.scanner);
-        command
-            .args(arguments)
-            .args(["--client", &copy.clients(), "--home"])
-            .arg(copy.path());
-        // One unreadable WSL home shouldn't hide the rest of the report.
-        let bytes = match run_scanner(config, command, &wsl::Roots::default(), &cancelled) {
-            Ok(bytes) => bytes,
-            Err(error) if cancelled() => return Err(error),
-            Err(_) => continue,
-        };
-        let Ok(copied) = serde_json::from_slice(&bytes) else {
-            continue;
-        };
-        if merged.is_none() {
-            let base = serde_json::from_slice(&report)
-                .map_err(|_| "The scanner returned an unreadable report.")?;
-            merged = Some(base);
-        }
-        if let Some(merged) = &mut merged {
-            wsl::merge(merged, copied);
-        }
-    }
-    match merged {
-        Some(merged) => serde_json::to_vec(&merged)
-            .map_err(|_| "Could not add WSL usage to the scanner report."),
-        None => Ok(report),
-    }
+    wsl::add_copies(config, &arguments, &wsl, result, &cancelled)
 }
 
 fn run_scanner(
@@ -1799,6 +1755,8 @@ pub enum Update {
         retained_days: Vec<NaiveDate>,
     },
     HistoryError(&'static str),
+    /// Usage that couldn't be collected although the scan finished.
+    Notice(Option<String>),
     HubSessionDays(
         NaiveDate,
         Result<Vec<history::SessionDay>, history::SessionDayError>,
@@ -1900,6 +1858,7 @@ impl Collector {
                         return;
                     }
                 }
+                wsl::clean_leftovers(&config.cache);
                 let interval = config.cadence.interval();
                 let smart = config.cadence == Cadence::Smart;
                 let activity = Arc::new(AtomicBool::new(false));
@@ -2052,6 +2011,7 @@ impl Collector {
                 let mut next_history = Some(next_today);
                 let mut history_scanned: Option<Instant> = None;
                 let mut full_scan = FullScanProgress::default();
+                let mut notice = None;
                 let mut history_waiting: Option<Instant> = None;
                 let mut next_lifetime = Some(next_today);
                 let mut next_recent = Some(next_today);
@@ -2081,6 +2041,11 @@ impl Collector {
                     }
                 };
                 while !stop_worker.load(Ordering::Relaxed) {
+                    let latest = config.wsl_sources.notice();
+                    if notice != latest {
+                        notice.clone_from(&latest);
+                        send(Update::Notice(latest));
+                    }
                     let now = Instant::now();
                     let calendar = match Calendar::read() {
                         Ok(calendar) => calendar,

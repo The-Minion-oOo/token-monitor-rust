@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use super::{Mount, Roots, homes, installed, list_distros, safe_dir, sources};
+use super::{Roots, installed, list_distros, safe_folder, sources};
 use crate::transcripts::WSL_STOPPED;
-use crate::usage::{Config, Tool, add_wsl_copies, run_scanner};
+use crate::usage::{Config, Tool, run_scanner};
 
 /// Folders that show a tool is installed before it has saved any usage.
 const MARKERS: &[(Tool, &str)] = &[
@@ -84,8 +84,9 @@ impl Detection {
     }
 }
 
-/// Lists WSL distributions and the tools found in the running ones. It scans their
-/// usage, so call it from a worker. Stopped distributions are listed but never opened.
+/// Lists WSL distributions and the tools found in the running ones. It uses the copies
+/// that `config`'s collector already made, and scans them, so call it from a worker.
+/// Stopped distributions are listed but never opened.
 pub fn detect(config: &Config, cancelled: &impl Fn() -> bool) -> Result<Detection, &'static str> {
     if !config.scan_wsl {
         return Ok(Detection::empty(State::Disabled));
@@ -121,11 +122,20 @@ pub(super) fn describe(
     if mounts.is_empty() {
         return Ok(detection);
     }
-    let roots = config.wsl_sources.read(&config.cache, cancelled);
+    let (_, homes, roots) = config
+        .wsl_sources
+        .current()
+        .filter(|(read, ..)| *read == mounts)
+        .ok_or("WSL usage hasn't been read yet.")?;
     let with_data = tools_with_data(config, &roots, cancelled)?;
-    let mut found = installed_tools(&mounts);
-    found.extend(roots.scan_paths().map(|(tool, _)| tool));
-    found.extend(roots.snapshots.iter().flat_map(|copy| copy.tools()));
+    let mut found: BTreeSet<_> = roots.scan_paths().map(|(tool, _)| tool).collect();
+    found.extend(roots.copies.iter().flat_map(|copy| &copy.snapshot.tools));
+    for home in homes {
+        if cancelled() || config.wsl_sources.running() != mounts {
+            return Err("WSL stopped during the check.");
+        }
+        found.extend(installed_tools(&home));
+    }
     found.extend(&with_data);
     detection.tools = found
         .into_iter()
@@ -142,30 +152,17 @@ pub(super) fn describe(
     Ok(detection)
 }
 
-fn installed_tools(mounts: &[Mount]) -> BTreeSet<Tool> {
-    let is_folder = |home: &Path, path: &str| {
-        let mut folder = home.to_owned();
-        path.split('/').all(|part| {
-            folder.push(part);
-            safe_dir(&folder)
-        })
-    };
+fn installed_tools(home: &Path) -> impl Iterator<Item = Tool> {
     let session_folders = sources::all()
         .iter()
-        .filter(|source| source.only_sessions())
+        .filter(|source| source.dedicated)
         .map(|source| (source.tool, source.root.as_str()));
-    let markers: Vec<_> = MARKERS.iter().copied().chain(session_folders).collect();
-    mounts
+    MARKERS
         .iter()
-        .flat_map(|mount| homes(mount.path.clone()))
-        .flat_map(|home| {
-            markers
-                .iter()
-                .filter(|(_, path)| is_folder(&home, path))
-                .map(|&(tool, _)| tool)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+        .copied()
+        .chain(session_folders)
+        .filter(|(_, path)| safe_folder(home, path).is_some())
+        .map(|(tool, _)| tool)
 }
 
 /// Scans only the WSL folders, with an empty home in place of this computer's.
@@ -214,7 +211,7 @@ fn tools_with_data(
         }
         report = run_scanner(&config, command, roots, cancelled)?;
     }
-    let report = add_wsl_copies(&config, &arguments, roots, report, cancelled)?;
+    let report = super::add_copies(&config, &arguments, roots, report, cancelled)?;
     let report: crate::usage::Report = serde_json::from_slice(&report)
         .map_err(|_| "The scanner returned unreadable WSL usage.")?;
     let mut tools = BTreeSet::new();

@@ -4,7 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Registry::{
@@ -15,17 +15,18 @@ use windows_sys::w;
 use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
-use snapshots::Snapshot;
+use snapshots::{Guard, Home, LIMITS};
 // The Collection settings panel will call this.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod detection;
 mod merge;
 mod minimax;
+mod reports;
 mod snapshots;
 mod sources;
 #[cfg(test)]
 mod tests;
-pub(super) use merge::merge;
+pub(super) use reports::add_copies;
 pub(super) use sources::folder_client;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(30);
@@ -38,23 +39,17 @@ const MAX_DISTROS: usize = 24;
 const MAX_HOMES: usize = 32;
 const MAX_SENPI_PROJECTS: usize = 128;
 
+/// Session folders the scanner reads in place.
 const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Codex, ".codex/sessions"),
     (Tool::Codex, ".codex/archived_sessions"),
     (Tool::Claude, ".claude/projects"),
     (Tool::Claude, ".claude/transcripts"),
-    (Tool::OpenCode, ".local/share/opencode/storage/message"),
-    (Tool::OpenClaw, ".openclaw/agents"),
-    (Tool::OpenClaw, ".clawdbot/agents"),
-    (Tool::OpenClaw, ".moltbot/agents"),
-    (Tool::OpenClaw, ".moldbot/agents"),
     (Tool::Kimi, ".kimi/sessions"),
     (Tool::Kimi, ".kimi-code/sessions"),
     (Tool::Qwen, ".qwen/projects"),
     (Tool::Grok, ".grok"),
     (Tool::Gemini, ".gemini/tmp"),
-    (Tool::Copilot, ".copilot/otel"),
-    (Tool::Amp, ".local/share/amp/threads"),
     (
         Tool::Kilo,
         ".config/Code/User/globalStorage/kilocode.kilo-code/tasks",
@@ -89,11 +84,7 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::Dsh, ".dsh/sessions"),
     (Tool::Droid, ".factory/sessions"),
     (Tool::Muse, ".local/share/muse/sessions"),
-    (Tool::Zcode, ".zcode/projects"),
-    (Tool::Kiro, ".kiro/sessions"),
     (Tool::CodeBuddy, ".codebuddy/projects"),
-    (Tool::WorkBuddy, ".workbuddy/projects"),
-    (Tool::WorkBuddy, ".workbuddy-ai/projects"),
     (Tool::Proma, ".proma/agent-sessions"),
     (Tool::Proma, ".proma/sdk-config/sessions"),
     (Tool::Proma, ".proma/sdk-config/projects"),
@@ -112,10 +103,24 @@ const FILE_ROOTS: &[(Tool, &str)] = &[
     (Tool::OpenCodeReview, ".opencodereview/sessions"),
 ];
 
+/// Session folders the scanner reads from a copy. The originals only supply titles.
+const COPIED_ROOTS: &[(Tool, &str)] = &[
+    (Tool::OpenCode, ".local/share/opencode/storage/message"),
+    (Tool::OpenClaw, ".openclaw/agents"),
+    (Tool::OpenClaw, ".clawdbot/agents"),
+    (Tool::OpenClaw, ".moltbot/agents"),
+    (Tool::OpenClaw, ".moldbot/agents"),
+    (Tool::Copilot, ".copilot/otel"),
+    (Tool::Amp, ".local/share/amp/threads"),
+    (Tool::Zcode, ".zcode/projects"),
+    (Tool::Kiro, ".kiro/sessions"),
+    (Tool::WorkBuddy, ".workbuddy/projects"),
+    (Tool::WorkBuddy, ".workbuddy-ai/projects"),
+];
+
 #[derive(Default)]
 pub(crate) struct Sources {
-    cache: Mutex<Option<Discovery>>,
-    cleaned: OnceLock<()>,
+    state: Mutex<State>,
     /// Folders that stand in for running distributions.
     #[cfg(test)]
     fixture: Mutex<Option<Vec<Mount>>>,
@@ -128,37 +133,45 @@ struct Mount {
     path: PathBuf,
 }
 
-struct Discovery {
-    /// Unset after a manual refresh, which reads everything again.
+#[derive(Default)]
+struct State {
+    /// Unset until the first read and after a manual refresh, which reads everything.
     read_at: Option<Instant>,
-    copied_at: Instant,
+    copied_at: Option<Instant>,
     mounts: Vec<Mount>,
+    homes: Vec<Home>,
     roots: Roots,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Roots {
-    pub roots: Vec<(Tool, PathBuf)>,
-    pub snapshots: Vec<Arc<Snapshot>>,
-    pub minimax: Option<Arc<minimax::Projection>>,
+    /// Folders the main scan reads in place.
+    in_place: Vec<(Tool, PathBuf)>,
+    /// Original folders of copied sessions.
+    titles: Vec<(Tool, PathBuf)>,
+    copies: Vec<reports::Copy>,
+    minimax: Option<Arc<minimax::Projection>>,
 }
 
 impl Roots {
-    /// The folders the main scan reads. Copied tools are left to the scan of their copy.
     pub(super) fn scan_paths(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
         let minimax = self
             .minimax
             .iter()
             .map(|stage| (Tool::Mcode, stage.path().to_owned()));
-        self.roots
-            .iter()
-            .filter(|(_, path)| !self.snapshots.iter().any(|copy| copy.withholds(path)))
-            .cloned()
-            .chain(minimax)
+        self.in_place.iter().cloned().chain(minimax)
+    }
+
+    pub(super) fn title_roots(self) -> impl Iterator<Item = (Tool, PathBuf)> {
+        self.in_place.into_iter().chain(self.titles)
     }
 }
 
 impl Sources {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     fn running(&self) -> Vec<Mount> {
         #[cfg(test)]
         if let Some(mounts) = &*self.fixture.lock().unwrap() {
@@ -173,92 +186,153 @@ impl Sources {
             .collect()
     }
 
-    pub(super) fn read(&self, cache_path: &Path, cancelled: &impl Fn() -> bool) -> Roots {
-        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-        self.cleaned
-            .get_or_init(|| clean_leftovers(&cache_path.join(STAGING)));
+    pub(super) fn read(&self, cache: &Path, cancelled: &impl Fn() -> bool) -> Roots {
+        let mut state = self.lock();
+        let state = &mut *state;
         // Recheck the running set before reusing any UNC path. A cached path
         // can outlive its distribution even within the discovery interval.
         let mounts = self.running();
         if cancelled() {
             return Roots::default();
         }
-        if let Some(cached) = &*cache
-            && cached.mounts == mounts
-            && cached
-                .read_at
-                .is_some_and(|read_at| read_at.elapsed() < DISCOVERY_TTL)
-        {
-            let mut roots = cached.roots.clone();
+        let recent = |at: Option<Instant>, age| at.is_some_and(|at| at.elapsed() < age);
+        let same = state.mounts == mounts;
+        if same && recent(state.read_at, DISCOVERY_TTL) {
+            let mut roots = state.roots.clone();
             roots
-                .roots
+                .in_place
                 .retain(|(tool, path)| cached_root_available(*tool, path));
             return roots;
         }
-        let previous = cache.as_ref();
-        let copies = previous.map_or(&[][..], |cached| &cached.roots.snapshots);
-        // A busy database is tried again at the next discovery.
-        let keep = previous.filter(|cached| {
-            cached.mounts == mounts
-                && cached.read_at.is_some()
-                && cached.copied_at.elapsed() < COPY_INTERVAL
-                && copies.iter().all(|copy| copy.complete())
-        });
+        let copy = !same || state.read_at.is_none() || !recent(state.copied_at, COPY_INTERVAL);
+        let mut previous = std::mem::take(&mut state.homes);
         let mut roots = Roots::default();
         let mut profiles = Vec::new();
-        for (index, mount) in mounts.iter().enumerate() {
-            // Opening a stopped distribution's folder would start it, and copying the
-            // one before it can take a while.
-            if cancelled() || (index > 0 && !self.running().contains(mount)) {
+        let mut read = Vec::new();
+        for mount in &mounts {
+            let running = || self.running().contains(mount);
+            let guard = Guard::new(cancelled, &running);
+            let first = state.homes.len();
+            let finished = (|| {
+                guard.check()?;
+                let mut found = Roots::default();
+                let mut sessions = Vec::new();
+                for path in homes(mount.path.clone()) {
+                    guard.check()?;
+                    let old = previous.iter().position(|home| home.path == path);
+                    let mut home = match old {
+                        Some(old) => previous.swap_remove(old),
+                        None => Home::new(path),
+                    };
+                    let copied = if copy {
+                        home.refresh(cache, &LIMITS, &guard)
+                    } else {
+                        Ok(())
+                    };
+                    // An interrupted home keeps what it has copied so far.
+                    state.homes.push(home);
+                    copied?;
+                    let home = &state.homes[state.homes.len() - 1];
+                    let (titles, in_place) = file_roots(&home.path, FILE_ROOTS)
+                        .partition(|&(tool, _)| tool == Tool::Claude && home.copies(tool));
+                    found.in_place.extend::<Vec<_>>(in_place);
+                    found.titles.extend::<Vec<_>>(titles);
+                    found.in_place.extend(senpi_project_children(&home.path));
+                    found.titles.extend(file_roots(&home.path, COPIED_ROOTS));
+                    sessions.extend(minimax::profiles(&home.path, cancelled));
+                    if let Some(snapshot) = &home.current {
+                        found.copies.push(reports::Copy {
+                            snapshot: snapshot.clone(),
+                            reports: home.reports.clone(),
+                        });
+                    }
+                }
+                // The scanner opens these folders next.
+                guard.check()?;
+                Ok::<_, snapshots::Halted>((found, sessions))
+            })();
+            if cancelled() {
+                state.homes.append(&mut previous);
+                return Roots::default();
+            }
+            let Ok((found, sessions)) = finished else {
+                // This distribution stopped, so nothing of it is used or opened again.
+                state.homes.truncate(first);
                 continue;
-            }
-            for home in homes(mount.path.clone()) {
-                if cancelled() {
-                    return Roots::default();
-                }
-                roots.roots.extend(file_roots(&home));
-                profiles.extend(minimax::profiles(&home, cancelled));
-                if keep.is_none() {
-                    let old = copies.iter().find(|copy| copy.home() == home).cloned();
-                    let copy = Snapshot::stage(cache_path, &home, old, cancelled);
-                    roots.snapshots.extend(copy);
-                }
-            }
+            };
+            roots.in_place.extend(found.in_place);
+            roots.titles.extend(found.titles);
+            roots.copies.extend(found.copies);
+            profiles.extend(sessions);
+            read.push(mount.clone());
         }
-        if let Some(cached) = keep {
-            roots.snapshots = cached.roots.snapshots.clone();
+        let running = || {
+            let running = self.running();
+            read.iter().all(|mount| running.contains(mount))
+        };
+        let guard = Guard::new(cancelled, &running);
+        if !profiles.is_empty() && guard.check().is_ok() {
+            let old = state.roots.minimax.take();
+            roots.minimax = minimax::stage(cache, &profiles, old, &|| guard.tick().is_err());
         }
-        roots.minimax = minimax::stage(
-            cache_path,
-            &profiles,
-            previous.and_then(|cached| cached.roots.minimax.clone()),
-            cancelled,
-        );
         if cancelled() {
             return Roots::default();
         }
         let now = Instant::now();
-        let copied_at = keep.map_or(now, |cached| cached.copied_at);
-        *cache = Some(Discovery {
-            read_at: Some(now),
-            copied_at,
-            mounts,
-            roots: roots.clone(),
-        });
+        state.read_at = Some(now);
+        if copy {
+            state.copied_at = Some(now);
+        }
+        state.mounts = read;
+        state.roots = roots.clone();
         roots
     }
 
+    /// The distributions, homes and folders of the last read, unless one is under way.
+    fn current(&self) -> Option<(Vec<Mount>, Vec<PathBuf>, Roots)> {
+        let state = self.state.try_lock().ok()?;
+        let homes = state.homes.iter().map(|home| home.path.clone()).collect();
+        state.read_at?;
+        Some((state.mounts.clone(), homes, state.roots.clone()))
+    }
+
     pub(super) fn invalidate(&self) {
-        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(cached) = &mut *cache {
-            cached.read_at = None;
+        let mut state = self.lock();
+        state.read_at = None;
+        for home in &state.homes {
+            home.reports.retry();
         }
+    }
+
+    /// What the totals are missing, if anything.
+    pub(super) fn notice(&self) -> Option<String> {
+        let state = self.lock();
+        let mut tools: Vec<_> = state
+            .homes
+            .iter()
+            .flat_map(|home| &home.left_out)
+            .map(|tool| tool.name())
+            .collect();
+        tools.sort_unstable();
+        tools.dedup();
+        if !tools.is_empty() {
+            let tools = tools.join(", ");
+            return Some(format!(
+                "Too large to copy from WSL, so not counted: {tools}."
+            ));
+        }
+        state
+            .homes
+            .iter()
+            .any(|home| home.reports.missing())
+            .then(|| "Could not read some WSL usage, so totals may be low.".to_owned())
     }
 }
 
-/// Removes copies a crashed run left behind. Each profile has one running app, and only
-/// the files and folders staging creates are named, so anything else stays in place.
-fn clean_leftovers(staging: &Path) {
+/// Removes copies a crashed run left behind. Only the files and folders staging creates
+/// are named or marked, so anything else stays in place.
+pub(super) fn clean_leftovers(cache: &Path) {
+    let staging = &cache.join(STAGING);
     if !safe_ancestors(staging) {
         return;
     }
@@ -277,13 +351,8 @@ fn clean_leftovers(staging: &Path) {
             {
                 minimax::clean(&folder);
             }
-        } else if let Some((process, _)) = name
-            .strip_prefix(snapshots::PREFIX)
-            .and_then(|name| name.split_once('-'))
-        {
-            if number(process) && process != own {
-                snapshots::clean(&folder);
-            }
+        } else if name.starts_with(snapshots::PREFIX) {
+            snapshots::clean(folder);
         } else if let Some((process, stage)) = name.split_once('-')
             && number(process)
             && number(stage)
@@ -491,26 +560,48 @@ fn homes(mount: PathBuf) -> impl Iterator<Item = PathBuf> {
     )
 }
 
-fn file_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
-    FILE_ROOTS
-        .iter()
-        .filter_map(|&(tool, path)| {
-            let mut candidate = home.to_owned();
-            // Reject redirected roots before traversing into them, including a Linux
-            // home which symlinks its configuration onto the Windows filesystem.
-            for part in path.split('/') {
-                candidate.push(part);
-                if !safe_dir(&candidate) {
-                    return None;
+/// Finds the folders below `home` that match `pattern`, where `*` is any folder name.
+/// Redirected folders are rejected before anything in them is read, including a Linux
+/// home which symlinks its configuration onto the Windows filesystem.
+fn safe_folders(home: &Path, pattern: &str, entries: &mut usize) -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.split('/') {
+        let mut next = Vec::new();
+        for folder in found {
+            if part != "*" {
+                next.push(folder.join(part));
+                continue;
+            }
+            for entry in fs::read_dir(home.join(&folder)).into_iter().flatten() {
+                if *entries == 0 {
+                    break;
                 }
+                *entries -= 1;
+                next.extend(entry.ok().map(|entry| folder.join(entry.file_name())));
             }
-            if tool == Tool::Grok {
-                return grok_sessions(&candidate).map(|sessions| (tool, sessions));
-            }
-            Some((tool, candidate))
-        })
-        .chain(senpi_project_children(home))
-        .collect()
+        }
+        next.retain(|folder| safe_dir(&home.join(folder)));
+        found = next;
+    }
+    found
+}
+
+fn safe_folder(home: &Path, path: &str) -> Option<PathBuf> {
+    let folder = safe_folders(home, path, &mut 0).pop()?;
+    Some(home.join(folder))
+}
+
+fn file_roots(
+    home: &Path,
+    roots: &'static [(Tool, &'static str)],
+) -> impl Iterator<Item = (Tool, PathBuf)> {
+    roots.iter().filter_map(move |&(tool, path)| {
+        let folder = safe_folder(home, path)?;
+        if tool == Tool::Grok {
+            return grok_sessions(&folder).map(|sessions| (tool, sessions));
+        }
+        Some((tool, folder))
+    })
 }
 
 fn senpi_project_children(home: &Path) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {

@@ -240,10 +240,12 @@ def main():
         # environment so it can only find the generated files.
         empty = Path(folder) / 'empty'
         empty.mkdir()
-        env = {name: str(empty) for name in ('USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP')}
+        env = {name: str(empty) for name in (
+            'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'TEMP', 'TMP', 'TOKSCALE_CONFIG_DIR',
+            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME')}
         env |= {name: os.environ[name] for name in ('SystemRoot', 'ComSpec')}
         env |= {'TOKEN_MONITOR_TEST_SCANNER': str(scanner), 'TOKEN_MONITOR_TEST_WSL_MOUNT': str(mount)}
-        result = subprocess.run([test, TEST, '--exact', '--nocapture'], cwd=empty, env=env)
+        result = subprocess.run([test, TEST, '--exact', '--ignored', '--nocapture'], cwd=empty, env=env)
         for db in OPEN:
             db.close()
     raise SystemExit(result.returncode)

@@ -10,7 +10,7 @@ fn row_key(row: &Value) -> [Option<String>; 4] {
 
 /// Both reports come from the same scanner and arguments, so their fields match.
 /// Measured activity time stays with the main report, as it does in Javis.
-pub(in crate::usage) fn merge(report: &mut Value, copied: Value) {
+pub(super) fn merge(report: &mut Value, copied: Value) {
     let (Some(report), Value::Object(copied)) = (report.as_object_mut(), copied) else {
         return;
     };

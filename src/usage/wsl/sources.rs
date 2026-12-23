@@ -7,31 +7,18 @@ use crate::usage::Tool;
 
 pub(super) struct Source {
     pub tool: Tool,
-    /// Location below the Linux home.
+    /// Folder below the Linux home. A `*` stands for every folder at that level.
     pub root: String,
-    /// Location below the copied home, where it differs.
+    /// Folder below the copied home, where it differs.
     pub target: Option<&'static str>,
-    /// How many folders deep a file can be.
-    pub depth: usize,
-    /// Copied only alongside another source for the same tool. The scanner removes
-    /// duplicates between the two, so they have to be read in the same run.
-    pub shared: bool,
+    /// The folder belongs to this tool alone, so all of its subfolders are read and
+    /// finding it means the tool is installed.
+    pub dedicated: bool,
+    /// Claude Code's own logs, which are normally read in place.
+    pub claude_code: bool,
     pub matches: fn(&Path) -> bool,
 }
 
-impl Source {
-    fn shared(mut self) -> Self {
-        self.shared = true;
-        self
-    }
-
-    /// Whether the folder itself shows that the tool is installed.
-    pub(super) fn only_sessions(&self) -> bool {
-        !self.shared && self.depth == ANY
-    }
-}
-
-const ANY: usize = 16;
 const APP_FOLDERS: [&str; 3] = [".config", "Library/Application Support", "AppData/Roaming"];
 
 fn name(path: &Path) -> &str {
@@ -65,176 +52,159 @@ fn channel_database(path: &Path, base: &str) -> bool {
         .is_some_and(|channel| channel.is_empty() || channel.starts_with('-'))
 }
 
-fn hermes(path: &Path) -> bool {
-    let parts: Vec<_> = path.iter().filter_map(|part| part.to_str()).collect();
-    let own = match parts.as_slice() {
-        ["profiles", _, rest @ ..] => rest,
-        all => all,
-    };
-    match own {
-        ["state.db"] => true,
-        // Hermes logs each call, which dates the totals held in the database.
-        ["logs", file] => file.starts_with("agent.log"),
-        _ => false,
-    }
+fn hermes_database(path: &Path) -> bool {
+    name(path) == "state.db"
 }
 
+/// Hermes logs each call, which dates the totals held in its database.
+fn hermes_log(path: &Path) -> bool {
+    name(path).starts_with("agent.log")
+}
+
+/// Every source, grouped by tool. Claude is last because its logs can be large.
 pub(super) fn all() -> &'static [Source] {
     static SOURCES: OnceLock<Vec<Source>> = OnceLock::new();
     SOURCES.get_or_init(build)
 }
 
 fn build() -> Vec<Source> {
-    let source = |tool, root: &str, depth, matches| Source {
+    use Tool::*;
+    let file = |tool, root: &str, matches| Source {
         tool,
         root: root.to_owned(),
         target: None,
-        depth,
-        shared: false,
+        dedicated: false,
+        claude_code: false,
         matches,
     };
+    let tree = |tool, root: &str, matches| Source {
+        dedicated: true,
+        ..file(tool, root, matches)
+    };
     let mut sources = vec![
-        source(Tool::OpenCode, ".local/share/opencode", 1, |path| {
+        file(OpenCode, ".local/share/opencode", |path| {
             channel_database(path, "opencode")
         }),
-        source(
-            Tool::OpenCode,
-            ".local/share/opencode/storage/message",
-            2,
-            json,
-        )
-        .shared(),
-        source(Tool::Hermes, ".hermes", 4, hermes),
+        file(OpenCode, ".local/share/opencode/storage/message/*", json),
+        file(Hermes, ".hermes", hermes_database),
+        file(Hermes, ".hermes/logs", hermes_log),
+        file(Hermes, ".hermes/profiles/*", hermes_database),
+        file(Hermes, ".hermes/profiles/*/logs", hermes_log),
         Source {
             // A saved export is read only when the live database isn't there.
             target: Some(".hermes"),
-            ..source(
-                Tool::Hermes,
+            ..file(
+                Hermes,
                 ".local/share/token-monitor-rust/sqlite-export/hermes",
-                1,
-                |path| name(path) == "state.db",
+                hermes_database,
             )
         },
-        source(Tool::Goose, ".local/share/goose/sessions", 1, |path| {
-            name(path) == "sessions.db"
-        }),
-        source(
-            Tool::Goose,
-            ".local/share/Block/goose/sessions",
-            1,
-            |path| name(path) == "sessions.db",
-        ),
-        source(Tool::Kilo, ".local/share/kilo", 1, |path| {
-            name(path) == "kilo.db"
-        }),
-        source(Tool::Zed, ".local/share/zed/threads", 1, |path| {
+        file(Kilo, ".local/share/kilo", |path| name(path) == "kilo.db"),
+        file(Zed, ".local/share/zed/threads", |path| {
             name(path) == "threads.db"
         }),
-        source(Tool::Kiro, ".local/share/kiro-cli", 1, |path| {
+        file(Kiro, ".local/share/kiro-cli", |path| {
             name(path) == "data.sqlite3"
         }),
-        source(Tool::Kiro, ".kiro/sessions", ANY, |path| {
+        tree(Kiro, ".kiro/sessions", |path| {
             has_extension(path, &["json", "jsonl"]) && !path.iter().any(|part| part == "snapshots")
-        })
-        .shared(),
-        source(Tool::Zcode, ".zcode/cli/db", 1, |path| {
-            name(path) == "db.sqlite"
         }),
-        source(Tool::Zcode, ".zcode/projects", ANY, jsonl).shared(),
-        source(Tool::Mimo, ".local/share/mimocode", 1, |path| {
+        file(Zcode, ".zcode/cli/db", |path| name(path) == "db.sqlite"),
+        tree(Zcode, ".zcode/projects", jsonl),
+        file(Mimo, ".local/share/mimocode", |path| {
             channel_database(path, "mimocode")
         }),
-        source(Tool::Unsloth, ".unsloth/studio", 1, |path| {
-            name(path) == "studio.db"
-        }),
-        source(Tool::Cline, ".cline/data/sessions", ANY, json),
-        source(Tool::Copilot, ".copilot", 1, |path| {
+        file(Unsloth, ".unsloth/studio", |path| name(path) == "studio.db"),
+        tree(Cline, ".cline/data/sessions", json),
+        file(Copilot, ".copilot", |path| {
             matches!(name(path), "data.db" | "session-store.db")
         }),
-        source(Tool::Copilot, ".copilot/session-state", 2, |path| {
+        file(Copilot, ".copilot/session-state", jsonl),
+        file(Copilot, ".copilot/session-state/*", |path| {
             jsonl(path) || name(path) == "workspace.yaml"
         }),
-        source(Tool::Copilot, ".copilot/otel", ANY, jsonl).shared(),
+        tree(Copilot, ".copilot/otel", jsonl),
         Source {
             // The scanner keeps this cache in its Windows settings folder.
             target: Some("AppData/Roaming/tokscale/amp-cache/threads"),
-            ..source(Tool::Amp, ".config/tokscale/amp-cache/threads", ANY, json)
+            ..tree(Amp, ".config/tokscale/amp-cache/threads", json)
         },
-        source(Tool::Amp, ".local/share/amp/threads", ANY, json).shared(),
+        tree(Amp, ".local/share/amp/threads", json),
     ];
+    for base in [".local/share/goose", ".local/share/Block/goose"] {
+        sources.push(file(Goose, &format!("{base}/sessions"), |path| {
+            name(path) == "sessions.db"
+        }));
+    }
     for app in ["antigravity-cli", "antigravity"] {
         let root = format!(".gemini/{app}/conversations");
-        sources.push(source(Tool::Antigravity, &root, ANY, is_database));
+        sources.push(tree(Antigravity, &root, is_database));
     }
     for base in [".openclaw", ".clawdbot", ".moltbot", ".moldbot"] {
-        let root = format!("{base}/agents");
-        sources.push(source(Tool::OpenClaw, &root, 3, |path| {
-            path.ends_with("agent/openclaw-agent.sqlite")
+        sources.push(file(OpenClaw, &format!("{base}/agents/*/agent"), |path| {
+            name(path) == "openclaw-agent.sqlite"
         }));
-        let transcripts = source(Tool::OpenClaw, &root, ANY, |path| {
+        sources.push(tree(OpenClaw, &format!("{base}/agents"), |path| {
             name(path).contains(".jsonl")
-        });
-        sources.push(transcripts.shared());
+        }));
     }
     for base in [".workbuddy", ".workbuddy-ai"] {
-        sources.push(source(Tool::WorkBuddy, base, 1, |path| {
-            name(path) == "workbuddy.db"
-        }));
-        let root = format!("{base}/projects");
-        sources.push(source(Tool::WorkBuddy, &root, ANY, jsonl).shared());
+        sources.push(file(WorkBuddy, base, |path| name(path) == "workbuddy.db"));
+        sources.push(tree(WorkBuddy, &format!("{base}/projects"), jsonl));
     }
     for base in [".local/share", "AppData/Roaming"] {
-        let root = format!("{base}/devin/cli");
-        sources.push(source(Tool::Devin, &root, 4, |path| {
-            matches!(name(path), "sessions.db" | "log.jsonl" | "meta.json")
+        sources.push(file(Devin, &format!("{base}/devin/cli"), |path| {
+            name(path) == "sessions.db"
+        }));
+        let sessions = format!("{base}/devin/cli/sessions/*");
+        sources.push(file(Devin, &sessions, |path| {
+            matches!(name(path), "log.jsonl" | "meta.json")
         }));
     }
     for base in APP_FOLDERS {
         for app in ["Devin", "devin"] {
             for store in ["acp-events", "acp-messages"] {
                 let root = format!("{base}/{app}/User/{store}");
-                sources.push(source(Tool::Devin, &root, ANY, |path| {
+                sources.push(tree(Devin, &root, |path| {
                     has_extension(path, &["ndjson", "db"])
                 }));
             }
         }
         for app in ["Kiro", "kiro"] {
             let root = format!("{base}/{app}/User/globalStorage/kiro.kiroagent");
-            sources.push(source(Tool::Kiro, &root, ANY, |path| {
+            sources.push(tree(Kiro, &root, |path| {
                 path.extension().is_none() || has_extension(path, &["chat", "json"])
             }));
         }
-        let chats = format!("{base}/Code/User/workspaceStorage");
-        sources.push(source(Tool::Copilot, &chats, 3, |path| {
-            let parts: Vec<_> = path.iter().skip(1).collect();
-            match parts.as_slice() {
-                [file] => *file == "workspace.json",
-                [folder, _] => *folder == "chatSessions" && jsonl(path),
-                _ => false,
-            }
-        }));
-        let empty = format!("{base}/Code/User/globalStorage/emptyWindowChatSessions");
-        sources.push(source(Tool::Copilot, &empty, 1, jsonl));
-        let claude = format!("{base}/Claude");
+        let code = format!("{base}/Code/User");
+        sources.push(file(
+            Copilot,
+            &format!("{code}/workspaceStorage/*"),
+            |path| name(path) == "workspace.json",
+        ));
+        for chats in [
+            "workspaceStorage/*/chatSessions",
+            "globalStorage/emptyWindowChatSessions",
+        ] {
+            sources.push(file(Copilot, &format!("{code}/{chats}"), jsonl));
+        }
         for store in ["local-agent-mode-sessions", "claude-code-sessions"] {
-            let root = format!("{claude}/{store}");
-            sources.push(source(Tool::Claude, &root, ANY, |path| {
+            sources.push(tree(Claude, &format!("{base}/Claude/{store}"), |path| {
                 jsonl(path) && path.iter().any(|part| part == ".claude")
             }));
         }
         for store in ["leveldb", "blob"] {
-            let root = format!("{claude}/IndexedDB/https_claude.ai_0.indexeddb.{store}");
-            sources.push(source(Tool::Claude, &root, ANY, |path| {
-                name(path) != "LOCK"
-            }));
+            let root = format!("{base}/Claude/IndexedDB/https_claude.ai_0.indexeddb.{store}");
+            sources.push(tree(Claude, &root, |path| name(path) != "LOCK"));
         }
     }
     for folder in ["projects", "transcripts"] {
-        let root = format!(".claude/{folder}");
-        sources.push(source(Tool::Claude, &root, ANY, jsonl).shared());
+        sources.push(Source {
+            claude_code: true,
+            ..tree(Claude, &format!(".claude/{folder}"), jsonl)
+        });
     }
-    // Claude is last because its transcripts can use most of the copy limit.
-    sources.sort_by_key(|source| (source.tool == Tool::Claude, source.tool.index()));
+    sources.sort_by_key(|source| (source.tool == Claude, source.tool.index()));
     sources
 }
 
