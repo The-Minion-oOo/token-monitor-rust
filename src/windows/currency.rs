@@ -502,7 +502,7 @@ impl Settings {
                 self.refresh(ui.ctx());
             }
         });
-        note(ui, &self.display().source_label());
+        note(ui, self.display().source_label());
         if let Some(message) = self.message {
             note(ui, message);
         }

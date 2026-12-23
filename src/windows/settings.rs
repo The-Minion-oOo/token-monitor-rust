@@ -189,7 +189,7 @@ impl TrayApp {
                     let background = ui.painter().add(egui::Shape::Noop);
                     let id = ui.make_persistent_id(("settings-section", section));
                     let title = bold(ui, title);
-                    let height = (egui::TextStyle::Body.resolve(ui.style()).size + 31.0).max(42.0);
+                    let height = (egui::TextStyle::Body.resolve(ui.style()).size + 32.0).max(43.0);
                     let badge = if section == Section::Plugins {
                         "Experimental"
                     } else {
@@ -458,7 +458,7 @@ impl TrayApp {
                     "/issues/new/choose",
                 ),
             ] {
-                if rows::link(ui, icon, name).clicked() {
+                if ui.add(rows::link(icon, name)).clicked() {
                     let url =
                         "https://github.com/The-Minion-oOo/token-monitor-rust".to_owned() + page;
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));

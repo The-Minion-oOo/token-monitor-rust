@@ -196,7 +196,7 @@ impl Schedule {
                 }
             });
             let key = period_key(next.period);
-            note(ui, &format!("Updates token-monitor-{key}.csv and .json."));
+            note(ui, format!("Updates token-monitor-{key}.csv and .json."));
         }
         self.save(|plan| *plan = next);
         if let Some(message) = self

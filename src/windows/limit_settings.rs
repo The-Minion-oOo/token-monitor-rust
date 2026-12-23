@@ -102,7 +102,7 @@ impl Settings {
                     continue;
                 }
                 let group = if enabled { "Enabled" } else { "Disabled" };
-                note(ui, &format!("{group} · {count}"));
+                note(ui, format!("{group} · {count}"));
                 for ((name, on), value) in providers
                     .into_iter()
                     .zip([&mut next.codex, &mut next.claude])

@@ -465,7 +465,7 @@ impl Settings {
             } else {
                 "Costs unavailable"
             };
-            note(ui, &format!("{} tokens · {price}", format_tokens(tokens)));
+            note(ui, format!("{} tokens · {price}", format_tokens(tokens)));
         } else {
             note(ui, "Usage is unavailable for this range.");
         }

@@ -39,8 +39,7 @@ fn divider_id() -> Id {
 
 /// Draws a hairline above every row of a card but the first.
 fn divider(ui: &mut Ui) {
-    let follows =
-        ui.data_mut(|data| data.get_temp_mut_or(divider_id(), false).clone()) && ui.is_visible();
+    let follows = ui.data_mut(|data| *data.get_temp_mut_or(divider_id(), false)) && ui.is_visible();
     ui.data_mut(|data| data.insert_temp(divider_id(), true));
     if follows {
         let color = Look::of(ui).line(0.08);
@@ -438,16 +437,25 @@ pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Respo
 }
 
 /// A text link with an icon.
-pub(crate) fn link(ui: &mut Ui, icon: Icon, text: &str) -> Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().interact_size.y = 18.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
+pub(crate) fn link(icon: Icon, text: &str) -> impl egui::Widget {
+    move |ui: &mut Ui| {
         let color = ui.visuals().hyperlink_color;
-        paint(ui.painter(), icon, rect, color);
-        ui.link(RichText::new(text).small().color(color))
-    })
-    .inner
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let label = ui.painter().layout_no_wrap(text.into(), font, color);
+        let size = vec2(label.size().x + 15.0, label.size().y.max(18.0));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), text));
+        let mark = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(11.0, 11.0), rect);
+        paint(ui.painter(), icon, mark, color);
+        let at = egui::pos2(rect.left() + 15.0, rect.center().y - label.size().y / 2.0);
+        let text = egui::Rect::from_min_size(at, label.size());
+        ui.painter().galley(at, label, color);
+        if response.hovered() || response.has_focus() {
+            let line = egui::Stroke::new(1.0, color);
+            ui.painter().hline(text.x_range(), text.bottom(), line);
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
 }
 
 /// A slider with its value at the right. Returns whether the reset button was pressed.

@@ -566,10 +566,8 @@ impl Panel {
 
     pub(super) fn toggle(&mut self, ui: &mut Ui) {
         let text = desktop_locale::text(ui, Text::SupportToggle);
-        let link = ui.add_enabled_ui(self.pending.is_none(), |ui| {
-            rows::link(ui, icons::DIAGNOSTICS, text)
-        });
-        if link.inner.clicked() {
+        let link = rows::link(icons::DIAGNOSTICS, text);
+        if ui.add_enabled(self.pending.is_none(), link).clicked() {
             self.open = !self.open;
             self.preview &= self.open;
         }
