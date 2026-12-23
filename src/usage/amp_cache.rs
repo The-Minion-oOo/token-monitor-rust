@@ -6,8 +6,8 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx,
@@ -283,27 +283,34 @@ impl Mirror {
     }
 }
 
-pub(super) struct Cleanup(PathBuf);
+pub(super) struct Cleanup {
+    folder: PathBuf,
+    /// The next collector already uses the folder, so it stays.
+    left_behind: Arc<AtomicBool>,
+}
 
 impl Cleanup {
-    pub(super) fn new(config: &Config) -> Self {
-        let cleanup = Self(imported(config));
+    pub(super) fn new(config: &Config, left_behind: Arc<AtomicBool>) -> Self {
+        let cleanup = Self {
+            folder: imported(config),
+            left_behind,
+        };
         cleanup.remove();
         cleanup
     }
 
     fn remove(&self) {
         if !self
-            .0
+            .folder
             .parent()
             .is_some_and(|local| safe_cache(local).unwrap_or(false))
         {
             return;
         }
-        if !owned(&self.0).unwrap_or(false) {
+        if !owned(&self.folder).unwrap_or(false) {
             return;
         }
-        let Ok(entries) = fs::read_dir(&self.0) else {
+        let Ok(entries) = fs::read_dir(&self.folder) else {
             return;
         };
         let mut other_files = false;
@@ -328,14 +335,16 @@ impl Cleanup {
                 other_files = true;
             }
         }
-        if !other_files && fs::remove_file(self.0.join(MARKER)).is_ok() {
-            let _ = fs::remove_dir(&self.0);
+        if !other_files && fs::remove_file(self.folder.join(MARKER)).is_ok() {
+            let _ = fs::remove_dir(&self.folder);
         }
     }
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        self.remove();
+        if !self.left_behind.load(Ordering::Relaxed) {
+            self.remove();
+        }
     }
 }
