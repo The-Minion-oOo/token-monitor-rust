@@ -16,13 +16,98 @@ pub(in crate::windows) const PAUSE_CHECK_TIMER: usize = 9;
 thread_local! {
     static EVENTS: RefCell<Events> = const { RefCell::new(Events {
         windows: Vec::new(),
-        hooks: [null_mut(); 3],
+        foreground: null_mut(),
+        threads: Vec::new(),
     }) };
 }
 
 struct Events {
     windows: Vec<(HWND, HWND)>,
-    hooks: [HWINEVENTHOOK; 3],
+    foreground: HWINEVENTHOOK,
+    /// Threads that own the foreground window or a tracked window, or 0 for every thread.
+    threads: Vec<(u32, [HWINEVENTHOOK; 2])>,
+}
+
+impl Events {
+    /// Windows reports a move or hide for the thread that owns the window, whoever caused it.
+    /// Following only those threads leaves out the pointer and every other app.
+    fn follow(&mut self) {
+        let mut wanted: Vec<_> = [unsafe { GetForegroundWindow() }]
+            .into_iter()
+            .chain(self.windows.iter().map(|&(_, tracked)| tracked))
+            .filter_map(foreign_thread)
+            .collect();
+        if wanted.contains(&0) {
+            wanted = vec![0];
+        }
+        self.threads.retain(|(thread, hooks)| {
+            let keep = wanted.contains(thread);
+            if !keep {
+                hooks.iter().for_each(|&hook| remove(hook));
+            }
+            keep
+        });
+        for thread in wanted {
+            if !self.threads.iter().any(|(known, _)| *known == thread) {
+                let hooks = [EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_HIDE]
+                    .map(|event| watch(event, thread));
+                self.threads.push((thread, hooks));
+            }
+        }
+        // Only poll if Windows could not supply the notifications.
+        let polls = self.foreground.is_null()
+            || (self.threads.iter().flat_map(|(_, hooks)| hooks)).any(|hook| hook.is_null());
+        for &(window, _) in &self.windows {
+            unsafe {
+                if polls {
+                    SetTimer(window, PAUSE_CHECK_TIMER, 250, None);
+                } else {
+                    KillTimer(window, PAUSE_CHECK_TIMER);
+                }
+            }
+        }
+    }
+}
+
+/// Watches one thread, or every thread for 0.
+fn watch(event: u32, thread: u32) -> HWINEVENTHOOK {
+    unsafe {
+        SetWinEventHook(
+            event,
+            event,
+            null_mut(),
+            Some(window_event),
+            0,
+            thread,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    }
+}
+
+fn remove(hook: HWINEVENTHOOK) {
+    if !hook.is_null() {
+        unsafe { UnhookWinEvent(hook) };
+    }
+}
+
+fn foreign_thread(window: HWND) -> Option<u32> {
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(window, &mut process) };
+    if thread == 0 || process == std::process::id() {
+        return None;
+    }
+    // Windows names the console program here, but the events come from the console host.
+    Some(if class_name(window) == "ConsoleWindowClass" {
+        0
+    } else {
+        thread
+    })
+}
+
+fn class_name(window: HWND) -> String {
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..len.max(0) as usize])
 }
 
 pub(in crate::windows) struct Watch(HWND);
@@ -31,28 +116,10 @@ impl Watch {
     pub fn new(window: HWND) -> Self {
         EVENTS.with_borrow_mut(|events| {
             if events.windows.is_empty() {
-                events.hooks = [
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_OBJECT_LOCATIONCHANGE,
-                    EVENT_OBJECT_HIDE,
-                ]
-                .map(|event| unsafe {
-                    SetWinEventHook(
-                        event,
-                        event,
-                        null_mut(),
-                        Some(window_event),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT,
-                    )
-                });
+                events.foreground = watch(EVENT_SYSTEM_FOREGROUND, 0);
             }
             events.windows.push((window, null_mut()));
-            if events.hooks.iter().any(|hook| hook.is_null()) {
-                // Only poll if Windows could not supply the notifications.
-                unsafe { SetTimer(window, PAUSE_CHECK_TIMER, 250, None) };
-            }
+            events.follow();
         });
         Self(window)
     }
@@ -64,10 +131,10 @@ impl Drop for Watch {
         EVENTS.with_borrow_mut(|events| {
             events.windows.retain(|&(window, _)| window != self.0);
             if events.windows.is_empty() {
-                for hook in events.hooks.into_iter().filter(|hook| !hook.is_null()) {
-                    unsafe { UnhookWinEvent(hook) };
+                remove(std::mem::replace(&mut events.foreground, null_mut()));
+                for (_, hooks) in events.threads.drain(..) {
+                    hooks.into_iter().for_each(remove);
                 }
-                events.hooks = [null_mut(); 3];
             }
         });
     }
@@ -88,9 +155,13 @@ unsafe extern "system" fn window_event(
     }
     let foreground = foreground_event || window == unsafe { GetForegroundWindow() };
     let _ = EVENTS.try_with(|events| {
-        let Ok(events) = events.try_borrow() else {
+        let Ok(mut events) = events.try_borrow_mut() else {
             return;
         };
+        // The windows check again after this, so nothing that happened before it is missed.
+        if foreground_event {
+            events.follow();
+        }
         for &(target, tracked) in &events.windows {
             if foreground || window == tracked {
                 unsafe { PostMessageW(target, VISIBILITY_CHANGED, 0, 0) };
@@ -120,12 +191,19 @@ pub(in crate::windows) fn tracked_window(
             null_mut()
         }
     });
+    track(window, fullscreen);
+    fullscreen
+}
+
+fn track(window: HWND, fullscreen: HWND) {
     EVENTS.with_borrow_mut(|events| {
-        if let Some((_, tracked)) = events.windows.iter_mut().find(|item| item.0 == window) {
+        if let Some((_, tracked)) = events.windows.iter_mut().find(|item| item.0 == window)
+            && *tracked != fullscreen
+        {
             *tracked = fullscreen;
+            events.follow();
         }
     });
-    fullscreen
 }
 
 pub(in crate::windows) fn show(window: HWND, visible: bool) -> Option<bool> {
@@ -220,14 +298,10 @@ fn visible_frame(window: HWND) -> Option<RECT> {
         {
             return None;
         }
-        let mut class = [0u16; 32];
-        let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-        if len > 0
-            && matches!(
-                String::from_utf16_lossy(&class[..len as usize]).as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            )
-        {
+        if matches!(
+            class_name(window).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
             return None;
         }
         let mut frame = RECT::default();
@@ -248,6 +322,95 @@ fn visible_frame(window: HWND) -> Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use windows_sys::w;
+
+    const CHILD: &str = "TOKEN_MONITOR_TEST_WINDOW";
+
+    fn hidden_window(parent: HWND) -> HWND {
+        let (style, none) = (WS_POPUP, null_mut());
+        let title = w!("Generated window");
+        unsafe {
+            CreateWindowExW(
+                0,
+                w!("Static"),
+                title,
+                style,
+                0,
+                0,
+                9,
+                9,
+                parent,
+                none,
+                none,
+                null_mut(),
+            )
+        }
+    }
+
+    fn next_message(window: HWND, message: u32, wait: Duration) -> bool {
+        let end = Instant::now() + wait;
+        let mut found = unsafe { std::mem::zeroed() };
+        while Instant::now() < end {
+            // Looking for one message also delivers the waiting window events.
+            if unsafe { PeekMessageW(&mut found, window, message, message, PM_REMOVE) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// Runs again in another process, which only owns the hidden window that is moved.
+    #[test]
+    fn a_tracked_window_is_followed_through_its_own_thread() {
+        if std::env::var_os(CHILD).is_some() {
+            let window = hidden_window(null_mut());
+            println!("\nwindow {}", window as usize);
+            next_message(window, WM_APP, Duration::from_secs(20));
+            return;
+        }
+        let name = "windows::surface::fullscreen::tests::a_tracked_window_is_followed_through_its_own_thread";
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let tracked = output
+            .find_map(|line| line.unwrap().strip_prefix("window ")?.parse::<usize>().ok())
+            .unwrap() as HWND;
+
+        let window = hidden_window(HWND_MESSAGE);
+        let watch = Watch::new(window);
+        track(window, tracked);
+        let thread = foreign_thread(tracked).unwrap();
+        let followed =
+            || EVENTS.with_borrow(|events| events.threads.iter().any(|item| item.0 == thread));
+        assert!(followed());
+        while next_message(window, VISIBILITY_CHANGED, Duration::from_millis(50)) {}
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+        unsafe { SetWindowPos(tracked, null_mut(), 20, 20, 30, 30, flags) };
+        assert!(next_message(
+            window,
+            VISIBILITY_CHANGED,
+            Duration::from_secs(5)
+        ));
+        track(window, null_mut());
+        assert!(!followed());
+        drop(watch);
+        EVENTS.with_borrow(|events| {
+            assert!(events.threads.is_empty() && events.foreground.is_null())
+        });
+        unsafe {
+            PostMessageW(tracked, WM_APP, 0, 0);
+            DestroyWindow(window);
+        }
+        assert!(child.wait().unwrap().success());
+    }
 
     #[test]
     fn fullscreen_matches_the_monitor_and_not_its_work_area() {
