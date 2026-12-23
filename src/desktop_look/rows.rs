@@ -281,7 +281,7 @@ pub(crate) fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> bool {
     let (fill, line, knob) = if *on {
         (look.tint(look.accent, 0.88), look.accent, look.panel)
     } else {
-        (look.sunken, look.line(0.24), look.muted)
+        (look.tint(look.sunken, 0.55), look.line(0.24), look.muted)
     };
     let border = if response.has_focus() {
         Stroke::new(2.0, look.accent)

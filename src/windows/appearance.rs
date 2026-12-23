@@ -73,7 +73,7 @@ impl Palette {
             surface,
             overlay,
             line,
-            sunken: background.lerp_to_gamma(sunken, 0.48),
+            sunken,
             selection: background.lerp_to_gamma(accent, 0.16),
             dark,
             vendors: vendors.map(|color| theme::readable(color, colors)),
@@ -195,7 +195,8 @@ impl Palette {
         };
         visuals.panel_fill = self.panel;
         visuals.window_fill = self.panel;
-        visuals.extreme_bg_color = self.sunken;
+        // Text fields. Every other sunken area mixes its own strength from the plain color.
+        visuals.extreme_bg_color = self.panel.lerp_to_gamma(self.sunken, 0.48);
         visuals.override_text_color = Some(self.text);
         visuals.weak_text_color = Some(self.secondary);
         visuals.selection.bg_fill = self.selection;
@@ -1472,6 +1473,37 @@ mod tests {
             assert_eq!(settings.summary(Language::English), label);
         }
         assert!(!settings.path.exists());
+    }
+
+    #[test]
+    fn sunken_areas_mix_their_own_strength_from_the_plain_color() {
+        let custom = |background: u32| {
+            let mut colors = Choice::Light.colors();
+            colors[theme::BACKGROUND] = theme::hex(background);
+            colors
+        };
+        // A text field at 0.48 and a strip at 0.72, over the plain background.
+        for (colors, sunken, field, strip) in [
+            (Choice::Light.colors(), 0xbfbfbf, 0xe0e0e0, 0xd1d1d1),
+            (Choice::Dark.colors(), 0x060606, 0x0c0c0c, 0x090909),
+            (Choice::Classic.colors(), 0x04080d, 0x1b1f23, 0x101519),
+            (custom(0xf4e8d0), 0xbcc4ce, 0xd9d7cf, 0xccced0),
+            (custom(0x203040), 0x04080d, 0x131d28, 0x0c131b),
+        ] {
+            let palette = Palette::new(colors, theme::Settings::default().vendors());
+            let look = palette.look();
+            assert_eq!(look.sunken, theme::hex(sunken));
+            let near = |shown: Color32, expected: u32| {
+                let expected = theme::hex(expected).to_array();
+                let pairs = shown.to_array().into_iter().zip(expected);
+                assert!(
+                    pairs.into_iter().all(|(a, b)| a.abs_diff(b) <= 1),
+                    "{shown:?} {expected:?}"
+                );
+            };
+            near(palette.visuals().extreme_bg_color, field);
+            near(look.panel.blend(look.tint(look.sunken, 0.72)), strip);
+        }
     }
 
     #[test]
