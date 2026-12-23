@@ -3,7 +3,7 @@ use super::*;
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
 use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::CATALOG;
-use crate::windows::tool_limits::Reports;
+use crate::windows::tool_limits::{self, Reports};
 use egui::accesskit::{Action, ActionRequest, Node, Role, TreeId};
 
 const SECRET: &str = "sk-fixture-value";
@@ -348,6 +348,25 @@ fn a_typed_key_is_never_shown_and_removing_an_account_asks_first() {
             let secret = SECRET.as_bytes();
             assert!(!text.windows(secret.len()).any(|part| part == secret));
         }
+    }
+}
+
+#[test]
+fn a_check_that_sends_every_cookie_says_so() {
+    for (id, says) in [
+        ("qoder", true),
+        ("trae-web", true),
+        ("opendesign", true),
+        ("cursor", false),
+        ("deepseek", false),
+    ] {
+        let mut screen = Screen::new(420.0);
+        let mut credential = Default::default();
+        screen.frame(Vec::new(), |ui| {
+            tool_limits::credential_ui(ui, id, &mut credential);
+        });
+        assert!(!screen.text.is_empty(), "{id}");
+        assert_eq!(screen.text.contains("every one you paste"), says, "{id}");
     }
 }
 

@@ -835,6 +835,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Invalid pending account label.", "待處理的帳號標籤無效。", "待处理的账号标签无效。", "대기 중인 계정 라벨이 올바르지 않습니다.", "保留中のアカウントラベルが無効です。", "Rótulo de conta pendente inválido.", "La etiqueta de cuenta pendiente no es válida."],
     ["Invalid proxy bypass host.", "繞過代理的主機無效。", "绕过代理的主机无效。", "프록시 우회 호스트가 잘못되었습니다.", "プロキシのバイパスホストが無効です。", "Host de exceção do proxy inválido.", "El host excluido del proxy no es válido."],
     ["Invalid — requests blocked", "設定無效，請求已封鎖", "设置无效，请求已阻止", "잘못된 설정 — 요청 차단됨", "無効な設定 — リクエストをブロック中", "Inválido — requisições bloqueadas", "No válido — solicitudes bloqueadas"],
+    ["It isn't known which cookies this check needs, so every one you paste is saved and sent.", "目前不清楚此檢查需要哪些 Cookie，因此你貼上的每一個都會儲存並傳送。", "目前不清楚此检查需要哪些 Cookie，因此你粘贴的每一个都会保存并发送。", "이 확인에 어떤 쿠키가 필요한지 알 수 없어 붙여넣은 쿠키를 모두 저장하고 전송합니다.", "この確認に必要な Cookie が不明なため、貼り付けたものはすべて保存され、送信されます。", "Não se sabe quais cookies esta verificação precisa, então todos os que você colar serão salvos e enviados.", "No se sabe qué cookies necesita esta comprobación, así que todas las que pegues se guardan y se envían."],
     ["Items", "項目", "项目", "항목", "項目", "Itens", "Elementos"],
     ["Items & indicators", "項目與狀態", "项目与状态", "항목 및 상태", "項目と状態", "Itens e indicadores", "Elementos e indicadores"],
     ["JSON field for remaining balance", "剩餘餘額的 JSON 欄位", "剩余余额的 JSON 字段", "남은 잔액의 JSON 필드", "残高の JSON フィールド", "Campo JSON do saldo restante", "Campo JSON del saldo restante"],

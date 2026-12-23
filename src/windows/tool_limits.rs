@@ -875,6 +875,10 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
         let text = "The Cookie value is missing {cookies}. Copy the complete Cookie value from Request Headers and paste it once.";
         rows::note(ui, fill(ui, text, &[("cookies", &cookies)]));
     }
+    if matches!(source, Source::Web(web) if web.sends_every_cookie()) {
+        let text = "It isn't known which cookies this check needs, so every one you paste is saved and sent.";
+        rows::note(ui, phrase(ui, text));
+    }
     let host = match (source, destination(id, credential)) {
         (Source::ThirdParty(mode), _) => {
             let request = credential.third_party.request(mode);

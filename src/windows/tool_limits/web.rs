@@ -815,6 +815,13 @@ fn cookie_value(value: &str) -> bool {
             .all(|b| matches!(b, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
 }
 
+impl Provider {
+    /// The others send the session cookies they know by name and leave out the rest.
+    pub(super) fn sends_every_cookie(self) -> bool {
+        matches!(self, Self::OpenDesign | Self::Qoder | Self::TraeBrowser)
+    }
+}
+
 /// What a pasted Cookie lacks. The MiMo console moved, and one from its old address has a
 /// session cookie of another name.
 pub(super) fn missing_cookies(source: Provider, raw: &str) -> Option<String> {
