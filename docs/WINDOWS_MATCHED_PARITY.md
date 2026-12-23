@@ -24,6 +24,7 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Settings, opened on Day | [Window capture](assets/windows-matched/settings-javis.jpg) | [Window capture](assets/windows-matched/settings-rust.jpg) | The section frame, icons, cards, and switches now follow Javis, except in Multi-device Sync and Plugins. The Javis tool and provider lists are still missing. [Current captures](#windows-settings-look) |
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
+| Dashboard session drawer, Day | [Window capture](assets/windows-matched/dashboard-drawer-javis.jpg) | [Window capture](assets/windows-matched/dashboard-drawer-rust.jpg) | Both show the same tokens, cost, context, and token shares. [Differences](#windows-dashboard-drawer) |
 
 This comparison covers the shared main Windows views. The other Settings panels, signed-in quota states, tray and overlays, mixed DPI, and the remaining themes and sizes are in the checklist for the next passes. Views that only one app has are listed with their entry points above.
 
@@ -805,6 +806,26 @@ I compared Overview, Trends, Subscriptions, and the return to Overview in both a
 | 1440 × 840 | 360.55 / 357.56 | 234.69 / 233.31 | 1298 / 1298 | 2.99 px |
 
 The Rust tests covered the caption, protected button groups, all eight resize regions, and the Desktop resize lock. The isolated run checked native Rust window styles through mode changes and reopening. Physical drag, Alt+F4, taskbar placement, mixed-DPI behavior, and matched Light and Dark captures remain open.
+
+## Windows Dashboard drawer
+
+Selecting a session, group, workspace, device, tool, or model opens its details in a drawer over the Dashboard. [What opens in the drawer](WINDOWS_DASHBOARD.md)
+
+I opened the same running Codex session in both apps, in Dark at 1180 × 900 and 100% scaling with the same generated usage. Javis ran v0.109.0. Both drawers show 770.8K tokens, $4.5712, 75% of the context window in use, and the same three token shares.
+
+| Javis v0.109.0 | Rust |
+| --- | --- |
+| ![Javis Dashboard with a session open in the drawer](assets/windows-matched/dashboard-drawer-javis.jpg) | ![Rust Dashboard with the same session open in the drawer](assets/windows-matched/dashboard-drawer-rust.jpg) |
+
+These parts of the drawer are still different:
+
+- The drawer has a plain background with a fainter outline. Javis blurs the page behind it.
+- Rust has no icons beside **Tokens** and **Cost**, and the tool’s mark sits in a small tile.
+- The close button is a plain ×. Javis draws a frame around it.
+- The outer ends of the token bar are square. Javis rounds them.
+- Rust writes **This device** where Javis writes the computer’s name.
+
+The page behind the drawer still differs too. Rust shows the total in a lighter weight with its short form below, has no icons for messages, active time, and cache hits, and puts the history figures under their labels. In Live Flow, the cards of recent sessions show the price where Javis shows the context window, leave out the reasoning effort, and mark active sessions with a dot. The device card and the last workspace card are cut off at the bottom, and Rust counts 12 sessions where Javis counts 10.
 
 ## Dashboard 3D camera motion
 
