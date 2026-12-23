@@ -3214,7 +3214,7 @@ mod tests {
         };
         let root = tempfile::tempdir().unwrap();
         let currency = currency::Settings::open(root.path()).display();
-        headline.show(ui, None, currency, |ui| view.actions(ui));
+        headline.show(ui, Period::Today, None, currency, |ui| view.actions(ui));
         view.search_controls(ui);
     }
 

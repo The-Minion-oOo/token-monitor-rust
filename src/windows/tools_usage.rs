@@ -206,7 +206,8 @@ impl TrayApp {
                             .id_salt(tool.name())
                             .show(ui, body);
                     }
-                    usage_bar(ui, tokens as f64, peak as f64, palette.tool_color(tool));
+                    let color = palette.tool_color(tool);
+                    usage_bar(ui, tool.name(), tokens as f64, peak as f64, color);
                 }
             });
     }

@@ -571,6 +571,7 @@ impl View {
                                 });
                                 super::usage_bar(
                                     ui,
+                                    tool.name(),
                                     count as f64,
                                     day.total.unwrap_or(0) as f64,
                                     color,

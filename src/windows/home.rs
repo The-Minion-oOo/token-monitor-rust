@@ -4,7 +4,7 @@ pub(super) mod session_rows;
 
 use super::{
     Period, activity_stage::Metric, appearance::Palette, atomic_file, limit_settings, ordered_rows,
-    profile_json,
+    overflow_text, profile_json,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
@@ -162,11 +162,15 @@ fn text_column(
         egui::pos2(x.start, row.top()),
         egui::pos2(x.end, row.bottom()),
     );
-    let layout = if align == egui::Align::Max {
-        egui::Layout::right_to_left(egui::Align::Center)
-    } else {
-        egui::Layout::left_to_right(egui::Align::Center)
-    };
+    if align == egui::Align::Min {
+        overflow_text::show(
+            ui,
+            rect,
+            RichText::new(text).font(font.clone()).color(color),
+        );
+        return;
+    }
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
     let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
     cell.set_clip_rect(cell.clip_rect().intersect(rect));
     cell.add(egui::Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());

@@ -41,6 +41,7 @@ impl Headline {
     pub(super) fn show<R>(
         self,
         ui: &mut Ui,
+        period: Period,
         compact: Option<&str>,
         currency: currency::Display,
         actions: impl FnOnce(&mut Ui) -> R,
@@ -53,7 +54,7 @@ impl Headline {
                 let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
                 ui.label(RichText::new(language.text(Text::TotalTokens)).color(look.muted));
                 ui.add_space(6.5);
-                self.number(ui, compact, language);
+                self.number(ui, period, compact, language);
                 ui.add_space(4.5);
                 // Buttons are taller than the price, and reach over the space around it.
                 let line = ui.available_rect_before_wrap();
@@ -82,16 +83,18 @@ impl Headline {
     }
 
     /// The exact total, as large as the window allows.
-    fn number(self, ui: &mut Ui, compact: Option<&str>, language: Language) {
+    fn number(self, ui: &mut Ui, period: Period, compact: Option<&str>, language: Language) {
         let look = Look::of(ui);
         let body = egui::TextStyle::Body.resolve(ui.style()).size;
         let room = ui.available_width();
         let size = body * ((room + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
-        let text = self
-            .tokens
-            .map_or("—".into(), |tokens| language.count(tokens));
-        let layout = |ui: &Ui, size: f32| {
-            let text = display(ui, &text).size(size).line_height(Some(size * 1.05));
+        let id = egui::Id::unique("headline-number");
+        let [text, shown] = self.tokens.map_or(["—".into(), "—".into()], |tokens| {
+            let shown = motion::count(ui, id, tokens, period, motion::allowed());
+            [tokens, shown].map(|tokens| language.count(tokens))
+        });
+        let layout = |ui: &Ui, text: &str, size: f32| {
+            let text = display(ui, text).size(size).line_height(Some(size * 1.05));
             egui::WidgetText::from(text.color(look.text)).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Extend),
@@ -100,12 +103,19 @@ impl Headline {
             )
         };
         let mut size = size;
-        let mut number = layout(ui, size);
-        if number.size().x > room {
-            size = (size * room / number.size().x).floor();
-            number = layout(ui, size);
+        // The size stays the same while the number counts.
+        let longest = if shown.len() > text.len() {
+            &shown
+        } else {
+            &text
+        };
+        let width = layout(ui, longest, size).size().x;
+        if width > room {
+            size = (size * room / width).floor();
         }
-        let row = ui.label(number).rect;
+        let number = ui.label(layout(ui, &shown, size));
+        number.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let row = number.rect;
         let Some(compact) = compact else { return };
         // Beside the number, on its baseline, or below it when there is no room.
         let text = RichText::new(format!("≈ {compact}")).size(body * 13.0 / 11.0);
@@ -274,7 +284,8 @@ impl TrayApp {
             .and_then(|tokens| self.appearance.compact_token_total(tokens, language));
         let currency = self.currency.display();
         let on_screen = self.page == view;
-        headline.show(ui, compact.as_deref(), currency, |ui| match view {
+        let period = self.view_period(view);
+        headline.show(ui, period, compact.as_deref(), currency, |ui| match view {
             Page::Sessions if on_screen => self.session_view.actions(ui),
             Page::Projects if on_screen => self.project_view.actions(ui),
             _ => {}
@@ -698,7 +709,7 @@ mod tests {
                     for font in ui.style_mut().text_styles.values_mut() {
                         font.size *= zoom;
                     }
-                    headline.show(ui, Some("987.7B"), currency, |ui| {
+                    headline.show(ui, Period::Today, Some("987.7B"), currency, |ui| {
                         action_button(ui, icons::SEARCH, None, "Search", false);
                     });
                     assert!(ui.min_rect().right() <= width, "{language:?}, {width}");

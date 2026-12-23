@@ -2,9 +2,12 @@
 
 use super::surface;
 use eframe::egui::emath::Rot2;
-use eframe::egui::{Color32, Id, Pos2, Stroke, Ui, Vec2};
+use eframe::egui::{Color32, Context, Id, Pos2, Stroke, Ui, Vec2};
 use std::hash::Hash;
 use std::time::Duration;
+
+/// How long bars take to reach their length.
+const GROW: f64 = 0.42;
 
 /// Whether Windows shows animations.
 pub(super) fn allowed() -> bool {
@@ -32,6 +35,14 @@ fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
 /// The CSS curve `ease`.
 fn ease(at: f64) -> f64 {
     bezier([0.25, 0.1, 0.25, 1.0], at)
+}
+
+fn ease_bar(at: f64) -> f64 {
+    bezier([0.22, 1.0, 0.36, 1.0], at)
+}
+
+fn ease_out_quart(at: f64) -> f64 {
+    1.0 - (1.0 - at).powi(4)
 }
 
 fn ease_slide(at: f64) -> f64 {
@@ -80,6 +91,51 @@ fn tween(ui: &Ui, id: Id, to: f64, seconds: f64, ease: fn(f64) -> f64, animated:
     value.unwrap_or(to)
 }
 
+/// Counts to a new total. A total for another `scope`, such as another date range, takes
+/// a little less time than new usage.
+pub(super) fn count(
+    ui: &Ui,
+    id: Id,
+    total: u128,
+    scope: impl Hash + std::fmt::Debug,
+    animated: bool,
+) -> u128 {
+    let scope = Id::unique(scope);
+    let last = id.with("scope");
+    let same = ui.data_mut(|data| {
+        let same = data.get_temp::<Id>(last).is_none_or(|last| last == scope);
+        data.insert_temp(last, scope);
+        same
+    });
+    let seconds = if same { 1.0 } else { 0.8 };
+    let target = total as f64;
+    let shown = tween(ui, id, target, seconds, ease_out_quart, animated);
+    if shown == target {
+        total
+    } else {
+        shown.round() as u128
+    }
+}
+
+/// Lets the bars of the view that just opened grow from nothing.
+pub(super) fn open_view(ctx: &Context) {
+    let now = ctx.input(|input| input.time);
+    ctx.data_mut(|data| data.insert_temp(Id::unique("view-opened"), now));
+}
+
+/// The length of a bar, from 0 to 1. It grows as its view opens and follows new values.
+pub(super) fn bar(ui: &Ui, key: impl Hash + std::fmt::Debug, length: f32, animated: bool) -> f32 {
+    let id = ui.scope_id().with(("bar", key));
+    let length = tween(ui, id, f64::from(length), GROW, ease_bar, animated);
+    let opened = ui.data(|data| data.get_temp::<f64>(Id::unique("view-opened")));
+    let age = opened.map_or(1.0, |opened| (ui.input(|input| input.time) - opened) / GROW);
+    if !animated || age >= 1.0 {
+        return length as f32;
+    }
+    ui.ctx().request_repaint();
+    (length * ease_bar(age.max(0.0))) as f32
+}
+
 /// The angle of an arrow that turns over while something is open.
 pub(super) fn turn(ui: &Ui, id: Id, open: bool, animated: bool) -> f32 {
     let to = if open { std::f64::consts::PI } else { 0.0 };
@@ -116,11 +172,10 @@ pub(super) fn fade(ui: &Ui, id: Id, shown: bool, animated: bool) -> f32 {
 /// The size and the glow of a mark that jumps once, `done` of the way through.
 pub(super) fn flash(done: f64) -> (f32, f32) {
     const PEAK: f64 = 0.42;
-    let ease = |at| bezier([0.22, 1.0, 0.36, 1.0], at);
     let (from, glow) = if done < PEAK {
-        (0.86, ease(done / PEAK))
+        (0.86, ease_bar(done / PEAK))
     } else {
-        (1.0, 1.0 - ease((done - PEAK) / (1.0 - PEAK)))
+        (1.0, 1.0 - ease_bar((done - PEAK) / (1.0 - PEAK)))
     };
     ((from + (1.13 - from) * glow) as f32, glow as f32)
 }
@@ -129,4 +184,86 @@ pub(super) fn flash(done: f64) -> (f32, f32) {
 pub(super) fn slide(ui: &Ui, key: impl Hash + std::fmt::Debug, to: f32, animated: bool) -> f32 {
     let id = ui.scope_id().with(("slide", key));
     tween(ui, id, f64::from(to), 0.22, ease_slide, animated) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{RawInput, ViewportId};
+
+    /// Draws a frame at `time` and returns what it showed and when the next one is due.
+    fn frame<T>(ctx: &Context, time: f64, mut show: impl FnMut(&Ui) -> T) -> (T, Duration) {
+        let input = RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut shown = None;
+        let mut output = ctx.run_ui(input, |ui| shown = Some(show(ui)));
+        output.textures_delta.clear();
+        let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        (shown.unwrap(), delay)
+    }
+
+    /// Lets egui finish its own first frames.
+    fn settle(ctx: &Context, mut show: impl FnMut(&Ui)) {
+        for index in 0..5 {
+            frame(ctx, f64::from(index) * 0.01, &mut show);
+        }
+    }
+
+    #[test]
+    fn numbers_count_to_the_exact_total_and_stop() {
+        let ctx = Context::default();
+        let id = Id::unique("number");
+        let show =
+            |total: u128, scope: u8, animated| move |ui: &Ui| count(ui, id, total, scope, animated);
+        assert_eq!(frame(&ctx, 0.0, show(100, 0, true)).0, 100);
+        settle(&ctx, |ui| assert_eq!(show(100, 0, true)(ui), 100));
+
+        // u64::MAX doesn't fit into the f64 the count uses on the way.
+        let total = u128::from(u64::MAX);
+        let mut last = 0;
+        for index in 0..50 {
+            let time = 1.0 + f64::from(index) * 0.02;
+            let (shown, delay) = frame(&ctx, time, show(total, 0, true));
+            assert!((last..total).contains(&shown), "{index}");
+            assert_eq!(delay, Duration::ZERO);
+            last = shown;
+        }
+        for time in [2.01, 2.02] {
+            assert_eq!(frame(&ctx, time, show(total, 0, true)).0, total);
+        }
+        assert_eq!(frame(&ctx, 2.03, show(total, 0, true)).1, Duration::MAX);
+
+        // Another date range takes 0.8 seconds.
+        frame(&ctx, 3.0, show(50, 1, true));
+        assert_ne!(frame(&ctx, 3.7, show(50, 1, true)).0, 50);
+        assert_eq!(frame(&ctx, 3.81, show(50, 1, true)).0, 50);
+
+        assert_eq!(frame(&ctx, 4.0, show(70, 1, false)).0, 70);
+        assert_eq!(frame(&ctx, 4.1, show(70, 1, false)).1, Duration::MAX);
+    }
+
+    #[test]
+    fn bars_grow_when_a_view_opens_and_stop() {
+        let ctx = Context::default();
+        let show = |animated| move |ui: &Ui| bar(ui, "bar", 0.5, animated);
+        settle(&ctx, |ui| assert_eq!(show(true)(ui), 0.5));
+
+        frame(&ctx, 1.0, |ui| open_view(ui.ctx()));
+        let mut last = 0.0;
+        for index in 0..20 {
+            let time = 1.0 + f64::from(index) * 0.02;
+            let (shown, delay) = frame(&ctx, time, show(true));
+            assert!((last..=0.5).contains(&shown), "{index}: {shown}");
+            assert_eq!(delay, Duration::ZERO);
+            last = shown;
+        }
+        assert_eq!(frame(&ctx, 1.43, show(true)).0, 0.5);
+        assert_eq!(frame(&ctx, 1.44, show(true)).1, Duration::MAX);
+
+        frame(&ctx, 2.0, |ui| open_view(ui.ctx()));
+        assert_eq!(frame(&ctx, 2.01, show(false)).0, 0.5);
+        assert_eq!(frame(&ctx, 2.02, show(false)).1, Duration::MAX);
+    }
 }

@@ -1089,7 +1089,8 @@ fn display(
                     limit_settings::shown(*used, limit_settings::show_used(ui.ctx()));
                 // The text sits above the bar because a brand color can hide it.
                 ui.label(format!("{percent:.1}% {word}"));
-                usage_bar(ui, percent, 100.0, color);
+                let key = (row.account.as_ref().map(|account| &account.key), &row.label);
+                usage_bar(ui, key, percent, 100.0, color);
             }
             Amount::Unlimited => {
                 ui.label("Unlimited");

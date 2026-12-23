@@ -44,6 +44,7 @@ mod model_chart;
 mod model_settings;
 mod motion;
 mod ordered_rows;
+mod overflow_text;
 mod page_header;
 mod popover;
 mod project_rows;
@@ -1315,7 +1316,7 @@ fn emit_benchmark(event: BenchmarkEvent) {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Period {
     Today,
@@ -2779,6 +2780,9 @@ impl TrayApp {
         // Settings lies over the view, so a visit there keeps the way back.
         self.opened_from_home &= page == Page::Settings
             || (self.page == Page::Settings && page == self.settings.return_to);
+        if page != self.page {
+            motion::open_view(ctx);
+        }
         self.page = page;
         self.refresh_button.leave();
         if let Some(limits) = self.limits(page) {
@@ -5094,11 +5098,13 @@ fn show_models(
                         );
                         let title_width =
                             (ui.available_width() - summary.size().x - 14.0).max(40.0);
-                        ui.add_sized(
-                            [title_width, summary.size().y],
-                            egui::Label::new(RichText::new(*label).strong()).truncate(),
-                        )
-                        .on_hover_text(*id);
+                        let title = egui::vec2(title_width, summary.size().y);
+                        let (title, _) = ui.allocate_exact_size(title, egui::Sense::hover());
+                        let name = RichText::new(*label).strong().color(palette.text);
+                        let name = overflow_text::show(ui, title, name);
+                        if label != id {
+                            name.on_hover_text(*id);
+                        }
                         if mode.enabled() {
                             let scope = egui::Id::unique(("model-result-count", id));
                             ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
@@ -5118,13 +5124,20 @@ fn show_models(
                         usage.unpriced,
                     );
                     show_cost_metric(ui, (&cost, usage.cost_usd, usage.unpriced, currency));
-                    usage_bar(ui, rank_value(usage), peak, palette.tool_color(usage.tool));
+                    let color = palette.tool_color(usage.tool);
+                    usage_bar(ui, id, rank_value(usage), peak, color);
                 });
             }
         });
 }
 
-fn usage_bar(ui: &mut Ui, value: f64, peak: f64, color: egui::Color32) {
+fn usage_bar(
+    ui: &mut Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    value: f64,
+    peak: f64,
+    color: egui::Color32,
+) {
     let (bar, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
     let fraction = if value > 0.0 && peak > 0.0 {
@@ -5132,6 +5145,7 @@ fn usage_bar(ui: &mut Ui, value: f64, peak: f64, color: egui::Color32) {
     } else {
         0.0
     };
+    let fraction = motion::bar(ui, key, fraction, motion::allowed());
     let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
     let muted = Palette::workspace(ui).secondary.gamma_multiply(0.20);
     ui.painter().rect_filled(bar, 2.0, muted);
