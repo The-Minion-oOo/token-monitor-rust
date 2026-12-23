@@ -564,6 +564,7 @@ impl Settings {
             most: self.saved.limit_accounts.clamp(1, MOST_LIMITS).into(),
             names: self.saved.limit_provider_names,
             ordered,
+            dashboard: false,
         }
     }
 

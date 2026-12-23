@@ -264,6 +264,47 @@ pub(in crate::windows) mod tests {
     }
 
     #[test]
+    fn a_background_reading_is_saved_without_names_and_only_for_its_account() {
+        use crate::windows::limit_checks::Wanted;
+        use crate::windows::limit_readings::{Provider, Window};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = Mutex::new(root.path().join("history.json"));
+        let now = Utc::now();
+        let job = |check| Job {
+            wanted: Wanted {
+                tool: "kimi",
+                check,
+                origin: Origin::SignIn,
+            },
+            max_age: TimeDelta::minutes(5),
+            cancelled: Default::default(),
+            refused: None,
+        };
+        let kept = |job: &Job, ago, used| {
+            let windows = ["Orchard team", "Other"]
+                .map(|label| Window::named(label.into(), None, Some(used), None, None));
+            let checked = now - TimeDelta::seconds(ago);
+            let kimi = Provider::find("kimi").unwrap();
+            let mut quota = Quota::read(kimi, checked, job.max_age, windows.to_vec());
+            keep(&path, job, &mut quota);
+            let used = readings(&quota.history, &quota.windows[0]);
+            used.into_iter()
+                .map(|reading| reading.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&job("kimi"), 20, 10.0), [10.0]);
+        assert_eq!(kept(&job("kimi"), 10, 25.0), [25.0, 10.0]);
+        assert_eq!(kept(&job("kimi-cn"), 5, 70.0), [70.0]);
+        let cancelled = job("kimi");
+        cancelled.cancelled.store(true, Ordering::Relaxed);
+        assert!(kept(&cancelled, 1, 90.0).is_empty());
+        let path = path.lock().unwrap();
+        let saved = fs::read_to_string(&*path).unwrap();
+        assert!(!saved.contains("Orchard") && !saved.contains("kimi") && !saved.contains("90.0"));
+    }
+
+    #[test]
     fn reopening_returns_only_the_selected_accounts_changes() -> io::Result<()> {
         let path = std::env::temp_dir().join(format!(
             "token-monitor-quota-{}-{}.json",

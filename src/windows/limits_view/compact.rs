@@ -13,6 +13,7 @@ use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, 
 /// Where the text of a row starts, after the mark.
 const INDENT: f32 = 17.0;
 const GAP: f32 = 8.0;
+const LOW: Color32 = Color32::from_rgb(0xf1, 0xd9, 0x73);
 
 #[derive(Clone, Copy)]
 pub(in crate::windows) struct Options {
@@ -24,6 +25,8 @@ pub(in crate::windows) struct Options {
     pub(in crate::windows) names: bool,
     /// Keep the order of the accounts. Otherwise the lowest comes first.
     pub(in crate::windows) ordered: bool,
+    /// Bars keep the provider's color and `2h 0m` is just `2h`.
+    pub(in crate::windows) dashboard: bool,
 }
 
 impl Options {
@@ -33,6 +36,7 @@ impl Options {
         most: 24,
         names: true,
         ordered: false,
+        dashboard: true,
     };
 }
 
@@ -136,7 +140,8 @@ struct Row {
 }
 
 impl Row {
-    fn new(ui: &Ui, window: &Window, show_used: bool, now: DateTime<Utc>) -> Self {
+    fn new(ui: &Ui, window: &Window, short: bool, now: DateTime<Utc>) -> Self {
+        let show_used = limit_settings::show_used(ui.ctx());
         let left = window.reset.map(|reset| reset - now);
         let length = i64::from(window.minutes) * 60_000;
         let pace = left
@@ -146,10 +151,14 @@ impl Row {
             .map(|left| if show_used { 1.0 - left } else { left });
         let shown = |used| limit_settings::shown(used, show_used).0;
         let name = window.title(language(ui), true);
+        let mut reset = left.map_or_else(String::new, countdown);
+        if short && (reset.ends_with(" 0h") || reset.ends_with(" 0m")) {
+            reset.truncate(reset.len() - 3);
+        }
         Self {
             spoken: format!("{name} {}", reading(ui, window, show_used)),
             name,
-            reset: left.map_or_else(String::new, countdown),
+            reset,
             reading: window.value(show_used),
             left: window.left(),
             share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
@@ -159,8 +168,7 @@ impl Row {
 }
 
 /// The current windows of an account, the shortest first and extra pools last.
-fn rows(ui: &Ui, account: &Account, display: LimitDisplay, now: DateTime<Utc>) -> Vec<Row> {
-    let show_used = limit_settings::show_used(ui.ctx());
+fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec<Row> {
     let current = account.quota.as_ref().and_then(|quota| quota.current(now));
     let Some(current) = current else {
         return Vec::new();
@@ -169,12 +177,12 @@ fn rows(ui: &Ui, account: &Account, display: LimitDisplay, now: DateTime<Utc>) -
     account.quota = Some(current);
     let mut windows = account.windows();
     windows.sort_by_key(|window| (window.extra, window.kind));
-    if display != LimitDisplay::Default {
+    if options.display != LimitDisplay::Default {
         windows.retain(|window| !window.extra);
         windows.truncate(2);
     }
     let rows = windows.iter();
-    rows.map(|window| Row::new(ui, window, show_used, now))
+    rows.map(|window| Row::new(ui, window, options.dashboard, now))
         .collect()
 }
 
@@ -205,7 +213,7 @@ impl<'a> Panel<'a> {
             shown.sort_by(|a, b| by_remaining(a, b));
         }
         let shown = shown.into_iter();
-        let rows = shown.map(|account| (account, rows(ui, account, options.display, now)));
+        let rows = shown.map(|account| (account, rows(ui, account, options, now)));
         let accounts = rows.filter(|(_, rows)| !rows.is_empty());
         Self {
             accounts: accounts.take(options.most).collect(),
@@ -342,7 +350,7 @@ impl<'a> Panel<'a> {
         let color = match warning {
             Warning::None if untouched => look.muted,
             Warning::None => look.text,
-            Warning::Low => ui.visuals().warn_fg_color,
+            Warning::Low => look.text.lerp_to_gamma(LOW, 0.62),
             Warning::Exhausted => ui.visuals().error_fg_color,
         };
         let stacked = self.options.display == LimitDisplay::Bars;
@@ -401,15 +409,21 @@ impl<'a> Panel<'a> {
         }
         let opacity = if untouched { 0.72 } else { 1.0 };
         let fill = match warning {
+            _ if self.options.dashboard => account.provider.color(palette),
             Warning::None if lit => account.provider.color(palette),
             Warning::None => look.text,
-            _ => color,
+            Warning::Low => LOW,
+            Warning::Exhausted => color,
         };
         let painter = ui.painter();
         painter.rect_filled(track, 2, look.overlay(0.09 * opacity));
         if row.share > 0.0 {
             let end = track.left() + track.width() * row.share;
             let bar = track.with_max_x(end);
+            if warning == Warning::Low {
+                let strength = if ui.visuals().dark_mode { 0.2 } else { 0.1 };
+                glow(ui, bar.right_center(), look.tint(fill, strength));
+            }
             painter.rect_filled(bar, 2, look.tint(fill, 0.72 * opacity));
             lit_end(ui, bar, look.tint(fill, opacity));
         }
@@ -429,6 +443,18 @@ impl<'a> Panel<'a> {
                 .on_hover_text(phrase(ui, hint));
         }
     }
+}
+
+/// A soft light around the end of a bar that is almost used up.
+fn glow(ui: &Ui, center: egui::Pos2, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for step in 0..24 {
+        let edge = egui::Vec2::angled(step as f32 * std::f32::consts::TAU / 24.0) * 14.0;
+        mesh.colored_vertex(center + edge, Color32::TRANSPARENT);
+        mesh.add_triangle(0, step + 1, (step + 1) % 24 + 1);
+    }
+    ui.painter().add(mesh);
 }
 
 /// The last points of a bar get brighter.

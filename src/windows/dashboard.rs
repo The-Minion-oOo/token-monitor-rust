@@ -665,6 +665,7 @@ impl OverviewFrame {
                 let limits = compact::Options {
                     highlight: preferences.is_none_or(|prefs| prefs.highlight_low_limits),
                     ordered: *ordered,
+                    dashboard: preferences.is_some(),
                     ..compact::Options::DASHBOARD
                 };
                 if show_velocity {

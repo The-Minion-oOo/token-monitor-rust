@@ -273,6 +273,29 @@ fn home_and_the_dashboard_put_the_lowest_first_until_there_is_an_order() {
         ..options
     };
     assert_eq!(names(ordered).0, ["Codex", kimi[0]]);
+
+    let reset = Some(Utc::now() + TimeDelta::minutes(120));
+    let whole = state(
+        "codex",
+        Status::Ready,
+        vec![Window::timed(300, 64.0, reset)],
+    );
+    let whole = super::accounts(vec![whole], |_, _| (None, None));
+    for (dashboard, shown) in [(true, "2h"), (false, "2h 0m")] {
+        let mut screen = Screen::new(420.0);
+        let options = compact::Options {
+            dashboard,
+            ..options
+        };
+        screen.frame(Vec::new(), |ui| {
+            compact::dashboard(ui, &whole, options, 0.0)
+        });
+        assert!(
+            screen.text.lines().any(|line| line == shown),
+            "{}",
+            screen.text
+        );
+    }
     let mut screen = Screen::new(420.0);
     for _ in 0..4 {
         screen.frame(Vec::new(), |ui| {

@@ -248,8 +248,9 @@ fn follow_the_clock(ui: &Ui, accounts: &[Account]) {
 
 /// Text in the size the desktop app gives in pixels, with the chosen text size.
 fn font(ui: &Ui, size: f32) -> FontId {
-    let small = egui::TextStyle::Small.resolve(ui.style()).size;
-    FontId::monospace(size * small / 9.75)
+    let mut font = egui::TextStyle::Small.resolve(ui.style());
+    font.size *= size / 9.75;
+    font
 }
 
 fn line(ui: &mut Ui, height: f32) -> Rect {
