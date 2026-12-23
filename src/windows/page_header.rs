@@ -163,7 +163,7 @@ fn headline(
     usage: impl FnOnce() -> Headline,
 ) -> Headline {
     match view {
-        Page::Sessions => sessions.headline(),
+        Page::Sessions => sessions.headline(today),
         Page::Projects => projects.headline(today),
         _ => None,
     }
@@ -676,6 +676,8 @@ mod tests {
             }
         }
 
+        assert!(sessions.headline(today).is_some());
+        assert!(sessions.headline(today + Days::new(1)).is_none());
         // A report for another range or day never stands under the selected one.
         let stale = Headline {
             tokens: Some(7),

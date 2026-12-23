@@ -190,11 +190,11 @@ impl SessionView {
     }
 
     /// The total and estimated cost of the sessions in the selected range.
-    pub(super) fn headline(&self) -> Option<Headline> {
-        let (_, range, report) = self.period.as_ref()?;
+    pub(super) fn headline(&self, today: NaiveDate) -> Option<Headline> {
+        let (day, range, report) = self.period.as_ref()?;
         let total = &report.total;
         let known = total.has_known_usage || !total.has_missing_usage;
-        (*range == self.range).then_some(Headline {
+        (*day == today && *range == self.range).then_some(Headline {
             tokens: known.then_some(total.tokens),
             cost: Ok((total.cost_usd, total.unpriced)),
         })
