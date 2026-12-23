@@ -1,5 +1,5 @@
 //! The credentials the user saved for limits, each encrypted for the current Windows user
-//! and bound to its check, its account slot and the host it is sent to.
+//! and bound to its check, its account and the host it is sent to.
 
 use super::limit_providers;
 use super::profile_json::{self, Stored};
@@ -23,6 +23,7 @@ const SAVE_ERROR: &str = "Could not save the credential.";
 /// One saved account. Everything that names it stays inside `protected`.
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub(super) struct Record {
+    /// Random, so no other account ever had it. It stays when the credential is replaced.
     pub(super) id: u64,
     pub(super) check: String,
     /// The adapter's own host. Empty when the user chose the server, which is sealed too.
@@ -91,7 +92,6 @@ impl Record {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Saved {
     version: u8,
-    next_id: u64,
     accounts: Vec<Record>,
 }
 
@@ -99,7 +99,6 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             version: VERSION,
-            next_id: 1,
             accounts: Vec::new(),
         }
     }
@@ -109,10 +108,8 @@ impl Saved {
     fn valid(&self) -> bool {
         let mut ids = BTreeSet::new();
         self.version == VERSION
-            && self.next_id != 0
             && self.accounts.iter().all(|account| {
                 account.id != 0
-                    && account.id < self.next_id
                     && ids.insert(account.id)
                     && !account.check.is_empty()
                     && !account.protected.is_empty()
@@ -185,7 +182,7 @@ impl Credentials {
     }
 
     /// Saves a credential the user chose to keep, in place of `replace` or as another
-    /// account, and returns its slot. A credential that is already saved stays as it is.
+    /// account, and returns its id. A credential that is already saved stays as it is.
     pub(super) fn save(
         &mut self,
         replace: Option<u64>,
@@ -204,7 +201,7 @@ impl Credentials {
             if account.check == check && opened.as_ref() == Some(credential) {
                 same = Some(account.id);
             }
-            if opened.is_none() {
+            if opened.is_none() && Some(account.id) != replace {
                 lost.push(account.clone());
             }
             opened.is_some()
@@ -212,9 +209,9 @@ impl Credentials {
         if let Some(id) = same.filter(|same| replace.is_none_or(|id| id == *same)) {
             return Ok(id);
         }
-        let replaced = |account: &&Record| Some(account.id) == replace;
-        let name = next.accounts.iter().find(replaced);
-        let name = name.and_then(|account| account.name.clone());
+        let mut before = self.saved.value.accounts.iter();
+        let before = before.find(|account| Some(account.id) == replace);
+        let name = before.and_then(|account| account.name.clone());
         // Grok has one account in the desktop app.
         next.accounts
             .retain(|account| Some(account.id) != replace && Some(account.id) != same);
@@ -226,8 +223,10 @@ impl Credentials {
         if own.count() >= ACCOUNTS {
             return Err("Remove an account of this provider first.");
         }
-        let id = next.next_id;
-        next.next_id = id.checked_add(1).ok_or(SAVE_ERROR)?;
+        let id = match before {
+            Some(account) => account.id,
+            None => new_id().map_err(|_| SAVE_ERROR)?,
+        };
         next.accounts.push(Record {
             id,
             check: check.into(),
@@ -238,6 +237,17 @@ impl Credentials {
         if serde_json::to_vec_pretty(&next).map_or(true, |text| text.len() as u64 > FILE_LIMIT) {
             return Err("The saved credentials take too much space. Remove one first.");
         }
+        let checked = self
+            .saved
+            .value
+            .accounts
+            .iter()
+            .try_fold(true, |checked, old| {
+                let stays =
+                    next.accounts.contains(old) || lost.contains(old) || same == Some(old.id);
+                Ok::<_, io::Error>((stays || clear_copies(&self.saved.path, old)?) && checked)
+            });
+        let checked = checked.map_err(|_| SAVE_ERROR)?;
         let mut kept = None;
         if !lost.is_empty() {
             // Only those, so an account that is removed later doesn't stay in the copy.
@@ -260,7 +270,11 @@ impl Credentials {
         if !self.saved.value.accounts.iter().any(|known| known.id == id) {
             return Err("Loaded the saved credentials. Check them and try again.");
         }
-        if kept.is_some() {
+        if !checked {
+            self.saved.message = Some(
+                "Saved. A damaged limit-credentials.unreadable file can still hold the earlier credential. Delete that file if you don't need it.",
+            );
+        } else if kept.is_some() {
             self.saved.message = Some(
                 "Saved. The credentials this Windows user can't open were kept beside the new file.",
             );
@@ -302,6 +316,12 @@ impl Credentials {
     }
 }
 
+fn new_id() -> io::Result<u64> {
+    let mut id = [0; 8];
+    dpapi::random(&mut id)?;
+    Ok(u64::from_le_bytes(id).max(1))
+}
+
 /// Takes an account out of the files that were set aside, and deletes what a crash left of
 /// a save. Returns false when a file is too damaged to tell what is in it.
 fn clear_copies(path: &Path, gone: &Record) -> io::Result<bool> {
@@ -312,13 +332,13 @@ fn clear_copies(path: &Path, gone: &Record) -> io::Result<bool> {
         let name = file.file_name();
         let name = name.to_string_lossy();
         if name.starts_with(".token-monitor-") && name.ends_with(".tmp") {
-            // Other settings use the same names. They have no accounts under numbered slots.
+            // Other settings use the same names. They have no accounts like these.
             let text = match fs::read(file.path()) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 text => text?,
             };
             let text = String::from_utf8_lossy(&text);
-            if text.contains("\"next_id\"") && text.contains("\"accounts\"") {
+            if text.contains("\"protected\"") && text.contains("\"accounts\"") {
                 fs::remove_file(file.path())?;
             }
         } else if name.starts_with("limit-credentials.unreadable-") {
@@ -342,10 +362,8 @@ fn clear_copy(path: &Path, gone: &Record, credential: Option<&Credential>) -> io
             checked = false;
             return true;
         };
-        let slot = (record.id, &record.check) == (gone.id, &gone.check);
-        // What this user can't open stays as it is.
-        let opened = record.unseal();
-        opened.is_none_or(|opened| !slot && Some(&opened) != credential)
+        // Another account that this user can't open stays as it is.
+        record.id != gone.id && (credential.is_none() || record.unseal().as_ref() != credential)
     });
     if accounts.len() < before {
         profile_json::write(path, &copy)?;

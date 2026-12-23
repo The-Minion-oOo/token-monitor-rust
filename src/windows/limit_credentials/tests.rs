@@ -167,8 +167,8 @@ fn values_from_another_user_or_damage_are_kept_aside() {
 
     for bytes in [
         &b"{"[..],
-        br#"{"version":2,"next_id":1,"accounts":[]}"#,
-        br#"{"version":1,"next_id":1,"accounts":[{"id":1,"check":"zai","host":"","protected":"AQ=="}]}"#,
+        br#"{"version":2,"accounts":[]}"#,
+        br#"{"version":1,"accounts":[{"id":0,"check":"zai","host":"","protected":"AQ=="}]}"#,
     ] {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("limit-credentials.json"), bytes).unwrap();
@@ -186,11 +186,13 @@ fn accounts_are_added_replaced_and_removed() {
     let mut credentials = Credentials::open(root.path());
     let first = credentials.save(None, "zai", &key("fixture-one"));
     let second = credentials.save(None, "zai", &key("fixture-two"));
-    assert_eq!((first, second), (Ok(1), Ok(2)));
-    // The same credential isn't checked twice.
-    assert_eq!(credentials.save(None, "zai", &key("fixture-one")), Ok(1));
-    assert_eq!(credentials.save(Some(2), "zai", &key("fixture-two")), Ok(2));
-    assert_eq!(credentials.save(Some(2), "zai", &key("fixture-one")), Ok(3));
+    assert!(first.is_ok() && second.is_ok() && first != second);
+    // The same credential isn't checked twice, and a replaced one stays the same account.
+    assert_eq!(credentials.save(None, "zai", &key("fixture-one")), first);
+    let mut replace = |text| credentials.save(second.ok(), "zai", &key(text));
+    assert_eq!(replace("fixture-two"), second);
+    assert_eq!(replace("fixture-three"), second);
+    assert_eq!(replace("fixture-one"), second);
     assert!(opened(&credentials, "zai") == [Some(key("fixture-one"))]);
 
     // Nothing incomplete is saved.
@@ -221,13 +223,13 @@ fn accounts_are_added_replaced_and_removed() {
     }
     assert!(credentials.save(None, "zai", &key("fixture-more")).is_err());
 
-    // A removed value is gone from the disk, and its slot isn't used again.
+    // A removed value is gone from the disk, and its id isn't used again.
     let removed = credentials.accounts("zai").next().unwrap().clone();
     credentials.remove(removed.id).unwrap();
     let saved = Credentials::open(root.path()).saved.value;
     assert!(!saved.accounts.contains(&removed));
     let next = credentials.save(None, "zai", &key("fixture-more")).unwrap();
-    assert!(saved.accounts.iter().all(|account| account.id < next));
+    assert!(next != removed.id && saved.accounts.iter().all(|account| account.id != next));
 }
 
 #[test]
@@ -245,14 +247,13 @@ fn a_check_from_a_newer_version_is_kept_and_ignored() {
         name: None,
     };
     let saved = Saved {
-        next_id: 5,
         accounts: vec![later.clone()],
         ..Saved::default()
     };
     profile_json::write(&root.path().join("limit-credentials.json"), &saved).unwrap();
     let mut credentials = Credentials::open(root.path());
     assert!(later.open().is_none());
-    assert_eq!(credentials.save(None, "zai", &key("fixture")), Ok(5));
+    credentials.save(None, "zai", &key("fixture")).unwrap();
     assert!(
         Credentials::open(root.path())
             .saved
@@ -264,7 +265,13 @@ fn a_check_from_a_newer_version_is_kept_and_ignored() {
 }
 
 #[test]
-fn a_removed_credential_is_gone_from_every_file() {
+fn a_removed_or_replaced_credential_is_gone_from_every_file() {
+    for replace in [false, true] {
+        clear_every_file(replace);
+    }
+}
+
+fn clear_every_file(replace: bool) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("limit-credentials.json");
     let aside = |number| {
@@ -272,16 +279,17 @@ fn a_removed_credential_is_gone_from_every_file() {
             .join(format!("limit-credentials.unreadable-{number}.json"))
     };
     let mut credentials = Credentials::open(root.path());
-    for text in ["fixture-one", "fixture-two"] {
-        credentials.save(None, "zai", &key(text)).unwrap();
-    }
-    // A copy with both accounts, one of a foreign user and a part that isn't a record.
+    let mut save = |text| credentials.save(None, "zai", &key(text)).unwrap();
+    let (first, last) = (save("fixture-one"), save("fixture-two"));
+    // A copy with both accounts, one of a foreign user and the first one as it was damaged.
     let mut copy = serde_json::to_value(&credentials.saved.value).unwrap();
     let foreign = json!({"id": 1, "check": "zai", "host": "api.z.ai", "protected": "AQAAANCMnd8="});
+    let mut damaged = foreign.clone();
+    damaged["id"] = json!(first);
     let accounts = copy["accounts"].as_array_mut().unwrap();
-    accounts.push(foreign.clone());
+    accounts.extend([foreign.clone(), damaged]);
     let second = accounts[1].clone();
-    // The same credential under the number it had before the file was damaged.
+    // The same credential under another account.
     let sealed = seal(&scope(9, "zai", "api.z.ai"), &key("fixture-one")).unwrap();
     accounts.push(json!({"id": 9, "check": "zai", "host": "api.z.ai", "protected": sealed}));
     profile_json::write(&aside(1), &copy).unwrap();
@@ -291,25 +299,34 @@ fn a_removed_credential_is_gone_from_every_file() {
     let other = root.path().join(".token-monitor-1-1.tmp");
     fs::write(&other, "{\"theme\": \"dark\"}").unwrap();
 
-    credentials.remove(1).unwrap();
+    // Replacing it clears the copies as well.
+    if replace {
+        let id = credentials.save(Some(first), "zai", &key("fixture-new"));
+        assert_eq!(id, Ok(first));
+    } else {
+        credentials.remove(first).unwrap();
+    }
     assert_eq!(credentials.message(), None);
     let kept: Value = profile_json::read(&aside(1)).unwrap();
     assert_eq!(kept["accounts"], json!([second, foreign]));
     assert!(!left.exists() && other.exists());
     let credentials = Credentials::open(root.path());
-    assert!(opened(&credentials, "zai") == [Some(key("fixture-two"))]);
+    let left = replace.then(|| Some(key("fixture-new")));
+    let left: Vec<_> = [Some(key("fixture-two"))].into_iter().chain(left).collect();
+    assert!(opened(&credentials, "zai") == left);
 
     // Another one with a file that can't be checked says so and keeps that file.
     let mut credentials = credentials;
     fs::write(aside(2), "{\"accounts\": [{\"id\": 2, \"prot").unwrap();
-    credentials.remove(2).unwrap();
-    assert!(
-        credentials
-            .message()
-            .unwrap()
-            .contains("can still hold a copy")
-    );
-    assert!(aside(2).exists() && opened(&credentials, "zai").is_empty());
+    if replace {
+        let more = key("fixture-more");
+        credentials.save(Some(last), "zai", &more).unwrap();
+    } else {
+        credentials.remove(last).unwrap();
+    }
+    assert!(credentials.message().unwrap().contains("can still hold"));
+    let kept = opened(&credentials, "zai");
+    assert!(aside(2).exists() && !kept.contains(&Some(key("fixture-two"))));
 }
 
 #[test]
@@ -318,7 +335,7 @@ fn a_removal_that_did_not_happen_is_an_error() {
     let path = root.path().join("limit-credentials.json");
     let mut credentials = Credentials::open(root.path());
     assert!(credentials.remove(1).is_err());
-    credentials.save(None, "zai", &key("fixture-one")).unwrap();
+    let id = credentials.save(None, "zai", &key("fixture-one")).unwrap();
     assert!(credentials.remove(7).is_err());
     let hold = |path: &Path| {
         use std::os::windows::fs::OpenOptionsExt;
@@ -330,17 +347,17 @@ fn a_removal_that_did_not_happen_is_an_error() {
     };
     // A file that can't be replaced keeps the account in the list, for another try.
     let held = hold(&path);
-    assert!(credentials.remove(1).is_err());
+    assert!(credentials.remove(id).is_err());
     assert_eq!(opened(&credentials, "zai").len(), 1);
     drop(held);
     let copy = root.path().join("limit-credentials.unreadable-1.json");
     fs::copy(&path, &copy).unwrap();
     let held = hold(&copy);
-    assert!(credentials.remove(1).is_err());
+    assert!(credentials.remove(id).is_err());
     assert_eq!(opened(&credentials, "zai").len(), 1);
     drop(held);
-    credentials.remove(1).unwrap();
-    assert!(credentials.remove(1).is_err());
+    credentials.remove(id).unwrap();
+    assert!(credentials.remove(id).is_err());
 
     fs::write(&path, "{").unwrap();
     let error = Credentials::open(root.path()).remove(1).unwrap_err();
@@ -378,7 +395,6 @@ fn a_file_that_could_not_be_read_back_is_not_written() {
     // A credential that opens and nearly fills the file.
     let large = Credential::new("fixture-large".into(), "x".repeat(3_140_000));
     credentials.saved.value = Saved {
-        next_id: 2,
         accounts: vec![Record {
             id: 1,
             check: "later-provider".into(),
@@ -434,7 +450,8 @@ fn a_name_is_encrypted_and_stays_with_a_replaced_credential() {
     let mut reopened = Credentials::open(root.path());
     assert_eq!(reopened.name(next), Some("another"));
     assert!(reopened.rename(next, &"n".repeat(49)).is_err());
-    assert!(reopened.rename(next + 9, "missing").is_err());
+    assert_eq!(next, first);
+    assert!(reopened.rename(next ^ 1, "missing").is_err());
     reopened.rename(next, "").unwrap();
     assert_eq!(Credentials::open(root.path()).name(next), None);
 }

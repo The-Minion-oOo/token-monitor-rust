@@ -842,6 +842,7 @@ fn a_saved_key_follows_the_servers_answers() {
     let key = Credential::new("fixture-key".into(), String::new());
     credentials.save(None, "deepseek", &key).unwrap();
     let record = credentials.accounts("deepseek").next().unwrap();
+    let id = record.id;
     let wanted = vec![Wanted {
         tool: "deepseek",
         check: "deepseek",
@@ -897,7 +898,7 @@ fn a_saved_key_follows_the_servers_answers() {
         };
         assert_eq!(
             (state.quota.is_some(), state.account),
-            (has_reading, Some(1))
+            (has_reading, Some(id))
         );
         assert!(!format!("{state:?}").contains("fixture-key"));
     };

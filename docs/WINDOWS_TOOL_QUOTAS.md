@@ -57,7 +57,7 @@ The other tools need a saved credential or a sign-in that is already on this com
 
 These files are only read, and only from a drive of this computer without a link on the way. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
 
-A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account slot and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Removing an account also takes it out of those files. If one is too damaged to check, the app says so.
+A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Each account has a random ID that stays when its credential is replaced. Removing an account or replacing its credential also takes the old one out of those files. If one is too damaged to check, the app says so.
 
 A profile from an earlier version keeps the tools it had on. It gets no background requests until I turn a provider on. Codex is still asked only while the Limits page is open, and turning Codex on in Settings starts its background check too.
 

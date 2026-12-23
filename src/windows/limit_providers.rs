@@ -691,13 +691,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut credentials = Credentials::open(root.path());
         let key = |key: &str| tool_limits::Credential::new(key.into(), String::new());
-        for (check, text) in [
+        let [first, second, zai] = [
             ("deepseek", "fixture-a"),
             ("deepseek", "fixture-b"),
             ("zai-cn", "fixture-c"),
-        ] {
-            credentials.save(None, check, &key(text)).unwrap();
-        }
+        ]
+        .map(|(check, text)| credentials.save(None, check, &key(text)).unwrap());
         let mut providers = Providers::open(root.path(), limits(true, true), None);
         assert!(checks(&providers, &credentials).is_empty());
         for id in ["deepseek", "zai", "minimax", "qoder", "muse"] {
@@ -706,15 +705,15 @@ mod tests {
         // Qoder keeps its sign-in in a browser, so there is nothing to read.
         let expected = [
             "muse",
-            "zai-cn#3",
-            "deepseek#1",
-            "deepseek#2",
+            &format!("zai-cn#{zai}"),
+            &format!("deepseek#{first}"),
+            &format!("deepseek#{second}"),
             "minimax?",
             "minimax-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
         providers.set_enabled("deepseek", false).unwrap();
-        credentials.remove(3).unwrap();
+        credentials.remove(zai).unwrap();
         let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
         assert_eq!(checks(&providers, &credentials), expected);
     }

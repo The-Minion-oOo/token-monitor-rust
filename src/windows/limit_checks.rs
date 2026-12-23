@@ -687,9 +687,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut credentials = Credentials::open(root.path());
         let key = |key: &str| Credential::new(key.into(), String::new());
-        for text in ["fixture-a", "fixture-b"] {
-            credentials.save(None, "deepseek", &key(text)).unwrap();
-        }
+        let mut save = |text| credentials.save(None, "deepseek", &key(text)).unwrap();
+        let (first, second) = (save("fixture-a"), save("fixture-b"));
         let wanted = |credentials: &Credentials| -> Vec<_> {
             let accounts = credentials.accounts("deepseek").cloned();
             let wanted = |record| Wanted {
@@ -716,7 +715,10 @@ mod tests {
         lanes.finish(&both[1], read(), now, 0.5);
         assert_eq!(
             states(&lanes),
-            [(Some(1), Status::Rejected), (Some(2), Status::Ready)]
+            [
+                (Some(first), Status::Rejected),
+                (Some(second), Status::Ready)
+            ]
         );
         // The other account goes on without the refused one.
         let later = now + seconds(86_400);
@@ -725,22 +727,25 @@ mod tests {
         lanes.finish(&both[1], read(), later, 0.5);
 
         // An updated credential starts over in the place of the old one.
-        let id = credentials.save(Some(1), "deepseek", &key("fixture-c"));
-        assert_eq!(id, Ok(3));
+        let id = credentials.save(Some(first), "deepseek", &key("fixture-c"));
+        assert_eq!(id, Ok(first));
         let next = wanted(&credentials);
         lanes.configure(&next, Saved::default());
         assert_eq!(
             states(&lanes),
-            [(Some(2), Status::Ready), (Some(3), Status::Pending)]
+            [
+                (Some(second), Status::Ready),
+                (Some(first), Status::Pending)
+            ]
         );
         let due = lanes.start(later);
         assert!(due.len() == 1 && due[0].wanted == next[1]);
         // Removing it cancels the check and forgets its answer.
-        credentials.remove(3).unwrap();
+        credentials.remove(first).unwrap();
         lanes.configure(&wanted(&credentials), Saved::default());
         assert!(due[0].cancelled.load(Ordering::Relaxed));
         lanes.finish(&next[1], read(), later, 0.5);
-        assert_eq!(states(&lanes), [(Some(2), Status::Ready)]);
+        assert_eq!(states(&lanes), [(Some(second), Status::Ready)]);
     }
 
     #[test]
@@ -878,7 +883,11 @@ mod tests {
                 origin: Origin::Saved(record.clone()),
             }
         };
-        let (first, second) = (save(None, "fixture-a"), save(Some(1), "fixture-b"));
+        let first = save(None, "fixture-a");
+        let Origin::Saved(Record { id, .. }) = first.origin else {
+            panic!("a saved key");
+        };
+        let second = save(Some(id), "fixture-b");
         let one = std::slice::from_ref;
         let limited = || Err(Status::RateLimited.into());
         let now = Instant::now();
