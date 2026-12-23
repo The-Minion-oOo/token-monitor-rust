@@ -187,7 +187,12 @@ impl Ribbon {
                     egui::pos2(x.min(end), rect.top()),
                     egui::pos2(end, rect.bottom()),
                 );
-                ui.painter().rect_filled(segment, 1.0, color);
+                let corners = if self.standalone {
+                    rounded_ends(index, self.slices.len())
+                } else {
+                    1.into()
+                };
+                ui.painter().rect_filled(segment, corners, color);
                 ui.interact(
                     segment,
                     ui.scope_id().with(("overview-ribbon", index)),
@@ -343,6 +348,17 @@ fn anatomy_focus(
     }
 }
 
+/// Only the ends of the whole bar are fully round.
+fn rounded_ends(index: usize, count: usize) -> egui::CornerRadius {
+    let [west, east] = [index == 0, index + 1 == count].map(|end| if end { 3 } else { 1 });
+    egui::CornerRadius {
+        nw: west,
+        sw: west,
+        ne: east,
+        se: east,
+    }
+}
+
 /// Each part of a total with its share, below a ribbon. Nothing when no part is known.
 pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
     if parts[..4].iter().all(|&tokens| tokens == 0) {
@@ -360,18 +376,10 @@ pub(super) fn composition(ui: &mut Ui, parts: [u128; 5]) {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.5), egui::Sense::hover());
     let mut left = rect.left();
     let widths = ribbon_widths(&ribbon.slices, rect.width(), 2.0, 3.0);
-    let last = ribbon.slices.len() - 1;
     for (index, (slice, width)) in ribbon.slices.iter().zip(widths).enumerate() {
         let right = (left + width).min(rect.right());
         let segment = egui::Rect::from_x_y_ranges(left.min(right)..=right, rect.y_range());
-        // Only the ends of the whole bar are fully round.
-        let [west, east] = [index == 0, index == last].map(|end| if end { 3 } else { 1 });
-        let corners = egui::CornerRadius {
-            nw: west,
-            sw: west,
-            ne: east,
-            se: east,
-        };
+        let corners = rounded_ends(index, ribbon.slices.len());
         ui.painter()
             .rect_filled(segment, corners, slice.color(true, palette));
         left = right + 2.0;
