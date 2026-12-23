@@ -19,16 +19,22 @@ struct ModelRow<'a> {
     model: &'a str,
     tokens: u128,
     share: u8,
-    tool: Tool,
+    codex_only: bool,
 }
 
 pub(in crate::windows) struct ModelTotals {
     pub(in crate::windows) tokens: u128,
-    pub(in crate::windows) tool: Tool,
     pub(in crate::windows) cost_usd: f64,
     pub(in crate::windows) unpriced: u128,
     pub(in crate::windows) parts: Tokens,
-    pub(in crate::windows) largest: u64,
+    /// The tokens that Codex reported.
+    pub(in crate::windows) codex: u128,
+}
+
+impl ModelTotals {
+    pub(in crate::windows) fn codex_only(&self) -> bool {
+        self.tokens > 0 && self.codex == self.tokens
+    }
 }
 
 pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str, ModelTotals> {
@@ -41,30 +47,29 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
             }
             let combined = models.entry(model.as_str()).or_insert(ModelTotals {
                 tokens: 0,
-                tool: *tool,
                 cost_usd: 0.0,
                 unpriced: 0,
                 parts: Tokens::default(),
-                largest: 0,
+                codex: 0,
             });
             // The reports already keep every total within range.
             let _ = combined.parts.add(usage.tokens);
             combined.tokens += u128::from(tokens);
             combined.cost_usd += usage.cost_usd;
             combined.unpriced += u128::from(usage.unpriced_tokens);
-            if tokens > combined.largest {
-                combined.tool = *tool;
-                combined.largest = tokens;
+            if *tool == Tool::Codex {
+                combined.codex += u128::from(tokens);
             }
         }
     }
     models
 }
 
-/// The logo of the model's vendor. Codex reports some of its work under an unknown model.
-pub(in crate::windows) fn model_mark(model: &str, tool: Tool) -> Mark<'_> {
-    if model == "unknown" && tool == Tool::Codex {
-        Mark::Tool(tool)
+/// The logo of the model's vendor. Codex reports some of its work under an unknown model,
+/// which gets its logo when no other tool has a part in it.
+pub(in crate::windows) fn model_mark(model: &str, codex_only: bool) -> Mark<'_> {
+    if model == "unknown" && codex_only {
+        Mark::Tool(Tool::Codex)
     } else {
         Mark::Vendor(model_vendor(model))
     }
@@ -88,7 +93,7 @@ fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
             model,
             tokens: row.tokens,
             share: ((row.tokens * 100 + total / 2) / total).min(100) as u8,
-            tool: row.tool,
+            codex_only: row.codex_only(),
         })
         .collect()
 }
@@ -127,7 +132,12 @@ pub(in crate::windows) fn show(
             );
             let center = egui::pos2(rect.left() + 5.0, rect.center().y);
             let mark = egui::Rect::from_center_size(center, egui::Vec2::splat(10.0));
-            marks::paint(ui, model_mark(row.model, row.tool), mark, palette.text);
+            marks::paint(
+                ui,
+                model_mark(row.model, row.codex_only),
+                mark,
+                palette.text,
+            );
             let right = rect.right();
             let share_left = right - font.size * 3.1;
             let count_left = share_left - font.size * 5.7;
@@ -222,12 +232,38 @@ mod tests {
                 model: "shared",
                 tokens: 300,
                 share: 50,
-                tool: Tool::Codex
+                codex_only: false
             }
         );
+        assert!(rows[1].codex_only && !rows[4].codex_only);
         assert_eq!(rows.iter().map(|row| u16::from(row.share)).sum::<u16>(), 93);
         assert_eq!(ranked(&report, 1)[0].share, 50);
         assert_eq!(ranked(&report, 50).len(), 6);
+    }
+
+    #[test]
+    fn an_unknown_model_has_the_codex_logo_only_when_all_of_it_is_from_codex() {
+        let codex = |claude: Option<ModelUsage>| {
+            let unknown = |usage| BTreeMap::from([("unknown".to_owned(), usage)]);
+            let mut models = BTreeMap::from([(Tool::Codex, unknown(usage(90)))]);
+            models.extend(claude.map(|usage| (Tool::Claude, unknown(usage))));
+            let report = ModelReport {
+                timing: Default::default(),
+                day: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+                tools: BTreeMap::new(),
+                models,
+            };
+            let only = combine_models(&report)["unknown"].codex_only();
+            matches!(model_mark("unknown", only), Mark::Tool(Tool::Codex))
+        };
+        assert!(codex(None));
+        let cost = ModelUsage {
+            cost_usd: 0.1,
+            ..usage(0)
+        };
+        assert!(codex(Some(cost)));
+        assert!(!codex(Some(usage(10))));
+        assert!(matches!(model_mark("gpt-5.4", true), Mark::Vendor(_)));
     }
 
     #[test]

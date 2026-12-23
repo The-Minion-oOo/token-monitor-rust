@@ -71,12 +71,13 @@ impl View {
             .show(ui, |ui| {
                 for (id, name, value, row) in &rows {
                     let style = || {
-                        let color = if *id == "unknown" && row.tool == Tool::Codex {
-                            palette.tool_color(row.tool)
-                        } else {
-                            palette.model_color(id)
+                        let codex_only = row.codex_only();
+                        let color = match *id {
+                            "unknown" if codex_only => palette.tool_color(Tool::Codex),
+                            "unknown" => palette.secondary,
+                            _ => palette.model_color(id),
                         };
-                        (model_mark(id, row.tool), color)
+                        (model_mark(id, codex_only), color)
                     };
                     let line = Row {
                         key: id,
@@ -129,13 +130,14 @@ fn ranked<'a>(
         let all = report.tools.values();
         let usd: f64 = all.clone().map(|usage| usage.cost_usd).sum();
         let unpriced: u128 = all.map(|usage| u128::from(usage.unpriced_tokens)).sum();
+        let rest = usd - models.values().map(|row| row.cost_usd).sum::<f64>();
         let row = ModelTotals {
             tokens: total - known,
-            cost_usd: (usd - models.values().map(|row| row.cost_usd).sum::<f64>()).max(0.0),
+            // Sums of the same costs in another order differ after many decimals.
+            cost_usd: ((rest * 1e6).round() / 1e6).max(0.0),
             unpriced: unpriced.saturating_sub(models.values().map(|row| row.unpriced).sum()),
-            tool: Tool::Codex,
             parts: Tokens::default(),
-            largest: 0,
+            codex: 0,
         };
         models.insert(UNATTRIBUTED, row);
     }
@@ -273,14 +275,20 @@ mod tests {
             },
             ..ModelUsage::default()
         };
+        let priced = |usage, cost_usd| ModelUsage { cost_usd, ..usage };
+        let tool = priced(usage(140, 60), 0.1 + 0.2);
+        let model = priced(usage(90, 30), 0.3);
         let report = ModelReport {
             timing: Default::default(),
             day: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
-            tools: [(Tool::Codex, usage(140, 60))].into(),
-            models: [(Tool::Codex, [("gpt-5.4".to_owned(), usage(90, 30))].into())].into(),
+            tools: [(Tool::Codex, tool)].into(),
+            models: [(Tool::Codex, [("gpt-5.4".to_owned(), model)].into())].into(),
         };
         let root = tempfile::tempdir().unwrap();
         let settings = model_settings::Settings::open(root.path(), root.path());
+        // The two sums only differ in the last digit of a float.
+        assert!(tool.cost_usd > model.cost_usd);
+        assert_eq!(ranked(&report, &settings).0[1].1.cost_usd, 0.0);
         let currency = currency::Settings::open(root.path()).display();
         let ctx = Context::default();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
