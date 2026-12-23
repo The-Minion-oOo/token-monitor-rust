@@ -59,6 +59,12 @@ mod linux;
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod notch_geometry;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
+mod outbound;
 #[cfg(any(target_os = "macos", test))]
 mod screen_geometry;
 #[cfg(any(windows, target_os = "macos", test))]

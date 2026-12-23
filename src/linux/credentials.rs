@@ -74,9 +74,8 @@ async fn check_hub(address: &str, secret: &[u8]) -> State {
     let Some(endpoint) = endpoint else {
         return State::Rejected;
     };
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
+    let Ok(client) = crate::outbound::current()
+        .hub_client(&endpoint.stream)
         .timeout(TIMEOUT)
         .build()
     else {

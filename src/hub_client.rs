@@ -325,9 +325,8 @@ async fn run(
     shared: Worker<SettingsRequest, SettingsReply>,
     outbound: SendWorker,
 ) {
-    let Ok(client) = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
+    let Ok(client) = crate::outbound::current()
+        .hub_client(&settings.stream)
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(IDLE_WAIT)
         .build()

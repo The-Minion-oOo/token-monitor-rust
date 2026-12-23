@@ -81,8 +81,12 @@ impl Limits {
                 home.clone(),
             )
         });
-        let proxy = (source == Source::Codex)
-            .then(|| proxy::Settings::open(history.with_file_name("codex-proxy.json")));
+        // The saved proxy began as a Codex setting and keeps that file name.
+        let proxy = (source == Source::Codex).then(|| {
+            let settings = proxy::Settings::open(history.with_file_name("codex-proxy.json"));
+            settings.activate();
+            settings
+        });
         Self {
             source,
             home,
@@ -354,10 +358,8 @@ impl Limits {
         });
     }
 
-    pub fn proxy_ui(&mut self, ui: &mut Ui) {
-        if let Some(settings) = &mut self.proxy {
-            settings.ui(ui);
-        }
+    pub fn proxy_ui(&mut self, ui: &mut Ui) -> bool {
+        self.proxy.as_mut().is_some_and(|settings| settings.ui(ui))
     }
 
     pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
@@ -474,7 +476,7 @@ impl Limits {
                         (_, rpc::Error::TimedOut) => "Codex did not respond in time. Try refreshing again.",
                         (_, rpc::Error::DifferentAccount) => "This profile’s account changed. Check the profile and confirm again.",
                         (_, rpc::Error::ProfileSettings) => "Check that the saved Codex profile and its local folder are available.",
-                        (_, rpc::Error::ProxyConfiguration) => "Check the saved proxy route under AI Tool Limits in Settings.",
+                        (_, rpc::Error::ProxyConfiguration) => "Check the saved proxy under Advanced in General settings.",
                     });
                 }
                 State::Loaded(record) => {

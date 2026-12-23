@@ -52,11 +52,13 @@ impl Settings {
         };
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
-        let mut show_proxy = false;
+    pub(super) fn ui(&mut self, ui: &mut Ui, proxy: impl FnOnce(&mut Ui) -> bool) -> bool {
+        let mut proxy_saved = false;
         egui::CollapsingHeader::new("Advanced")
             .id_salt("general-advanced")
             .show(ui, |ui| {
+                proxy_saved = proxy(ui);
+                ui.separator();
                 if matches!(self.version, VersionCheck::Unchecked) {
                     self.check_version(ui.ctx());
                 }
@@ -101,10 +103,8 @@ impl Settings {
                 if self.open_failed {
                     ui.label("Could not open the profile folder.");
                 }
-                ui.separator();
-                show_proxy = ui.button("Open Codex proxy settings").clicked();
             });
-        show_proxy
+        proxy_saved
     }
 }
 

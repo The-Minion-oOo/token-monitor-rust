@@ -39,7 +39,7 @@ mod ordered_rows;
 mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
-mod proxy;
+pub(crate) mod proxy;
 mod release_check;
 mod search_field;
 mod sessions;

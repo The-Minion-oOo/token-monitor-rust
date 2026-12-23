@@ -14,7 +14,7 @@ pub(super) fn fetch() -> Result<RateCache, ()> {
         ("latest.currency-api.pages.dev", "/v1/currencies/usd.json"),
     ];
     for (host, route) in sources {
-        if let Ok(bytes) = http::get(host, route, None)
+        if let Ok(bytes) = http::get_public(host, route)
             && let Ok(cache) = parse(&bytes)
         {
             return Ok(cache);

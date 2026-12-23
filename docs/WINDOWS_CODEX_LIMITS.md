@@ -8,7 +8,7 @@ The page uses the installed Codex executable and its account limits request. Nat
 
 To read another sign-in, use the **Codex accounts** section to check and confirm an existing Codex profile. [Profile setup](WINDOWS_CODEX_PROFILES.md)
 
-For a proxy specific to Codex quota checks, open **Settings → AI Tool Limits**. [Proxy routing](WINDOWS_CODEX_PROXY.md)
+To use a proxy for quota checks, open **Settings → General → Advanced → Network proxy**. [Proxy routing](WINDOWS_CODEX_PROXY.md)
 
 ![Current Codex Limits with the session, weekly, and model meters.](assets/windows-final-limits.jpg)
 

@@ -13,6 +13,7 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::{BailianSite, Error, Source};
 use crate::windows::child_job::ChildJob;
+use crate::windows::proxy;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -29,6 +30,7 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         if let Some(config_dir) = bailian_config_dir(env::var_os("BAILIAN_CONFIG_DIR"))? {
             command.env("BAILIAN_CONFIG_DIR", config_dir);
         }
+        proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
         return run_command(command, Duration::from_secs(15), cancel);
     }
     if source == Source::Ark {
@@ -189,6 +191,7 @@ fn run(
 ) -> Result<Vec<u8>, Error> {
     let mut command = Command::new(exe);
     command.args(args).env(flag, value);
+    proxy::apply(&mut command).map_err(|_| Error::Unavailable)?;
     run_command(command, timeout, cancel)
 }
 
