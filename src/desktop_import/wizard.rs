@@ -4,6 +4,8 @@ use chrono::{Local, NaiveDate};
 use eframe::egui::{self, Ui};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::{sync::Arc, thread};
 
 pub(crate) struct Wizard {
     root: PathBuf,
@@ -57,9 +59,15 @@ struct Form {
     settings_folder: String,
     archive_folder: String,
     destination: String,
-    preview: Option<Preview>,
+    preview: Option<Arc<Preview>>,
     result: Option<PathBuf>,
     message: Option<&'static str>,
+    task: Option<Receiver<Done>>,
+}
+
+enum Done {
+    Preview(io::Result<Preview>),
+    Import(io::Result<PathBuf>),
 }
 
 impl Form {
@@ -77,11 +85,51 @@ impl Form {
             preview: None,
             result: None,
             message: None,
+            task: None,
         }
     }
 
+    /// A long archive takes a while to read, so the files stay off the window's thread.
+    fn start(&mut self, ui: &Ui, work: impl FnOnce() -> Done + Send + 'static) {
+        let (send, receive) = mpsc::channel();
+        let ctx = ui.ctx().clone();
+        let viewport = ctx.viewport_id();
+        self.message = None;
+        self.task = Some(receive);
+        thread::spawn(move || {
+            let _ = send.send(work());
+            ctx.request_repaint_of(viewport);
+        });
+    }
+
+    fn poll(&mut self) {
+        let Some(task) = &self.task else {
+            return;
+        };
+        let done = match task.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(io::ErrorKind::Other.into()),
+            Ok(Done::Preview(preview)) => {
+                preview.map(|preview| self.preview = Some(Arc::new(preview)))
+            }
+            Ok(Done::Import(path)) => path.map(|path| self.result = Some(path)),
+        };
+        self.task = None;
+        self.message = done.err().map(|error| message(&error));
+    }
+
     fn ui(&mut self, ui: &mut Ui, launch: impl FnOnce(&Path) -> io::Result<()>) {
+        self.poll();
         ui.label("Copy display preferences and archived usage into a new Rust profile.");
+        ui.add_enabled_ui(self.task.is_none(), |ui| self.controls(ui, launch));
+        if self.task.is_some() {
+            ui.label("Working on the import…");
+        } else if let Some(message) = self.message {
+            ui.label(message);
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, launch: impl FnOnce(&Path) -> io::Result<()>) {
         let mut changed = false;
         for (label, value) in [
             ("Token Monitor settings folder", &mut self.settings_folder),
@@ -100,18 +148,18 @@ impl Form {
             self.message = None;
         }
         if ui.button("Preview import").clicked() {
-            let preview = Sources::open(
-                Path::new(&self.settings_folder),
-                Path::new(&self.archive_folder),
-            )
-            .and_then(|sources| Preview::read(sources, Local::now().date_naive()));
-            (self.preview, self.message) = match preview {
-                Ok(preview) => (Some(preview), None),
-                Err(error) => (None, Some(message(&error))),
-            };
+            self.preview = None;
             self.result = None;
+            let settings = PathBuf::from(&self.settings_folder);
+            let archive = PathBuf::from(&self.archive_folder);
+            self.start(ui, move || {
+                Done::Preview(
+                    Sources::open(&settings, &archive)
+                        .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
+                )
+            });
         }
-        if let Some(preview) = &self.preview {
+        if let Some(preview) = self.preview.clone() {
             if let Some(language) = preview.settings.language {
                 ui.label(format!("Language  {}", language.tag()));
             }
@@ -137,13 +185,8 @@ impl Form {
             }
             ui.small("Account credentials and connected services stay in the original profile.");
             if self.result.is_none() && ui.button("Create imported profile").clicked() {
-                match preview.import(Path::new(&self.destination)) {
-                    Ok(path) => {
-                        self.result = Some(path);
-                        self.message = None;
-                    }
-                    Err(error) => self.message = Some(message(&error)),
-                }
+                let destination = PathBuf::from(&self.destination);
+                self.start(ui, move || Done::Import(preview.import(&destination)));
             }
         }
         if let Some(result) = &self.result {
@@ -153,9 +196,6 @@ impl Form {
                     .err()
                     .map(|_| "Could not open the imported profile.");
             }
-        }
-        if let Some(message) = self.message {
-            ui.label(message);
         }
     }
 }
@@ -191,4 +231,60 @@ fn default_source() -> Option<PathBuf> {
         value("XDG_CONFIG_HOME").or_else(|| value("HOME").map(|home| home.join(".config")))
     };
     base.map(|path| path.join("Token Monitor"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn preview_and_import_finish_away_from_the_window_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("settings.json"), r#"{"language":"es"}"#).unwrap();
+        let destination = root.path().join("destination");
+        let window = thread::current().id();
+        let mut form = Form::new(root.path());
+        egui::__run_test_ui(|ui| {
+            let wait = |form: &mut Form, work: Box<dyn FnOnce() -> Done + Send>| {
+                let (hold, held) = mpsc::channel::<()>();
+                form.start(ui, move || {
+                    held.recv().unwrap();
+                    assert_ne!(thread::current().id(), window);
+                    work()
+                });
+                form.poll();
+                assert!(form.task.is_some());
+                hold.send(()).unwrap();
+                let end = Instant::now() + Duration::from_secs(10);
+                while form.task.is_some() && Instant::now() < end {
+                    form.poll();
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(form.task.is_none());
+            };
+            let folder = source.clone();
+            wait(
+                &mut form,
+                Box::new(move || {
+                    Done::Preview(
+                        Sources::open(&folder, &folder)
+                            .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
+                    )
+                }),
+            );
+            let preview = form.preview.clone().unwrap();
+            let target = destination.clone();
+            wait(
+                &mut form,
+                Box::new(move || Done::Import(preview.import(&target))),
+            );
+            assert!(form.message.is_none());
+            assert!(form.result.take().unwrap().is_dir());
+            wait(&mut form, Box::new(|| panic!("fixture failure")));
+            assert!(form.message.is_some());
+        });
+    }
 }
