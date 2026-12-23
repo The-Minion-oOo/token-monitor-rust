@@ -157,16 +157,26 @@ pub struct Catalog {
     pub more_titles: bool,
 }
 
+/// A log can be locked for a moment, for example by a virus scan or a backup. After this many
+/// failed reads it waits for the next regular scan.
+const READ_ATTEMPTS: u8 = 3;
+
 #[derive(Default)]
 struct ClaudeTitle {
     next: u64,
     done: bool,
+    failures: u8,
     custom: Option<String>,
     generated: Option<String>,
     setup: Setup,
 }
 
 impl ClaudeTitle {
+    /// Whether another read soon can still find something.
+    fn pending(&self) -> bool {
+        !self.done && self.failures < READ_ATTEMPTS
+    }
+
     fn fill(&self, source: &mut SessionSource) {
         source.title = self.custom.clone().or_else(|| self.generated.clone());
         source.setup = self.setup.clone();
@@ -208,6 +218,7 @@ struct CodexTitles {
     stamp: Option<(Option<SystemTime>, u64)>,
     next: u64,
     done: bool,
+    failures: u8,
     names: BTreeMap<String, String>,
 }
 
@@ -294,7 +305,7 @@ impl ClaudeActivityCatalog {
                 let found = self
                     .titles
                     .claude_title(transcript, &mut search_deadline, &stopped);
-                if found.done || found.custom.is_some() || found.generated.is_some() {
+                if !found.pending() || found.custom.is_some() || found.generated.is_some() {
                     found.fill(source);
                 }
             } else {
@@ -508,7 +519,7 @@ impl TitleCache {
                 let transcript = transcript.clone();
                 let found = self.claude_title(&transcript, &mut title_deadline, cancelled);
                 found.fill(&mut source);
-                catalog.more_titles |= !found.done;
+                catalog.more_titles |= found.pending();
             }
             sources.insert(key, source);
         }
@@ -604,7 +615,7 @@ impl TitleCache {
                                 let found =
                                     self.claude_title(&transcript, &mut title_deadline, cancelled);
                                 found.fill(source);
-                                catalog.more_titles |= !found.done;
+                                catalog.more_titles |= found.pending();
                             }
                             source.transcript = Some(transcript);
                             remaining -= 1;
@@ -706,6 +717,7 @@ impl TitleCache {
             // Claude only appends, so the part already read stays valid.
             if source.len > stamp.len {
                 state.done = false;
+                state.failures = 0;
             } else {
                 *state = ClaudeTitle::default();
             }
@@ -716,10 +728,10 @@ impl TitleCache {
         }
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
         if Instant::now() < deadline {
-            if let Ok(file) = source.open() {
-                let mut last_reply = Vec::new();
-                // A stop is not an error here, so the next call continues at this line.
-                let result = for_lines(
+            let mut last_reply = Vec::new();
+            // A stop is not an error here, so the next call continues at this line.
+            let result = source.open().and_then(|file| {
+                for_lines(
                     file,
                     state.next,
                     || false,
@@ -748,20 +760,22 @@ impl TitleCache {
                         }
                         true
                     },
-                );
-                if let Ok(reply) = serde_json::from_slice(&last_reply) {
-                    state.setup = claude_setup(&reply);
-                }
-                state.done = match result {
-                    Ok(scan) => {
-                        state.next = scan.next;
-                        scan.done
-                    }
-                    Err(_) => true,
-                };
-            } else {
-                state.done = true;
+                )
+            });
+            if let Ok(reply) = serde_json::from_slice(&last_reply) {
+                state.setup = claude_setup(&reply);
             }
+            state.done = match result {
+                Ok(scan) => {
+                    state.next = scan.next;
+                    state.failures = 0;
+                    scan.done
+                }
+                Err(_) => {
+                    state.failures = state.failures.saturating_add(1);
+                    false
+                }
+            };
         }
         state
     }
@@ -851,9 +865,8 @@ impl CodexTitles {
             return false;
         }
         let path = home.join("session_index.jsonl");
-        if let Ok(file) = open_local(&path)
-            && let Ok(meta) = file.metadata()
-        {
+        let opened = open_local(&path).and_then(|file| Ok((file.metadata()?, file)));
+        if let Ok((meta, file)) = opened {
             let stamp = Some((meta.modified().ok(), meta.len()));
             if self.stamp != stamp {
                 *self = Self {
@@ -883,16 +896,24 @@ impl CodexTitles {
                 self.done = match scan {
                     Ok(scan) => {
                         self.next = scan.next;
+                        self.failures = 0;
                         scan.done
                     }
-                    Err(_) => true,
+                    Err(_) => {
+                        self.failures = self.failures.saturating_add(1);
+                        false
+                    }
                 };
             }
-        } else {
+        } else if opened.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
             *self = Self {
                 done: true,
                 ..Self::default()
             };
+        } else {
+            // The names already read stay valid while the index cannot be opened.
+            self.done = false;
+            self.failures = self.failures.saturating_add(1);
         }
         for (id, thread) in &mut ids {
             thread.title = self.names.get(id).cloned();
@@ -984,7 +1005,7 @@ impl CodexTitles {
                 .filter(|thread| !thread.live)
                 .and_then(|thread| thread.title.clone());
         }
-        !self.done
+        !self.done && self.failures < READ_ATTEMPTS
     }
 }
 
@@ -2005,6 +2026,63 @@ mod tests {
             log.write_all(b"{\"type\":\"generated\"}\n").unwrap();
         }
         assert_eq!(named, 3);
+    }
+
+    #[test]
+    fn titles_in_a_file_that_is_locked_for_a_moment_are_read_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        let claude = config
+            .claude_home
+            .join(format!("projects/generated/{id}.jsonl"));
+        let codex = config.codex_home.join("session_index.jsonl");
+        let write = |path: &Path, line: Value| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{line}\n")).unwrap();
+        };
+        write(&claude, json!({"type":"ai-title","aiTitle":"Generated"}));
+        write(&codex, json!({"id":id,"thread_name":"Generated"}));
+        // The first lock lets nobody open the file. The second one fails only the reads.
+        for (tool, path, share) in [
+            (Tool::Claude, &claude, false),
+            (Tool::Claude, &claude, true),
+            (Tool::Codex, &codex, false),
+            (Tool::Codex, &codex, true),
+        ] {
+            let key = (tool, id.clone());
+            let read = |titles: &mut TitleCache| {
+                let catalog = titles.scan_home(&config, [key.clone()].into_iter(), || false);
+                let named = catalog.sources[&key].title.as_deref() == Some("Generated");
+                (named, catalog.more_titles)
+            };
+            let lock = || {
+                let mut options = OpenOptions::new();
+                options.read(true).write(true);
+                if !share {
+                    options.share_mode(0);
+                }
+                let file = options.open(path).unwrap();
+                if share {
+                    file.lock().unwrap();
+                }
+                file
+            };
+            let mut titles = TitleCache::default();
+            let locked = lock();
+            assert_eq!(read(&mut titles), (false, true));
+            drop(locked);
+            assert_eq!(read(&mut titles), (true, false));
+
+            // A file that stays locked asks for a few attempts and is read with a later scan.
+            let mut titles = TitleCache::default();
+            let locked = lock();
+            let pending = [0; 4].map(|_| read(&mut titles).1);
+            assert_eq!(pending, [true, true, false, false]);
+            drop(locked);
+            assert_eq!(read(&mut titles), (true, false));
+        }
     }
 
     #[test]
