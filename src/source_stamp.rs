@@ -1,10 +1,12 @@
 use crate::hub_wire::local_zone;
-use crate::scanner_report::{Tool, claude_desktop_roots, retry_after, transcript_roots};
+use crate::scanner_report::{
+    Tool, cc_mirror_projects, claude_desktop_roots, retry_after, transcript_roots,
+};
 use chrono::{Local, NaiveDate};
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -12,9 +14,6 @@ use tokio::sync::{mpsc, oneshot};
 
 /// A scan is due after this long, in case a source outside the known folders changed.
 const LONGEST_SKIP: Duration = Duration::from_secs(30 * 60);
-
-const CC_MIRROR_VARIANTS: usize = 64;
-const VARIANT_FILE_LIMIT: u64 = 64 * 1024;
 
 /// The folders the scanner reads for Codex and Claude.
 #[derive(Clone, Default)]
@@ -74,35 +73,14 @@ impl Sources {
                 .roots
                 .iter()
                 .map(|root| folder(root))
-                .chain(cc_mirror(&self.home))
+                .chain(
+                    cc_mirror_projects(&self.home).map(|(settings, projects)| {
+                        file(&settings).wrapping_add(folder(&projects))
+                    }),
+                )
                 .fold(0, u64::wrapping_add),
         }
     }
-}
-
-/// Every cc-mirror variant has a file that can name a Claude folder anywhere.
-fn cc_mirror(home: &Path) -> impl Iterator<Item = u64> {
-    let variants = fs::read_dir(home.join(".cc-mirror"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    variants.take(CC_MIRROR_VARIANTS).filter_map(move |entry| {
-        let variant = entry.path();
-        let settings = variant.join("variant.json");
-        // A pipe or a device could block the read.
-        let known = fs::metadata(&settings).is_ok_and(|meta| meta.is_file());
-        let mut text = Vec::new();
-        let open = known.then(|| fs::File::open(&settings))?.ok()?;
-        open.take(VARIANT_FILE_LIMIT).read_to_end(&mut text).ok()?;
-        let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
-        let named = value["configDir"].as_str().unwrap_or_default().trim();
-        let config = match named.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None if named.is_empty() => variant.join("config"),
-            None => variant.join(named),
-        };
-        Some(file(&settings).wrapping_add(folder(&config.join("projects"))))
-    })
 }
 
 /// Adds up one hash per file, so the order the system lists them in does not matter.

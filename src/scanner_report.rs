@@ -72,6 +72,42 @@ pub(crate) fn claude_desktop_roots(home: &Path) -> impl Iterator<Item = PathBuf>
 pub(crate) const CLAUDE_DESKTOP_SESSIONS: [&str; 2] =
     ["local-agent-mode-sessions", "claude-code-sessions"];
 
+/// The settings file of every cc-mirror variant and the transcripts folder it names, which can be
+/// anywhere. Variants can be links. Only the settings are opened.
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop"),
+    test
+))]
+pub(crate) fn cc_mirror_projects(home: &Path) -> impl Iterator<Item = (PathBuf, PathBuf)> {
+    use std::{fs, io::Read};
+    const VARIANTS: usize = 64;
+    const SETTINGS_BYTES: u64 = 64 * 1024;
+
+    let variants = fs::read_dir(home.join(".cc-mirror"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    variants.take(VARIANTS).filter_map(move |entry| {
+        let variant = entry.path();
+        let settings = variant.join("variant.json");
+        // A pipe or a device could block the read.
+        let known = fs::metadata(&settings).is_ok_and(|meta| meta.is_file());
+        let mut text = Vec::new();
+        let open = known.then(|| fs::File::open(&settings))?.ok()?;
+        open.take(SETTINGS_BYTES).read_to_end(&mut text).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&text).ok()?;
+        let named = value["configDir"].as_str().unwrap_or_default().trim();
+        let config = match named.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if named.is_empty() => variant.join("config"),
+            None => variant.join(named),
+        };
+        Some((settings, config.join("projects")))
+    })
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {

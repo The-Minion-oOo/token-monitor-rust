@@ -1,5 +1,5 @@
 use super::Tool;
-use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, claude_desktop_roots};
+use crate::scanner_report::{CLAUDE_DESKTOP_SESSIONS, cc_mirror_projects, claude_desktop_roots};
 use std::env;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStringExt;
@@ -293,6 +293,7 @@ pub(super) fn extra_cli_roots(home: &Path) -> Vec<PathBuf> {
         );
     }
     roots.extend(prime_roots(home));
+    roots.extend(cc_mirror_projects(home).map(|(_, projects)| projects));
     let mut roots = roots
         .into_iter()
         .filter_map(|path| std::path::absolute(path).ok())
@@ -694,6 +695,50 @@ pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::{RecursiveMode, Watcher};
+    use std::fs;
+
+    #[test]
+    fn cc_mirror_transcripts_are_watched_through_links() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let elsewhere = home.join("elsewhere");
+        let logs = elsewhere.join("config/projects/generated");
+        let own = home.join(".cc-mirror/own");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&own).unwrap();
+        fs::write(elsewhere.join("variant.json"), "{}").unwrap();
+        fs::write(own.join("variant.json"), r#"{"configDir": "~/named"}"#).unwrap();
+        let link = home.join(".cc-mirror").join("linked");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &elsewhere])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+
+        let roots = extra_cli_roots(home);
+        let watched = |path: &Path| roots.iter().any(|root| relevant_change(root, path));
+        assert!(watched(&home.join("named/projects/p/session.jsonl")));
+        assert!(!watched(&own.join("node_modules/package.json")));
+        assert!(!watched(&link.join("config/history.jsonl")));
+
+        let linked = link.join("config").join("projects");
+        assert!(roots.contains(&linked), "{roots:?}");
+        let (send, events) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(send).unwrap();
+        watcher.watch(&linked, RecursiveMode::Recursive).unwrap();
+        fs::write(logs.join("session.jsonl"), "{}\n").unwrap();
+        let event = events.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(
+            event
+                .unwrap()
+                .unwrap()
+                .paths
+                .iter()
+                .any(|path| watched(path))
+        );
+    }
 
     #[test]
     fn claude_desktop_changes_count_only_where_the_scanner_reads() {
