@@ -16,9 +16,6 @@ use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Home, LIMITS};
-// The Collection settings panel will call this.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) mod detection;
 mod merge;
 mod minimax;
 mod reports;
@@ -288,14 +285,6 @@ impl Sources {
         roots
     }
 
-    /// The distributions, homes and folders of the last read, unless one is under way.
-    fn current(&self) -> Option<(Vec<Mount>, Vec<PathBuf>, Roots)> {
-        let state = self.state.try_lock().ok()?;
-        let homes = state.homes.iter().map(|home| home.path.clone()).collect();
-        state.read_at?;
-        Some((state.mounts.clone(), homes, state.roots.clone()))
-    }
-
     pub(super) fn invalidate(&self) {
         let mut state = self.lock();
         state.read_at = None;
@@ -363,12 +352,8 @@ pub(super) fn clean_leftovers(cache: &Path) {
     }
 }
 
+/// Lists the running distributions without starting any.
 fn running_distros() -> Vec<String> {
-    list_distros(&["--list", "--running", "--quiet"])
-}
-
-/// Lists distributions without starting any of them.
-fn list_distros(arguments: &[&str]) -> Vec<String> {
     if !installed() {
         return Vec::new();
     }
@@ -381,7 +366,7 @@ fn list_distros(arguments: &[&str]) -> Vec<String> {
         return Vec::new();
     }
     let Ok(mut child) = Command::new(exe)
-        .args(arguments)
+        .args(["--list", "--running", "--quiet"])
         .env("WSL_UTF8", "1")
         .env_remove(crate::hub::SECRET_ENV)
         .stdin(Stdio::null())

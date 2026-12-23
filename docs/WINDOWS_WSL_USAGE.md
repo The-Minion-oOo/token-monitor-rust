@@ -42,10 +42,6 @@ When a distribution stops, its copies are removed and live totals drop to what i
 
 An export published under `~/.local/share/token-monitor-rust/sqlite-export/hermes/state.db` still works. It is read only when `~/.hermes/state.db` isn't there, for example with a custom Hermes folder. A live database that is busy or damaged doesn't bring the older export back.
 
-### Detected distributions and tools
-
-The data for Javis's **WSL detection** panel is ready, but the settings page doesn't show it yet. It lists every distribution, marks stopped ones with **The WSL distribution is stopped.**, and reports each tool found in the running ones with or without usage. Stopped distributions are listed by name and never opened. It uses the copies that collection already made, so it has nothing to show before the first scan. [Detection](../src/usage/wsl/detection.rs)
-
 ### Comparison with the pinned scanner
 
 I generated one Linux home with the tools above and kept each SQLite write in an open write-ahead log. Javis runs the pinned scanner directly on the Linux home, so I ran it the same way on the same files. Every client, session, model, token and cost row matched for all time and for today, and so did daily graph totals. Collection left the generated home unchanged.
