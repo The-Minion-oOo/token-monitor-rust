@@ -16,8 +16,10 @@ mod dashboard_work;
 mod home_sessions;
 mod live_totals;
 mod project_roots;
-pub(crate) use dashboard_work::Row as WorkSessionRow;
 pub use dashboard_work::WorkReport;
+#[cfg(test)]
+pub(crate) use dashboard_work::fixture as dashboard_work_fixture;
+pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod source_paths;

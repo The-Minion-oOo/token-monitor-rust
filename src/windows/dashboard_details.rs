@@ -1,0 +1,1038 @@
+//! What the Dashboard's drawer says about a session, group, workspace, tool, model or device.
+
+use super::appearance::Palette;
+use super::dashboard_attribution::{self as attribution, share_text};
+use super::dashboard_drawer::{self as drawer, BarRow, Drawer, Head, Mark};
+use super::dashboard_ribbon::{cache_hit, composition};
+use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
+use super::sessions::{RowLive, model_text};
+use super::{detail_tokens, model_settings};
+use crate::desktop_locale::{self, Text};
+use crate::projects::Project;
+use crate::session_activity::Setup;
+use crate::session_history::GroupKind;
+use crate::usage::{Tokens, Tool, WorkEntry, WorkReport, dashboard_token_parts};
+use chrono::{DateTime, Local};
+use eframe::egui::{self, Align2, FontId, RichText, Ui, pos2, vec2};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const LINKED_ROWS: usize = 8;
+const RELATED_SESSIONS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Item {
+    Session(Tool, String),
+    /// A group with its first session, which only tells groups of subagents apart.
+    Group(GroupKind, Tool, String),
+    Workspace(Option<String>),
+    Tool(Tool),
+    Model(String),
+    Device,
+}
+
+impl Item {
+    pub(super) fn entry(report: &WorkReport, entry: &WorkEntry) -> Self {
+        let session = &report.sessions[entry.members[0]].session;
+        let id = session.id.clone();
+        match entry.kind {
+            Some(kind) => Self::Group(kind, session.tool, id),
+            None => Self::Session(session.tool, id),
+        }
+    }
+}
+
+enum Page<'a> {
+    Session(&'a WorkReport, usize),
+    Group(&'a WorkReport, &'a WorkEntry),
+    Workspace(&'a WorkReport, &'a Project),
+    Attribution(&'a attribution::Frame, &'a attribution::Row),
+    Device,
+}
+
+impl<'a> Page<'a> {
+    /// The item as the latest reports have it.
+    fn find(item: &Item, data: &Data<'a>) -> Option<Self> {
+        let report = data.report.map(Arc::as_ref);
+        let key = match item {
+            Item::Session(tool, id) => {
+                let report = report?;
+                let same = |row: &crate::usage::WorkSessionRow| {
+                    row.session.tool == *tool && row.session.id == *id
+                };
+                let position = report.sessions.iter().position(same)?;
+                return Some(Self::Session(report, position));
+            }
+            Item::Group(kind, tool, id) => {
+                let report = report?;
+                let entry = report.entries.iter().find(|entry| {
+                    let first = &report.sessions[entry.members[0]].session;
+                    entry.kind == Some(*kind)
+                        && (*kind != GroupKind::Subagents
+                            || (first.tool == *tool && first.id == *id))
+                });
+                return Some(Self::Group(report, entry?));
+            }
+            Item::Workspace(key) => {
+                let report = report?;
+                let mut rows = report.projects.rows.iter();
+                let project = rows.find(|project| project.key == *key)?;
+                return Some(Self::Workspace(report, project));
+            }
+            Item::Device => return Some(Self::Device),
+            Item::Tool(tool) => attribution::Key::Tool(*tool),
+            Item::Model(model) => attribution::Key::Model(model.clone()),
+        };
+        let frame = data.attribution?;
+        Some(Self::Attribution(frame, frame.row(&key)?))
+    }
+}
+
+enum Next {
+    Open(Item),
+    /// Opens a session of the group on show.
+    Member(Item),
+    Back,
+}
+
+/// The entries that used an item of a report, with their tokens.
+type Related = (Arc<WorkReport>, Item, Vec<(usize, u64)>);
+
+#[derive(Default)]
+pub(super) struct View {
+    item: Option<Item>,
+    /// The group that led to this session, and how far it was scrolled.
+    back: Option<(Item, f32)>,
+    by_model: bool,
+    drawer: Drawer,
+    related: Option<Related>,
+}
+
+impl View {
+    pub(super) fn open(&mut self, item: Item, opener: egui::Id) {
+        self.clear();
+        self.item = Some(item);
+        self.drawer.open(opener);
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn draw(&mut self, ui: &Ui, data: &Data<'_>, rows: &Rows) {
+        let shown = self.item.as_ref();
+        let Some((item, page)) = shown.and_then(|item| Some((item, Page::find(item, data)?)))
+        else {
+            self.item = None;
+            self.drawer.rest(ui);
+            return;
+        };
+        if let (Page::Attribution(..), Some(report)) = (&page, data.report) {
+            let known = |(old, old_item, _): &Related| Arc::ptr_eq(old, report) && old_item == item;
+            if !self.related.as_ref().is_some_and(known) {
+                let found = related_sessions(report, item);
+                self.related = Some((Arc::clone(report), item.clone(), found));
+            }
+        }
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let this_device = language.text(Text::DashboardThisDevice);
+        let (mark, title, subtitle) = match &page {
+            Page::Session(report, position) => {
+                let row = &report.sessions[*position];
+                let project = row.session.projects.first().map(String::as_str);
+                let parts = [
+                    Some(row.session.provider_name()),
+                    project,
+                    Some(this_device),
+                ];
+                (
+                    Mark::Tool(row.session.tool),
+                    row.title.as_str(),
+                    join(parts.into_iter().flatten()),
+                )
+            }
+            Page::Group(report, entry) => {
+                let first = &report.sessions[entry.members[0]].session;
+                let tool = (entry.kind != Some(GroupKind::Reviews)).then(|| first.provider_name());
+                let badge = badge(language, entry);
+                let parts = [
+                    tool,
+                    report.project(entry),
+                    badge.as_deref(),
+                    Some(this_device),
+                ];
+                (
+                    Mark::Tool(first.tool),
+                    entry_title(language, report, entry),
+                    join(parts.into_iter().flatten()),
+                )
+            }
+            Page::Workspace(_, project) => (
+                Mark::Workspace,
+                project.name.as_str(),
+                language.text(Text::DashboardWorkspaces).to_owned(),
+            ),
+            Page::Attribution(_, row) => {
+                let (mark, kind) = match &row.key {
+                    attribution::Key::Tool(tool) => (Mark::Tool(*tool), Text::DashboardByTool),
+                    attribution::Key::Model(model) => (
+                        Mark::Swatch(palette.model_color(model)),
+                        Text::DashboardByModel,
+                    ),
+                };
+                (mark, row.label.as_str(), language.text(kind).to_owned())
+            }
+            Page::Device => (Mark::Device, this_device, "Windows".to_owned()),
+        };
+        let head = Head {
+            mark: Some(mark),
+            title,
+            subtitle: &subtitle,
+        };
+        let back = self
+            .back
+            .as_ref()
+            .and_then(|(group, _)| match Page::find(group, data)? {
+                Page::Group(report, entry) => Some(entry_title(language, report, entry)),
+                _ => None,
+            });
+        let related = self.related.as_ref().map_or(&[][..], |(_, _, rows)| rows);
+        let by_model = &mut self.by_model;
+        let shown = self.drawer.show(ui, head, |ui| match page {
+            Page::Session(report, position) => {
+                let mut next = None;
+                if let Some(back) = back {
+                    let back = RichText::new(format!("‹ {back}")).size(12.0);
+                    next = ui.button(back).clicked().then_some(Next::Back);
+                    ui.add_space(14.0);
+                }
+                session(ui, data, rows, report, position);
+                next
+            }
+            Page::Group(report, entry) => group(ui, data, report, entry),
+            Page::Workspace(report, project) => {
+                workspace(ui, data, report, project, by_model);
+                None
+            }
+            Page::Attribution(frame, row) => shared(ui, data, frame, row, related),
+            Page::Device => {
+                device(ui, data, rows);
+                None
+            }
+        });
+        if shown.closed {
+            self.item = None;
+            return;
+        }
+        match shown.contents {
+            None => return,
+            Some(Next::Open(item)) => {
+                self.item = Some(item);
+                self.back = None;
+                self.drawer.turn_to(0.0);
+            }
+            Some(Next::Member(item)) => {
+                let group = self.item.replace(item);
+                self.back = group.map(|group| (group, self.drawer.scroll));
+                self.drawer.turn_to(0.0);
+            }
+            Some(Next::Back) => {
+                if let Some((group, scroll)) = self.back.take() {
+                    self.item = Some(group);
+                    self.drawer.turn_to(scroll);
+                }
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+fn join<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
+}
+
+/// The sessions and groups that used a tool or model, the largest share first.
+fn related_sessions(report: &WorkReport, item: &Item) -> Vec<(usize, u64)> {
+    let amount = |entry: &WorkEntry| {
+        let sessions = entry
+            .members
+            .iter()
+            .map(|&row| &report.sessions[row].session);
+        match item {
+            Item::Tool(tool) => sessions
+                .filter(|session| session.tool == *tool)
+                .map(|session| session.total())
+                .sum(),
+            Item::Model(model) => sessions
+                .filter_map(|session| session.models.get(model))
+                .map(|tokens| tokens.total())
+                .sum(),
+            _ => 0_u64,
+        }
+    };
+    let entries = report.entries.iter().enumerate();
+    let mut found: Vec<_> = entries
+        .map(|(position, entry)| (position, amount(entry)))
+        .filter(|(_, tokens)| *tokens > 0)
+        .collect();
+    found.sort_by_key(|&(_, tokens)| Reverse(tokens));
+    found.truncate(RELATED_SESSIONS);
+    found
+}
+
+fn anatomy(ui: &mut Ui, tokens: &Tokens, total: u128) {
+    composition(
+        ui,
+        super::dashboard::token_anatomy(total, dashboard_token_parts(tokens)),
+    );
+}
+
+fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, position: usize) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let session = &report.sessions[position].session;
+    let item = rows.live(data, position);
+    let live = item.map(|item| RowLive::of(item, data.now));
+    let context = live.and_then(|live| live.context);
+    let cache = live.and_then(|live| live.cache_minutes).map(|minutes| {
+        let text = language.text(Text::DashboardCacheLeft);
+        text.replace("{minutes}", &minutes.to_string())
+    });
+    if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
+        ui.ctx().request_repaint_after(wait);
+    }
+    drawer::summary(
+        ui,
+        &units.compact_count(session.total().into(), language),
+        &cost_text(language, data.display, &session.local_cost),
+        &[
+            (
+                Text::DashboardContext,
+                context.map(|context| format!("{}%", 100 - context.percent_left())),
+            ),
+            (Text::DashboardPromptCache, cache),
+        ],
+    );
+    anatomy(ui, &session.tokens, session.total().into());
+}
+
+struct Member {
+    row: usize,
+    title: Option<String>,
+    details: String,
+    time: String,
+}
+
+fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -> Option<Next> {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let usage = report.usage(entry);
+    let total = report.tokens(entry);
+    drawer::summary(
+        ui,
+        &units.compact_count(total.into(), language),
+        &cost_text(language, data.display, &usage.local_cost),
+        &[],
+    );
+    anatomy(ui, &usage.tokens, total.into());
+
+    let facts: Vec<_> = entry
+        .members
+        .iter()
+        .map(|&row| {
+            let session = &report.sessions[row].session;
+            let setup = Setup {
+                model: report.setups[row].model.clone(),
+                effort: None,
+            };
+            let seen = session.seen_ms().and_then(DateTime::from_timestamp_millis);
+            let seen = seen.map(|time| time.with_timezone(&Local));
+            let day = seen.map_or_else(String::new, |time| language.date(time.date_naive()));
+            let time = seen.map_or_else(|| "—".to_owned(), |time| time.format("%H:%M").to_string());
+            (model_text(session, &setup, data.aliases), day, time)
+        })
+        .collect();
+    let shared = |part: fn(&(String, String, String)) -> &String| {
+        let first = part(&facts[0]);
+        facts
+            .iter()
+            .all(|fact| part(fact) == first)
+            .then_some(first)
+    };
+    let (model, day) = (shared(|fact| &fact.0), shared(|fact| &fact.1));
+    let project = report.project(entry);
+    let members: Vec<_> = entry
+        .members
+        .iter()
+        .zip(&facts)
+        .map(|(&row, (own_model, own_day, time))| {
+            let row_data = &report.sessions[row];
+            let own_project = row_data.session.projects.first().map(String::as_str);
+            let title = Some(&row_data.title).filter(|title| Some(title.as_str()) != own_project);
+            let details = [
+                day.is_none().then_some(own_day.as_str()),
+                own_project.filter(|_| own_project != project),
+                model.is_none().then_some(own_model.as_str()),
+            ];
+            let details = details.into_iter().flatten();
+            Member {
+                row,
+                title: title.cloned(),
+                details: join(details.filter(|part| title.is_none_or(|title| title != part))),
+                time: time.clone(),
+            }
+        })
+        .collect();
+
+    drawer::section(ui, model.map_or("", String::as_str), |ui| {
+        if let Some(day) = day {
+            ui.label(RichText::new(day).size(11.5).color(palette.secondary));
+        }
+    });
+    let columns = |rect: egui::Rect| {
+        let (left, right, width) = (rect.left(), rect.right(), rect.width());
+        [left, right - width * 0.24, right]
+    };
+    let (_, header) = ui.allocate_space(vec2(ui.available_width(), 23.0));
+    let [name_x, tokens_x, cost_x] = columns(header);
+    for (x, align, label) in [
+        (name_x, Align2::LEFT_TOP, Text::DashboardLastActive),
+        (tokens_x, Align2::RIGHT_TOP, Text::DashboardActivityTokens),
+        (cost_x, Align2::RIGHT_TOP, Text::DashboardActivityCost),
+    ] {
+        drawer::text(
+            ui,
+            pos2(x, header.top()),
+            align,
+            language.text(label),
+            FontId::proportional(11.5),
+            palette.secondary,
+            header.width() * 0.5,
+        );
+    }
+    let largest = entry.members.iter();
+    let largest = largest.map(|&row| report.sessions[row].session.total());
+    let largest = largest.max().unwrap_or(1).max(1) as f32;
+    let mut next = None;
+    for (index, member) in members.iter().enumerate() {
+        if entry.kind == Some(GroupKind::Subagents) && index == 1 {
+            ui.add_space(14.0);
+            let count = language.count((members.len() - 1) as u128);
+            let heading = format!("{} · {count}", language.text(Text::DashboardSubagent));
+            drawer::heading(ui, &heading, |_| ());
+        }
+        let session = &report.sessions[member.row].session;
+        let tokens = units.compact_count(session.total().into(), language);
+        let cost = cost_text(language, data.display, &session.local_cost);
+        let title = member.title.as_deref().unwrap_or_default();
+        let lines = [
+            (title, 12.0, palette.text),
+            (member.details.as_str(), 11.0, palette.secondary),
+        ];
+        let lines = lines.into_iter().filter(|(line, ..)| !line.is_empty());
+        let height = 12.0 + 14.0 + lines.clone().count() as f32 * 18.0;
+        let name = join([title, &member.details, &member.time, &tokens, &cost].into_iter());
+        let id = ("drawer-member", session.tool.id(), &session.id);
+        let row = drawer::click_row(ui, id, height.max(36.0), &name);
+        if row.clicked() {
+            next = Some(Next::Member(Item::Session(
+                session.tool,
+                session.id.clone(),
+            )));
+        }
+        let rect = row.rect;
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let [name_x, tokens_x, cost_x] = columns(rect);
+        let name_width = rect.width() * 0.56 - 8.0;
+        ui.painter()
+            .hline(rect.x_range(), rect.top(), (1.0, drawer::line(palette)));
+        let mut y = rect.top() + 6.0;
+        let first = y;
+        for (line, size, color) in lines {
+            let font = FontId::proportional(size);
+            let at = pos2(name_x, y);
+            drawer::text(ui, at, Align2::LEFT_TOP, line, font, color, name_width);
+            y += 18.0;
+        }
+        let small = FontId::proportional(11.0);
+        let time = drawer::text(
+            ui,
+            pos2(name_x, y),
+            Align2::LEFT_TOP,
+            &member.time,
+            small.clone(),
+            palette.secondary,
+            name_width,
+        );
+        let track = egui::Rect::from_min_max(
+            pos2(time.right() + 12.0, time.center().y - 2.0),
+            pos2(name_x + name_width, time.center().y + 2.0),
+        );
+        drawer::bar(ui, track, session.total() as f32 / largest, palette.accent);
+        for (x, value, color) in [
+            (tokens_x, &tokens, palette.text),
+            (cost_x, &cost, palette.secondary),
+        ] {
+            let font = FontId::proportional(12.0);
+            let width = rect.width() * 0.24 - 4.0;
+            drawer::text(
+                ui,
+                pos2(x, first),
+                Align2::RIGHT_TOP,
+                value,
+                font,
+                color,
+                width,
+            );
+        }
+    }
+    next
+}
+
+fn workspace(
+    ui: &mut Ui,
+    data: &Data<'_>,
+    report: &WorkReport,
+    project: &Project,
+    by_model: &mut bool,
+) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let total = project.tokens.total();
+    let all = report.projects.headline.tokens;
+    let [input, read, write, _] = dashboard_token_parts(&project.tokens);
+    drawer::summary(
+        ui,
+        &units.compact_count(total.into(), language),
+        &cost_text(language, data.display, &project.cost),
+        &[
+            (
+                Text::DashboardTokenShare,
+                (all > 0).then(|| share_text(Some(total as f64 / all as f64))),
+            ),
+            (
+                Text::RibbonCacheHit,
+                cache_hit(language, input, read, write),
+            ),
+        ],
+    );
+    anatomy(ui, &project.tokens, total.into());
+    if total == 0 {
+        return;
+    }
+    drawer::section(ui, language.text(Text::DashboardBreakdown), |ui| {
+        for (value, label) in [
+            (true, Text::DashboardByModel),
+            (false, Text::DashboardByTool),
+        ] {
+            let label = RichText::new(language.text(label)).size(11.0);
+            ui.selectable_value(by_model, value, label);
+        }
+    });
+    let mut rows: Vec<(u64, Mark, &str, egui::Color32)> = if *by_model {
+        let mut models = BTreeMap::<&str, u64>::new();
+        for (model, tokens) in project.models.values().flatten() {
+            *models.entry(model).or_default() += tokens.total();
+        }
+        let rows = models.into_iter().map(|(model, tokens)| {
+            let color = palette.model_color(model);
+            let label = model_settings::label(data.aliases, model);
+            (tokens, Mark::Swatch(color), label, color)
+        });
+        rows.collect()
+    } else {
+        let tools = project.tools.iter();
+        let rows = tools.map(|(&tool, tokens)| {
+            let color = palette.tool_color(tool);
+            (tokens.total(), Mark::Tool(tool), tool.name(), color)
+        });
+        rows.collect()
+    };
+    rows.retain(|(tokens, ..)| *tokens > 0);
+    rows.sort_by_key(|&(tokens, ..)| Reverse(tokens));
+    let row = |ui: &mut Ui, tokens: u64, mark, label, color| {
+        let share = tokens as f64 / total as f64;
+        BarRow {
+            mark,
+            label,
+            note: "",
+            fraction: share as f32,
+            color,
+            value: &units.compact_count(tokens.into(), language),
+            share: &share_text(Some(share)),
+        }
+        .label(ui);
+    };
+    for (tokens, mark, label, color) in rows {
+        row(ui, tokens, mark, label, color);
+    }
+    drawer::section(ui, language.text(Text::DashboardDevices), |_| ());
+    let device = language.text(Text::DashboardThisDevice);
+    row(ui, total, Mark::Device, device, palette.text);
+}
+
+/// A tool or a model over the whole range.
+fn shared(
+    ui: &mut Ui,
+    data: &Data<'_>,
+    frame: &attribution::Frame,
+    row: &attribution::Row,
+    related: &[(usize, u64)],
+) -> Option<Next> {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let usage = row.usage;
+    let parts = super::dashboard::token_anatomy(usage.tokens, usage.parts);
+    let [input, read, write, _, unclassified] = parts;
+    let cost = usage.known_cost();
+    drawer::summary(
+        ui,
+        &units.compact_count(usage.tokens, language),
+        &cost.map_or_else(
+            || "—".to_owned(),
+            |cost| data.display.dashboard_cost(language, cost),
+        ),
+        &[
+            (Text::DashboardTokenShare, Some(frame.token_share(usage))),
+            (
+                Text::RibbonCacheHit,
+                cache_hit(language, input, read, write).filter(|_| unclassified == 0),
+            ),
+        ],
+    );
+    if usage.unpriced > 0 && cost.is_some() {
+        ui.add_space(8.0);
+        ui.small(language.text(Text::DashboardActivityPartial));
+    }
+    composition(ui, parts);
+    let mut next = None;
+    let linked = frame.linked(row);
+    if !linked.is_empty() && usage.tokens > 0 {
+        let heading = match row.key {
+            attribution::Key::Tool(_) => Text::DashboardByModel,
+            attribution::Key::Model(_) => Text::DashboardByTool,
+        };
+        drawer::section(ui, language.text(heading), |_| ());
+        for other in linked.iter().take(LINKED_ROWS) {
+            let color = other.color(palette);
+            let share = other.usage.tokens as f64 / usage.tokens as f64;
+            let bar = BarRow {
+                mark: Mark::Swatch(color),
+                label: &other.label,
+                note: "",
+                fraction: share as f32,
+                color,
+                value: &units.compact_count(other.usage.tokens, language),
+                share: &share_text(Some(share)),
+            };
+            if bar.button(ui, ("drawer-linked", other.key.id())).clicked() {
+                next = Some(Next::Open(other.key.item()));
+            }
+        }
+    }
+    if let Some(report) = data.report.filter(|_| !related.is_empty()) {
+        let heading = language.text(Text::DashboardRelatedSessions);
+        drawer::section(ui, heading, |_| ());
+        for (index, &(entry, tokens)) in related.iter().enumerate() {
+            let entry = &report.entries[entry];
+            let title = entry_title(language, report, entry);
+            let tokens = units.compact_count(tokens.into(), language);
+            let session = &report.sessions[entry.members[0]].session;
+            let id = ("drawer-related", session.tool.id(), &session.id);
+            let button = drawer::click_row(ui, id, 31.0, &format!("{title} · {tokens}"));
+            if button.clicked() {
+                next = Some(Next::Open(Item::entry(report, entry)));
+            }
+            let rect = button.rect;
+            if index > 0 {
+                ui.painter()
+                    .hline(rect.x_range(), rect.top(), (1.0, drawer::line(palette)));
+            }
+            let rect = rect.shrink2(vec2(7.0, 0.0));
+            let font = FontId::proportional(12.0);
+            let value = drawer::text(
+                ui,
+                rect.right_center(),
+                Align2::RIGHT_CENTER,
+                &tokens,
+                font.clone(),
+                palette.text,
+                90.0,
+            );
+            drawer::text(
+                ui,
+                rect.left_center(),
+                Align2::LEFT_CENTER,
+                title,
+                font,
+                palette.text,
+                value.left() - rect.left() - 14.0,
+            );
+        }
+    }
+    next
+}
+
+fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let palette = Palette::workspace(ui);
+    let total = data.total();
+    let tokens = total.map(|total| units.compact_count(total, language));
+    let cost = data.range_cost.map(|(usd, tokens, unpriced)| {
+        if usd == 0.0 && unpriced > 0 && unpriced == tokens {
+            "—".to_owned()
+        } else {
+            data.display.dashboard_cost(language, usd)
+        }
+    });
+    let report = data.report;
+    let sessions = report.map(|report| language.count(report.entries.len() as u128));
+    let activity = data.rate_text().map_or_else(
+        || {
+            let active = report.map(|_| language.count(rows.active as u128));
+            (Text::DashboardWorkRunning, active)
+        },
+        |rate| (Text::DashboardLiveRate, Some(rate)),
+    );
+    drawer::summary(
+        ui,
+        tokens.as_deref().unwrap_or("—"),
+        cost.as_deref().unwrap_or("—"),
+        &[(Text::Sessions, sessions), activity],
+    );
+    if let Some(parts) = data.parts {
+        composition(ui, parts);
+    }
+    let total = total.unwrap_or_default();
+    let tools = data.attribution.map_or(&[][..], |frame| &frame.tools);
+    let mut tools: Vec<_> = tools.iter().filter(|row| row.usage.tokens > 0).collect();
+    if tools.is_empty() || total == 0 {
+        return;
+    }
+    tools.sort_by_key(|row| Reverse(row.usage.tokens));
+    drawer::section(ui, language.text(Text::DashboardByTool), |_| ());
+    for row in tools {
+        let share = row.usage.tokens as f64 / total as f64;
+        BarRow {
+            mark: Mark::Tool(row.tool),
+            label: &row.label,
+            note: "",
+            fraction: share as f32,
+            color: palette.tool_color(row.tool),
+            value: &units.compact_count(row.usage.tokens, language),
+            share: &share_text(Some(share)),
+        }
+        .label(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::dashboard_work;
+    use super::*;
+    use crate::scanner_report::ModelUsage;
+    use crate::session_activity::{Context, Live, State};
+    use crate::usage::dashboard_work_fixture::{NOW_MS, report};
+    use crate::usage::{HomeSession, ModelReport};
+    use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeId, TreeUpdate};
+    use std::time::Duration;
+
+    /// The two lower panels and their drawer without a window.
+    struct Page {
+        ctx: egui::Context,
+        work: dashboard_work::View,
+        attribution: attribution::View,
+        details: View,
+        report: Option<Arc<WorkReport>>,
+        frame: attribution::Frame,
+        live: Arc<[HomeSession]>,
+        display: super::super::currency::Display,
+        repaint: Duration,
+        painted: Vec<String>,
+    }
+
+    /// What the scan says about each model over the same range.
+    fn model_report(report: &WorkReport) -> ModelReport {
+        let mut models = ModelReport {
+            day: report.projects.day,
+            tools: BTreeMap::new(),
+            models: BTreeMap::new(),
+        };
+        let add = |usage: &mut ModelUsage, tokens: Tokens, cost: f64| {
+            usage.tokens.add(tokens).unwrap();
+            usage.cost_usd += cost;
+        };
+        for project in &report.projects.rows {
+            for (&tool, tokens) in &project.tools {
+                add(models.tools.entry(tool).or_default(), *tokens, 0.5);
+            }
+            for (&tool, rows) in &project.models {
+                for (model, tokens) in rows {
+                    let models = models.models.entry(tool).or_default();
+                    add(models.entry(model.clone()).or_default(), *tokens, 0.5);
+                }
+            }
+        }
+        models
+    }
+
+    impl Page {
+        fn new(report: Arc<WorkReport>) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let models = model_report(&report);
+            let frame = attribution::Frame::new(
+                Some(report.projects.totals),
+                Some(&models),
+                &Default::default(),
+            );
+            Self {
+                ctx,
+                work: Default::default(),
+                attribution: Default::default(),
+                details: View::default(),
+                report: Some(report),
+                frame,
+                live: Arc::default(),
+                display: super::super::currency::Settings::open(folder.path()).display(),
+                repaint: Duration::MAX,
+                painted: Vec::new(),
+            }
+        }
+
+        fn draw(&mut self, events: Vec<egui::Event>) -> TreeUpdate {
+            let aliases = Default::default();
+            let report = self.report.clone();
+            let live = Arc::clone(&self.live);
+            let totals = report.as_ref().map(|report| report.projects.totals);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(700.0, 1_600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let data = Data {
+                    report: report.as_ref(),
+                    error: false,
+                    totals,
+                    range_cost: Some((1.28, 4_650, 550)),
+                    parts: None,
+                    attribution: Some(&self.frame),
+                    live: &live,
+                    current: true,
+                    rate: Some(41.6),
+                    aliases: &aliases,
+                    display: self.display,
+                    now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
+                };
+                let work = self.work.draw(ui, &data);
+                let counts = report.as_ref().map(|report| &report.conversations);
+                let shared = self.attribution.draw(ui, &self.frame, counts, self.display);
+                if let Some((item, opener)) = work.or(shared) {
+                    self.details.open(item, opener);
+                }
+                self.details.draw(ui, &data, &self.work.rows);
+            });
+            self.repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            self.painted = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        }
+
+        fn click(&mut self, label: &str) -> TreeUpdate {
+            let update = self.draw(Vec::new());
+            let target_node = node(&update, label);
+            self.draw(vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            })]);
+            self.draw(Vec::new())
+        }
+
+        fn escape(&mut self) -> TreeUpdate {
+            self.draw(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+            self.draw(Vec::new())
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            self.painted.iter().any(|painted| painted == text)
+        }
+    }
+
+    fn labels(update: &TreeUpdate, role: Role) -> Vec<(NodeId, &str)> {
+        let nodes = update.nodes.iter();
+        nodes
+            .filter(|(_, node)| node.role() == role)
+            .filter_map(|(id, node)| Some((*id, node.label().or(node.value())?)))
+            .collect()
+    }
+
+    fn node(update: &TreeUpdate, label: &str) -> NodeId {
+        let buttons = labels(update, Role::Button);
+        let found = buttons.iter().find(|(_, text)| text.starts_with(label));
+        found
+            .unwrap_or_else(|| panic!("Missing {label:?} in {buttons:?}"))
+            .0
+    }
+
+    #[test]
+    fn a_group_opens_in_the_drawer_and_its_sessions_lead_back() {
+        let mut page = Page::new(report());
+        let first = page.draw(Vec::new());
+        let row = node(
+            &first,
+            "Ship the basket page · shop · gpt-5.4-codex · 1 subagents · 3K · $0.75",
+        );
+        let opened = page.click("Ship the basket page");
+        assert_eq!(opened.focus, node(&opened, "Close"));
+        assert!(page.shows("Codex · shop · 1 subagents · This device"));
+        let parts = labels(&opened, Role::Label);
+        for part in ["Cache read · 1.8K · 60.0%", "Output · 300 · 10.0%"] {
+            assert!(parts.iter().any(|(_, label)| *label == part), "{parts:?}");
+        }
+
+        let member = page.click("Check the totals · ");
+        assert!(page.shows("Codex · shop · This device"));
+        assert_eq!(member.focus, node(&member, "Close"));
+        let back = page.click("‹ Ship the basket page");
+        assert!(page.shows("Codex · shop · 1 subagents · This device"));
+        assert_eq!(back.focus, node(&back, "Close"));
+
+        assert_eq!(page.escape().focus, row);
+        page.draw(Vec::new());
+        assert_eq!(page.draw(Vec::new()).focus, row);
+        assert_eq!(page.repaint, Duration::MAX);
+        assert!(!page.shows("Codex · shop · 1 subagents · This device"));
+    }
+
+    #[test]
+    fn a_tool_links_to_its_models_and_sessions_until_the_item_is_gone() {
+        let mut page = Page::new(report());
+        page.click("Codex · 1 session · 3.1K · 66.7%");
+        assert!(page.shows("By tool"));
+        assert!(page.shows("Related sessions"));
+        let model = page.click("gpt-5.4-codex · 3.1K · 100.0%");
+        // The bars of the page behind keep their names, so the drawer's own comes last.
+        assert_eq!(model.focus, node(&model, "Close"));
+        assert!(page.shows("By model"));
+        page.click("Codex Auto Review · 100");
+        assert!(page.shows("2 background runs · This device"));
+
+        page.report = None;
+        page.draw(Vec::new());
+        let gone = page.draw(Vec::new());
+        assert_eq!(gone.focus, node(&gone, "Codex · 3.1K · 66.7%"));
+        assert!(!page.shows("2 background runs · This device"));
+    }
+
+    #[test]
+    fn workspaces_and_the_device_share_the_drawer() {
+        let mut page = Page::new(report());
+        page.click("Workspaces");
+        page.click("shop · Codex 75%, Claude Code 25% · 4K · $1.16");
+        // 4,040 of 4,650 tokens.
+        assert!(page.shows("86.9%"));
+        assert!(page.shows("69%"));
+        let device = page.painted.iter().rposition(|text| text == "This device");
+        assert_eq!(page.painted[device.unwrap() - 1], "Devices");
+        page.escape();
+        page.click("Devices");
+        page.click("This device · 42 tok/s · Windows · 4.7K · 100%");
+        for text in ["42 tok/s", "Windows", "$1.2800"] {
+            assert!(page.shows(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn rows_are_worked_out_once_and_wake_only_for_live_sessions() {
+        let report = report();
+        let mut page = Page::new(report.clone());
+        // egui draws a new window a few times to settle its layout.
+        for _ in 0..3 {
+            page.draw(Vec::new());
+        }
+        assert_eq!(page.repaint, Duration::MAX);
+        let built = page.work.rows.identity();
+        page.draw(Vec::new());
+        assert_eq!(page.work.rows.identity(), built);
+
+        let split = report.sessions.iter().find(|row| row.session.id == "split");
+        let mut live = HomeSession::fixture(
+            &split.unwrap().session,
+            Default::default(),
+            Live {
+                state: State::Waiting,
+                context: Some(Context {
+                    tokens: 50,
+                    window: 200,
+                }),
+                ..Default::default()
+            },
+        );
+        live.last_active_ms = Some(NOW_MS - 60_000);
+        page.live = Arc::new([live]);
+        let update = page.draw(Vec::new());
+        node(
+            &update,
+            "docs · Waiting for you · docs · 2 models · 25% · 1.6K · $0.50",
+        );
+        assert!(page.shows("1 active"));
+        let changed = page.work.rows.identity();
+        assert_ne!(changed, built);
+        assert!(page.repaint < Duration::MAX);
+        page.draw(Vec::new());
+        assert_eq!(page.work.rows.identity(), changed);
+    }
+
+    #[test]
+    fn empty_lists_say_why_beside_silent_ghosts() {
+        let empty = crate::projects::ProjectReport::new(
+            report().projects.day,
+            crate::projects::ProjectRange::Today,
+            Vec::new(),
+            crate::usage::empty_tool_counts(),
+        );
+        let empty = WorkReport::new(empty, Vec::new(), Default::default(), false);
+        let mut page = Page::new(Arc::new(empty));
+        for (mode, reason) in [
+            ("All", "No sessions in this scope"),
+            ("Running", "No active sessions right now"),
+            ("Workspaces", "No workspaces in this scope"),
+        ] {
+            let update = page.click(mode);
+            assert!(page.shows(reason), "{reason}");
+            assert!(page.shows("No usage history yet"));
+            let buttons = labels(&update, Role::Button);
+            assert!(buttons.iter().all(|(_, label)| !label.contains('·')));
+        }
+    }
+}

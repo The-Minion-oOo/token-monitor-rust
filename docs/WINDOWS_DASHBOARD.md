@@ -22,9 +22,11 @@ In the separate Dashboard's **Tokens** usage bar, saved input, cache, and output
 
 The separate Dashboard’s history summary shows total tokens, estimated cost, active days, current streak, active time, peak-day tokens, top model, and messages. It stays on the same history when you change the Overview date filter. The cards use available local logs, and the top model uses the last 370 calendar days.
 
-**Attribution** follows the Overview date filter. Switch between Tokens and Cost, or show tools or models on their own. Open a row to see available token categories and its related tools or models. Retained tool counts can remain available after their model or pricing details are gone.
+**Attribution** follows the Overview date filter. Switch between Tokens and Cost, or show tools or models on their own. Tools show how many sessions used them, without background runs. Open a row to see its share, cache hit and token categories, its related tools or models, and the sessions that used it most. Retained tool counts can remain available after their model or pricing details are gone.
 
-Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see work for the selected date range. A session row opens its details at the same range. Workspaces use the available local logs, and Devices shows this computer.
+Use **All**, **Running**, **Workspaces**, or **Devices** below Overview to see work for the selected date range. Session rows show the state, model, effort, and the context window or prompt cache of recent work. Subagents, Codex reviews and Grok bot activity share one row as they do in **Sessions**. Workspaces use the available local logs and show their tools and active sessions, and Devices shows this computer.
+
+Every row opens in a drawer over the Dashboard. A group lists its sessions, and opening one leads back to the group. Press Escape or select the page behind to close the drawer. Keyboard focus returns to the row.
 
 ![Dashboard Overview showing totals, token categories, velocity, and workspace sessions.](assets/windows-dashboard-overview/rust-dashboard-overview-wide.jpg)
 

@@ -1,14 +1,25 @@
-use super::{Period, currency, detail_tokens};
-use crate::desktop_locale::{self, Text};
-use crate::session_activity::State;
-use crate::usage::{ByTool, HomeSession, SessionCost, Tool, WorkReport};
+use super::appearance::Palette;
+use super::dashboard_attribution as attribution;
+use super::dashboard_details::Item;
+use super::dashboard_drawer::{self as drawer, Mark};
+use super::home::session_rows::{state_mark, state_name};
+use super::model_settings::Aliases;
+use super::sessions::{RowLive, model_text, paint_status};
+use super::{currency, detail_tokens};
+use crate::desktop_locale::{self, Language, Text};
+use crate::projects::Project;
+use crate::session_activity::{Setup, State};
+use crate::session_history::GroupKind;
+use crate::usage::{ByTool, HomeSession, SessionCost, Tool, WorkEntry, WorkReport};
 use chrono::{DateTime, Utc};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Align2, FontId, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const ROW_LIMIT: usize = 12;
+const TOOL_MARKS: usize = 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mode {
@@ -19,28 +30,233 @@ enum Mode {
     Devices,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum Detail {
-    Workspace(Option<String>),
-    Device,
-}
-
 #[derive(Default)]
 pub(super) struct View {
     mode: Mode,
-    detail: Option<Detail>,
-    period: Option<Period>,
-    opener: Option<egui::Id>,
-    focus_close: bool,
+    pub(super) rows: Rows,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Data<'a> {
-    pub(super) report: Option<&'a WorkReport>,
+    pub(super) report: Option<&'a Arc<WorkReport>>,
     pub(super) error: bool,
     pub(super) totals: Option<ByTool<u128>>,
     pub(super) range_cost: Option<(f64, u128, u128)>,
-    pub(super) live: &'a [HomeSession],
+    pub(super) parts: Option<[u128; 5]>,
+    pub(super) attribution: Option<&'a attribution::Frame>,
+    pub(super) live: &'a Arc<[HomeSession]>,
+    /// Whether the range includes what runs now.
+    pub(super) current: bool,
+    pub(super) rate: Option<f64>,
+    pub(super) aliases: &'a Aliases,
+    pub(super) display: currency::Display,
     pub(super) now: DateTime<Utc>,
+}
+
+impl Data<'_> {
+    pub(super) fn total(&self) -> Option<u128> {
+        self.totals.map(|rows| rows.into_iter().sum())
+    }
+
+    pub(super) fn rate_text(&self) -> Option<String> {
+        let rate = self.rate.filter(|rate| *rate > 0.0)?;
+        Some(format!("{rate:.0} tok/s"))
+    }
+}
+
+/// What the rows came from, with each live item's state and whether it finished.
+type Source = (Arc<WorkReport>, Arc<[HomeSession]>, Vec<(State, bool)>);
+
+/// The first rows of the list, matched with live activity.
+/// Worked out again only when a report or an activity state changes.
+#[derive(Default)]
+pub(super) struct Rows {
+    source: Option<Source>,
+    top: Vec<Row>,
+    /// How many rows run or wait, which come before the others.
+    pub(super) active: usize,
+    /// Active rows of each workspace, by its position in the report.
+    active_in: BTreeMap<usize, usize>,
+    active_workspace: Option<usize>,
+    /// The live item of each session, by its position in the report.
+    live: BTreeMap<usize, usize>,
+}
+
+struct Row {
+    entry: usize,
+    state: State,
+    finished: bool,
+}
+
+impl Rows {
+    pub(super) fn update(&mut self, data: &Data<'_>) {
+        let Some(report) = data.report else {
+            *self = Self::default();
+            return;
+        };
+        let live = data.live.iter().filter(|_| data.current);
+        let states: Vec<_> = live
+            .map(|item| (item.state(data.now), item.finished(data.now)))
+            .collect();
+        let known = self.source.as_ref().is_some_and(|(old, live, seen)| {
+            Arc::ptr_eq(old, report) && Arc::ptr_eq(live, data.live) && *seen == states
+        });
+        if !known {
+            *self = Self::new(report, data.live, states);
+        }
+    }
+
+    fn new(
+        report: &Arc<WorkReport>,
+        items: &Arc<[HomeSession]>,
+        states: Vec<(State, bool)>,
+    ) -> Self {
+        let positions: BTreeMap<_, _> = items
+            .iter()
+            .zip(&states)
+            .enumerate()
+            .map(|(item, (live, _))| ((live.key.0, live.key.1.as_str()), item))
+            .collect();
+        let sessions = report.sessions.iter().enumerate();
+        let live: BTreeMap<_, _> = sessions
+            .filter_map(|(row, data)| {
+                let key = (data.session.tool, data.session.id.as_str());
+                Some((row, *positions.get(&key)?))
+            })
+            .collect();
+        let state = |row: &usize| {
+            live.get(row)
+                .map_or((State::Idle, false), |&item| states[item])
+        };
+        let mut top: Vec<_> = report
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| {
+                let own = |wanted| entry.members.iter().any(|row| state(row).0 == wanted);
+                let active = [State::Running, State::Waiting]
+                    .into_iter()
+                    .find(|&state| own(state));
+                Row {
+                    entry: position,
+                    state: active.unwrap_or(State::Idle),
+                    finished: active.is_none() && state(&entry.members[0]).1,
+                }
+            })
+            .collect();
+        let active = top.iter().filter(|row| row.state != State::Idle).count();
+        let order = |row: &Row| {
+            let entry = &report.entries[row.entry];
+            let first = &report.sessions[entry.members[0]];
+            let state = match row.state {
+                State::Running => 0,
+                State::Waiting => 1,
+                State::Idle if row.finished => 2,
+                State::Idle => 3,
+            };
+            (
+                (
+                    state,
+                    Reverse(report.usage(entry).seen_ms()),
+                    Reverse(report.tokens(entry)),
+                ),
+                (&first.title, first.session.tool, &first.session.id),
+            )
+        };
+        if top.len() > ROW_LIMIT {
+            top.select_nth_unstable_by(ROW_LIMIT, |a, b| order(a).cmp(&order(b)));
+        }
+        // Every active row counts towards its workspace, also one below the limit.
+        let running: BTreeSet<_> = live
+            .keys()
+            .filter(|row| state(row).0 != State::Idle)
+            .map(|&row| {
+                let session = &report.sessions[row].session;
+                (session.tool, session.id.as_str())
+            })
+            .collect();
+        let mut places = BTreeMap::new();
+        for (index, project) in report.projects.rows.iter().enumerate() {
+            for key in project.session_keys().filter(|key| running.contains(key)) {
+                // A session that moved between folders doesn't say where it runs now.
+                places
+                    .entry(key)
+                    .and_modify(|place| *place = None)
+                    .or_insert(Some(index));
+            }
+        }
+        let place = |row: &usize| {
+            let session = &report.sessions[*row].session;
+            *places.get(&(session.tool, session.id.as_str()))?
+        };
+        let mut active_in = BTreeMap::new();
+        for row in top.iter().filter(|row| row.state != State::Idle) {
+            let members = report.entries[row.entry].members.iter();
+            for workspace in members.filter_map(place).collect::<BTreeSet<_>>() {
+                *active_in.entry(workspace).or_default() += 1;
+            }
+        }
+        top.truncate(ROW_LIMIT);
+        top.sort_unstable_by(|a, b| order(a).cmp(&order(b)));
+        let first = top.iter().filter(|row| row.state != State::Idle);
+        let active_workspace = first
+            .flat_map(|row| &report.entries[row.entry].members)
+            .find_map(place);
+        Self {
+            top,
+            active,
+            active_in,
+            active_workspace,
+            live,
+            source: Some((Arc::clone(report), Arc::clone(items), states)),
+        }
+    }
+
+    /// Differs each time the rows are worked out.
+    #[cfg(test)]
+    pub(super) fn identity(&self) -> usize {
+        self.top.as_ptr().addr()
+    }
+
+    pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {
+        data.live.get(*self.live.get(&session)?)
+    }
+}
+
+pub(super) fn cost_text(
+    language: Language,
+    display: currency::Display,
+    cost: &SessionCost,
+) -> String {
+    if cost.usd == 0.0 && cost.unpriced > 0 {
+        "—".to_owned()
+    } else {
+        display.dashboard_cost(language, cost.usd)
+    }
+}
+
+pub(super) fn entry_title<'a>(
+    language: Language,
+    report: &'a WorkReport,
+    entry: &WorkEntry,
+) -> &'a str {
+    match entry.kind {
+        None | Some(GroupKind::Subagents) => &report.sessions[entry.members[0]].title,
+        Some(GroupKind::Reviews) => language.text(Text::DashboardReviews),
+        Some(kind) => kind.name(),
+    }
+}
+
+/// How many sessions a group has.
+pub(super) fn badge(language: Language, entry: &WorkEntry) -> Option<String> {
+    let members = entry.members.len();
+    let (text, count) = match entry.kind? {
+        GroupKind::Subagents => (Text::DashboardSubagents, members - 1),
+        GroupKind::Reviews => (Text::DashboardReviewRuns, members),
+        GroupKind::GrokBot => (Text::DashboardActivityRecords, members),
+    };
+    let count = language.count(count as u128);
+    Some(language.text(text).replace("{count}", &count))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -87,292 +303,493 @@ impl Evidence {
 }
 
 impl View {
-    pub(super) fn open_flow_detail(&mut self, period: Period, detail: Detail, opener: egui::Id) {
-        self.period = Some(period);
-        self.select(detail, opener);
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.detail = None;
-        self.opener = None;
-        self.focus_close = false;
-    }
-
-    pub(super) fn draw(
-        &mut self,
-        ui: &mut Ui,
-        period: Period,
-        data: Data<'_>,
-        display: currency::Display,
-    ) -> Option<(Tool, String)> {
-        if self.period != Some(period) {
-            self.clear();
-            self.period = Some(period);
-        }
+    /// Returns the row that was clicked and its control.
+    pub(super) fn draw(&mut self, ui: &mut Ui, data: &Data<'_>) -> Option<(Item, egui::Id)> {
+        self.rows.update(data);
         let language = desktop_locale::language(ui);
-        let heading = match self.mode {
-            Mode::All | Mode::Running => Text::Sessions,
-            Mode::Workspaces => Text::DashboardWorkspaces,
-            Mode::Devices => Text::DashboardDevices,
+        let palette = Palette::workspace(ui);
+        let (heading, empty) = match self.mode {
+            Mode::All => (Text::Sessions, Text::DashboardNoSessions),
+            Mode::Running => (Text::Sessions, Text::DashboardNoRunning),
+            Mode::Workspaces => (Text::DashboardWorkspaces, Text::DashboardNoWorkspaces),
+            Mode::Devices => (Text::DashboardDevices, Text::DashboardNoUsage),
+        };
+        let complete = data
+            .report
+            .is_some_and(|report| data.totals == Some(report.projects.totals));
+        let rows = data.report.map_or(0, |report| match self.mode {
+            Mode::All => report.entries.len(),
+            Mode::Running => self.rows.active,
+            Mode::Workspaces => report.projects.rows.len(),
+            Mode::Devices => 1,
+        });
+        // An empty list only says so when the records cover the whole range.
+        let ghosts = data.report.is_some() && rows == 0 && (complete || self.mode == Mode::Running);
+        let summary = if ghosts {
+            language.text(empty).to_owned()
+        } else {
+            match (self.rows.active, data.report) {
+                (_, None) => String::new(),
+                (0, Some(report)) if report.entries.is_empty() => String::new(),
+                (0, Some(report)) => language.count(report.entries.len() as u128),
+                (active, _) => active_text(language, active),
+            }
         };
         ui.horizontal_wrapped(|ui| {
             ui.strong(language.text(heading));
+            if !summary.is_empty() {
+                let summary = RichText::new(summary).size(10.5);
+                ui.label(summary.color(palette.secondary));
+            }
             for (mode, label) in [
                 (Mode::All, Text::DashboardAttributionAll),
                 (Mode::Running, Text::DashboardWorkRunning),
                 (Mode::Workspaces, Text::DashboardWorkspaces),
                 (Mode::Devices, Text::DashboardDevices),
             ] {
-                if ui
-                    .selectable_value(&mut self.mode, mode, language.text(label))
-                    .changed()
-                {
-                    self.clear();
-                }
+                ui.selectable_value(&mut self.mode, mode, language.text(label));
             }
         });
-
-        let total = data.totals.map(|rows| rows.into_iter().sum());
-        let report = data.report;
         if self.mode == Mode::Devices {
-            let label = language.text(Text::DashboardThisDevice);
-            let amount = total.map_or_else(
-                || "—".to_owned(),
-                |total| detail_tokens::Mode::read(ui).compact_count(total, language),
-            );
-            let row = ui.button(format!("{label} · {amount}"));
-            if row.clicked() {
-                self.select(Detail::Device, row.id);
-            }
-        } else if let Some(report) = report {
-            if data.totals != Some(report.projects.totals) {
-                ui.small(language.text(Text::DashboardHistoryScope));
-            }
-            match self.mode {
-                Mode::All | Mode::Running => {
-                    if let Some(open) =
-                        sessions(ui, report, &data, display, self.mode == Mode::Running)
-                    {
-                        return Some(open);
-                    }
-                }
-                Mode::Workspaces => {
-                    if report.projects.rows.is_empty() {
-                        ui.small(language.text(missing_rows(&data, report)));
-                    }
-                    for project in report.projects.rows.iter().take(ROW_LIMIT) {
-                        let id = ui.make_persistent_id(("work-workspace", &project.key));
-                        let row = ui
-                            .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                                let label = row_label(
-                                    ui,
-                                    &project.name,
-                                    project.tokens.total().into(),
-                                    &project.cost,
-                                    display,
-                                );
-                                ui.button(label)
-                            })
-                            .inner;
-                        if row.clicked() {
-                            self.select(Detail::Workspace(project.key.clone()), row.id);
-                        }
-                    }
-                }
-                Mode::Devices => {}
-            }
-        } else {
+            return self.device_row(ui, data);
+        }
+        let Some(report) = data.report else {
             ui.small(language.text(if data.error {
                 Text::UsageUnavailable
             } else {
                 Text::CollectingUsage
             }));
-        }
-        self.draw_detail(ui, &data, display)
-    }
-
-    fn select(&mut self, detail: Detail, opener: egui::Id) {
-        self.detail = Some(detail);
-        self.opener = Some(opener);
-        self.focus_close = true;
-    }
-
-    fn dismiss(&mut self, ui: &Ui) {
-        if let Some(opener) = self.opener {
-            ui.memory_mut(|memory| memory.request_focus(opener));
-            ui.ctx().request_repaint();
-        }
-        self.clear();
-    }
-
-    fn draw_detail(
-        &mut self,
-        ui: &Ui,
-        data: &Data<'_>,
-        display: currency::Display,
-    ) -> Option<(Tool, String)> {
-        let detail = self.detail.as_ref()?;
-        let language = desktop_locale::language(ui);
-        let project = match detail {
-            Detail::Workspace(key) => data.report.and_then(|report| {
-                report
-                    .projects
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .find(|(_, project)| &project.key == key)
-                    .map(|(index, project)| (report, index, project))
-            }),
-            Detail::Device => None,
+            return None;
         };
-        if matches!(detail, Detail::Workspace(_)) && project.is_none() {
-            self.dismiss(ui);
+        if !complete {
+            ui.small(language.text(Text::DashboardHistoryScope));
+        }
+        if ghosts {
+            drawer::ghost_rows(ui, 4, SESSION_ROW, ghost_row);
             return None;
         }
-        let modal_id = ui.make_persistent_id("dashboard-work-detail");
-        let viewport = ui.ctx().content_rect();
-        let width = (viewport.width() - 52.0).clamp(100.0, 386.0);
-        let height = (viewport.height() - 110.0).max(80.0);
-        let focus_close = std::mem::take(&mut self.focus_close);
-        let modal = egui::Modal::new(modal_id)
-            .area(
-                egui::Modal::default_area(modal_id)
-                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 48.0)),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.set_width(width);
-                let close = ui.button(language.text(Text::DashboardActivityClose));
-                if focus_close {
-                    close.request_focus();
-                }
-                if close.clicked() {
-                    ui.close();
-                }
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        if let Some((report, index, project)) = project {
-                            ui.heading(&project.name);
-                            ui.label(row_label(
-                                ui,
-                                language.text(Text::Tokens),
-                                project.tokens.total().into(),
-                                &project.cost,
-                                display,
-                            ));
-                            for row in report.related_sessions(index) {
-                                let tool = row.session.tool;
-                                let id = &row.session.id;
-                                let stable =
-                                    ui.make_persistent_id(("work-project-session", tool.id(), id));
-                                let click = ui
-                                    .scope_builder(egui::UiBuilder::new().scope_id(stable), |ui| {
-                                        ui.button(&row.title)
-                                    })
-                                    .inner;
-                                if click.clicked() {
-                                    return Some((tool, id.clone()));
-                                }
-                            }
-                        } else {
-                            ui.heading(language.text(Text::DashboardThisDevice));
-                            if let Some((cost, amount, unpriced)) = data.range_cost {
-                                ui.label(display.localized_cost(language, cost, amount, unpriced));
-                            }
-                            for (tool, tokens) in Tool::ALL
-                                .into_iter()
-                                .zip(data.totals.into_iter().flatten())
-                                .filter(|(_, tokens)| *tokens > 0)
-                            {
-                                ui.label(format!("{} · {}", tool.name(), language.count(tokens)));
-                            }
-                        }
-                        None
-                    })
-                    .inner
-            });
-        if modal.should_close() || modal.inner.is_some() {
-            self.dismiss(ui);
+        if rows == 0 {
+            ui.small(language.text(Text::UsageUnavailable));
+            return None;
         }
-        modal.inner
-    }
-}
-
-fn row_label(
-    ui: &Ui,
-    name: &str,
-    total: u128,
-    cost: &SessionCost,
-    display: currency::Display,
-) -> String {
-    let language = desktop_locale::language(ui);
-    let total_label = detail_tokens::Mode::read(ui).compact_count(total, language);
-    let cost = if cost.usd == 0.0 && cost.unpriced > 0 {
-        "—".to_owned()
-    } else {
-        display.dashboard_cost(language, cost.usd)
-    };
-    format!("{name} · {total_label} · {cost}")
-}
-
-fn sessions(
-    ui: &mut Ui,
-    report: &WorkReport,
-    data: &Data<'_>,
-    display: currency::Display,
-    running_only: bool,
-) -> Option<(Tool, String)> {
-    let (rows, count) = ranked(report, data.live, data.now, running_only, ROW_LIMIT);
-    let language = desktop_locale::language(ui);
-    if rows.is_empty() {
-        ui.small(language.text(if running_only {
-            Text::DashboardNoRunning
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if self.mode == Mode::Workspaces {
+            return self.workspaces(ui, data, report);
+        }
+        let mut open = None;
+        let shown = if self.mode == Mode::Running {
+            self.rows.active
         } else {
-            missing_rows(data, report)
-        }));
-    } else {
-        ui.small(language.count(count as u128));
-    }
-    for (row, state) in rows {
-        let session = &row.session;
-        let label = row_label(
-            ui,
-            &row.title,
-            session.total().into(),
-            &session.local_cost,
-            display,
-        );
-        let id = ui.make_persistent_id(("work-session", session.tool.id(), &session.id));
-        let clicked = ui
-            .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                let text = if state == State::Idle {
-                    session.provider_name().to_owned()
-                } else {
-                    let status = if state == State::Waiting {
-                        Text::DashboardWorkWaiting
-                    } else {
-                        Text::DashboardWorkRunning
-                    };
-                    format!("{} · {}", session.provider_name(), language.text(status))
-                };
-                let response = ui.add(egui::Button::new(RichText::new(label)).truncate());
-                ui.small(text);
-                response.clicked()
-            })
-            .inner;
-        if clicked {
-            return Some((session.tool, session.id.clone()));
+            ROW_LIMIT
+        };
+        for (index, row) in self.rows.top.iter().take(shown).enumerate() {
+            if index > 0 {
+                divider(ui, palette);
+            }
+            open = self.session_row(ui, data, report, row).or(open);
         }
+        open
     }
-    None
+
+    fn session_row(
+        &self,
+        ui: &mut Ui,
+        data: &Data<'_>,
+        report: &WorkReport,
+        row: &Row,
+    ) -> Option<(Item, egui::Id)> {
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let entry = &report.entries[row.entry];
+        let head = entry.members[0];
+        let tool = report.sessions[head].session.tool;
+        let usage = report.usage(entry);
+        let title = entry_title(language, report, entry);
+        let conversation = matches!(entry.kind, None | Some(GroupKind::Subagents));
+        let item = self.rows.live(data, head).filter(|_| conversation);
+        if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
+            ui.ctx().request_repaint_after(wait);
+        }
+        let live = item.map(|item| RowLive::of(item, data.now));
+        let latest = live.and_then(|live| live.setup);
+        let latest = latest.filter(|setup| **setup != Setup::default());
+        let model = if conversation {
+            model_text(usage, latest.unwrap_or(&report.setups[head]), data.aliases)
+        } else {
+            model_text(usage, &Setup::default(), data.aliases)
+        };
+        let sub = [report.project(entry).unwrap_or_default(), &model];
+        let sub: Vec<_> = sub.into_iter().filter(|part| !part.is_empty()).collect();
+        let sub = sub.join(" · ");
+        let badge = badge(language, entry);
+        let context = live.and_then(|live| live.context);
+        let cache = live
+            .and_then(|live| live.cache_minutes)
+            .filter(|_| context.is_none())
+            .map(|minutes| {
+                let text = language.text(Text::DashboardCacheBadge);
+                text.replace("{minutes}", &minutes.to_string())
+            });
+        let used = context.map(|context| format!("{}%", 100 - context.percent_left()));
+        let (tokens, cost) = figures(ui, data, report.tokens(entry), &usage.local_cost);
+        let name = [
+            Some(title),
+            state_name(row.state, row.finished),
+            Some(sub.as_str()),
+            badge.as_deref(),
+            used.as_deref(),
+            cache.as_deref(),
+            Some(tokens.as_str()),
+            Some(cost.as_str()),
+        ];
+        let name = name.into_iter().flatten().filter(|part| !part.is_empty());
+        let name = name.collect::<Vec<_>>().join(" · ");
+        let item = Item::entry(report, entry);
+        let id = ("work-session", format!("{item:?}"));
+        let click = drawer::click_row(ui, id, SESSION_ROW, &name);
+
+        let rect = click.rect.shrink2(vec2(8.0, 7.0));
+        let middle = rect.center().y;
+        Mark::Tool(tool).paint(ui, pos2(rect.left() + 7.0, middle), palette.text);
+        state_mark(
+            ui,
+            pos2(rect.left() + 24.0, middle),
+            row.state,
+            row.finished,
+            palette,
+        );
+        let left = rect.left() + 39.0;
+        let right = paint_figures(ui, rect, &tokens, &cost) - 10.0;
+        drawer::text(
+            ui,
+            pos2(left, rect.top()),
+            Align2::LEFT_TOP,
+            title,
+            FontId::proportional(12.0),
+            palette.text,
+            right - left,
+        );
+        let small = FontId::proportional(10.5);
+        let width = |text: &str, font: FontId| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font, palette.text);
+            galley.size().x
+        };
+        let note = FontId::proportional(9.5);
+        let badge_width = |text: &String| width(text, note.clone()) + 15.0;
+        let meter = used.as_ref().map(|_| width("100%", small.clone()) + 24.0);
+        let extras = badge.as_ref().map_or(0.0, badge_width)
+            + cache.as_ref().map_or(0.0, badge_width)
+            + meter.map_or(0.0, |meter| meter + 5.0);
+        let line = rect.bottom() - 7.0;
+        let sub = drawer::text(
+            ui,
+            pos2(left, line),
+            Align2::LEFT_CENTER,
+            &sub,
+            small.clone(),
+            palette.secondary,
+            (right - left - extras).max(24.0),
+        );
+        let mut x = if sub.width() > 0.0 {
+            sub.right() + 5.0
+        } else {
+            left
+        };
+        if let Some(badge) = badge {
+            let fill = palette.secondary.gamma_multiply(0.12);
+            x = drawer::pill(ui, pos2(x, line), &badge, palette.secondary, fill) + 5.0;
+        }
+        if let (Some(live), Some(meter)) = (live, meter) {
+            let corner = pos2(x + meter, line - small.size * 0.6);
+            paint_status(ui, corner, &small, live, palette);
+        } else if let Some(cache) = cache {
+            let color = palette.success();
+            drawer::pill(ui, pos2(x, line), &cache, color, color.gamma_multiply(0.14));
+        }
+        click.clicked().then_some((item, click.id))
+    }
+
+    fn workspaces(
+        &self,
+        ui: &mut Ui,
+        data: &Data<'_>,
+        report: &WorkReport,
+    ) -> Option<(Item, egui::Id)> {
+        let palette = Palette::workspace(ui);
+        let rows = &report.projects.rows;
+        let largest = rows.iter().map(|project| project.tokens.total()).max();
+        let largest = largest.unwrap_or(1).max(1);
+        let mut open = None;
+        for (index, project) in rows.iter().take(ROW_LIMIT).enumerate() {
+            if index > 0 {
+                divider(ui, palette);
+            }
+            let active = self.rows.active_in.get(&index).copied().unwrap_or(0);
+            let click = workspace_row(ui, data, project, active, largest);
+            if click.clicked() {
+                open = Some((Item::Workspace(project.key.clone()), click.id));
+            }
+        }
+        open
+    }
+
+    fn device_row(&self, ui: &mut Ui, data: &Data<'_>) -> Option<(Item, egui::Id)> {
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let name = language.text(Text::DashboardThisDevice);
+        let you = language.text(Text::DashboardYou);
+        let active = self.rows.active;
+        let workspace = data
+            .report
+            .zip(self.rows.active_workspace)
+            .map(|(report, place)| report.projects.rows[place].name.as_str());
+        let parts = [
+            (active > 0).then(|| active_text(language, active)),
+            data.rate_text(),
+            Some(workspace.unwrap_or("Windows").to_owned()),
+        ];
+        let sub = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let total = data.total();
+        let units = detail_tokens::Mode::read(ui);
+        let tokens = total.map_or_else(
+            || "—".to_owned(),
+            |total| units.compact_count(total, language),
+        );
+        let known = total.is_some_and(|total| total > 0);
+        let share = if known { "100%" } else { "—" };
+        let label = format!("{name} · {sub} · {tokens} · {share}");
+        let click = drawer::click_row(ui, "work-device", 53.0, &label);
+        let rect = click.rect.shrink2(vec2(8.0, 7.0));
+        let icon = pos2(rect.left() + 7.0, rect.center().y);
+        Mark::Device.paint(ui, icon, palette.text);
+        if active > 0 {
+            let dot = icon + vec2(6.0, -6.0);
+            ui.painter().circle_filled(dot, 2.5, palette.success());
+        }
+        let left = rect.left() + 24.0;
+        let right = paint_figures(ui, rect, &tokens, share) - 10.0;
+        let font = FontId::proportional(12.0);
+        let at = pos2(left, rect.top());
+        let title = drawer::text(
+            ui,
+            at,
+            Align2::LEFT_TOP,
+            name,
+            font,
+            palette.text,
+            right - left - 60.0,
+        );
+        let fill = palette.secondary.gamma_multiply(0.12);
+        let at = pos2(title.right() + 6.0, title.center().y);
+        drawer::pill(ui, at, you, palette.secondary, fill);
+        drawer::text(
+            ui,
+            pos2(left, rect.top() + 24.0),
+            Align2::LEFT_CENTER,
+            &sub,
+            FontId::proportional(10.5),
+            palette.secondary,
+            right - left,
+        );
+        let track =
+            egui::Rect::from_min_max(pos2(left, rect.bottom() - 3.5), pos2(right, rect.bottom()));
+        drawer::bar(ui, track, if known { 1.0 } else { 0.0 }, palette.accent);
+        click.clicked().then_some((Item::Device, click.id))
+    }
 }
 
-fn missing_rows(data: &Data<'_>, report: &WorkReport) -> Text {
-    if data.totals == Some(report.projects.totals) {
-        Text::DashboardActivityMissing
-    } else {
-        Text::UsageUnavailable
+const SESSION_ROW: f32 = 46.0;
+
+fn active_text(language: Language, count: usize) -> String {
+    let count = language.count(count as u128);
+    let text = language.text(Text::DashboardActiveCount);
+    text.replace("{count}", &count)
+}
+
+fn divider(ui: &Ui, palette: Palette) {
+    let row = ui.available_rect_before_wrap();
+    let color = drawer::line(palette).gamma_multiply(0.7);
+    ui.painter()
+        .hline(row.x_range().shrink(8.0), row.top(), (1.0, color));
+}
+
+fn figures(ui: &Ui, data: &Data<'_>, tokens: u64, cost: &SessionCost) -> (String, String) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    (
+        units.compact_count(tokens.into(), language),
+        cost_text(language, data.display, cost),
+    )
+}
+
+/// Tokens over cost at the right of a row. Returns where they start.
+fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str) -> f32 {
+    let palette = Palette::workspace(ui);
+    let width = rect.width() * 0.4;
+    let tokens = drawer::text(
+        ui,
+        rect.right_top(),
+        Align2::RIGHT_TOP,
+        tokens,
+        FontId::proportional(12.0),
+        palette.text,
+        width,
+    );
+    let cost = drawer::text(
+        ui,
+        pos2(rect.right(), rect.top() + 25.0),
+        Align2::RIGHT_CENTER,
+        cost,
+        FontId::proportional(10.5),
+        palette.secondary,
+        width,
+    );
+    tokens.left().min(cost.left())
+}
+
+fn workspace_row(
+    ui: &mut Ui,
+    data: &Data<'_>,
+    project: &Project,
+    active: usize,
+    largest: u64,
+) -> egui::Response {
+    let language = desktop_locale::language(ui);
+    let palette = Palette::workspace(ui);
+    let total = project.tokens.total();
+    let mut tools: Vec<_> = project
+        .tools
+        .iter()
+        .map(|(&tool, tokens)| (tool, tokens.total()))
+        .filter(|(_, tokens)| *tokens > 0)
+        .collect();
+    tools.sort_by_key(|&(tool, tokens)| (Reverse(tokens), tool.name()));
+    let percent = |tokens: u64| {
+        let percent = 100.0 * tokens as f64 / total as f64;
+        if percent < 1.0 {
+            "<1%".to_owned()
+        } else {
+            format!("{percent:.0}%")
+        }
+    };
+    let active = (active > 0).then(|| active_text(language, active));
+    let (tokens, cost) = figures(ui, data, total, &project.cost);
+    let mix = tools.iter();
+    let mix = mix.map(|&(tool, tokens)| format!("{} {}", tool.name(), percent(tokens)));
+    let name = std::iter::once(project.name.clone())
+        .chain(active.clone())
+        .chain([mix.collect::<Vec<_>>().join(", ")])
+        .chain([tokens.clone(), cost.clone()])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let click = drawer::click_row(ui, ("work-workspace", &project.key), 53.0, &name);
+
+    let rect = click.rect.shrink2(vec2(8.0, 7.0));
+    let right = paint_figures(ui, rect, &tokens, &cost) - 10.0;
+    let chip = active.as_ref().map_or(0.0, |text| {
+        let font = FontId::proportional(9.5);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font, palette.text);
+        galley.size().x + 26.0
+    });
+    let title = drawer::text(
+        ui,
+        rect.left_top(),
+        Align2::LEFT_TOP,
+        &project.name,
+        FontId::proportional(12.0),
+        palette.text,
+        right - rect.left() - chip,
+    );
+    if let Some(active) = active {
+        let color = palette.success();
+        let at = pos2(title.right() + 6.0, title.center().y);
+        drawer::live_chip(ui, at, &active, color);
     }
+    let line = rect.top() + 25.0;
+    let small = FontId::proportional(10.5);
+    let mut x = rect.left();
+    for &(tool, tokens) in tools.iter().take(TOOL_MARKS) {
+        let swatch = egui::Rect::from_center_size(pos2(x + 2.5, line), vec2(5.0, 5.0));
+        ui.painter()
+            .rect_filled(swatch, 1.5, palette.tool_color(tool));
+        Mark::Tool(tool).paint(ui, pos2(x + 13.0, line), palette.text);
+        let share = drawer::text(
+            ui,
+            pos2(x + 21.0, line),
+            Align2::LEFT_CENTER,
+            &percent(tokens),
+            small.clone(),
+            palette.secondary,
+            60.0,
+        );
+        x = share.right() + 9.0;
+    }
+    if tools.len() > TOOL_MARKS {
+        let more = format!("+{}", tools.len() - TOOL_MARKS);
+        let at = pos2(x, line);
+        drawer::text(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            &more,
+            small,
+            palette.secondary,
+            40.0,
+        );
+    }
+    let track = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.5), rect.max);
+    drawer::bar(ui, track, 0.0, palette.accent);
+    let scale = track.width() / largest as f32;
+    let mut part = track;
+    for (tool, tokens) in tools {
+        part.set_width(tokens as f32 * scale);
+        ui.painter()
+            .rect_filled(part, 1.5, palette.tool_color(tool));
+        part = part.translate(vec2(part.width(), 0.0));
+    }
+    click
+}
+
+fn ghost_row(ui: &Ui, rect: egui::Rect, ghost: drawer::Ghost) {
+    let rect = rect.shrink2(vec2(8.0, 7.0));
+    let (left, right) = (rect.left(), rect.right());
+    let (title, sub) = if ghost.even {
+        (112.0, 72.0)
+    } else {
+        (148.0, 96.0)
+    };
+    let (upper, lower) = (rect.top() + 8.0, rect.bottom() - 7.0);
+    let icon = pos2(left, rect.center().y);
+    ghost.block(ui, icon, Align2::LEFT_CENTER, vec2(14.0, 14.0));
+    ghost.block(
+        ui,
+        pos2(left + 24.0, upper),
+        Align2::LEFT_CENTER,
+        vec2(title, 8.0),
+    );
+    ghost.block(
+        ui,
+        pos2(left + 24.0, lower),
+        Align2::LEFT_CENTER,
+        vec2(sub, 6.0),
+    );
+    ghost.block(
+        ui,
+        pos2(right, upper),
+        Align2::RIGHT_CENTER,
+        vec2(34.0, 7.0),
+    );
+    ghost.block(
+        ui,
+        pos2(right, lower),
+        Align2::RIGHT_CENTER,
+        vec2(24.0, 6.0),
+    );
 }
 
 pub(super) fn ranked<'a>(

@@ -183,6 +183,15 @@ pub enum GroupKind {
 }
 
 impl GroupKind {
+    /// The group a session belongs to whether or not another one started it.
+    fn of(session: &Session, review: bool) -> Option<Self> {
+        if review {
+            Some(Self::Reviews)
+        } else {
+            (session.provider_name() == Self::GrokBot.name()).then_some(Self::GrokBot)
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Subagents => "Subagents",
@@ -190,6 +199,124 @@ impl GroupKind {
             Self::GrokBot => "Grok Bot",
         }
     }
+}
+
+/// The position of the session that started each session.
+fn find_parents<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Vec<Option<usize>> {
+    let positions: BTreeMap<_, _> = sessions
+        .clone()
+        .enumerate()
+        .map(|(position, session)| ((session.tool, session.id.as_str()), position))
+        .collect();
+    sessions
+        .map(|session| {
+            let parent = session.metadata.parent.as_deref()?;
+            positions.get(&(session.tool, parent)).copied()
+        })
+        .collect()
+}
+
+/// The sessions that share a row, the newest first after the one that started the others.
+/// `shown` leaves out hidden sessions and names the group of those that have their own.
+fn group_members(
+    shown: &[Option<Option<GroupKind>>],
+    parents: &[Option<usize>],
+    seen_ms: impl Fn(usize) -> Option<i64>,
+) -> Vec<(GroupKind, Vec<usize>)> {
+    let alone = |position: usize| shown[position] == Some(None);
+    let mut children = BTreeMap::<usize, Vec<usize>>::new();
+    for position in (0..shown.len()).filter(|&position| alone(position)) {
+        let mut seen = BTreeSet::from([position]);
+        let mut root = position;
+        while let Some(parent) = parents[root].filter(|&parent| alone(parent)) {
+            if !seen.insert(parent) {
+                root = position;
+                break;
+            }
+            root = parent;
+        }
+        if root != position {
+            children.entry(root).or_default().push(position);
+        }
+    }
+    let newest_first = |members: &mut Vec<usize>| {
+        members.sort_by_key(|&row| std::cmp::Reverse(seen_ms(row)));
+    };
+    let mut groups = Vec::new();
+    for (root, mut members) in children {
+        newest_first(&mut members);
+        members.insert(0, root);
+        groups.push((GroupKind::Subagents, members));
+    }
+    for kind in [GroupKind::Reviews, GroupKind::GrokBot] {
+        let mut members: Vec<_> = (0..shown.len())
+            .filter(|&position| shown[position] == Some(Some(kind)))
+            .collect();
+        newest_first(&mut members);
+        if !members.is_empty() {
+            groups.push((kind, members));
+        }
+    }
+    groups
+}
+
+/// What several sessions used together, under the first one's tool and ID.
+fn combined<'a>(sessions: impl Iterator<Item = &'a Session> + Clone) -> Session {
+    let head = sessions.clone().next().expect("a group has a session");
+    let mut total = Session {
+        tool: head.tool,
+        id: head.id.clone(),
+        last_active_ms: None,
+        tokens: Default::default(),
+        models: BTreeMap::new(),
+        projects: Default::default(),
+        local_cost: Default::default(),
+        native_total: None,
+        recorded_calls: None,
+        metadata: Default::default(),
+    };
+    for session in sessions {
+        total.last_active_ms = total.last_active_ms.max(session.seen_ms());
+        // The scanner's own totals already fit, so a sum that doesn't is left as it is.
+        let _ = total.tokens.add(session.tokens);
+        for (model, tokens) in &session.models {
+            let _ = total.models.entry(model.clone()).or_default().add(*tokens);
+        }
+        total.local_cost.add(&session.local_cost);
+        if let Some(calls) = session.recorded_calls {
+            *total.recorded_calls.get_or_insert(0) += calls;
+        }
+        total.metadata.timed.add(session.metadata.timed);
+    }
+    total
+}
+
+/// Sessions as the list shows them, one entry for each session or group.
+pub(crate) fn group_sessions<'a>(
+    sessions: impl Iterator<Item = &'a Session> + Clone,
+    review: impl Fn(usize) -> bool,
+) -> Vec<(Option<GroupKind>, Vec<usize>, Option<Session>)> {
+    let rows: Vec<_> = sessions.clone().collect();
+    let shown: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(position, session)| Some(GroupKind::of(session, review(position))))
+        .collect();
+    let groups = group_members(&shown, &find_parents(sessions), |row| rows[row].seen_ms());
+    let mut alone = vec![true; rows.len()];
+    for &member in groups.iter().flat_map(|(_, members)| members) {
+        alone[member] = false;
+    }
+    let single = (0..rows.len()).filter(|&row| alone[row]);
+    let single: Vec<_> = single.map(|row| (None, vec![row], None)).collect();
+    groups
+        .into_iter()
+        .map(|(kind, members)| {
+            let usage = combined(members.iter().map(|&row| rows[row]));
+            (Some(kind), members, Some(usage))
+        })
+        .chain(single)
+        .collect()
 }
 
 /// Several sessions that share one row of the list.
@@ -289,20 +416,7 @@ impl SessionIndex {
     }
 
     fn find_subagents_under_parents(&mut self) {
-        let positions: BTreeMap<_, _> = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(position, row)| ((row.session.tool, row.session.id.as_str()), position))
-            .collect();
-        let parents: Vec<_> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let parent = row.session.metadata.parent.as_deref()?;
-                positions.get(&(row.session.tool, parent)).copied()
-            })
-            .collect();
+        let parents = find_parents(self.rows.iter().map(|row| &row.session));
         let mut found = Vec::new();
         for (child, row) in self.rows.iter().enumerate() {
             let mut seen = BTreeSet::from([child]);
@@ -319,59 +433,19 @@ impl SessionIndex {
     }
 
     fn groups(&self, range: SessionRange, today: NaiveDate) -> BTreeMap<usize, SessionGroup> {
-        let (mut reviews, mut bots) = (Vec::new(), Vec::new());
         let shown: Vec<_> = self
             .rows
             .iter()
-            .enumerate()
-            .map(|(position, row)| {
-                if row.is_retained() || row.coverage(range, today).is_none() {
-                    return false;
-                }
-                if row.review {
-                    reviews.push(position);
-                } else if row.session.provider_name() == GroupKind::GrokBot.name() {
-                    bots.push(position);
-                } else {
-                    return true;
-                }
-                false
+            .map(|row| {
+                (!row.is_retained() && row.coverage(range, today).is_some())
+                    .then(|| GroupKind::of(&row.session, row.review))
             })
             .collect();
-        let mut children = BTreeMap::<usize, Vec<usize>>::new();
-        for position in (0..self.parents.len()).filter(|&position| shown[position]) {
-            let mut seen = BTreeSet::from([position]);
-            let mut root = position;
-            while let Some(parent) = self.parents[root].filter(|&parent| shown[parent]) {
-                if !seen.insert(parent) {
-                    root = position;
-                    break;
-                }
-                root = parent;
-            }
-            if root != position {
-                children.entry(root).or_default().push(position);
-            }
-        }
-        let newest_first = |members: &mut Vec<usize>| {
-            members.sort_by_key(|&row| std::cmp::Reverse(self.rows[row].session.seen_ms()));
-        };
-        let mut groups = BTreeMap::new();
-        for (root, mut members) in children {
-            newest_first(&mut members);
-            members.insert(0, root);
-            groups.insert(
-                root,
-                self.group(GroupKind::Subagents, members, range, today),
-            );
-        }
-        for (kind, mut members) in [(GroupKind::Reviews, reviews), (GroupKind::GrokBot, bots)] {
-            newest_first(&mut members);
-            if let Some(&newest) = members.first() {
-                groups.insert(newest, self.group(kind, members, range, today));
-            }
-        }
-        groups
+        let seen = |row: usize| self.rows[row].session.seen_ms();
+        group_members(&shown, &self.parents, seen)
+            .into_iter()
+            .map(|(kind, members)| (members[0], self.group(kind, members, range, today)))
+            .collect()
     }
 
     fn group(
@@ -381,45 +455,19 @@ impl SessionIndex {
         range: SessionRange,
         today: NaiveDate,
     ) -> SessionGroup {
-        let head = &self.rows[members[0]].session;
-        let mut group = SessionGroup {
+        let rows = || members.iter().map(|&row| &self.rows[row]);
+        let (day, tokens) = rows()
+            .filter_map(|row| row.coverage(range, today))
+            .fold((None, 0_u64), |(latest, total), (day, tokens)| {
+                (latest.max(day), total.saturating_add(tokens))
+            });
+        SessionGroup {
             kind,
-            day: None,
-            tokens: 0,
-            usage: Session {
-                tool: head.tool,
-                id: head.id.clone(),
-                last_active_ms: None,
-                tokens: Default::default(),
-                models: BTreeMap::new(),
-                projects: Default::default(),
-                local_cost: Default::default(),
-                native_total: None,
-                recorded_calls: None,
-                metadata: Default::default(),
-            },
-            members: Vec::new(),
-        };
-        for row in members.iter().map(|&row| &self.rows[row]) {
-            let (day, tokens) = row.coverage(range, today).unwrap_or_default();
-            let (session, _) = row.usage(range);
-            let usage = &mut group.usage;
-            group.day = group.day.max(day);
-            group.tokens = group.tokens.saturating_add(tokens);
-            usage.last_active_ms = usage.last_active_ms.max(session.seen_ms());
-            // The scanner's own totals already fit, so a sum that doesn't is left as it is.
-            let _ = usage.tokens.add(session.tokens);
-            for (model, tokens) in &session.models {
-                let _ = usage.models.entry(model.clone()).or_default().add(*tokens);
-            }
-            usage.local_cost.add(&session.local_cost);
-            if let Some(calls) = session.recorded_calls {
-                *usage.recorded_calls.get_or_insert(0) += calls;
-            }
-            usage.metadata.timed.add(session.metadata.timed);
+            day,
+            tokens,
+            usage: combined(rows().map(|row| row.usage(range).0)),
+            members,
         }
-        group.members = members;
-        group
     }
 
     /// Adds what each session used in the ranges ending on `day`.
