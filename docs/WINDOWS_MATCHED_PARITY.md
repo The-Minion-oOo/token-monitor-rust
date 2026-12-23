@@ -1367,3 +1367,15 @@ I exercised the Rust window with a local release feed at 760 × 760 in Light. I 
 | ![Windows General shows a newer release and generated notes](assets/windows-matched/update-check-available-rust.jpg) | ![Windows General shows a connection error and a check button](assets/windows-matched/update-check-offline-rust.jpg) |
 
 [Issue #464](https://github.com/The-Minion-oOo/token-monitor-rust/issues/464)
+
+## Windows General advanced settings
+
+Open **Settings → General → Advanced** to see the version reported by the active Tokscale scanner. **Check again** reads the version again. **Tokscale project** opens the upstream project page. **Open profile folder** opens the active app configuration directory in File Explorer. **Open Codex proxy settings** opens the existing controls under AI Tool Limits.
+
+I compared Rust with Javis v0.109.0 on the same generated usage at 760 × 760, 100% scaling, and Light. Both reported Tokscale **4.25.0**. Javis **Open Config** opens its user data directory. In Rust, File Explorer opened the generated profile selected on launch. I returned to General after opening AI Tool Limits. When the generated scanner was unavailable, **Check again** showed the version as unavailable.
+
+| Scanner available | Scanner unavailable |
+| --- | --- |
+| ![Windows Advanced shows Tokscale 4.25.0 and profile controls](assets/windows-matched/advanced-general-rust.jpg) | ![Windows Advanced shows that the installed version is unavailable](assets/windows-matched/advanced-unavailable-rust.jpg) |
+
+[Issue #466](https://github.com/The-Minion-oOo/token-monitor-rust/issues/466)
