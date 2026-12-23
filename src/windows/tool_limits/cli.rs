@@ -295,13 +295,17 @@ mod tests {
         };
         let file = PathBuf::from(env::var_os(CHILD_FILE).unwrap());
         if role == "sleeper" {
+            // The test header is printed by now, so a closed pipe cannot end this process.
+            std::fs::write(&file, std::process::id().to_string()).unwrap();
             thread::sleep(Duration::from_secs(20));
             return;
         }
         let mut child = fixture("sleeper", &file).spawn().unwrap();
-        std::fs::write(&file, child.id().to_string()).unwrap();
         if role == "waits" {
             child.wait().unwrap();
+        }
+        while std::fs::read_to_string(&file).unwrap_or_default() != child.id().to_string() {
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
