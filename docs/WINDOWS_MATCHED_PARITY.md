@@ -1115,14 +1115,13 @@ Both lists show 1,925,800 tokens and $10.23, with the same tokens, calls, and sp
 These parts are still different:
 
 - Rust gives the number of tokens without a price beside the total and leaves the price of such a row empty. Javis shows $0.0000.
-- For an older Codex session, Rust reads the reasoning effort from Codex’s own session database. The second **billing-web** session isn’t in it, so only Javis shows **high** there.
 - The marks for AI tools are drawn differently.
 - The selected tool filter has a filled background in Rust. In Javis only its color changes.
-- Rows are one pixel taller, the lines between them are stronger, and the empty part of a bar is lighter in Dark.
+- Rows are one pixel taller.
 - The last visible row fades out at the bottom of the list. Javis cuts it off.
 - In Light, the 75% context reading is a darker yellow so it stays readable.
 - The latest automatic review shows 9,700 tokens, where Javis shortens it to 9.7K.
-- Two sessions last used at the same moment are in the opposite order, and a cache share of exactly 57.5% shows as 58% in Rust and 57% in Javis.
+- Rust sorts by the time of the last usage. Javis takes the last line of the transcript, which Codex writes a few seconds later when a task ends. Two sessions used within those seconds can be in the opposite order.
 
 ## Windows taskbar visibility
 
