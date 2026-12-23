@@ -1,6 +1,7 @@
 //! The limit readings the app already has, in one shape for Home, the Dashboard, the
 //! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
+use super::codex_limits::history::Sample;
 use super::hub_receiver::AccountIdentity;
 use super::{appearance::Palette, limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::Language;
@@ -9,6 +10,7 @@ use crate::usage::Tool;
 use chrono::{DateTime, Datelike, Local, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// A provider whose limits this version can read. Other names don't parse.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -191,7 +193,7 @@ pub(super) struct Account {
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
     pub(super) owner: usize,
-    /// What the provider adds, such as `USD 5.00 used of 20.00`.
+    /// What the provider adds, such as `$5.00 used of $20.00`.
     pub(super) detail: Option<String>,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
@@ -255,6 +257,17 @@ impl Window {
             amount,
             reset,
         }
+    }
+
+    /// How long it runs before it resets, when that is known.
+    pub(super) fn length(&self) -> Option<TimeDelta> {
+        let minutes = match self.kind {
+            _ if self.minutes > 0 => self.minutes,
+            Kind::Daily => 1440,
+            Kind::Weekly => 10080,
+            _ => return None,
+        };
+        Some(TimeDelta::minutes(minutes.into()))
     }
 
     pub(super) fn left(&self) -> Option<f64> {
@@ -333,6 +346,8 @@ pub(super) struct Quota {
     expires: DateTime<Utc>,
     /// When it expires or one of its windows resets.
     pub(super) until: DateTime<Utc>,
+    /// Earlier readings of the same account, the newest first.
+    pub(super) history: Arc<[Sample]>,
 }
 
 impl Quota {
@@ -362,6 +377,7 @@ impl Quota {
             checked,
             expires,
             until: expires,
+            history: Arc::default(),
         }
     }
 
@@ -772,9 +788,9 @@ pub(super) mod tests {
 
     #[test]
     fn balances_keep_their_own_text_and_unknown_providers_do_not_parse() {
-        let balance = Window::named("Balance".into(), None, None, Some("USD 12.50".into()), None);
-        assert_eq!(balance.value(true), "USD 12.50");
-        assert_eq!(balance.row(false), "Balance USD 12.50");
+        let balance = Window::named("Balance".into(), None, None, Some("$12.50".into()), None);
+        assert_eq!(balance.value(true), "$12.50");
+        assert_eq!(balance.row(false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();

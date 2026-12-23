@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::{Error, Source};
+use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
 use crate::windows::limit_readings::{Account, Provider, Quota, Window};
 
@@ -34,7 +35,7 @@ impl Reading {
             Amount::Unlimited => (None, Some("∞".into())),
             Amount::NoKeyCap => (None, None),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
-            Amount::Balance { currency, total } => (None, Some(format!("{currency} {total}"))),
+            Amount::Balance { currency, total } => (None, Some(written(currency, total))),
         };
         Window::named(
             self.label.clone(),

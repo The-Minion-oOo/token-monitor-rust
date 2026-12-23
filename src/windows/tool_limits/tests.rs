@@ -566,7 +566,7 @@ fn a_reading_keeps_its_accounts_details_balances_and_age() {
     };
     let mut plans = parse(Source::Muse, &tools["muse"]).unwrap();
     plans.rows[0].account = account("first");
-    plans.rows[0].detail = Some("USD 5.00 used of 20.00".into());
+    plans.rows[0].detail = Some("$5.00 used of $20.00".into());
     plans.rows[1].account = account("second");
     let mut third = readings::meter("Weekly", Amount::Used(10.0), None);
     third.account = account("first");
@@ -581,7 +581,7 @@ fn a_reading_keeps_its_accounts_details_balances_and_age() {
     let owners: Vec<_> = quota.windows.iter().map(|window| window.owner).collect();
     assert_eq!(owners, [0, 1, 0]);
     let detail = quota.windows[0].detail.as_deref();
-    assert_eq!(detail, Some("USD 5.00 used of 20.00"));
+    assert_eq!(detail, Some("$5.00 used of $20.00"));
 }
 
 #[test]

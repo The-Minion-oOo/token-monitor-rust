@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::currency::written;
 use crate::windows::tool_limits::readings::{Amount, Reading, parse};
 
 fn fixtures() -> Value {
@@ -866,7 +867,7 @@ fn dashboard_quota_checks_filter_cookies_and_preserve_units() {
             Provider::Zed => {
                 assert_eq!(
                     snapshot.rows[0].detail.as_deref(),
-                    Some("USD 3.75 of 15.00 used")
+                    Some("$3.75 of $15.00 used")
                 );
                 assert!(snapshot.rows.iter().all(|row| row.resets_at.is_none()));
             }
@@ -1163,7 +1164,7 @@ fn shown(result: &Result<Snapshot, Error>) -> Vec<String> {
     rows.map(|row| {
         let amount = match &row.amount {
             Amount::Used(used) => format!("{used}%"),
-            Amount::Balance { currency, total } => format!("{currency} {total}"),
+            Amount::Balance { currency, total } => written(currency, total),
             _ => "unlimited".into(),
         };
         let detail = row.detail.as_deref();
@@ -1215,8 +1216,8 @@ fn cursor_legacy_plans_show_requests_or_pools_and_one_spend() {
         [
             "Cursor Models 50%",
             "Other Models 80%",
-            "Team pool USD 88.00 (88.0% of USD 100.00 · USD 12.00 remaining)",
-            "On-demand spend USD 12.50 (25.0% of USD 50.00 · USD 37.50 remaining)",
+            "Team pool $88.00 (88.0% of $100.00 · $12.00 remaining)",
+            "On-demand spend $12.50 (25.0% of $50.00 · $37.50 remaining)",
         ]
     );
     let reset = Some("2027-01-01T00:00:00Z".parse().unwrap());
@@ -1283,7 +1284,7 @@ fn cursor_unified_plans_show_one_pool_and_the_prepaid_balance() {
     };
     let (result, asked) = read(&weekly, Ok(sand));
     assert_eq!(asked.last().unwrap(), CURSOR_PREPAID);
-    let rows = ["Included usage 30%", "Prepaid balance USD 12.50"];
+    let rows = ["Included usage 30%", "Prepaid balance $12.50"];
     assert_eq!(shown(&result), rows);
     let result = result.unwrap();
     assert_eq!(result.plan.as_deref(), Some("Pro Plus"));
@@ -1292,7 +1293,7 @@ fn cursor_unified_plans_show_one_pool_and_the_prepaid_balance() {
     assert_eq!(result.rows[0].minutes, Some(10_080.0));
     // The monthly figure doesn't stand for a weekly pool.
     let (result, _) = read(&weekly, Err(500));
-    assert_eq!(shown(&result), ["Prepaid balance USD 12.50"]);
+    assert_eq!(shown(&result), ["Prepaid balance $12.50"]);
     let (result, _) = read(&monthly, Err(500));
     assert_eq!(shown(&result)[0], "Included usage 61%");
 }
@@ -1315,7 +1316,7 @@ fn cursor_refuses_other_cookies_and_stops_at_a_busy_or_signed_out_server() {
     assert_eq!((result, asked.len()), (Err(Error::Throttled), 2));
     // Without either plan answer only the spend is certain.
     let (result, _) = cursor(&[(CURSOR_SUMMARY, Ok(usage))]);
-    assert_eq!(shown(&result), ["On-demand spend USD 12.50"]);
+    assert_eq!(shown(&result), ["On-demand spend $12.50"]);
     let (result, _) = cursor(&[(CURSOR_SUMMARY, Ok(json!({})))]);
     assert_eq!(result, Err(Error::Unavailable));
 }
@@ -1364,7 +1365,7 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
         shown(&result),
         [
             "Token Plan 25% (250 of 1000 credits used · 750 remaining)",
-            "Balance CNY 1012.50 (CNY 3.50 spent this month)",
+            "Balance ¥1012.50 (¥3.50 spent this month)",
         ]
     );
     let result = result.unwrap();
@@ -1375,7 +1376,7 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
     // An ended plan has no pool, and only the balance is required.
     let ended = plan("active", "2020-01-01 08:00:00");
     let (result, _) = read(&[(balance, wallet()), (detail, ended), (usage, month())]);
-    assert_eq!(shown(&result), ["Balance CNY 1012.50"]);
+    assert_eq!(shown(&result), ["Balance ¥1012.50"]);
     let (result, _) = read(&[(balance, wallet())]);
     assert_eq!(result.unwrap().plan.as_deref(), Some("Pay-as-you-go"));
     for refused in [Err(302), Err(401), Err(403), Ok(json!({"code": 401}))] {
@@ -1433,12 +1434,7 @@ fn the_opencode_console_reads_one_workspace() {
         ],
     );
     assert_eq!(asked, [orgs, go, billing]);
-    let rows = [
-        "5-hour 25%",
-        "Weekly 50%",
-        "Monthly 100%",
-        "Balance USD 12.50",
-    ];
+    let rows = ["5-hour 25%", "Weekly 50%", "Monthly 100%", "Balance $12.50"];
     assert_eq!(shown(&result), rows);
     let rows = result.unwrap().rows;
     let ends = Some("2027-01-01T00:00:00Z".parse().unwrap());
@@ -1450,7 +1446,7 @@ fn the_opencode_console_reads_one_workspace() {
     let (result, asked) = read(address, &[none.clone(), (billing, paid("prepaid"))]);
     assert_eq!(
         (shown(&result), asked.len()),
-        (vec!["Balance USD 12.50".into()], 2)
+        (vec!["Balance $12.50".into()], 2)
     );
     let (result, _) = read("wrk_fixture", &[none, (billing, paid("seat"))]);
     assert_eq!(result, Err(Error::Unavailable));

@@ -339,7 +339,15 @@ impl Limits {
                         }
                         match mode {
                             ReadMode::Current(_) => {
-                                Some(history::record(&path, account, &snapshot, Utc::now()))
+                                let (checked, windows) = (snapshot.checked, &snapshot.windows);
+                                let account = account.binding();
+                                Some(history::record(
+                                    &path,
+                                    account,
+                                    checked,
+                                    windows,
+                                    Utc::now(),
+                                ))
                             }
                             ReadMode::Preview => None,
                             ReadMode::Confirm(_) => Some(history::load(&path, account, Utc::now())),
@@ -621,6 +629,9 @@ impl Limits {
             }),
             reset_credits: snapshot.reset_credits.map(NonZeroU64::get),
         }];
+        if let Some(Ok(samples)) = &reading.history {
+            quota.history = samples.as_slice().into();
+        }
         self.finish_timing(Ok(&quota));
         self.outcome = Some((Status::Ready, Utc::now()));
         self.latest = Latest::Read(quota);
@@ -641,6 +652,8 @@ impl Limits {
             let newer = |quota: &Quota| self.outcome.is_none_or(|(_, at)| quota.checked > at);
             let status = match self.outcome {
                 _ if current.as_ref().is_some_and(newer) => Status::Ready,
+                // Without the CLI, the readings in the local sessions still count.
+                Some((Status::NotSetUp, _)) if current.is_some() => Status::Ready,
                 Some((status, _)) => status,
                 None if self.background || matches!(self.state, State::Reading(_)) => {
                     Status::Pending
@@ -687,6 +700,9 @@ impl Limits {
             .chain(read)
             .max_by_key(|quota| quota.checked)?;
         newest.accounts = accounts.unwrap_or_default();
+        if let Latest::Read(last) = &self.latest {
+            newest.history = Arc::clone(&last.history);
+        }
         Some(newest)
     }
 

@@ -71,6 +71,16 @@ pub(super) fn price_digits(code: &str) -> Option<u32> {
     Currency::known(code).map(|currency| currency.digits)
 }
 
+/// An amount the provider wrote in this currency, such as `$12.50`.
+pub(super) fn written(code: &str, amount: &str) -> String {
+    let known = CURRENCIES.iter().find(|currency| currency.code == code);
+    match (known, amount.strip_prefix('-')) {
+        (Some(currency), Some(below)) => format!("-{}{below}", currency.symbol),
+        (Some(currency), None) => format!("{}{amount}", currency.symbol),
+        (None, _) => format!("{code} {amount}"),
+    }
+}
+
 pub(super) fn recorded_price(code: &str, hundredths: u64) -> String {
     // A code only a newer version knows stands without a symbol.
     let (symbol, digits) =

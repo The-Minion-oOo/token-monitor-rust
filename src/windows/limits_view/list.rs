@@ -12,7 +12,7 @@ use crate::windows::ordered_rows;
 use crate::windows::tool_limits::{self, Credential, Reports};
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
 
-const ROW: f32 = 36.0;
+const ROW: f32 = 33.0;
 
 #[derive(Default)]
 pub(in crate::windows) struct List {

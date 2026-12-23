@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::{Amount, Error, Reading, field, meter, plan_name, time};
+use crate::windows::currency::written;
 use crate::windows::tool_limits::readings::{balance, money};
 
 /// The console's answer without its envelope.
@@ -119,7 +120,7 @@ pub(in crate::windows::tool_limits::web) fn mimo_console(
     let cost = field(spend, &["costUsage", "cost_usage"]);
     let spent = |names: &[&str], period: &str| {
         let spent = money(amount(field(cost, names))?);
-        Some(format!("{currency} {spent} spent {period}"))
+        Some(format!("{} spent {period}", written(&currency, &spent)))
     };
     let parts = [
         spent(&["currentMonthCost", "current_month_cost"], "this month"),

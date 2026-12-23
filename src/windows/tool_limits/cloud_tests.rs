@@ -133,7 +133,7 @@ fn openrouter_keeps_an_effective_budget_separate_from_an_uncapped_key() {
     assert_eq!(used(&result), [100.0]);
     assert_eq!(
         result.rows[1].detail.as_deref(),
-        Some("USD 0.00 remaining of 50.00")
+        Some("$0.00 remaining of $50.00")
     );
     assert_eq!(
         result.rows[1].resets_at,

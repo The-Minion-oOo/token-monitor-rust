@@ -1,16 +1,20 @@
-use super::rpc::{Snapshot, Window};
+use super::rpc::Window;
+use crate::windows::limit_checks::{Job, Origin};
+use crate::windows::limit_readings::{self, Quota};
 use crate::windows::{atomic_file, profile_json};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
-const MAX_ACCOUNTS: usize = 32;
+const MAX_ACCOUNTS: usize = 64;
 const MAX_SAMPLES: usize = 96;
 const RETENTION: TimeDelta = TimeDelta::days(180);
 const VISIBLE: TimeDelta = TimeDelta::days(14);
@@ -101,10 +105,70 @@ fn hash(domain: &[u8], fields: &[&[u8]]) -> Option<String> {
     Some(hex)
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-pub(super) struct Sample {
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(in crate::windows) struct Sample {
     pub checked: DateTime<Utc>,
-    pub windows: Vec<Window>,
+    pub(super) windows: Vec<Window>,
+}
+
+/// A provider can name a window after a workspace, so its label isn't readable in the file.
+fn label_key(label: &str) -> Option<String> {
+    hash(b"window", &[label.as_bytes()])
+}
+
+/// When each sample read this window, how much was used and when it resets.
+pub(in crate::windows) fn readings(
+    samples: &[Sample],
+    window: &limit_readings::Window,
+) -> Vec<(DateTime<Utc>, f64, Option<DateTime<Utc>>)> {
+    let key = label_key(&window.label);
+    let same = |saved: &&Window| {
+        if saved.minutes == 0 {
+            return saved.bucket == key;
+        }
+        let name = saved.bucket.as_deref();
+        saved.minutes == window.minutes
+            && limit_readings::Window::timed(saved.minutes, 0.0, None)
+                .pool(name)
+                .label
+                == window.label
+    };
+    let found = samples.iter().filter_map(|sample| {
+        let saved = sample.windows.iter().find(same)?;
+        Some((sample.checked, saved.used, saved.reset))
+    });
+    found.collect()
+}
+
+/// Adds a background reading to the history of its account and keeps that beside the
+/// reading. The file has percentages and reset times under a hash of the account.
+pub(in crate::windows) fn keep(path: &Mutex<PathBuf>, job: &Job, quota: &mut Quota) {
+    if quota.accounts.len() > 1 {
+        return;
+    }
+    let slot = match &job.wanted.origin {
+        Origin::Saved(record) => record.id,
+        _ => 0,
+    };
+    let account = quota.accounts.first().and_then(|own| own.key.as_ref());
+    let account = account.map_or("", |key| key.key.as_str());
+    let fields: [&[u8]; 2] = [&slot.to_le_bytes(), account.as_bytes()];
+    let windows = quota.windows.iter().filter_map(|window| {
+        Some(Window {
+            bucket: Some(label_key(&window.label)?),
+            minutes: 0,
+            used: window.used?,
+            reset: window.reset,
+        })
+    });
+    let windows: Vec<_> = windows.collect();
+    if let Some(key) = hash(job.wanted.check.as_bytes(), &fields)
+        && let Ok(path) = path.lock()
+        && !job.cancelled.load(Ordering::Relaxed)
+        && let Ok(samples) = record(&path, &key, quota.checked, &windows, Utc::now())
+    {
+        quota.history = Arc::from(samples);
+    }
 }
 
 fn read_accounts(path: &Path) -> io::Result<BTreeMap<String, Vec<Sample>>> {
@@ -131,8 +195,9 @@ pub(super) fn load(path: &Path, account: &Account, now: DateTime<Utc>) -> io::Re
 
 pub(super) fn record(
     path: &Path,
-    account: &Account,
-    reading: &Snapshot,
+    account: &str,
+    checked: DateTime<Utc>,
+    windows: &[Window],
     now: DateTime<Utc>,
 ) -> io::Result<Vec<Sample>> {
     let mut accounts = read_accounts(path)?;
@@ -143,36 +208,29 @@ pub(super) fn record(
         changed |= samples.is_empty() || samples.len() != previous_count;
         !samples.is_empty()
     });
-    let mut account_samples = accounts.remove(&account.key).unwrap_or_default();
+    let mut account_samples = accounts.remove(account).unwrap_or_default();
     let present = account_samples.partition_point(|sample| sample.checked <= now);
-    let windows: Vec<_> = reading
-        .windows
+    let windows: Vec<_> = windows
         .iter()
         .filter(|window| window.reset.is_none_or(|reset| reset > now))
         .cloned()
         .collect();
-    let append = super::fresh(reading.checked, now, super::MAX_AGE)
+    let append = super::fresh(checked, now, super::MAX_AGE)
         && !windows.is_empty()
         && account_samples[..present]
             .last()
-            .is_none_or(|sample| sample.checked < reading.checked && sample.windows != windows);
+            .is_none_or(|sample| sample.checked < checked && sample.windows != windows);
     if append {
         if account_samples.is_empty() && accounts.len() >= MAX_ACCOUNTS {
             return Err(io::ErrorKind::StorageFull.into());
         }
-        account_samples.insert(
-            present,
-            Sample {
-                checked: reading.checked,
-                windows,
-            },
-        );
+        account_samples.insert(present, Sample { checked, windows });
     }
     let drop_count = account_samples.len().saturating_sub(MAX_SAMPLES);
     account_samples.drain(..drop_count);
     let visible = visible(&account_samples, now);
     if !account_samples.is_empty() {
-        accounts.insert(account.key.clone(), account_samples);
+        accounts.insert(account.into(), account_samples);
     }
     if append || changed || drop_count > 0 {
         let data = serde_json::to_vec_pretty(&accounts)?;
@@ -185,9 +243,25 @@ pub(super) fn record(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::windows) mod tests {
     use super::*;
     use std::fs;
+
+    pub(in crate::windows) fn sample(
+        checked: DateTime<Utc>,
+        minutes: u32,
+        used: f64,
+        reset: Option<DateTime<Utc>>,
+    ) -> Sample {
+        let bucket = None;
+        let windows = vec![Window {
+            bucket,
+            minutes,
+            used,
+            reset,
+        }];
+        Sample { checked, windows }
+    }
 
     #[test]
     fn reopening_returns_only_the_selected_accounts_changes() -> io::Result<()> {
@@ -200,19 +274,9 @@ mod tests {
             let now = Utc::now();
             let first = Account::codex("user-private-first", "workspace-shared").unwrap();
             let second = Account::codex("user-private-second", "workspace-shared").unwrap();
-            let sample = |checked, used: f64| Snapshot {
-                checked,
-                windows: vec![Window {
-                    bucket: None,
-                    minutes: 300,
-                    used,
-                    reset: None,
-                }],
-                quota_session: None,
-                account: None,
-                plan: None,
-                credits: None,
-                reset_credits: None,
+            let sample = |checked, used: f64| sample(checked, 300, used, None);
+            let record = |path: &Path, account: &Account, sample: &Sample, now| {
+                record(path, &account.key, sample.checked, &sample.windows, now)
             };
             let old = now - TimeDelta::seconds(6);
             assert_eq!(record(&path, &first, &sample(old, 12.0), now)?.len(), 1);

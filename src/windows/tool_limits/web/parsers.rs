@@ -342,11 +342,7 @@ pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
         number(&token_spend["limit_in_cents"]),
     ) && let Ok(mut row) = quota("Token Spend", spent, cap, None, "cents")
     {
-        row.detail = Some(format!(
-            "USD {:.2} of {:.2} used",
-            spent / 100.0,
-            cap / 100.0
-        ));
+        row.detail = Some(format!("${:.2} of ${:.2} used", spent / 100.0, cap / 100.0));
         rows.push(row);
     }
     let predictions = &current["edit_predictions"];

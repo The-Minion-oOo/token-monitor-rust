@@ -43,7 +43,7 @@ fn spent(label: &'static str, pool: &Value, reset: Option<DateTime<Utc>>) -> Opt
     row.detail = limit.map(|limit| {
         let left = pool["remaining"].as_f64().unwrap_or(limit - used).max(0.0);
         format!(
-            "{:.1}% of USD {} · USD {} remaining",
+            "{:.1}% of ${} · ${} remaining",
             used.min(limit) / limit * 100.0,
             money(limit / 100.0),
             money(left / 100.0)

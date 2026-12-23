@@ -423,7 +423,7 @@ enum Message {
     Configure(Vec<Wanted>, Saved),
     /// One tool or all of them, and which refresh this is.
     Refresh(Option<&'static str>, u64),
-    Done(Wanted, Result<Quota, Failure>),
+    Done(Wanted, Box<Result<Quota, Failure>>),
     Stop,
 }
 
@@ -510,7 +510,7 @@ impl Checks {
                             // A check that panics has to give its place back too.
                             let result = catch_unwind(AssertUnwindSafe(|| check(&job)))
                                 .unwrap_or_else(|_| Err(Status::Unavailable.into()));
-                            let _ = done.send(Message::Done(job.wanted, result));
+                            let _ = done.send(Message::Done(job.wanted, Box::new(result)));
                         });
                     }
                     let mut shown = states.lock().expect("Limit checks");
@@ -538,7 +538,7 @@ impl Checks {
                             asked = refresh;
                         }
                         Ok(Message::Done(check, result)) => {
-                            lanes.finish(&check, result, Instant::now(), random());
+                            lanes.finish(&check, *result, Instant::now(), random());
                         }
                         Err(RecvTimeoutError::Timeout) => (),
                         Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,

@@ -1,7 +1,7 @@
 //! A composed readout for the floating bubble and the tray icon: the saved
 //! items, their settings, and the parts to draw from the app's readings.
 
-mod draw;
+pub(super) mod draw;
 
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{self, choices, menu, note};
@@ -623,7 +623,18 @@ pub(super) fn preview(ui: &mut Ui, salt: &str, parts: &[Part], draw: Draw) {
     ui.label(phrase(ui, "Live preview"));
     if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw) {
         ordered_rows::strip(ui, |ui| {
-            ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            let share = |text: &Text| text.text.ends_with('%');
+            let limits = parts.iter().any(|part| match part {
+                Part::Bars { .. } => true,
+                Part::Text(text, _) => share(text),
+                Part::Stack { rows, .. } => rows.iter().any(share),
+                _ => false,
+            });
+            if limits {
+                let used = limit_settings::show_used(ui.ctx());
+                image.on_hover_text(phrase(ui, if used { "Used" } else { "Remaining" }));
+            }
         });
     }
 }

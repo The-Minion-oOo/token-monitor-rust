@@ -2,6 +2,7 @@ mod geometry;
 mod hover;
 mod items;
 mod native;
+mod shape;
 
 use super::{
     Action,
@@ -16,7 +17,7 @@ use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
 use eframe::egui::{Context, Ui};
-use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
+use geometry::{Card, Edge, Scales, rail_length};
 use items::{Cell, Item};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -48,6 +49,7 @@ struct Layout {
     detail_size: Option<Size>,
     detail_custom_scale: u8,
     warn_colors: bool,
+    quota_history: QuotaHistory,
     /// The three rows of a dock whose items were never edited.
     #[serde(deserialize_with = "read_order")]
     order: [Card; 3],
@@ -85,6 +87,24 @@ enum TriggerRange {
     #[default]
     Rail,
     Handle,
+}
+
+/// How a card opens the history of a quota.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum QuotaHistory {
+    #[default]
+    Hover,
+    Click,
+    Off,
+}
+
+impl QuotaHistory {
+    const ALL: [(Self, &str); 3] = [
+        (Self::Hover, "On hover"),
+        (Self::Click, "On click"),
+        (Self::Off, "Off"),
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -149,6 +169,7 @@ impl Default for Layout {
             detail_size: None,
             detail_custom_scale: 100,
             warn_colors: false,
+            quota_history: QuotaHistory::default(),
             order: Card::ALL,
             items: None,
         }
@@ -165,6 +186,13 @@ impl Layout {
         self.items
             .clone()
             .unwrap_or_else(|| self.order.map(first).to_vec())
+    }
+
+    /// Whether each cell of the rail has a ring.
+    fn rings(&self) -> Vec<bool> {
+        let items = self.items();
+        let ring = |item: &Item| matches!(item, Item::Limits { .. });
+        items.iter().map(ring).collect()
     }
 
     fn visibility(&self) -> Visibility {
@@ -194,7 +222,8 @@ impl Layout {
     /// An enlarged rail stops growing when it reaches the work area.
     fn scales(&self, dpi: u32, work: Rect) -> Scales {
         let scale = |percent| (dpi * percent + 50) / 100;
-        let fitting = work.height.max(0) as u32 * 96 / (RAIL_HEIGHT as u32 + 16);
+        let length = rail_length(&self.rings()) as u32;
+        let fitting = work.height.max(0) as u32 * 96 / (length + 16);
         let rail = scale(self.size.percent(self.custom_scale));
         let rail = rail.min(fitting.max(dpi));
         let detail = self
@@ -400,6 +429,8 @@ impl Dock {
                 if let Some(items) = items::editor(ui, &next.items(), automatic, quotas) {
                     next.items = items;
                 }
+                let opens = &QuotaHistory::ALL;
+                chosen |= choices(ui, "Quota history", &mut next.quota_history, opens);
                 switch_row(ui, "Highlight low limits in colour", &mut next.warn_colors);
             });
             card(ui, "Size & appearance", |ui| {
@@ -505,8 +536,8 @@ impl Dock {
         let style = items::Style {
             currency,
             show_used,
-            palette,
             automatic: self.saved.items.is_none(),
+            history: self.saved.quota_history != QuotaHistory::Off,
         };
         let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
         self.expiry = next;
@@ -842,7 +873,7 @@ mod tests {
         layout.custom_scale = 200;
         assert_eq!(sizes(&layout, 96, work), (96, 144, 82));
         let short = Rect {
-            height: 209,
+            height: 292,
             ..work
         };
         assert_eq!(sizes(&layout, 96, short), (96, 105, 82));

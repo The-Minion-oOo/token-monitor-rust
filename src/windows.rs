@@ -50,6 +50,7 @@ mod installed_tools;
 mod launch;
 mod limit_checks;
 mod limit_credentials;
+mod limit_history;
 mod limit_providers;
 mod limit_readings;
 mod limit_settings;
@@ -120,7 +121,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     mpsc::{self, Receiver, Sender},
 };
 use std::time::Instant;
@@ -2361,7 +2362,13 @@ impl TrayApp {
         limit_settings::share(&ctx, limits);
         let limit_credentials = limit_credentials::Credentials::open(&state_root);
         let limit_wake = ctx.clone();
-        let limit_checks = limit_checks::Checks::new(tool_limits::check_in_background, move || {
+        let limit_history = Mutex::new(state_root.join("limit-history.json"));
+        let check = move |job: &limit_checks::Job| {
+            let mut quota = tool_limits::check_in_background(job)?;
+            codex_limits::history::keep(&limit_history, job, &mut quota);
+            Ok(quota)
+        };
+        let limit_checks = limit_checks::Checks::new(check, move || {
             limit_wake.request_repaint_of(egui::ViewportId::ROOT);
         });
         let codex_limits = codex_limits::Limits::new(

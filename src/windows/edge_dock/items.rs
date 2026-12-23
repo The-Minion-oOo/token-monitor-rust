@@ -7,13 +7,14 @@ use crate::windows::{
     Period, RangeUsage, compact_tokens,
     composition::{pick, provider_mark},
     currency, estimated_cost, format_tokens,
+    limit_history::Chart,
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, ordered_rows,
     sessions::cache_hit_label,
     surface_facts::{self, Facts, period_name},
 };
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use eframe::egui::{Color32, Ui};
+use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -53,11 +54,24 @@ pub(super) enum Item {
         provider: Provider,
         #[serde(default)]
         window: Choice,
+        #[serde(default)]
+        account: Headline,
         #[serde(default = "on")]
         show_usage: bool,
         #[serde(default = "on")]
         show_sessions: bool,
     },
+}
+
+/// Whose quota the rail shows. Only Codex has a current account, so every other provider
+/// shows the one with the least left.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Headline {
+    Lowest,
+    #[default]
+    #[serde(other)]
+    Active,
 }
 
 /// The second line of the Sessions cell.
@@ -89,6 +103,7 @@ impl Item {
     pub(super) const QUOTA: Self = Self::Limits {
         provider: Provider::CODEX,
         window: Choice::Lowest,
+        account: Headline::Active,
         show_usage: false,
         show_sessions: false,
     };
@@ -97,6 +112,7 @@ impl Item {
         Self::Limits {
             provider,
             window: Choice::Primary,
+            account: Headline::Active,
             show_usage: true,
             show_sessions: true,
         }
@@ -209,6 +225,7 @@ impl Item {
             Self::Limits {
                 provider,
                 window,
+                account,
                 show_usage,
                 show_sessions,
             } => {
@@ -217,6 +234,13 @@ impl Item {
                     switch_row(ui, "Show recent sessions in card", show_sessions);
                 }
                 pick(ui, "Quota window", window, &Choice::ALL);
+                if *provider == Provider::CODEX {
+                    let accounts = [
+                        (Headline::Active, "Current account"),
+                        (Headline::Lowest, "Lowest remaining"),
+                    ];
+                    choices(ui, "Rail value", account, &accounts);
+                }
             }
         }
     }
@@ -301,6 +325,8 @@ pub(super) fn editor(
 pub(super) struct Line {
     pub(super) text: String,
     pub(super) meter: Option<Meter>,
+    /// What the row shows when it opens.
+    pub(super) history: Option<Chart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,7 +337,11 @@ pub(super) struct Meter {
 
 impl From<String> for Line {
     fn from(text: String) -> Self {
-        Self { text, meter: None }
+        Self {
+            text,
+            meter: None,
+            history: None,
+        }
     }
 }
 
@@ -320,9 +350,8 @@ pub(super) struct Cell {
     pub(super) label: &'static str,
     pub(super) value: String,
     pub(super) detail: Option<String>,
-    pub(super) meter: Option<Meter>,
-    /// The provider's own colour for its meters.
-    pub(super) color: Option<Color32>,
+    /// Whose quota it is. Its mark sits in a ring in place of the label.
+    pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
     pub(super) title: String,
@@ -339,9 +368,9 @@ pub(super) struct Cells {
 pub(super) struct Style {
     pub(super) currency: currency::Display,
     pub(super) show_used: bool,
-    pub(super) palette: crate::windows::appearance::Palette,
-    /// The rail was never edited, so it keeps its first look.
+    /// The rail was never edited, so its cards keep their first look.
     pub(super) automatic: bool,
+    pub(super) history: bool,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -364,8 +393,7 @@ impl Item {
             label: self.rail_label(),
             value: "—".into(),
             detail: None,
-            meter: None,
-            color: None,
+            provider: None,
             left: None,
             title: self.name().into(),
             hint: "Click to open Home",
@@ -475,21 +503,22 @@ impl Item {
             Self::Limits {
                 provider,
                 window,
+                account,
                 show_usage,
                 show_sessions,
             } => {
                 cell.title = format!("{} limits", provider.label());
-                cell.color = Some(provider.color(style.palette));
+                cell.provider = Some(provider);
+                cell.value = "--".into();
                 if style.automatic {
                     cell.label = "Quota";
-                } else {
-                    cell.value = "--".into();
                 }
                 let own = |quota: &&Quota| quota.provider == provider;
                 let own = facts.quotas.iter().filter(own);
                 let accounts = own.clone().count();
+                let current = provider == Provider::CODEX && account == Headline::Active;
                 let lowest = limit_readings::lowest_account(facts.quotas, Some(provider), window);
-                let shown = lowest.map(|(quota, _)| quota);
+                let shown = lowest.map(|(quota, _)| quota).filter(|_| !current);
                 if let Some(quota) = shown.or_else(|| limit_readings::find(facts.quotas, provider))
                 {
                     // Another account can be the lowest after any of them changes.
@@ -499,15 +528,19 @@ impl Item {
                     if let Some(window) = quota.headline(window) {
                         cell.value = window.value(style.show_used);
                         cell.left = window.left();
-                        cell.meter = meter(window, style).filter(|_| !style.automatic);
                     }
                     if accounts > 1 {
-                        let label = format!("Lowest of {accounts} accounts");
+                        let label = if current {
+                            "Current account".into()
+                        } else {
+                            format!("Lowest of {accounts} accounts")
+                        };
                         cell.rows.push(label.into());
                     }
                     let rows = quota.windows.iter().take(5).map(|window| Line {
                         text: window.row(style.show_used),
                         meter: meter(window, style),
+                        history: Chart::new(quota, window, now).filter(|_| style.history),
                     });
                     cell.rows.extend(rows);
                 } else {
@@ -665,10 +698,7 @@ pub(super) fn tool_rows(counts: ByTool<u128>) -> Vec<String> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::windows::{
-        appearance::Palette,
-        surface_facts::tests::{with_facts, with_partial_facts},
-    };
+    use crate::windows::surface_facts::tests::{with_facts, with_partial_facts};
     use eframe::egui;
 
     pub(in crate::windows) fn style(show_used: bool, automatic: bool) -> Style {
@@ -676,8 +706,8 @@ pub(super) mod tests {
         Style {
             currency: currency::Settings::open(root.path()).display(),
             show_used,
-            palette: Palette::for_dark(true),
             automatic,
+            history: true,
         }
     }
 
@@ -735,7 +765,7 @@ pub(super) mod tests {
         assert!(texts(&quota)[0].starts_with("5h 64% left · resets "));
         assert_eq!(texts(&quota)[1], "7d 9% left");
         for cell in [today, sessions, quota] {
-            assert_eq!((cell.detail, cell.meter), (None, None));
+            assert_eq!(cell.detail, None);
         }
     }
 
@@ -748,8 +778,12 @@ pub(super) mod tests {
             let (cell, expiry) = read(Item::limits(Provider::CODEX), show_used, false);
             assert_eq!((cell.label, cell.value.as_str()), ("Codex", value));
             assert!(texts(&cell)[0].starts_with(first));
-            assert_eq!(cell.meter, Some(Meter { left: 64.0, shown }));
-            assert_eq!(cell.left, Some(64.0));
+            assert_eq!(cell.rows[0].meter, Some(Meter { left: 64.0, shown }));
+            // The ring shows what is left, whatever the text says.
+            assert_eq!(
+                (cell.left, cell.provider),
+                (Some(64.0), Some(Provider::CODEX))
+            );
             assert!(expiry.is_some());
             assert!(texts(&cell).contains(&"Today · 140 tokens"));
             assert_eq!(cell.rows.len(), 4);
@@ -782,6 +816,31 @@ pub(super) mod tests {
             texts(&cell)[..3],
             ["Lowest of 2 accounts", "5h 50% left", "7d 80% left"]
         );
+    }
+
+    #[test]
+    fn codex_shows_its_current_account_until_the_lowest_is_chosen() {
+        let read = |used| {
+            let windows = vec![limit_readings::Window::timed(300, used, None)];
+            limit_readings::tests::quota(Provider::CODEX, windows)
+        };
+        let quotas = [read(10.0), read(70.0)];
+        let value = |item: serde_json::Value| {
+            let item: Item = serde_json::from_value(item).unwrap();
+            with_facts(None, |facts| {
+                let facts = Facts {
+                    quotas: &quotas,
+                    ..*facts
+                };
+                item.cell(&facts, &style(false, false), Utc::now()).0.value
+            })
+        };
+        // A dock saved before this choice shows the current account too.
+        let item = serde_json::json!({"type": "limits", "provider": "codex"});
+        assert_eq!(value(item.clone()), "90%");
+        let mut lowest = item;
+        lowest["account"] = "lowest".into();
+        assert_eq!(value(lowest), "30%");
     }
 
     #[test]
