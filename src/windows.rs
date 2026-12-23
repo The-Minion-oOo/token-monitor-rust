@@ -9,6 +9,7 @@ mod billing;
 mod billing_calendar;
 mod billing_history;
 mod bubble;
+mod captures;
 pub(crate) mod child_job;
 mod chrome;
 mod codex_limits;
@@ -512,23 +513,7 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     }
 }
 
-/// Saves the next frame of the main window as a PNG. It reads the app's own frame, so
-/// the window needs neither focus nor a place on the active desktop.
-fn capture(ctx: &Context, path: PathBuf) {
-    let save = egui::ScreenshotCallback::new(move |frame| {
-        let size = [frame.width() as u32, frame.height() as u32];
-        let color = image::ExtendedColorType::Rgba8;
-        let saved = image::save_buffer(&path, frame.as_raw(), size[0], size[1], color);
-        emit_benchmark(BenchmarkEvent::Captured {
-            size: saved.is_ok().then_some(size),
-        });
-    });
-    let root = egui::ViewportId::ROOT;
-    ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Screenshot(save));
-    ctx.request_repaint_of(root);
-}
-
-fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
+fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ctx: Context) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let action = match line.as_str() {
@@ -944,7 +929,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                     Action::Export(request)
                 }
                 line if line.starts_with("capture ") => {
-                    capture(&ctx, line["capture ".len()..].into());
+                    captures.save(&ctx, line["capture ".len()..].into());
                     continue;
                 }
                 _ => {
@@ -967,7 +952,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
-    /// The size of a saved frame, or nothing when it could not be written.
+    /// The size of a saved frame, or nothing when it could not be written to a new file.
     Captured {
         size: Option<[u32; 2]>,
     },
@@ -2350,8 +2335,8 @@ impl TrayApp {
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
         let startup = startup::Settings::new(options.benchmark, options.isolated_profile);
-        if options.benchmark {
-            listen_for_benchmark(sender.clone(), ctx.clone());
+        if let Some(captures) = captures::Captures::new(options.benchmark) {
+            listen_for_benchmark(captures, sender.clone(), ctx.clone());
         }
         let wake = ctx.clone();
         let home_settings = home::Settings::open(&state_root);
