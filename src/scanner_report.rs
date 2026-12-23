@@ -584,7 +584,7 @@ impl ModelReport {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct ModelUsage {
     pub tokens: Tokens,
     pub cost_usd: f64,
@@ -816,6 +816,18 @@ impl GraphRow {
             Some("providerReported" | "estimated")
         )
         .then_some(self.cost)
+    }
+
+    /// The tokens and verified cost of this row.
+    #[cfg(windows)]
+    pub(crate) fn usage(&self) -> Result<ModelUsage, &'static str> {
+        let tokens = self.tokens.counts(self.client.tool)?;
+        let cost = self.known_cost();
+        Ok(ModelUsage {
+            tokens,
+            cost_usd: cost.unwrap_or(0.0),
+            unpriced_tokens: cost.map_or(tokens.total(), |_| 0),
+        })
     }
 }
 

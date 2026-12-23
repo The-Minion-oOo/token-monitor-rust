@@ -1,38 +1,13 @@
 use super::appearance::Palette;
-use super::currency::{self, BillingRates};
-use super::subscriptions::Subscriptions;
-use super::top_ups::Ledger;
-use super::{BenchmarkEvent, data_card, emit_benchmark, limit_settings};
+use super::billing_cards::{self as cards, money};
+use super::billing_services as services;
+use super::billing_summary::{Data, Key};
+use super::subscriptions::{Event, EventKind, Record, events};
+use super::{BenchmarkEvent, currency, data_card, emit_benchmark};
 use crate::desktop_locale;
-use crate::usage::Tool;
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Kind {
-    Charge,
-    TopUp,
-    Ends,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Origin {
-    Plan(usize),
-    Record(usize),
-}
-
-pub(super) struct Entry<'a> {
-    pub day: NaiveDate,
-    pub kind: Kind,
-    pub origin: Origin,
-    pub tool: Tool,
-    pub label: &'a str,
-    pub currency: &'a str,
-    pub amount: u64,
-    pub projected: bool,
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Control {
@@ -45,6 +20,8 @@ pub(super) enum Control {
 pub(super) struct Calendar {
     month: Option<NaiveDate>,
     selected: Option<NaiveDate>,
+    /// The shown month's payments, kept until something they depend on changes.
+    shown: Option<(Key, NaiveDate, Vec<Event>)>,
     reported: Option<Presentation>,
 }
 
@@ -80,130 +57,101 @@ impl Calendar {
         }
     }
 
-    pub(super) fn draw(
-        &mut self,
-        ui: &mut Ui,
-        today: NaiveDate,
-        plans: &Subscriptions,
-        ledger: &Ledger,
-        rates: BillingRates,
-        benchmark: bool,
-    ) -> Option<Origin> {
+    /// Returns the record of a pressed payment.
+    pub(super) fn draw(&mut self, ui: &mut Ui, data: Data<'_>, benchmark: bool) -> Option<usize> {
+        let today = data.key.today;
         data_card(ui, |ui| {
-            ui.strong("Payment calendar");
-            let start = self.start(today);
             let language = desktop_locale::language(ui);
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(adjacent(start, false).is_some(), egui::Button::new("‹"))
-                    .on_hover_text("Previous month")
-                    .clicked()
-                {
-                    self.apply(today, Control::Earlier);
-                }
                 let shown = self.start(today);
-                ui.label(format!("{} {}", language.short_month(shown), shown.year()));
-                if ui
-                    .add_enabled(adjacent(start, true).is_some(), egui::Button::new("›"))
-                    .on_hover_text("Next month")
-                    .clicked()
-                {
-                    self.apply(today, Control::Later);
-                }
+                ui.strong(format!("{} {}", language.short_month(shown), shown.year()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (label, name, control) in [
+                        ("›", "Next month", Control::Later),
+                        ("‹", "Previous month", Control::Earlier),
+                    ] {
+                        let there = adjacent(shown, matches!(control, Control::Later)).is_some();
+                        let button = ui.add_enabled(there, egui::Button::new(label));
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, there, name)
+                        });
+                        if button.on_hover_text(name).clicked() {
+                            self.apply(today, control);
+                        }
+                    }
+                });
             });
 
             let start = self.start(today);
             let end = last_of_month(start);
-            let Some(mut entries) = plans.calendar_entries(start, end, today, false) else {
-                ui.label("Payment calendar unavailable. Reload the saved subscriptions.");
-                return None;
+            let entries = match self.shown.take() {
+                Some((key, month, entries)) if key == *data.key && month == start => entries,
+                _ => events(data.records, start, end, today),
             };
-            let Some(topups) = ledger.calendar_entries(start, end.min(today)) else {
-                ui.label("Payment calendar unavailable. Reload the saved ledger.");
-                return None;
-            };
-            entries.extend(topups);
-            sort_entries(&mut entries);
             if self
                 .selected
                 .is_some_and(|day| !entries.iter().any(|entry| entry.day == day))
             {
                 self.selected = None;
             }
-            let upcoming_end = today.checked_add_days(Days::new(30)).unwrap_or(today);
-            let mut upcoming = plans
-                .calendar_entries(today, upcoming_end, today, true)
-                .unwrap_or_default();
-            sort_entries(&mut upcoming);
-            let total_usd = total(&entries, rates);
+            if let Some(day) = month_grid(ui, start, end, self.selected, &entries, data) {
+                self.toggle_date(day);
+            }
+            ui.add_space(6.0);
 
-            let grid = |ui: &mut Ui, calendar: &mut Self| {
-                let selected = calendar.selected;
-                if let Some(day) = month_grid(ui, start, end, today, selected, &entries) {
-                    calendar.toggle_date(day);
-                }
-            };
-            let list = |ui: &mut Ui, selected| {
-                if let Some(day) = selected {
+            let rates = data.key.frame.rates;
+            let total: f64 = entries
+                .iter()
+                .map(|entry| entry.usd(data.records, rates))
+                .sum();
+            let upcoming = &data.overview.upcoming;
+            ui.horizontal(|ui| match self.selected {
+                Some(day) => {
                     ui.strong(language.date(day));
-                } else {
-                    ui.strong("Upcoming payments");
-                    ui.small(total_usd.map_or_else(
-                        || "Month total unavailable".to_owned(),
-                        |value| {
-                            format!(
-                                "Month total {}",
-                                rates.display().localized_cost(language, value, 0, 0)
-                            )
-                        },
-                    ));
                 }
-                let mut result = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("billing-calendar-entries")
-                    .max_height(178.0)
-                    .show(ui, |ui| {
-                        let list = if selected.is_some() {
-                            &entries
-                        } else {
-                            &upcoming
-                        };
-                        if list.is_empty() {
-                            ui.label("No payments due in the next 30 days.");
-                        }
-                        for entry in list
-                            .iter()
-                            .filter(|entry| selected.is_none_or(|day| day == entry.day))
-                        {
-                            if payment_row(ui, entry, selected.is_none()) {
-                                result = Some(entry.origin);
-                            }
-                        }
+                None => {
+                    ui.strong("Upcoming renewals");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small(format!("This month {}", money(language, rates, total)));
                     });
-                result
-            };
-            let opened = if ui.available_width() >= 600.0 {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(308.0, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| grid(ui, self),
-                    );
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| list(ui, self.selected)).inner
+                }
+            });
+            let opened = egui::ScrollArea::vertical()
+                .id_salt("billing-calendar-entries")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    if self.selected.is_none() && upcoming.is_empty() {
+                        ui.label("No upcoming renewals");
+                    }
+                    let list = if self.selected.is_some() {
+                        &entries
+                    } else {
+                        upcoming
+                    };
+                    let mut opened = None;
+                    for (index, entry) in list.iter().enumerate() {
+                        if self.selected.is_none_or(|day| day == entry.day)
+                            && payment_row(ui, index, entry, self.selected.is_none(), data)
+                        {
+                            opened = Some(entry.record);
+                        }
+                    }
+                    opened
                 })
-                .inner
-            } else {
-                grid(ui, self);
-                list(ui, self.selected)
-            };
+                .inner;
             if benchmark {
                 let state = Presentation {
                     month: start,
                     selected: self.selected,
-                    total_usd,
-                    entries: entries.iter().map(Row::from).collect(),
-                    upcoming: upcoming.iter().map(Row::from).collect(),
+                    total_usd: total,
+                    entries: entries
+                        .iter()
+                        .map(|entry| Row::new(entry, data.records))
+                        .collect(),
+                    upcoming: upcoming
+                        .iter()
+                        .map(|entry| Row::new(entry, data.records))
+                        .collect(),
                 };
                 if self.reported.as_ref() != Some(&state) {
                     emit_benchmark(BenchmarkEvent::DashboardCalendar {
@@ -212,31 +160,25 @@ impl Calendar {
                     self.reported = Some(state);
                 }
             }
+            self.shown = Some((*data.key, start, entries));
             opened
         })
     }
 }
 
+/// The month from Monday, with a tile for each service that has a payment that day.
 fn month_grid(
     ui: &mut Ui,
     start: NaiveDate,
     end: NaiveDate,
-    today: NaiveDate,
     selected: Option<NaiveDate>,
-    entries: &[Entry<'_>],
+    entries: &[Event],
+    data: Data<'_>,
 ) -> Option<NaiveDate> {
     const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let mut providers = [0_u8; 31];
-    for row in entries {
-        providers[row.day.day0() as usize] |= match row.tool {
-            Tool::Codex => 1,
-            Tool::Claude => 2,
-            _ => 4,
-        };
-    }
-    let width = (ui.available_width().min(308.0) / 7.0 - 3.0).max(24.0);
-    let height = 27.0;
-    let cell = egui::vec2(width, height);
+    const TILE: f32 = 11.0;
+    let width = (ui.available_width() / 7.0 - 3.0).max(24.0);
+    let cell = egui::vec2(width, 34.0);
     let start_pad = start.weekday().num_days_from_monday();
     let mut picked = None;
     let palette = Palette::workspace(ui);
@@ -245,7 +187,7 @@ fn month_grid(
         .spacing([3.0, 3.0])
         .show(ui, |ui| {
             for day in DAYS {
-                ui.allocate_ui(cell, |ui| {
+                ui.allocate_ui(egui::vec2(width, 14.0), |ui| {
                     ui.small(day);
                 });
             }
@@ -259,17 +201,27 @@ fn month_grid(
                     let day = start
                         .checked_add_days(Days::new(u64::from(offset)))
                         .expect("day in month");
-                    let mark = providers[offset as usize];
+                    let due = entries.iter().filter(|entry| entry.day == day);
+                    let count = due.clone().count();
                     let response = ui.add_enabled(
-                        mark != 0,
-                        egui::Button::selectable(
-                            Some(day) == selected,
-                            RichText::new(day.day().to_string()).small(),
-                        )
-                        .min_size(cell)
-                        .frame_when_inactive(day == today),
+                        count > 0,
+                        egui::Button::selectable(Some(day) == selected, "")
+                            .min_size(cell)
+                            .frame_when_inactive(day == data.key.today),
                     );
-                    if mark != 0 {
+                    let color = if count > 0 {
+                        palette.text
+                    } else {
+                        palette.secondary
+                    };
+                    ui.painter().text(
+                        response.rect.center_top() + egui::vec2(0.0, 4.0),
+                        egui::Align2::CENTER_TOP,
+                        day.day(),
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        color,
+                    );
+                    if count > 0 {
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::Role::Button,
@@ -278,20 +230,19 @@ fn month_grid(
                                 language.date(day),
                             )
                         });
-                        let mut x = response.rect.center().x - 2.5 * (mark.count_ones() - 1) as f32;
-                        for (flag, color) in [
-                            (1, palette.tool_color(Tool::Codex)),
-                            (2, palette.tool_color(Tool::Claude)),
-                            (4, palette.secondary),
-                        ] {
-                            if mark & flag != 0 {
-                                ui.painter().circle_filled(
-                                    egui::pos2(x, response.rect.bottom() - 3.0),
-                                    1.5,
-                                    color,
-                                );
-                                x += 5.0;
-                            }
+                        let shown = count.min(((width / (TILE + 1.0)) as usize).max(1));
+                        let left = response.rect.center().x - shown as f32 * (TILE + 1.0) / 2.0;
+                        for (index, entry) in due.take(shown).enumerate() {
+                            let record = &data.records[entry.record];
+                            let tile = egui::Rect::from_min_size(
+                                egui::pos2(
+                                    left + index as f32 * (TILE + 1.0),
+                                    response.rect.bottom() - TILE - 3.0,
+                                ),
+                                egui::Vec2::splat(TILE),
+                            );
+                            let color = services::color(record, palette);
+                            services::paint_tile(ui.painter(), tile, services::name(record), color);
                         }
                     }
                     if response.clicked() {
@@ -308,29 +259,45 @@ fn month_grid(
     picked
 }
 
-fn payment_row(ui: &mut Ui, entry: &Entry<'_>, show_date: bool) -> bool {
-    let state = match (entry.kind, entry.projected) {
-        (Kind::TopUp, _) => "Top-up",
-        (Kind::Ends, _) => "Coverage ends",
-        (Kind::Charge, true) => "Projected charge",
-        (Kind::Charge, false) => "Charged",
+fn payment_row(ui: &mut Ui, id: usize, entry: &Event, upcoming: bool, data: Data<'_>) -> bool {
+    let language = desktop_locale::language(ui);
+    let state = match entry.kind {
+        EventKind::TopUp => "Top-ups",
+        EventKind::Ends => "Ends",
+        EventKind::Charge if entry.projected => "Scheduled",
+        EventKind::Charge => "Charged",
     };
-    let price = if entry.kind == Kind::Ends {
-        String::new()
+    let detail = if upcoming {
+        language.short_date(entry.day)
     } else {
-        currency::recorded_price(entry.currency, entry.amount)
+        state.to_owned()
     };
-    let label = limit_settings::account_label(ui.ctx(), entry.label);
-    let caption = if show_date {
-        format!(
-            "{} · {} · {state} {price}",
-            desktop_locale::language(ui).short_date(entry.day),
-            label
-        )
-    } else {
-        format!("{label} · {state} {price}")
+    let price = match entry.kind {
+        EventKind::Ends if upcoming => "Ends".to_owned(),
+        EventKind::Ends => "—".to_owned(),
+        _ => currency::spoken_price(language, entry.currency(data.records), entry.amount),
     };
-    ui.button(caption.trim_end()).clicked()
+    let days = (entry.day - data.key.today).num_days();
+    let record = &data.records[entry.record];
+    let (title, service) = cards::payment_name(ui.ctx(), entry.record, data);
+    let detail = service.map_or(detail.clone(), |service| format!("{service} · {detail}"));
+    let color = services::color(record, Palette::workspace(ui));
+    cards::row(ui, id, &format!("{title} {detail} {price}"), |ui| {
+        services::tile(ui, services::name(record), color, 22.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let left = upcoming.then(|| (cards::days_text(days), days <= 3));
+            cards::reading(
+                ui,
+                &price,
+                left.as_ref().map(|(text, urgent)| (text.as_str(), *urgent)),
+            );
+            let plan = entry.plan(data.records);
+            let tags = [plan]
+                .into_iter()
+                .filter(|plan| !plan.is_empty() && *plan != title);
+            cards::titled(ui, &title, tags, RichText::new(&detail));
+        });
+    })
 }
 
 pub(super) fn first_of_month(day: NaiveDate) -> NaiveDate {
@@ -353,41 +320,23 @@ fn adjacent(start: NaiveDate, later: bool) -> Option<NaiveDate> {
     shifted.filter(|day| (1..=9999).contains(&day.year()))
 }
 
-fn sort_entries(entries: &mut [Entry<'_>]) {
-    entries.sort_by(|left, right| {
-        left.day
-            .cmp(&right.day)
-            .then_with(|| left.tool.name().cmp(right.tool.name()))
-    });
-}
-
-fn total(entries: &[Entry<'_>], rates: BillingRates) -> Option<f64> {
-    entries
-        .iter()
-        .filter(|entry| entry.kind != Kind::Ends)
-        .try_fold(0.0, |sum, entry| {
-            let next = sum + rates.recorded_usd(entry.amount, entry.currency)?;
-            next.is_finite().then_some(next)
-        })
-}
-
 #[derive(Clone, PartialEq, Serialize)]
 struct Row {
     day: NaiveDate,
-    tool: Tool,
-    kind: Kind,
+    service: String,
+    kind: EventKind,
     currency: String,
     amount: u64,
     projected: bool,
 }
 
-impl From<&Entry<'_>> for Row {
-    fn from(entry: &Entry<'_>) -> Self {
+impl Row {
+    fn new(entry: &Event, records: &[Record]) -> Self {
         Self {
             day: entry.day,
-            tool: entry.tool,
+            service: records[entry.record].service_key(),
             kind: entry.kind,
-            currency: entry.currency.to_owned(),
+            currency: entry.currency(records).to_owned(),
             amount: entry.amount,
             projected: entry.projected,
         }
@@ -398,34 +347,7 @@ impl From<&Entry<'_>> for Row {
 pub(super) struct Presentation {
     month: NaiveDate,
     selected: Option<NaiveDate>,
-    total_usd: Option<f64>,
+    total_usd: f64,
     entries: Vec<Row>,
     upcoming: Vec<Row>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Entry, Kind, NaiveDate, Origin, Tool, sort_entries};
-
-    #[test]
-    fn same_day_payments_for_the_same_provider_keep_their_saved_order() {
-        let day = NaiveDate::from_ymd_opt(2028, 2, 15).unwrap();
-        let row = |index, tool, label: &'static str| Entry {
-            day,
-            kind: Kind::TopUp,
-            origin: Origin::Record(index),
-            tool,
-            label,
-            currency: "USD",
-            amount: 100,
-            projected: false,
-        };
-        let mut items = [
-            row(0, Tool::Codex, "Z"),
-            row(1, Tool::Codex, "A"),
-            row(2, Tool::Claude, "M"),
-        ];
-        sort_entries(&mut items);
-        assert_eq!(items.map(|entry| entry.label), ["M", "Z", "A"]);
-    }
 }

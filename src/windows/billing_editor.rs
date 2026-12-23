@@ -1,0 +1,1268 @@
+//! The contents of the subscription editor: the service picker, a saved record's summary and the
+//! form. Whatever holds it draws the frame around it and carries out the [`Outcome`].
+
+use super::appearance::Palette;
+use super::billing_cards as cards;
+use super::billing_services::{self as services, Account, CUSTOM, SERVICES};
+use super::billing_summary::Data;
+use super::subscriptions::{
+    Binding, BindingMode, Interval, Kind, Period, Record, RenewalMove, Terms, amount, amount_text,
+    date, events,
+};
+use super::top_ups::{Balance, TopUp};
+use super::{currency, limit_settings};
+use crate::desktop_locale;
+use crate::desktop_look::rows;
+use crate::desktop_look::rows::note;
+use chrono::NaiveDate;
+use eframe::egui::{self, RichText, Ui};
+use std::time::{Duration, Instant};
+
+/// How long a delete button waits for its second press.
+pub(super) const DELETE_CONFIRMATION: Duration = Duration::from_secs(4);
+/// The second press of a double-click comes sooner than this and does not count.
+pub(super) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// A delete button waiting for its second press.
+#[derive(Default)]
+pub(super) struct Armed<T>(pub Option<(T, Instant)>);
+
+impl<T: Clone + PartialEq> Armed<T> {
+    pub(super) fn is(&self, target: &T) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(held, since)| held == target && since.elapsed() < DELETE_CONFIRMATION)
+    }
+
+    /// Whether this press confirms the one before it.
+    pub(super) fn press(&mut self, ctx: &egui::Context, target: &T) -> bool {
+        if !self.is(target) {
+            self.0 = Some((target.clone(), Instant::now()));
+            // Drawn once more when the wait is over, to take the question back.
+            ctx.request_repaint_after(DELETE_CONFIRMATION);
+            return false;
+        }
+        let confirmed = self
+            .0
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= DOUBLE_CLICK);
+        if confirmed {
+            self.0 = None;
+        }
+        confirmed
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Step {
+    Picker,
+    Summary,
+    Form,
+}
+
+/// What the holder does after drawing the editor.
+#[derive(Debug, PartialEq)]
+pub(super) enum Outcome {
+    /// Save this record. A changed appearance goes to every record of its service.
+    Save {
+        record: Box<Record>,
+        restyled: bool,
+    },
+    Delete,
+    /// Open another record.
+    Open(String),
+    /// Start a new record for this service and account.
+    Add(Box<Record>),
+    Close,
+}
+
+/// One plan as it is typed. The last plan renews or stops. An earlier one ends on `date`, or
+/// where the next plan starts.
+#[derive(Clone)]
+struct Plan {
+    period: Period,
+    price: String,
+    start: String,
+    renewing: bool,
+    /// The next charge of a renewing plan, or the day the plan ends.
+    date: String,
+    /// Shows the date field before anything is typed in it.
+    dated: bool,
+    /// A move that has passed. Later renewals still count from it.
+    moved: Option<NaiveDate>,
+    custom_cycle: bool,
+    /// The schedule the plan before this one had until this one replaced it.
+    replaced: Option<Box<Plan>>,
+}
+
+impl Plan {
+    fn new(id: String, terms: Terms, start: NaiveDate) -> Self {
+        Self {
+            custom_cycle: terms.interval_count != 1,
+            period: Period {
+                id,
+                start_date: start,
+                terms,
+                extra: Default::default(),
+            },
+            price: String::new(),
+            start: start.to_string(),
+            renewing: true,
+            date: String::new(),
+            dated: false,
+            moved: None,
+            replaced: None,
+        }
+    }
+
+    fn open(period: &Period, next: Option<&Period>, today: NaiveDate) -> Self {
+        let terms = &period.terms;
+        let text = |day: Option<NaiveDate>| day.map_or_else(String::new, |day| day.to_string());
+        let (renewing, date, moved) = match next {
+            Some(next) => (
+                false,
+                text(period.stop().filter(|stop| *stop != next.start_date)),
+                period.moved(),
+            ),
+            None if terms.auto_renew && terms.end_date.is_none() => {
+                let ahead = terms.next_renewal_override.filter(|day| *day > today);
+                (true, text(ahead), terms.next_renewal_override)
+            }
+            None => (false, text(terms.end_date), terms.next_renewal_override),
+        };
+        Self {
+            price: amount_text(terms.amount_minor),
+            renewing,
+            date,
+            moved,
+            period: period.clone(),
+            ..Self::new(period.id.clone(), terms.clone(), period.start_date)
+        }
+    }
+
+    /// The plan these fields describe. `next` is the start of the plan after it.
+    fn period(&self, next: Option<NaiveDate>, today: NaiveDate) -> Result<Period, String> {
+        let mut period = self.period.clone();
+        let terms = &mut period.terms;
+        terms.plan_name = terms.plan_name.trim().into();
+        terms.amount_minor = money(&self.price, &terms.currency)?;
+        period.start_date = date(&self.start).ok_or("Enter the date of the first charge.")?;
+        if period.start_date > today {
+            return Err(FUTURE.into());
+        }
+        let renewing = self.renewing && next.is_none();
+        let late = if renewing {
+            "That date has to fall after the first charge."
+        } else {
+            "The end date must be after the start date."
+        };
+        let typed = match self.date.trim() {
+            "" => None,
+            text => Some(
+                date(text)
+                    .filter(|day| *day > period.start_date)
+                    .ok_or(late)?,
+            ),
+        };
+        let before = terms.next_renewal_override;
+        terms.auto_renew = renewing;
+        if renewing {
+            terms.end_date = None;
+            terms.next_renewal_override =
+                typed.or(self.moved.filter(|day| *day > period.start_date));
+        } else {
+            terms.end_date = typed.or(next);
+            if let (Some(end), Some(next)) = (terms.end_date, next)
+                && end > next
+            {
+                return Err("This plan ends after the next plan began.".into());
+            }
+            terms.next_renewal_override = self
+                .moved
+                .filter(|day| terms.end_date.is_none_or(|end| *day < end));
+        }
+        // A move keeps the rule it was saved with until its date changes.
+        if terms.next_renewal_override != before {
+            terms.renewal_move = RenewalMove::default();
+        }
+        Ok(period)
+    }
+
+    /// The charge that stopping today would cancel. One due today has been paid.
+    fn next_charge(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let start = date(&self.start)?;
+        let mut period = self.period.clone();
+        period.start_date = start;
+        period.terms.end_date = None;
+        period.terms.auto_renew = true;
+        period.terms.next_renewal_override = date(&self.date).or(self.moved);
+        period.renewal(start.max(today).succ_opt()?)
+    }
+
+    fn set_renewing(&mut self, renewing: bool, today: NaiveDate) {
+        if renewing == self.renewing {
+            return;
+        }
+        self.dated = false;
+        if renewing {
+            // An end typed here is not a renewal date.
+            let ahead = self.moved.filter(|day| *day > today);
+            self.date = ahead.map_or_else(String::new, |day| day.to_string());
+        } else {
+            let end = self.next_charge(today);
+            self.moved = date(&self.date).or(self.moved);
+            self.date = end.map_or_else(String::new, |day| day.to_string());
+        }
+        self.renewing = renewing;
+    }
+
+    /// Makes this plan end where the next one starts, unless it stopped before that.
+    fn hand_over(&mut self, next: NaiveDate) {
+        let stop = if self.renewing {
+            self.moved = date(&self.date).or(self.moved);
+            None
+        } else {
+            date(&self.date).or_else(|| {
+                let mut period = self.period.clone();
+                period.start_date = date(&self.start)?;
+                period.terms.auto_renew = false;
+                period.terms.end_date = None;
+                period.stop()
+            })
+        };
+        let kept = stop.filter(|stop| *stop < next);
+        self.moved = self.moved.filter(|day| *day < kept.unwrap_or(next));
+        self.date = kept.map_or_else(String::new, |day| day.to_string());
+        self.renewing = false;
+        self.dated = false;
+    }
+
+    fn ui(&mut self, ui: &mut Ui, latest: bool, today: NaiveDate) {
+        let terms = &mut self.period.terms;
+        field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
+        field(ui, "Amount", &mut self.price, "0.00");
+        currency_menu(ui, "Currency", &mut terms.currency);
+        let mut cycle = match (self.custom_cycle, terms.interval) {
+            (true, _) => None,
+            (false, interval) => Some(interval),
+        };
+        let cycles = [
+            (Some(Interval::Month), "Monthly"),
+            (Some(Interval::Year), "Yearly"),
+            (None, "Custom"),
+        ];
+        if rows::choices(ui, "Interval", &mut cycle, &cycles) {
+            self.custom_cycle = cycle.is_none();
+            if let Some(interval) = cycle {
+                terms.interval = interval;
+                terms.interval_count = 1;
+            }
+        }
+        if self.custom_cycle {
+            ui.horizontal(|ui| {
+                let label = ui.label("Every");
+                ui.add(egui::DragValue::new(&mut terms.interval_count).range(1..=24))
+                    .labelled_by(label.id);
+                ui.selectable_value(&mut terms.interval, Interval::Month, "Month");
+                ui.selectable_value(&mut terms.interval, Interval::Year, "Year");
+            });
+        }
+        field(ui, "First charge", &mut self.start, "YYYY-MM-DD");
+        if latest {
+            let mut renewing = self.renewing;
+            let states = [(true, "Renewing"), (false, "Cancelled")];
+            if rows::choices(ui, "Status", &mut renewing, &states) {
+                self.set_renewing(renewing, today);
+            }
+        }
+        let renews = latest && self.renewing;
+        let automatic = !latest || renews;
+        let label = match (latest, renews) {
+            (false, _) => "Ended on",
+            (true, true) => "Next charge",
+            (true, false) => "Valid until",
+        };
+        if automatic && !self.dated && self.date.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let language = desktop_locale::language(ui);
+                note(
+                    ui,
+                    match self.next_charge(today) {
+                        _ if !latest => "Until the next plan".into(),
+                        Some(day) => format!("{} · auto", language.date(day)),
+                        None => "—".into(),
+                    },
+                );
+                if ui.small_button("Set").clicked() {
+                    self.dated = true;
+                }
+            });
+        } else {
+            field(ui, label, &mut self.date, "YYYY-MM-DD");
+            if automatic && ui.small_button("Auto").clicked() {
+                self.date.clear();
+                self.dated = false;
+                if renews {
+                    self.moved = None;
+                }
+            }
+        }
+    }
+}
+
+const FUTURE: &str = "That date is in the future. Enter the date it actually happened.";
+
+fn money(text: &str, code: &str) -> Result<u64, String> {
+    let digits = currency::price_digits(code).unwrap_or(2);
+    amount(text, digits).ok_or_else(|| {
+        if digits == 0 && amount(text, 2).is_some() {
+            whole(code)
+        } else {
+            "Enter the amount you pay.".into()
+        }
+    })
+}
+
+fn whole(code: &str) -> String {
+    format!("Enter a whole-number amount for {code}.")
+}
+
+/// A top-up as it is typed.
+struct Entry {
+    date: String,
+    paid: String,
+    credit: String,
+    credit_currency: String,
+    /// What the account said was left on that day.
+    balance: String,
+}
+
+impl Entry {
+    fn new(today: NaiveDate) -> Self {
+        Self {
+            date: today.to_string(),
+            paid: String::new(),
+            credit: String::new(),
+            credit_currency: "USD".into(),
+            balance: String::new(),
+        }
+    }
+
+    fn day(&self, today: NaiveDate) -> Result<NaiveDate, String> {
+        let day = date(&self.date).ok_or("Pick the date of the top-up.")?;
+        if day > today {
+            return Err(FUTURE.into());
+        }
+        Ok(day)
+    }
+
+    fn top_up(&self, currency: &str, today: NaiveDate, id: String) -> Result<TopUp, String> {
+        let day = self.day(today)?;
+        let paid = |text: &str, code: &str| {
+            money(text, code).and_then(|minor| match minor {
+                0 => Err("Enter the amount you pay.".into()),
+                minor => Ok(minor),
+            })
+        };
+        let credited = !self.credit.trim().is_empty();
+        Ok(TopUp {
+            id,
+            date: day,
+            amount_minor: paid(&self.paid, currency)?,
+            credit_amount_minor: credited
+                .then(|| paid(&self.credit, &self.credit_currency))
+                .transpose()?,
+            credit_currency: if credited {
+                self.credit_currency.clone()
+            } else {
+                String::new()
+            },
+            extra: Default::default(),
+        })
+    }
+}
+
+/// The first id of this form that is not in use.
+fn unused<'a>(prefix: &str, used: impl Iterator<Item = &'a str> + Clone) -> String {
+    (1..)
+        .map(|number| format!("{prefix}_{number}"))
+        .find(|id| !used.clone().any(|used| used == id))
+        .expect("an unused id")
+}
+
+pub(super) struct Editor {
+    /// The record as it was opened, or `None` for a new one.
+    pub saved: Option<Record>,
+    pub error: Option<String>,
+    /// Everything but the plans, which `plans` holds as typed, oldest first.
+    record: Record,
+    plans: Vec<Plan>,
+    /// The plan whose fields are shown.
+    open: usize,
+    entry: Entry,
+    step: Step,
+    /// The service was chosen here, so the form can go back to the picker.
+    picked: bool,
+    search: String,
+    choosing_account: bool,
+    /// The colour the service had when the record was opened.
+    color: String,
+    armed: Armed<String>,
+    /// The step it was opened on. Cancelling an edit goes back to a summary.
+    opened: Step,
+}
+
+impl Editor {
+    /// Starts a new record. One without a service begins with the picker.
+    pub(super) fn add(record: Record, today: NaiveDate) -> Self {
+        let picked = record.provider.is_empty();
+        Self {
+            plans: vec![Plan::new("per_1".into(), record.terms.clone(), today)],
+            step: if picked { Step::Picker } else { Step::Form },
+            picked,
+            ..Self::with(record, None, today)
+        }
+    }
+
+    /// Opens a saved record on its summary, or on the form.
+    pub(super) fn edit(record: &Record, step: Step, today: NaiveDate) -> Self {
+        let periods = &record.periods;
+        let plans: Vec<_> = (0..periods.len())
+            .map(|index| Plan::open(&periods[index], periods.get(index + 1), today))
+            .collect();
+        Self {
+            open: plans.len().saturating_sub(1),
+            plans,
+            step,
+            opened: step,
+            ..Self::with(record.clone(), Some(record.clone()), today)
+        }
+    }
+
+    fn with(record: Record, saved: Option<Record>, today: NaiveDate) -> Self {
+        Self {
+            saved,
+            error: None,
+            color: record.custom_color.clone(),
+            record,
+            plans: Vec::new(),
+            open: 0,
+            entry: Entry::new(today),
+            step: Step::Form,
+            picked: false,
+            search: String::new(),
+            choosing_account: false,
+            armed: Armed(None),
+            opened: Step::Form,
+        }
+    }
+
+    pub(super) fn step(&self) -> Step {
+        self.step
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        match (self.step, &self.saved) {
+            (Step::Summary, _) => "Subscription",
+            (_, Some(_)) => "Edit subscription",
+            (_, None) => "Add subscription",
+        }
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        let outcome = match self.step {
+            Step::Picker => {
+                self.picker(ui, data);
+                None
+            }
+            Step::Summary => self.summary(ui, data),
+            Step::Form => self.form(ui, data),
+        };
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        self.footer(ui, data).or(outcome)
+    }
+
+    fn picker(&mut self, ui: &mut Ui, data: Data<'_>) {
+        field(ui, "Search services", &mut self.search, "");
+        let search = self.search.trim().to_lowercase();
+        let accounts = |id: &str| {
+            let of = data.accounts.iter().filter(|account| account.service == id);
+            of.count()
+        };
+        let mut found: Vec<_> = SERVICES
+            .into_iter()
+            .map(|(id, name)| (id, name, accounts(id)))
+            .chain([(CUSTOM, "Custom", 0)])
+            .filter(|(_, name, _)| name.to_lowercase().contains(&search))
+            .collect();
+        found.sort_by_key(|(id, name, _)| (*id == CUSTOM, name.to_lowercase()));
+        if found.is_empty() {
+            note(ui, "No matches");
+        }
+        let palette = Palette::workspace(ui);
+        for (heading, signed_in) in [("Signed-in accounts", true), ("All services", false)] {
+            let listed: Vec<_> = found
+                .iter()
+                .filter(|(_, _, count)| (*count > 0) == signed_in)
+                .collect();
+            if listed.is_empty() {
+                continue;
+            }
+            ui.strong(heading);
+            for &&(id, name, count) in &listed {
+                let picked = cards::row(ui, id, name, |ui| {
+                    let (letter, color) = if id == CUSTOM {
+                        ("+", palette.secondary)
+                    } else {
+                        (name, services::service_color(id, palette))
+                    };
+                    services::tile(ui, letter, color, 22.0);
+                    ui.label(name);
+                    if count > 0 {
+                        ui.small(count.to_string());
+                    }
+                });
+                if picked {
+                    self.pick(id);
+                }
+            }
+        }
+    }
+
+    fn pick(&mut self, id: &str) {
+        self.step = Step::Form;
+        if self.record.provider == id {
+            return;
+        }
+        self.record.provider = id.into();
+        self.record.binding = Binding::default();
+        self.record.binding_mode = Some(BindingMode::None);
+        if id == CUSTOM && self.record.custom_color.is_empty() {
+            self.record.custom_color = format!("#{:06x}", services::CUSTOM_COLORS[0]);
+        }
+    }
+
+    /// The service, its plan and what it has cost so far.
+    fn head(&self, ui: &mut Ui, data: Data<'_>) {
+        let language = desktop_locale::language(ui);
+        let palette = Palette::workspace(ui);
+        let name = services::name(&self.record);
+        let color = services::color(&self.record, palette);
+        let facts = match &self.saved {
+            None => "New record".into(),
+            Some(record) => {
+                let first = record
+                    .periods
+                    .first()
+                    .map(|plan| plan.start_date)
+                    .or_else(|| record.top_ups.last().map(|entry| entry.date));
+                let since = first.map(|day| format!("Since {}", language.date(day)));
+                let word = if record.kind == Kind::TopUp {
+                    "Topped up"
+                } else {
+                    "Paid"
+                };
+                let paid = format!("{word} {}", paid_to_date(ui, record, data));
+                since
+                    .into_iter()
+                    .chain([paid])
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+        };
+        ui.horizontal(|ui| {
+            services::tile(ui, name, color, 32.0);
+            let facts = RichText::new(facts).color(palette.secondary);
+            cards::titled(ui, name, std::iter::empty(), facts);
+        });
+    }
+
+    fn summary(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        self.head(ui, data);
+        let language = desktop_locale::language(ui);
+        let today = data.key.today;
+        let record = self.saved.clone()?;
+        let on = |day: NaiveDate| {
+            let left = cards::days_text((day - today).num_days());
+            format!("{} · {left}", language.date(day))
+        };
+        if record.kind == Kind::TopUp {
+            let entries = format!("{} entries", record.top_ups.len());
+            let last = record.top_ups.first().map(|entry| {
+                let code = &record.terms.currency;
+                let paid = currency::spoken_price(language, code, entry.amount_minor);
+                format!("{} · {paid}", language.date(entry.date))
+            });
+            let (label, value) =
+                last.map_or(("Entries", entries.clone()), |last| ("Last top-up", last));
+            if fact(ui, label, &value, Some("Add top-up")) {
+                self.step = Step::Form;
+            }
+            if label != "Entries" {
+                fact(ui, "Entries", &entries, None);
+            }
+        } else if let Some(plan) = record.current(today) {
+            let name = limit_settings::account_label(ui.ctx(), &plan.terms.plan_name);
+            let separator = if name.is_empty() { "" } else { " · " };
+            let plan = format!("{name}{separator}{}", plan_price(language, &plan.terms));
+            if fact(ui, "Plan", &plan, Some("Switch plan")) {
+                self.switch(today);
+            }
+            let next = record.next_renewal(today);
+            match (next, record.ends()) {
+                (Some(next), _) => {
+                    if fact(ui, "Next charge", &on(next), Some("Stop renewing")) {
+                        self.set_renewing(false, today);
+                    }
+                }
+                (None, Some(end)) if end > today => {
+                    if fact(ui, "Valid until", &on(end), Some("Resume")) {
+                        self.set_renewing(true, today);
+                    }
+                }
+                (None, Some(end)) => {
+                    if fact(ui, "Ended", &language.date(end), Some("Resubscribe")) {
+                        self.switch(today);
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+
+        let account = cards::account_name(ui.ctx(), &record, data);
+        let choices = services::choices(data.records, data.accounts);
+        // One account can hold a plan and a top-up ledger. The other one starts from here.
+        let other = match record.kind {
+            Kind::Subscription => Kind::TopUp,
+            Kind::TopUp => Kind::Subscription,
+        };
+        let held = services::matched(&record, &choices);
+        let missing = held.filter(|held| taken(data, &choices, held, other, None).is_none());
+        let action = missing.map(|_| match other {
+            Kind::TopUp => "Add top-up",
+            Kind::Subscription => "Add plan",
+        });
+        let mut outcome = None;
+        if !record.is_custom() || !account.is_empty() {
+            let shown = if account.is_empty() {
+                "Not bound"
+            } else {
+                &account
+            };
+            let label = if record.bound() || account.is_empty() {
+                "Account"
+            } else {
+                "Account name"
+            };
+            if fact(ui, label, shown, action) {
+                outcome = missing.map(|held| {
+                    Outcome::Add(Box::new(Record {
+                        provider: record.provider.clone(),
+                        kind: other,
+                        binding_mode: Some(BindingMode::Account),
+                        binding: held.binding.clone(),
+                        ..Record::default()
+                    }))
+                });
+            }
+        }
+        if !record.note.is_empty() {
+            let text = limit_settings::account_label(ui.ctx(), &record.note);
+            fact(ui, "Note", &text, None);
+        }
+        if record.periods.len() > 1 {
+            ui.strong("History");
+            for period in record.periods.iter().rev() {
+                history_line(ui, period, today);
+            }
+        }
+        outcome
+    }
+
+    /// Adds a plan from today that replaces the latest one.
+    fn switch(&mut self, today: NaiveDate) {
+        self.step = Step::Form;
+        self.error = None;
+        let before = self.plans.last().cloned();
+        if let Some(latest) = self.plans.last_mut() {
+            latest.hand_over(today);
+        }
+        let plan = self.new_plan(before.as_ref(), today);
+        self.plans.push(Plan {
+            replaced: before.map(Box::new),
+            ..plan
+        });
+        self.open = self.plans.len() - 1;
+    }
+
+    /// Adds a plan before the first one, one cycle earlier.
+    fn add_earlier(&mut self, today: NaiveDate) {
+        self.error = None;
+        let first = self.plans.first();
+        let start = first
+            .and_then(|plan| {
+                let months = chrono::Months::new(plan.period.terms.months());
+                date(&plan.start)?.checked_sub_months(months)
+            })
+            .map_or(today, |start| start.min(today));
+        let mut plan = self.new_plan(first, start);
+        plan.renewing = false;
+        self.plans.insert(0, plan);
+        self.open = 0;
+    }
+
+    fn new_plan(&self, beside: Option<&Plan>, start: NaiveDate) -> Plan {
+        let beside = beside.map(|plan| &plan.period.terms);
+        let terms = beside.map_or_else(Terms::default, |terms| Terms {
+            currency: terms.currency.clone(),
+            interval: terms.interval,
+            interval_count: terms.interval_count,
+            ..Terms::default()
+        });
+        let used = self.plans.iter().map(|plan| plan.period.id.as_str());
+        Plan::new(unused("per", used), terms, start)
+    }
+
+    fn remove_plan(&mut self) {
+        if self.plans.len() < 2 {
+            return;
+        }
+        self.error = None;
+        let last = self.open == self.plans.len() - 1;
+        let removed = self.plans.remove(self.open);
+        if last && let Some(latest) = self.plans.last_mut() {
+            match removed.replaced {
+                // Taking back a switch gives the plan before it the schedule it had.
+                Some(before) if before.period.id == latest.period.id => {
+                    latest.renewing = before.renewing;
+                    latest.date = before.date;
+                    latest.moved = before.moved;
+                }
+                _ if latest.date.is_empty() => latest.renewing = true,
+                _ => {}
+            }
+        }
+        self.open = self.open.min(self.plans.len() - 1);
+    }
+
+    /// Puts the plans in date order. The plan that becomes the latest renews, unless it has an
+    /// end of its own.
+    fn sort_plans(&mut self) {
+        let id = |plan: Option<&Plan>| plan.map(|plan| plan.period.id.clone());
+        let (open, latest) = (id(self.plans.get(self.open)), id(self.plans.last()));
+        self.plans.sort_by_key(|plan| date(&plan.start));
+        self.open = self
+            .plans
+            .iter()
+            .position(|plan| Some(&plan.period.id) == open.as_ref())
+            .unwrap_or(0);
+        if id(self.plans.last()) == latest {
+            return;
+        }
+        for plan in &mut self.plans {
+            if Some(&plan.period.id) == latest.as_ref() && plan.renewing {
+                plan.moved = date(&plan.date).or(plan.moved);
+                plan.date.clear();
+                plan.renewing = false;
+            }
+        }
+        if let Some(plan) = self.plans.last_mut() {
+            plan.renewing = plan.date.is_empty();
+        }
+    }
+
+    fn set_renewing(&mut self, renewing: bool, today: NaiveDate) {
+        self.step = Step::Form;
+        if let Some(plan) = self.plans.last_mut() {
+            plan.set_renewing(renewing, today);
+        }
+    }
+
+    fn form(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        if self.picked && ui.button("‹ Services").clicked() {
+            self.step = Step::Picker;
+            self.error = None;
+        }
+        self.head(ui, data);
+        if self.record.is_custom() {
+            let name = "e.g. ChatGPT Web, Midjourney";
+            field(ui, "Service name", &mut self.record.custom_name, name);
+            ui.label("Brand color");
+            let automatic = services::color(&self.record, Palette::workspace(ui));
+            cards::swatches(ui, &mut self.record.custom_color, automatic);
+        }
+        if self.saved.is_none() {
+            let kinds = [
+                (Kind::Subscription, "Subscription"),
+                (Kind::TopUp, "Top-ups"),
+            ];
+            rows::choices(ui, "Record", &mut self.record.kind, &kinds);
+        }
+        let outcome = self.account(ui, data);
+        let today = data.key.today;
+        match self.record.kind {
+            Kind::Subscription => self.plans_ui(ui, today),
+            Kind::TopUp => self.top_ups_ui(ui, today),
+        }
+        let hint = "optional, e.g. Team seat / promo";
+        field(ui, "Note", &mut self.record.note, hint);
+        outcome
+    }
+
+    /// The account the record is bound to, or a name typed for it.
+    fn account(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        let mut outcome = None;
+        if !self.record.is_custom() {
+            let choices = services::choices(data.records, data.accounts);
+            let held = services::matched(&self.record, &choices).cloned();
+            let mine: Vec<_> = choices
+                .iter()
+                .filter(|choice| choice.service == self.record.provider)
+                .collect();
+            let masked = |ui: &Ui, account: &Account| {
+                limit_settings::account_label(ui.ctx(), &account.label()).into_owned()
+            };
+            ui.horizontal(|ui| {
+                ui.label("Account");
+                let name = match &held {
+                    Some(held) => masked(ui, held),
+                    None if self.record.bound() => "Account unspecified".into(),
+                    None => "Not bound".into(),
+                };
+                ui.strong(name);
+                if (!mine.is_empty() || self.record.bound()) && ui.small_button("Change").clicked()
+                {
+                    self.choosing_account = !self.choosing_account;
+                }
+            });
+            if self.choosing_account {
+                let id = self.saved.as_ref().map(|record| record.id.as_str());
+                for choice in mine {
+                    let holder = taken(data, &choices, choice, self.record.kind, id);
+                    let selected = held.as_ref() == Some(choice);
+                    let mut name = masked(ui, choice);
+                    if holder.is_some() {
+                        name.push_str(" · Already recorded");
+                    }
+                    if ui.selectable_label(selected, name).clicked() {
+                        if let Some(holder) = holder {
+                            outcome = Some(Outcome::Open(holder.id.clone()));
+                        } else if !selected {
+                            self.record.binding = choice.binding.clone();
+                            self.record.binding_mode = Some(BindingMode::Account);
+                        }
+                        self.choosing_account = false;
+                    }
+                }
+                let unbound = !self.record.bound();
+                if ui
+                    .selectable_label(unbound, "Not bound to an account")
+                    .clicked()
+                {
+                    self.record.binding = Binding::default();
+                    self.record.binding_mode = Some(BindingMode::None);
+                    self.choosing_account = false;
+                }
+            }
+        }
+        if !self.record.bound() {
+            let hint = "Optional, e.g. Personal";
+            field(
+                ui,
+                "Account name",
+                &mut self.record.custom_account_name,
+                hint,
+            );
+        }
+        outcome
+    }
+
+    fn plans_ui(&mut self, ui: &mut Ui, today: NaiveDate) {
+        let language = desktop_locale::language(ui);
+        let count = self.plans.len();
+        let start = self.plans[self.open].start.clone();
+        if count > 1 {
+            ui.strong("History");
+        }
+        let mut open = self.open;
+        for index in (0..count).rev() {
+            let plan = &mut self.plans[index];
+            if count > 1 {
+                let name = match plan.period.terms.plan_name.trim() {
+                    "" => "Unnamed plan",
+                    name => name,
+                };
+                let end = match plan.date.trim() {
+                    _ if index + 1 == count && plan.renewing => None,
+                    "" => None,
+                    end => Some(end),
+                };
+                let dates = end.map_or_else(
+                    || format!("Since {}", plan.start),
+                    |end| format!("{} → {end}", plan.start),
+                );
+                let price = amount(&plan.price, 2).map_or_else(String::new, |minor| {
+                    let price =
+                        currency::spoken_price(language, &plan.period.terms.currency, minor);
+                    format!(" · {price} / {}", cards::cadence(&plan.period.terms))
+                });
+                let label = format!("{name}{price} · {dates}");
+                if ui.selectable_label(index == self.open, label).clicked() {
+                    open = index;
+                }
+            }
+            if index == self.open {
+                ui.push_id(plan.period.id.clone(), |ui| {
+                    plan.ui(ui, index + 1 == count, today);
+                });
+            }
+        }
+        let moved = self.plans[self.open].start != start;
+        if open != self.open {
+            self.open = open;
+            self.error = None;
+        }
+        // Typing a date passes through others, so the order waits until it is complete.
+        if moved && date(&self.plans[self.open].start).is_some() {
+            self.sort_plans();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if count > 1 && ui.button("Remove this plan").clicked() {
+                self.remove_plan();
+            }
+            if ui.button("Switch plan").clicked() {
+                self.switch(today);
+            }
+            if ui.button("Add an earlier plan").clicked() {
+                self.add_earlier(today);
+            }
+        });
+    }
+
+    fn top_ups_ui(&mut self, ui: &mut Ui, today: NaiveDate) {
+        let terms = &mut self.record.terms;
+        field(ui, "Plan name", &mut terms.plan_name, "optional, e.g. Plus");
+        currency_menu(ui, "Currency", &mut terms.currency);
+        ui.strong("Top-ups");
+        if self.record.top_ups.is_empty() {
+            note(ui, "No top-ups recorded yet.");
+        }
+        let language = desktop_locale::language(ui);
+        let code = &self.record.terms.currency;
+        let top_ups = self.record.top_ups.iter().map(|entry| {
+            let mut text = currency::recorded_price(code, entry.amount_minor);
+            if let Some(credit) = entry.credit_amount_minor {
+                let credit = currency::recorded_price(entry.credited_in(code), credit);
+                text = format!("{text} → {credit}");
+            }
+            (entry.id.clone(), entry.date, text)
+        });
+        let balances = self.record.balances.iter().enumerate();
+        let balances = balances.map(|(index, balance)| {
+            let left = currency::recorded_price(code, balance.amount_minor);
+            let text = format!("Balance {left}");
+            (format!("balance {index}"), balance.date, text)
+        });
+        let mut removed = None;
+        for (id, day, text) in top_ups.chain(balances) {
+            ui.push_id(&id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} · {text}", language.date(day)));
+                    let label = if self.armed.is(&id) {
+                        "Click again to remove"
+                    } else {
+                        "Remove"
+                    };
+                    if ui.small_button(label).clicked() && self.armed.press(ui.ctx(), &id) {
+                        removed = Some(id.clone());
+                    }
+                });
+            });
+        }
+        if let Some(removed) = removed {
+            match removed.strip_prefix("balance ").map(str::parse) {
+                Some(Ok(index)) => drop(self.record.balances.remove(index)),
+                _ => self.record.top_ups.retain(|entry| entry.id != removed),
+            }
+        }
+        field(ui, "Date", &mut self.entry.date, "YYYY-MM-DD");
+        field(ui, "Paid", &mut self.entry.paid, "0.00");
+        field(ui, "Credited", &mut self.entry.credit, "Optional");
+        let credited = "Credited currency";
+        currency_menu(ui, credited, &mut self.entry.credit_currency);
+        if ui.button("Add this top-up").clicked() {
+            self.error = self.add_top_up(today).err();
+        }
+        field(ui, "Balance left", &mut self.entry.balance, "Optional");
+        if ui.button("Add this balance").clicked() {
+            self.error = self.add_balance(today).err();
+        }
+    }
+
+    fn add_top_up(&mut self, today: NaiveDate) -> Result<(), String> {
+        let used = self.record.top_ups.iter().map(|entry| entry.id.as_str());
+        let id = unused("top", used);
+        let entry = self.entry.top_up(&self.record.terms.currency, today, id)?;
+        self.record.top_ups.push(entry);
+        self.record.settle();
+        self.entry.paid.clear();
+        self.entry.credit.clear();
+        Ok(())
+    }
+
+    fn add_balance(&mut self, today: NaiveDate) -> Result<(), String> {
+        self.record.balances.push(Balance {
+            date: self.entry.day(today)?,
+            amount_minor: money(&self.entry.balance, &self.record.terms.currency)?,
+        });
+        self.entry.balance.clear();
+        Ok(())
+    }
+
+    fn footer(&mut self, ui: &mut Ui, data: Data<'_>) -> Option<Outcome> {
+        let today = data.key.today;
+        let mut outcome = None;
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| match self.step {
+            Step::Picker => {
+                if ui.button("Cancel").clicked() {
+                    outcome = Some(Outcome::Close);
+                }
+            }
+            Step::Summary | Step::Form => {
+                if self.step == Step::Summary {
+                    if ui.button("Edit").clicked() {
+                        self.step = Step::Form;
+                    }
+                } else {
+                    let save = if self.saved.is_some() {
+                        "Update subscription"
+                    } else {
+                        "Save subscription"
+                    };
+                    if ui.button(save).clicked() {
+                        outcome = self.save(data);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        outcome = Some(Outcome::Close);
+                    }
+                }
+                if let Some(saved) = &self.saved {
+                    let id = saved.id.clone();
+                    let armed = self.armed.is(&id);
+                    let label = if armed { "Confirm deletion" } else { "Delete" };
+                    if ui.button(label).clicked() && self.armed.press(ui.ctx(), &id) {
+                        outcome = Some(Outcome::Delete);
+                    }
+                }
+            }
+        });
+        // Cancelling an edit goes back to the summary it was opened from.
+        if outcome == Some(Outcome::Close)
+            && self.step == Step::Form
+            && self.opened == Step::Summary
+            && let Some(saved) = &self.saved
+        {
+            let now = data.records.iter().find(|record| record.id == saved.id);
+            *self = Self::edit(now?, Step::Summary, today);
+            return None;
+        }
+        outcome
+    }
+
+    fn save(&mut self, data: Data<'_>) -> Option<Outcome> {
+        match self.record(data) {
+            Ok(record) => {
+                self.error = None;
+                let restyled = self.saved.is_some() && record.custom_color != self.color;
+                Some(Outcome::Save {
+                    record: Box::new(record),
+                    restyled,
+                })
+            }
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// The record this form describes, or why it can't be saved yet.
+    fn record(&mut self, data: Data<'_>) -> Result<Record, String> {
+        let today = data.key.today;
+        if self.record.provider.is_empty() {
+            return Err("Choose a service first.".into());
+        }
+        // What is typed but not added yet is part of what saving means.
+        if self.record.kind == Kind::TopUp {
+            if !(self.entry.paid.trim().is_empty() && self.entry.credit.trim().is_empty()) {
+                self.add_top_up(today)?;
+            }
+            if !self.entry.balance.trim().is_empty() {
+                self.add_balance(today)?;
+            }
+        }
+        let mut record = self.record.clone();
+        for text in [
+            &mut record.custom_name,
+            &mut record.custom_account_name,
+            &mut record.note,
+            &mut record.terms.plan_name,
+        ] {
+            *text = text.trim().into();
+        }
+        if record.is_custom() && record.custom_name.is_empty() {
+            return Err("Enter a service name for this custom subscription.".into());
+        }
+        if record.bound() {
+            record.custom_account_name.clear();
+        }
+        match record.kind {
+            Kind::TopUp => {
+                if record.top_ups.is_empty() && record.balances.is_empty() {
+                    return Err("Add at least one top-up.".into());
+                }
+                let code = &record.terms.currency;
+                let digits = |code: &str| currency::price_digits(code).unwrap_or(2);
+                let mut balances = record.balances.iter();
+                if digits(code) == 0 && balances.any(|entry| entry.amount_minor % 100 != 0) {
+                    return Err(whole(code));
+                }
+                for entry in &record.top_ups {
+                    let credit = entry.credited_in(code);
+                    if digits(code) == 0 && entry.amount_minor % 100 != 0 {
+                        return Err(whole(code));
+                    }
+                    if digits(credit) == 0 && entry.credit_amount_minor.unwrap_or(0) % 100 != 0 {
+                        return Err(whole(credit));
+                    }
+                }
+                record.periods.clear();
+                record.start_date = None;
+                record.terms.amount_minor = 0;
+            }
+            Kind::Subscription => {
+                self.sort_plans();
+                record.periods.clear();
+                record.top_ups.clear();
+                record.balances.clear();
+                for index in 0..self.plans.len() {
+                    let next = self.plans.get(index + 1).map(|next| date(&next.start));
+                    let start = date(&self.plans[index].start);
+                    let checked = if start.is_some() && next == Some(start) {
+                        Err("Two plans can't start on the same day.".into())
+                    } else {
+                        self.plans[index].period(next.flatten(), today)
+                    };
+                    record
+                        .periods
+                        .push(checked.inspect_err(|_| self.open = index)?);
+                }
+            }
+        }
+        let choices = services::choices(data.records, data.accounts);
+        let id = self.saved.as_ref().map(|saved| saved.id.as_str());
+        if services::matched(&record, &choices)
+            .is_some_and(|held| taken(data, &choices, held, record.kind, id).is_some())
+        {
+            return Err("This account already has a record. Edit that one instead.".into());
+        }
+        record.settle();
+        Ok(record)
+    }
+}
+
+/// The record of this kind that already holds an account.
+fn taken<'a>(
+    data: Data<'a>,
+    choices: &[Account],
+    account: &Account,
+    kind: Kind,
+    except: Option<&str>,
+) -> Option<&'a Record> {
+    data.records.iter().find(|record| {
+        record.kind == kind
+            && Some(record.id.as_str()) != except
+            && services::matched(record, choices) == Some(account)
+    })
+}
+
+fn plan_price(language: desktop_locale::Language, terms: &Terms) -> String {
+    let price = currency::spoken_price(language, &terms.currency, terms.amount_minor);
+    format!("{price} / {}", cards::cadence(terms))
+}
+
+/// Every payment so far, exact in the record's currency when it only ever used one.
+fn paid_to_date(ui: &Ui, record: &Record, data: Data<'_>) -> String {
+    let language = desktop_locale::language(ui);
+    let records = std::slice::from_ref(record);
+    let today = data.key.today;
+    let paid = events(records, NaiveDate::MIN, today, today);
+    let code = &record.terms.currency;
+    if paid.iter().all(|event| event.currency(records) == code) {
+        let amounts = paid.iter().map(|event| event.amount);
+        let total = amounts.fold(0, u64::saturating_add);
+        currency::spoken_price(language, code, total)
+    } else {
+        let rates = data.key.frame.rates;
+        cards::money(
+            language,
+            rates,
+            paid.iter().map(|event| event.usd(records, rates)).sum(),
+        )
+    }
+}
+
+fn history_line(ui: &mut Ui, period: &Period, today: NaiveDate) {
+    let language = desktop_locale::language(ui);
+    let name = match period.terms.plan_name.as_str() {
+        "" => "Unnamed plan".into(),
+        name => limit_settings::account_label(ui.ctx(), name),
+    };
+    let start = language.date(period.start_date);
+    let dates = match period.stop() {
+        None => format!("Since {start}"),
+        Some(stop) => format!("{start} → {}", language.date(stop)),
+    };
+    let ended = period.stop().is_some_and(|stop| stop <= today);
+    ui.add_enabled_ui(!ended, |ui| {
+        ui.label(format!("{name} · {}", plan_price(language, &period.terms)));
+    });
+    note(ui, dates);
+}
+
+/// A line of the summary. Returns true when its action is pressed.
+fn fact(ui: &mut Ui, label: &str, value: &str, action: Option<&str>) -> bool {
+    note(ui, label);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(value);
+        action.is_some_and(|action| ui.small_button(action).clicked())
+    })
+    .inner
+}
+
+fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str) {
+    let label = ui.label(name);
+    let width = ui.available_width().min(360.0);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .char_limit(200)
+            .desired_width(width)
+            .hint_text(hint),
+    )
+    .labelled_by(label.id);
+}
+
+fn currency_menu(ui: &mut Ui, label: &str, value: &mut String) {
+    let chosen = rows::menu(ui, label, value, currency::codes());
+    if let Some(code) = chosen.and_then(|index| currency::codes().nth(index)) {
+        *value = code.into();
+    }
+}
+
+#[cfg(test)]
+#[path = "billing_editor/tests.rs"]
+mod tests;

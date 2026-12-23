@@ -160,7 +160,7 @@ enum Frame {
     DeviceUsage(Box<DeviceUsage>, super::currency::Display),
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
-    Subscriptions(billing::Frame),
+    Subscriptions(Box<billing::Frame>),
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -622,7 +622,7 @@ impl Window {
                                     .show(ui, |ui| {
                                         billing.lock().expect("Billing").dashboard(
                                             ui,
-                                            *frame,
+                                            **frame,
                                             billing_view,
                                             benchmark,
                                         );
@@ -1323,9 +1323,9 @@ impl Window {
     pub(super) fn publish_subscriptions(&self, ctx: &Context, frame: billing::Frame) {
         let mut content = self.content.lock().expect("Dashboard content");
         if content.pane == Pane::Subscriptions
-            && !matches!(content.frame, Some(Frame::Subscriptions(current)) if current == frame)
+            && !matches!(&content.frame, Some(Frame::Subscriptions(current)) if **current == frame)
         {
-            content.frame = Some(Frame::Subscriptions(frame));
+            content.frame = Some(Frame::Subscriptions(Box::new(frame)));
             ctx.request_repaint_of(id());
         }
     }

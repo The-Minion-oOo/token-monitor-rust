@@ -7,7 +7,11 @@ mod appearance;
 mod background_image;
 mod billing;
 mod billing_calendar;
+mod billing_cards;
+mod billing_editor;
 mod billing_history;
+mod billing_services;
+mod billing_summary;
 mod bubble;
 mod captures;
 pub(crate) mod child_job;
@@ -155,7 +159,7 @@ enum Action {
     HubCodexLabel(String),
     ToolAccounts(String),
     HubToolLabel(usize, String),
-    TopUps(Option<NaiveDate>, Option<(Option<usize>, top_ups::Draft)>),
+    TopUps(Option<NaiveDate>),
     ClaudeLimits,
     ProviderStatus,
     CheckProviderStatus,
@@ -163,10 +167,7 @@ enum Action {
     Plugins,
     PluginCommand(desktop_plugins::Command),
     Language(Language),
-    Subscriptions(
-        Option<NaiveDate>,
-        Option<(Option<usize>, subscriptions::Draft)>,
-    ),
+    Subscriptions(Option<NaiveDate>, Option<serde_json::Value>),
     Dashboard(Option<Period>),
     OpenDashboardWindow,
     CloseDashboardWindow,
@@ -594,7 +595,7 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     Action::PluginCommand(command)
                 }
                 "subscriptions" => Action::Subscriptions(None, None),
-                "top-ups" => Action::TopUps(None, None),
+                "top-ups" => Action::TopUps(None),
                 "overview" => Action::Dashboard(None),
                 line if line.starts_with("overview ") => {
                     let Ok(period) = serde_json::from_str(&line["overview ".len()..]) else {
@@ -873,24 +874,7 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     let Ok(day) = line["top-ups ".len()..].parse() else {
                         continue;
                     };
-                    Action::TopUps(Some(day), None)
-                }
-                line if line.starts_with("save-top-up ") => {
-                    let Some((index, payload)) = line["save-top-up ".len()..].split_once(' ')
-                    else {
-                        continue;
-                    };
-                    let Ok(record) = serde_json::from_str(payload) else {
-                        continue;
-                    };
-                    let index = if index == "new" {
-                        None
-                    } else if let Ok(index) = index.parse() {
-                        Some(index)
-                    } else {
-                        continue;
-                    };
-                    Action::TopUps(None, Some((index, record)))
+                    Action::TopUps(Some(day))
                 }
                 line if line.starts_with("subscriptions ") => {
                     let Ok(day) = line["subscriptions ".len()..].parse() else {
@@ -898,22 +882,11 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     };
                     Action::Subscriptions(Some(day), None)
                 }
-                line if line.starts_with("save-subscription ") => {
-                    let Some((index, payload)) = line["save-subscription ".len()..].split_once(' ')
-                    else {
+                line if line.starts_with("save-billing ") => {
+                    let Ok(record) = serde_json::from_str(&line["save-billing ".len()..]) else {
                         continue;
                     };
-                    let Ok(draft) = serde_json::from_str(payload) else {
-                        continue;
-                    };
-                    let index = if index == "new" {
-                        None
-                    } else if let Ok(index) = index.parse() {
-                        Some(index)
-                    } else {
-                        continue;
-                    };
-                    Action::Subscriptions(None, Some((index, draft)))
+                    Action::Subscriptions(None, Some(record))
                 }
                 line if line.starts_with("register-codex-profile ") => {
                     let Ok(profile) =
@@ -1143,15 +1116,8 @@ enum BenchmarkEvent {
     Plugins {
         status: serde_json::Value,
     },
-    TopUps {
-        accounts: Vec<top_ups::LedgerRow>,
-        expenses: [top_ups::Expense; 2],
-        error: Option<&'static str>,
-    },
-    Subscriptions {
-        rows: Vec<subscriptions::Row>,
-        monthly_usd: Option<f64>,
-        error: Option<&'static str>,
+    Billing {
+        report: billing::Report,
     },
     ShortcutRegistration {
         status: &'static str,
@@ -1270,9 +1236,6 @@ enum BenchmarkEvent {
         days: usize,
         codex: u128,
         claude: u128,
-    },
-    DashboardBilling {
-        summary: billing::Summary,
     },
     DashboardCalendar {
         presentation: billing_calendar::Presentation,
@@ -2505,23 +2468,26 @@ impl TrayApp {
         }
     }
 
-    fn top_up_usage_costs(&self, today: NaiveDate) -> [Option<f64>; 2] {
-        if today != Local::now().date_naive() || !self.usage_freshness().covers(Period::Month) {
-            return [None; 2];
-        }
+    fn billing_frame(&self) -> billing::Frame {
+        let day = Local::now().date_naive();
+        let fresh = self.usage_freshness();
         let usage = UsageView::current(
-            today,
+            day,
             self.snapshot.as_ref(),
             self.history.as_ref(),
             self.recent_models.as_ref(),
             self.lifetime.as_ref(),
         );
-        let (_, range) = usage.selected_range(Period::Month);
-        [Tool::Codex, Tool::Claude].map(|tool| {
-            let row = range.pricing?.tools.get(&tool).copied().unwrap_or_default();
-            (row.unpriced_tokens == 0 && row.cost_usd.is_finite() && row.cost_usd >= 0.0)
-                .then_some(row.cost_usd)
-        })
+        let month = fresh
+            .covers(Period::Month)
+            .then(|| usage.selected_range(Period::Month).1.pricing)
+            .flatten();
+        let year =
+            dashboard::verified_lifetime_overview(usage, fresh, self.lifetime_overview.as_deref())
+                .and_then(|lifetime| lifetime.year.as_ref());
+        let mut billing = self.billing.lock().expect("Billing");
+        billing.set_codex_account(self.codex_limits.verified_presentation_key(Utc::now()));
+        billing.frame(day, self.currency.billing_rates(), month, year)
     }
 
     fn open_plugin_settings(&mut self, ctx: &Context) {
@@ -3192,12 +3158,7 @@ impl TrayApp {
             let frame = self.prepare_trends(query, activity, model, error);
             self.dashboard_window.publish_trends(ctx, frame);
         } else if self.dashboard_window.showing_subscriptions() {
-            let day = Local::now().date_naive();
-            let frame = billing::Frame {
-                day,
-                rates: self.currency.billing_rates(),
-                costs: self.top_up_usage_costs(day),
-            };
+            let frame = self.billing_frame();
             self.dashboard_window.publish_subscriptions(ctx, frame);
         }
     }
@@ -4233,21 +4194,13 @@ impl eframe::App for TrayApp {
                     self.report_plugins_after_draw = true;
                 }
                 Action::PluginCommand(_) => {}
-                Action::Subscriptions(day, draft) => {
-                    self.billing
-                        .lock()
-                        .expect("Billing")
-                        .plans
-                        .benchmark(day, draft);
+                Action::Subscriptions(day, record) => {
+                    self.billing.lock().expect("Billing").replay(day, record);
                     self.set_page(Page::Subscriptions, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::TopUps(day, record) => {
-                    self.billing
-                        .lock()
-                        .expect("Billing")
-                        .top_ups
-                        .benchmark(day, record);
+                Action::TopUps(day) => {
+                    self.billing.lock().expect("Billing").replay(day, None);
                     self.set_page(Page::TopUps, ctx);
                     self.set_visible(ctx, true);
                 }
@@ -4374,7 +4327,7 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.skyline_command(ctx, control)
                 }
                 Action::DashboardCalendar(control) => {
-                    let today = self.billing.lock().expect("Billing").top_ups.today();
+                    let today = self.billing.lock().expect("Billing").today();
                     self.dashboard_window.calendar_control(ctx, today, control);
                 }
                 Action::DashboardBillingChart(control) => {
@@ -4609,17 +4562,21 @@ impl eframe::App for TrayApp {
         .then_some(self.period);
         let window_period = self.dashboard_window.local_accounting_period();
         let overview_ranges = [overview_period, window_period].into_iter().flatten();
+        // What usage was worth is priced for the month and the year.
+        let billing = self.dashboard_window.showing_subscriptions();
         self.collector.watch_model_counts(
             ModelWatch::Off
                 .with_recent(
                     overview_ranges
                         .clone()
-                        .any(|period| period != Period::AllTime),
+                        .any(|period| period != Period::AllTime)
+                        || billing,
                 )
                 .with_lifetime(
                     overview_ranges
                         .into_iter()
-                        .any(|period| period == Period::AllTime),
+                        .any(|period| period == Period::AllTime)
+                        || billing,
                 ),
         );
         let usage = || {
@@ -4784,20 +4741,15 @@ impl eframe::App for TrayApp {
                         self.projects_ui(ui);
                         return;
                     }
-                    Page::Subscriptions => {
-                        self.billing
-                            .lock()
-                            .expect("Billing")
-                            .plans
-                            .ui(ui, self.currency.billing_rates());
-                        return;
-                    }
-                    Page::TopUps => {
+                    Page::Subscriptions | Page::TopUps => {
+                        let kind = if self.page == Page::TopUps {
+                            subscriptions::Kind::TopUp
+                        } else {
+                            subscriptions::Kind::Subscription
+                        };
+                        let frame = self.billing_frame();
                         let mut billing = self.billing.lock().expect("Billing");
-                        let billing::Billing { plans, top_ups } = &mut *billing;
-                        let today = top_ups.today();
-                        let costs = self.top_up_usage_costs(today);
-                        top_ups.ui(ui, today, plans, self.currency.billing_rates(), costs);
+                        billing.page(ui, frame, kind);
                         return;
                     }
                     Page::Usage => (),

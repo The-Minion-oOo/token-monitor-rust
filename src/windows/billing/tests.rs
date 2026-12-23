@@ -1,0 +1,618 @@
+use super::super::collection_settings::tests::frame as draw;
+use super::super::subscriptions::tests::{day, older_plan, period, record, shared, top_ups};
+use super::super::{dashboard_attribution, model_settings};
+use super::*;
+use crate::usage::{Tool, parse_lifetime};
+use serde_json::json;
+use std::fs;
+use std::time::Instant;
+
+fn rates(directory: &Path) -> currency::BillingRates {
+    currency::Settings::open(directory).billing_rates()
+}
+
+fn save_shared(directory: &Path, records: Value) {
+    let document = json!({"version": 2, "updatedAt": "", "subscriptions": records});
+    fs::write(directory.join("billing.json"), document.to_string()).unwrap();
+}
+
+fn plan(id: &str, provider: &str, start: &str, amount: u64) -> Value {
+    shared(id, provider, json!([period("per_1", start, amount)]))
+}
+
+/// The overview for a day with these usage reports.
+fn overview(
+    billing: &mut Billing,
+    today: &str,
+    month: Option<&ModelReport>,
+    year: Option<&YearUsage>,
+) -> Overview {
+    billing.replay_day = Some(day(today));
+    let rates = rates(&billing.directory);
+    let key = Key {
+        revision: billing.revision,
+        today: day(today),
+        frame: billing.frame(day(today), rates, month, year),
+    };
+    Overview::new(billing.records(), &key)
+}
+
+#[test]
+fn older_files_stay_as_they_are_until_and_after_the_new_one_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let names = ["subscriptions.json", "top-ups.json"];
+    let files = [
+        json!([older_plan("codex", "Personal")]).to_string(),
+        json!([{"tool": "claude", "account": "Mine", "currency": "USD", "day": "2026-01-01",
+                "kind": "topUp", "hundredths": 500}])
+        .to_string(),
+    ];
+    for (name, file) in names.iter().zip(&files) {
+        fs::write(root.path().join(name), file).unwrap();
+    }
+    let unchanged = || {
+        for (name, file) in names.iter().zip(&files) {
+            assert_eq!(&fs::read_to_string(root.path().join(name)).unwrap(), file);
+        }
+    };
+    let mut billing = Billing::open(root.path());
+    assert_eq!(billing.records().len(), 2);
+    assert!(!root.path().join("billing.json").exists());
+    let shown = billing.records()[0].clone();
+    let mut edited = shown.clone();
+    edited.note = "Seat".into();
+    billing.put(Some(&shown), edited, false).unwrap();
+    unchanged();
+    let again = Billing::open(root.path());
+    assert_eq!(again.document, billing.document);
+    assert_eq!(again.records()[0].note, "Seat");
+    assert_eq!(again.records()[1].topped_up(), 500);
+}
+
+#[test]
+fn one_damaged_older_file_never_hides_the_other() {
+    let plans = json!([older_plan("codex", "Personal")]).to_string();
+    let ledger = json!([{"tool": "claude", "account": "Mine", "currency": "USD",
+        "day": "2026-01-01", "kind": "topUp", "hundredths": 500}])
+    .to_string();
+    let broken = ["", "{", "[{\"tool\": \"codex\"}]", "null, "];
+    for damaged in broken {
+        for (first, second, service) in [
+            (plans.as_str(), damaged, "codex"),
+            (damaged, ledger.as_str(), "claude"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let files = [("subscriptions.json", first), ("top-ups.json", second)];
+            for (name, file) in files {
+                fs::write(root.path().join(name), file).unwrap();
+            }
+            let mut billing = Billing::open(root.path());
+            assert_eq!(billing.records().len(), 1);
+            assert_eq!(billing.records()[0].provider, service);
+            assert_eq!(billing.problem, Some(DAMAGED));
+            // Saving now would leave the damaged file behind for good.
+            let added = record(plan("", "kimi", "2026-01-01", 100).tap_id("new"));
+            assert_eq!(billing.put(None, added, false), Err(DAMAGED));
+            let shown = billing.records()[0].clone();
+            assert_eq!(billing.delete(&shown), Err(DAMAGED));
+            assert_eq!(billing.records().len(), 1);
+            assert!(!root.path().join("billing.json").exists());
+            for (name, file) in files {
+                assert_eq!(fs::read_to_string(root.path().join(name)).unwrap(), file);
+            }
+            // Repaired on disk, it can be read again.
+            fs::write(root.path().join("subscriptions.json"), &plans).unwrap();
+            fs::write(root.path().join("top-ups.json"), &ledger).unwrap();
+            billing.reload();
+            assert_eq!((billing.records().len(), billing.problem), (2, None));
+        }
+    }
+}
+
+trait TapId {
+    fn tap_id(self, id: &str) -> Self;
+}
+
+impl TapId for Value {
+    fn tap_id(mut self, id: &str) -> Self {
+        self["id"] = json!(id);
+        self
+    }
+}
+
+#[test]
+fn damaged_and_newer_lists_are_never_written_over() {
+    let newer = json!({"version": 3, "subscriptions": []}).to_string();
+    for (file, problem) in [
+        ("{\"version\": 2", DAMAGED),
+        ("null", DAMAGED),
+        (&newer, NEWER),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("billing.json");
+        fs::write(&path, file).unwrap();
+        let mut billing = Billing::open(root.path());
+        assert_eq!(billing.problem, Some(problem));
+        let added = record(plan("a", "codex", "2026-01-01", 100));
+        assert_eq!(billing.put(None, added, false), Err(problem));
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
+        assert_eq!(
+            billing.settings_summary(rates(root.path()), Language::English),
+            "Unavailable"
+        );
+    }
+
+    // A file damaged while the app runs keeps what is on screen, and is left alone.
+    let root = tempfile::tempdir().unwrap();
+    save_shared(root.path(), json!([plan("a", "codex", "2026-01-01", 100)]));
+    let mut billing = Billing::open(root.path());
+    fs::write(root.path().join("billing.json"), "damaged").unwrap();
+    let shown = billing.records()[0].clone();
+    assert_eq!(billing.delete(&shown), Err(DAMAGED));
+    assert_eq!(billing.records(), [shown]);
+    let file = fs::read_to_string(root.path().join("billing.json")).unwrap();
+    assert_eq!(file, "damaged");
+}
+
+#[test]
+fn a_failed_save_keeps_the_records_and_what_was_typed() {
+    let root = tempfile::tempdir().unwrap();
+    // The folder can't be made because a file has its name.
+    let blocked = root.path().join("state");
+    let mut billing = Billing::open(&blocked);
+    fs::write(&blocked, "").unwrap();
+    let today = day("2026-01-10");
+    billing.editor = Some(Editor::add(Record::default(), today));
+    billing.owner = Some(ViewportId::ROOT);
+    let save = |billing: &mut Billing, record: Record| {
+        let outcome = Outcome::Save {
+            record: Box::new(record),
+            restyled: false,
+        };
+        billing.finish(&Context::default(), Some(outcome));
+    };
+    let added = record(plan("a", "codex", "2026-01-01", 100));
+    save(&mut billing, added.clone());
+    assert!(billing.records().is_empty());
+    let error = |billing: &Billing| billing.editor.as_ref().and_then(|e| e.error.clone());
+    assert!(error(&billing).is_some());
+    fs::remove_file(&blocked).unwrap();
+    save(&mut billing, added);
+    assert_eq!(billing.records().len(), 1);
+    assert!(billing.editor.is_none() && billing.owner.is_none());
+
+    // The same for a list that is already there.
+    let path = blocked.join("billing.json");
+    let before = fs::read(&path).unwrap();
+    let read_only = |on: bool| {
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(on);
+        fs::set_permissions(&path, permissions).unwrap();
+    };
+    read_only(true);
+    let shown = billing.records()[0].clone();
+    let result = billing.delete(&shown);
+    read_only(false);
+    assert_eq!(result, Err(WRITE_FAILED));
+    assert_eq!(billing.records(), [shown]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_change_made_elsewhere_is_never_written_over() {
+    let root = tempfile::tempdir().unwrap();
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2026-01-01", 100),
+            plan("b", "claude", "2026-01-01", 200),
+        ]),
+    );
+    let mut here = Billing::open(root.path());
+    let mut there = Billing::open(root.path());
+    let shown = here.records().to_vec();
+    let mut edited = shown[1].clone();
+    edited.note = "There".into();
+    there.put(Some(&shown[1]), edited, false).unwrap();
+
+    let mut mine = shown[0].clone();
+    mine.note = "Here".into();
+    assert_eq!(here.put(Some(&shown[0]), mine.clone(), false), Err(STALE));
+    // The list was read again, so the same change now joins the other one.
+    assert_eq!(here.records()[1].note, "There");
+    here.put(Some(&shown[0]), mine.clone(), false).unwrap();
+    let notes: Vec<_> = here.records().iter().map(|record| &record.note).collect();
+    assert_eq!(notes, ["Here", "There"]);
+
+    assert_eq!(here.put(Some(&shown[1]), mine, false), Err(CHANGED));
+    let current = here.records()[1].clone();
+    here.delete(&current).unwrap();
+    assert_eq!(here.delete(&current), Err(GONE));
+    assert!(here.document.updated_at > there.document.updated_at);
+}
+
+#[test]
+fn a_custom_service_looks_the_same_on_every_record() {
+    let root = tempfile::tempdir().unwrap();
+    let custom = |id: &str, color: &str| {
+        let mut value = plan(id, "custom", "2026-01-01", 100);
+        value["customName"] = json!("Midjourney");
+        value["customColor"] = json!(color);
+        record(value)
+    };
+    let mut billing = Billing::open(root.path());
+    billing.put(None, custom("a", "#10b981"), false).unwrap();
+    billing.put(None, custom("b", "#6366f1"), false).unwrap();
+    assert_eq!(billing.records()[1].custom_color, "#10b981");
+    let shown = billing.records()[1].clone();
+    let mut restyled = shown.clone();
+    restyled.custom_color = "#f43f5e".into();
+    billing.put(Some(&shown), restyled, true).unwrap();
+    assert_eq!(billing.records()[0].custom_color, "#f43f5e");
+}
+
+/// A lifetime report for three tools, all of it this year.
+fn lifetime() -> crate::usage::LifetimeReport {
+    let days = [
+        ("2026-01-05", "codex", "gpt-5.4", 0.1, true),
+        ("2026-01-05", "claude", "claude-opus-4-6", 0.7, true),
+        ("2026-02-03", "codex", "gpt-5.4", 0.2, true),
+        ("2026-02-03", "droid", "gpt-5.4", 12.345, true),
+        ("2026-02-10", "codex", "gpt-5.5", 40.05, true),
+        ("2026-02-10", "claude", "unknown-model", 0.0, false),
+    ];
+    let mut entries: Vec<Value> = Vec::new();
+    let mut contributions: Vec<Value> = Vec::new();
+    for (date, client, model, cost, priced) in days {
+        let tokens =
+            json!({"input": 100, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0});
+        let kind = if priced { "estimated" } else { "unpriced" };
+        let known = entries
+            .iter_mut()
+            .find(|entry| entry["client"] == client && entry["model"] == model);
+        if let Some(entry) = known {
+            entry["input"] = json!(entry["input"].as_u64().unwrap() + 100);
+            entry["cost"] = json!(entry["cost"].as_f64().unwrap() + cost);
+        } else {
+            let mut entry = tokens.clone();
+            entry["client"] = json!(client);
+            entry["model"] = json!(model);
+            entry["cost"] = json!(cost);
+            entries.push(entry);
+        }
+        let row = json!({
+            "client": client, "modelId": model, "cost": cost, "messages": 1,
+            "costProvenance": {"kind": kind}, "tokens": tokens
+        });
+        match contributions.last_mut() {
+            Some(day) if day["date"] == date => day["clients"].as_array_mut().unwrap().push(row),
+            _ => contributions.push(json!({"date": date, "clients": [row]})),
+        }
+    }
+    let models = json!({"groupBy": "client,model", "entries": entries}).to_string();
+    let graph = json!({ "contributions": contributions }).to_string();
+    parse_lifetime(models.as_bytes(), Some(graph.as_bytes()), day("2026-02-10")).unwrap()
+}
+
+#[test]
+fn usage_worth_equals_the_dashboard_cost_of_the_same_tool_and_period() {
+    let report = lifetime();
+    // What the Dashboard lists for each tool in this report.
+    let frame = dashboard_attribution::Frame::new(
+        Some(report.models.tool_totals()),
+        Some(&report.models),
+        &model_settings::Aliases::default(),
+    );
+    let shown = |tool: Tool| {
+        let row = frame.tools.iter().find(|row| row.tool == tool).unwrap();
+        (row.usage.cost.unwrap(), row.usage.unpriced > 0)
+    };
+    let root = tempfile::tempdir().unwrap();
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2025-12-01", 2000),
+            plan("b", "claude", "2025-12-01", 2000),
+            plan("c", "factory", "2025-12-01", 2000),
+        ]),
+    );
+    let mut billing = Billing::open(root.path());
+    let usage = report.overview.unwrap().year.unwrap();
+    let today = day("2026-02-10");
+    let years = summary::year_costs(billing.records(), today, &usage);
+    let summed = overview(
+        &mut billing,
+        "2026-02-10",
+        Some(&report.models),
+        Some(&usage),
+    );
+    let mut total = 0.0;
+    for (service, tool) in [
+        ("codex", Tool::Codex),
+        ("claude", Tool::Claude),
+        ("factory", Tool::Droid),
+    ] {
+        let (cost, partial) = shown(tool);
+        total += cost;
+        let group = summed.groups.iter().find(|group| group.key == service);
+        let month = group.unwrap().usage.unwrap();
+        assert_eq!((month.usd, month.partial), (cost, partial), "{service}");
+        let year = years[services::index(service).unwrap()];
+        assert!((year.usd - cost).abs() < 1e-9, "{service}");
+        assert_eq!(year.partial, partial, "{service}");
+    }
+    let year = summed.year_worth.unwrap();
+    assert!((year.usage.usd - total).abs() < 1e-9);
+    // One Claude model has no price, so the worth and its multiple say they are a minimum.
+    assert!(year.usage.partial && year.multiple_text().starts_with('≥'));
+    let month = summed.month_worth.unwrap();
+    assert!((month.usage.usd - total).abs() < 1e-9);
+    assert!((month.paid - 60.0).abs() < 1e-9);
+    // Three charges on December 1 were last year's. January and February are this year's.
+    assert_eq!(summed.paid_this_year, 120.0);
+    assert_eq!(summed.paid, 180.0);
+
+    // Usage from before the first payment is not something the plan paid for.
+    save_shared(root.path(), json!([plan("a", "codex", "2026-02-05", 2000)]));
+    billing.reload();
+    let later = summary::year_costs(billing.records(), today, &usage);
+    assert_eq!(later[services::index("codex").unwrap()].usd, 40.05);
+    // The sum is kept until the records, the day or the usage change.
+    billing.frame(today, rates(root.path()), None, Some(&usage));
+    let kept = billing.year.unwrap();
+    assert_eq!(kept.0, (billing.revision, today, usage.revision));
+    assert_eq!(kept.1, later);
+    // Without current reports there is no worth to show.
+    let unknown = overview(&mut billing, "2026-02-10", None, None);
+    assert!(unknown.month_worth.is_none() && unknown.year_worth.is_none());
+}
+
+#[test]
+fn currencies_are_converted_before_they_are_added() {
+    let root = tempfile::tempdir().unwrap();
+    let mut yearly = plan("a", "codex", "2026-01-01", 120_000);
+    let terms = &mut yearly["periods"][0];
+    terms["currency"] = json!("HKD");
+    terms["interval"] = json!("year");
+    let mut ledger = top_ups(
+        "c",
+        "deepseek",
+        json!([{"id": "t1", "date": "2026-01-05", "amountMinor": 300_000,
+                "creditAmountMinor": null, "creditCurrency": ""}]),
+    );
+    ledger["currency"] = json!("JPY");
+    save_shared(
+        root.path(),
+        json!([yearly, plan("b", "codex", "2026-01-01", 2000), ledger]),
+    );
+    let mut billing = Billing::open(root.path());
+    let rates = rates(root.path());
+    let hkd = rates.recorded_usd(120_000, "HKD").unwrap();
+    let jpy = rates.recorded_usd(300_000, "JPY").unwrap();
+    let summed = overview(&mut billing, "2026-01-20", None, None);
+    assert!((summed.monthly - (hkd / 12.0 + 20.0 + jpy)).abs() < 1e-9);
+    assert!((summed.paid - (hkd + 20.0 + jpy)).abs() < 1e-9);
+    // The top-ups were January's, the plans go on.
+    let next = overview(&mut billing, "2026-02-20", None, None);
+    assert!((next.monthly - (hkd / 12.0 + 20.0)).abs() < 1e-9);
+    assert!((next.paid - (hkd + 40.0 + jpy)).abs() < 1e-9);
+}
+
+#[test]
+fn an_unknown_currency_is_kept_and_leaves_totals_unavailable() {
+    let root = tempfile::tempdir().unwrap();
+    let mut unknown = plan("a", "codex", "2026-01-01", 1240);
+    unknown["periods"][0]["currency"] = json!("XYZ");
+    save_shared(
+        root.path(),
+        json!([unknown, plan("b", "claude", "2026-01-01", 2000)]),
+    );
+    let mut billing = Billing::open(root.path());
+    assert_eq!((billing.problem, billing.records().len()), (None, 2));
+    let summed = overview(&mut billing, "2026-01-20", None, None);
+    assert!(summed.monthly.is_nan() && summed.paid.is_nan() && summed.paid_this_year.is_nan());
+    let claude = summed.groups.iter().find(|group| group.key == "claude");
+    assert_eq!(claude.unwrap().monthly, 20.0);
+    let rates = rates(root.path());
+    assert_eq!(
+        billing.settings_summary(rates, Language::English),
+        "2 · Unavailable / mo"
+    );
+    let (_, details) = settings_text(
+        &Context::default(),
+        &billing.records()[0],
+        day("2026-01-20"),
+    );
+    assert_eq!(details, "12.40 XYZ / mo · renews 2026-02-01");
+}
+
+#[test]
+fn the_page_is_worked_out_once_and_then_rests() {
+    let root = tempfile::tempdir().unwrap();
+    let today = Local::now().date_naive();
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2020-01-01", 2000),
+            plan("b", "claude", "2020-01-02", 2000)
+        ]),
+    );
+    let mut billing = Billing::open(root.path());
+    let frame = billing.frame(today, rates(root.path()), None, None);
+    let mut view = DashboardView::default();
+    let ctx = Context::default();
+    let mut paint = |billing: &mut Billing, size: egui::Vec2| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            billing.dashboard(ui, frame, &mut view, false);
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&ViewportId::ROOT].repaint_delay
+    };
+    for width in [500.0, 1200.0] {
+        // Long enough for the scroll bars to fade in.
+        for _ in 0..30 {
+            paint(&mut billing, egui::vec2(width, 900.0));
+        }
+        let groups = billing.overview.as_ref().unwrap().1.groups.as_ptr();
+        let delay = paint(&mut billing, egui::vec2(width, 900.0));
+        assert_eq!(
+            delay,
+            std::time::Duration::MAX,
+            "{:?}",
+            ctx.repaint_causes()
+        );
+        let same = billing.overview.as_ref().unwrap().1.groups.as_ptr();
+        assert_eq!(groups, same);
+    }
+}
+
+#[test]
+fn a_service_card_opens_the_drawer_and_the_drawer_saves() {
+    let root = tempfile::tempdir().unwrap();
+    save_shared(root.path(), json!([plan("a", "codex", "2020-01-01", 2000)]));
+    let mut billing = Billing::open(root.path());
+    let frame = billing.frame(Local::now().date_naive(), rates(root.path()), None, None);
+    let mut view = DashboardView::default();
+    let mut click = |billing: &mut Billing, name: &str| {
+        draw(Some(name), |ui| {
+            billing.dashboard(ui, frame, &mut view, false);
+        });
+    };
+    let shown = billing.records()[0].clone();
+    billing.press(
+        &Context::default(),
+        Some(Press::Open(0)),
+        Kind::Subscription,
+    );
+    assert!(billing.plan_form_open());
+    click(&mut billing, "Edit");
+    assert_eq!(billing.editor.as_ref().unwrap().step(), Step::Form);
+    click(&mut billing, "Cancel");
+    assert_eq!(billing.editor.as_ref().unwrap().step(), Step::Summary);
+    click(&mut billing, "Stop renewing");
+    click(&mut billing, "Update subscription");
+    assert!(billing.editor.is_none());
+    let stopped = &Billing::open(root.path()).document.subscriptions[0];
+    assert_ne!(*stopped, shown);
+    assert_eq!(
+        stopped.status(Local::now().date_naive()),
+        Status::Cancelling
+    );
+    click(&mut billing, "Add subscription");
+    assert_eq!(billing.editor.as_ref().unwrap().step(), Step::Picker);
+    click(&mut billing, "Close");
+    assert!(!billing.plan_form_open());
+}
+
+#[test]
+fn settings_edit_one_plan_and_delete_on_the_second_click() {
+    let root = tempfile::tempdir().unwrap();
+    save_shared(
+        root.path(),
+        json!([
+            plan("a", "codex", "2026-01-31", 2000),
+            plan("b", "claude", "2026-01-31", 10_000),
+        ]),
+    );
+    let rates = rates(root.path());
+    let mut billing = Billing::open(root.path());
+    let click = |billing: &mut Billing, name: &str| {
+        draw(Some(name), |ui| billing.settings_ui(ui, rates));
+    };
+    let ids = |billing: &Billing| {
+        let records = Billing::open(&billing.directory);
+        let ids = records.records().iter().map(|record| record.id.clone());
+        ids.collect::<Vec<_>>()
+    };
+    click(&mut billing, "Edit");
+    assert!(billing.plan_form_open());
+    click(&mut billing, "Update subscription");
+    assert!(billing.editor.is_none() && billing.owner.is_none());
+
+    click(&mut billing, "Delete");
+    // The second half of a double-click does not delete, however slowly this test draws.
+    let armed = |billing: &mut Billing, since| {
+        billing.armed.0 = Some(("a".into(), since));
+    };
+    armed(
+        &mut billing,
+        Instant::now() + std::time::Duration::from_secs(5),
+    );
+    click(&mut billing, "Click again to delete");
+    assert_eq!(ids(&billing), ["a", "b"]);
+    let ago = |time| Instant::now().checked_sub(time).unwrap();
+    armed(
+        &mut billing,
+        ago(super::super::billing_editor::DELETE_CONFIRMATION),
+    );
+    click(&mut billing, "Delete");
+    assert_eq!(ids(&billing), ["a", "b"]);
+    armed(
+        &mut billing,
+        ago(super::super::billing_editor::DOUBLE_CLICK),
+    );
+    click(&mut billing, "Click again to delete");
+    assert_eq!(ids(&billing), ["b"]);
+}
+
+#[test]
+fn the_settings_summary_counts_active_records_and_drawing_saves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let rates = rates(root.path());
+    let show = |billing: &mut Billing| draw(None, |ui| billing.settings_ui(ui, rates));
+    let mut billing = Billing::open(root.path());
+    assert_eq!(
+        billing.settings_summary(rates, Language::English),
+        "None yet"
+    );
+    assert!(!show(&mut billing));
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+    let today = Local::now().date_naive();
+    let older = |account: &str, renews: bool| {
+        json!({
+            "tool": "codex", "account": account, "name": "", "currency": "USD",
+            "hundredths": 24000, "interval": "year", "count": 1,
+            "first_charge": "2020-01-15", "auto_renew": renews, "custom_date": null
+        })
+    };
+    let plans = json!([older("Active", true), older("Ended", false)]);
+    let ledger = json!([{
+        "tool": "claude", "account": "Personal", "currency": "USD",
+        "day": today, "kind": "topUp", "hundredths": 500
+    }]);
+    for (name, value) in [("subscriptions.json", &plans), ("top-ups.json", &ledger)] {
+        fs::write(root.path().join(name), value.to_string()).unwrap();
+    }
+    let mut billing = Billing::open(root.path());
+    assert_eq!(
+        billing.settings_summary(rates, Language::English),
+        "2 · $25.00 / mo"
+    );
+    assert!(!show(&mut billing));
+    assert!(!root.path().join("billing.json").exists());
+    assert!(draw(Some("Edit top-ups"), |ui| billing.settings_ui(ui, rates)));
+}
+
+#[test]
+fn a_row_in_settings_shows_the_plan_price_and_next_date() {
+    let ctx = Context::default();
+    let today = day("2026-02-10");
+    let mut value = plan("a", "codex", "2026-01-31", 2000);
+    value["customAccountName"] = json!("first.last@example.com");
+    let (title, details) = settings_text(&ctx, &record(value.clone()), today);
+    assert_eq!(title, "Codex · first.last@example.com");
+    assert_eq!(details, "$20.00 USD / mo · renews 2026-02-28");
+    let terms = &mut value["periods"][0];
+    terms["planName"] = json!("Plus");
+    terms["intervalCount"] = json!(3);
+    terms["autoRenew"] = json!(false);
+    limit_settings::tests::mask(&ctx);
+    let (title, details) = settings_text(&ctx, &record(value), today);
+    assert_eq!(title, "Codex · f***t@example.com");
+    assert_eq!(details, "Plus · $20.00 USD / 3 mo · ends 2026-04-30");
+}

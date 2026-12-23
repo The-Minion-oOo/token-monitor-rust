@@ -1,47 +1,639 @@
-use super::{
-    BenchmarkEvent,
-    billing_calendar::{Entry, Kind, Origin},
-    currency, emit_benchmark, limit_settings, profile_json,
-};
-use crate::desktop_locale::{self, Language, fill, phrase};
-use crate::desktop_look::rows::{frame, menu_with, note, switch_row, text_edit};
+//! Saved subscriptions and top-up ledgers, in the document Javis v0.109.0 shares through a Hub.
+
+use super::billing_services::{self as services, CUSTOM};
+use super::currency::BillingRates;
+use super::top_ups::{Balance, TopUp};
+use crate::profile_json;
 use crate::usage::Tool;
-use chrono::{Datelike, Local, Months, NaiveDate};
-use eframe::egui::{self, Ui};
+use chrono::{Datelike, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
 
 mod schedule;
-use schedule::{RenewalMove, Schedule};
+pub(super) use schedule::RenewalMove;
+use schedule::Schedule;
 
-const MAX_PLANS: usize = 64;
-pub(super) const MAX_PRICE: u64 = 999_999_999;
-const DELETE_CONFIRMATION: Duration = Duration::from_secs(4);
-/// A second click this soon belongs to a double-click.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+pub(super) const VERSION: u64 = 2;
+/// The largest amount JavaScript also reads exactly.
+const MAX_AMOUNT: u64 = 1 << 53;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Interval {
+pub(super) enum Interval {
+    #[default]
     Month,
     Year,
 }
 
-impl Interval {
-    fn name(self, count: u32) -> &'static str {
-        match (self, count) {
-            (Self::Month, 1) => "month",
-            (Self::Month, _) => "months",
-            (Self::Year, 1) => "year",
-            (Self::Year, _) => "years",
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    #[default]
+    Subscription,
+    TopUp,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum BindingMode {
+    None,
+    Account,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Binding {
+    pub profile_name: String,
+    pub account_key: String,
+    pub account_email: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Binding {
+    pub(super) fn is_empty(&self) -> bool {
+        [&self.profile_name, &self.account_key, &self.account_email]
+            .into_iter()
+            .all(String::is_empty)
+    }
+}
+
+/// What one plan costs and when it renews. A record repeats the terms of its latest plan.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Terms {
+    pub plan_name: String,
+    pub amount_minor: u64,
+    pub currency: String,
+    pub interval: Interval,
+    pub interval_count: u32,
+    pub end_date: Option<NaiveDate>,
+    pub auto_renew: bool,
+    pub next_renewal_override: Option<NaiveDate>,
+    /// Kept for moves saved before later renewals followed the moved date. Javis has no such field.
+    #[serde(skip_serializing_if = "RenewalMove::is_default")]
+    pub renewal_move: RenewalMove,
+}
+
+impl Default for Terms {
+    fn default() -> Self {
+        Self {
+            plan_name: String::new(),
+            amount_minor: 0,
+            currency: "USD".into(),
+            interval: Interval::Month,
+            interval_count: 1,
+            end_date: None,
+            auto_renew: true,
+            next_renewal_override: None,
+            renewal_move: RenewalMove::default(),
         }
     }
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+/// Any currency can be kept. One without a rate here leaves its totals unavailable.
+fn currency_code(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+impl Terms {
+    fn valid(&self) -> bool {
+        self.amount_minor <= MAX_AMOUNT
+            && currency_code(&self.currency)
+            && (1..=24).contains(&self.interval_count)
+    }
+
+    pub(super) fn months(&self) -> u32 {
+        match self.interval {
+            Interval::Month => self.interval_count,
+            Interval::Year => self.interval_count * 12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Period {
+    pub id: String,
+    pub start_date: NaiveDate,
+    #[serde(flatten)]
+    pub terms: Terms,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Period {
+    /// The day charges stop for good. The renewal that falls on it does not happen.
+    pub(super) fn stop(&self) -> Option<NaiveDate> {
+        self.terms.end_date.or_else(|| {
+            (!self.terms.auto_renew).then(|| {
+                self.start_date
+                    .checked_add_months(Months::new(self.terms.months()))
+                    .unwrap_or(NaiveDate::MAX)
+            })
+        })
+    }
+
+    /// A moved renewal. A stopping plan keeps one only before the end entered for it.
+    pub(super) fn moved(&self) -> Option<NaiveDate> {
+        let moved = self.terms.next_renewal_override?;
+        let counts = match self.stop() {
+            None => true,
+            Some(stop) => self.terms.end_date.is_some() && moved < stop,
+        };
+        (counts && moved > self.start_date).then_some(moved)
+    }
+
+    fn schedule(&self, stop: Option<NaiveDate>) -> Schedule {
+        Schedule::new(
+            self.start_date,
+            self.terms.months(),
+            stop,
+            self.moved(),
+            self.terms.renewal_move,
+        )
+    }
+
+    pub(super) fn charges(
+        &self,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> impl Iterator<Item = NaiveDate> + use<> {
+        self.schedule(self.stop()).between(from, through)
+    }
+
+    /// The next date on the schedule, even if the plan stops before it.
+    pub(super) fn renewal(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.schedule(None).first_on_or_after(today)
+    }
+}
+
+/// Where a record stands today, in the order a service lists its records.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Status {
+    Active,
+    TopUp,
+    Cancelling,
+    Scheduled,
+    Ended,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Record {
+    pub id: String,
+    pub provider: String,
+    pub custom_name: String,
+    pub custom_color: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_account_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_icon: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub custom_icon_monochrome: bool,
+    pub kind: Kind,
+    /// Records from before this field were always made for an account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_mode: Option<BindingMode>,
+    pub binding: Binding,
+    pub periods: Vec<Period>,
+    pub start_date: Option<NaiveDate>,
+    #[serde(flatten)]
+    pub terms: Terms,
+    /// Newest first.
+    pub top_ups: Vec<TopUp>,
+    /// Balances written down by hand. Javis reads them from the account instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub balances: Vec<Balance>,
+    pub note: String,
+    pub updated_at: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Record {
+    fn valid(&self) -> bool {
+        let dated = |day: &NaiveDate| (1..=9999).contains(&day.year());
+        !self.id.is_empty()
+            && !self.provider.is_empty()
+            && self.terms.valid()
+            && (self.kind == Kind::TopUp || !self.periods.is_empty() || self.start_date.is_some())
+            && self
+                .periods
+                .iter()
+                .all(|period| !period.id.is_empty() && period.terms.valid())
+            && self.top_ups.iter().all(|entry| {
+                entry.amount_minor <= MAX_AMOUNT
+                    && entry.credit_amount_minor.unwrap_or(0) <= MAX_AMOUNT
+                    && (entry.credit_currency.is_empty() || currency_code(&entry.credit_currency))
+            })
+            && self
+                .balances
+                .iter()
+                .all(|balance| balance.amount_minor <= MAX_AMOUNT)
+            && self
+                .periods
+                .iter()
+                .map(|period| &period.start_date)
+                .chain(&self.start_date)
+                .chain(self.top_ups.iter().map(|entry| &entry.date))
+                .chain(self.balances.iter().map(|balance| &balance.date))
+                .all(dated)
+    }
+
+    /// Orders plans and top-ups, ends each plan where the next one begins and repeats the latest
+    /// plan's terms on the record. Expects a valid record.
+    pub(super) fn settle(&mut self) {
+        if self.kind == Kind::TopUp {
+            self.top_ups.sort_by_key(|entry| Reverse(entry.date));
+            return;
+        }
+        if self.periods.is_empty()
+            && let Some(start_date) = self.start_date
+        {
+            self.periods.push(Period {
+                id: "per_1".into(),
+                start_date,
+                terms: self.terms.clone(),
+                extra: Map::new(),
+            });
+        }
+        self.periods.sort_by_key(|period| period.start_date);
+        for period in &mut self.periods {
+            let start = period.start_date;
+            period.terms.end_date = period.terms.end_date.filter(|end| *end > start);
+        }
+        for index in 1..self.periods.len() {
+            let next = self.periods[index].start_date;
+            let period = &mut self.periods[index - 1];
+            if period.stop().is_none_or(|stop| stop > next) {
+                let terms = &mut period.terms;
+                terms.end_date = Some(next);
+                terms.auto_renew = false;
+                terms.next_renewal_override = terms.next_renewal_override.filter(|day| *day < next);
+            }
+        }
+        if let Some(latest) = self.periods.last() {
+            self.terms = latest.terms.clone();
+            self.start_date = Some(latest.start_date);
+        }
+    }
+
+    pub(super) fn is_custom(&self) -> bool {
+        self.provider == CUSTOM
+    }
+
+    pub(super) fn bound(&self) -> bool {
+        !self.is_custom() && self.binding_mode != Some(BindingMode::None)
+    }
+
+    /// Custom services group by name, so two of them never share a card.
+    pub(super) fn service_key(&self) -> String {
+        if self.is_custom() {
+            format!("{CUSTOM}:{}", self.custom_name.trim().to_lowercase())
+        } else {
+            self.provider.clone()
+        }
+    }
+
+    /// The plan running today.
+    fn active(&self, today: NaiveDate) -> Option<usize> {
+        self.periods.iter().rposition(|period| {
+            period.start_date <= today && period.stop().is_none_or(|stop| stop > today)
+        })
+    }
+
+    /// The plan running today, or the next one to start, or the last one.
+    pub(super) fn current(&self, today: NaiveDate) -> Option<&Period> {
+        self.active(today)
+            .or_else(|| self.periods.iter().position(|next| next.start_date > today))
+            .map_or(self.periods.last(), |index| self.periods.get(index))
+    }
+
+    pub(super) fn scheduled_start(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.periods
+            .iter()
+            .map(|period| period.start_date)
+            .find(|start| *start > today)
+    }
+
+    /// Whether another plan starts the day this one stops, which is a switch and not an end.
+    fn handed_over(&self, period: &Period) -> Option<NaiveDate> {
+        let stop = period.stop()?;
+        self.periods
+            .iter()
+            .any(|next| !std::ptr::eq(next, period) && next.start_date == stop)
+            .then_some(stop)
+    }
+
+    pub(super) fn status(&self, today: NaiveDate) -> Status {
+        if self.kind == Kind::TopUp {
+            return Status::TopUp;
+        }
+        match self.active(today).map(|index| &self.periods[index]) {
+            Some(plan) if plan.stop().is_none() || self.handed_over(plan).is_some() => {
+                Status::Active
+            }
+            Some(_) => Status::Cancelling,
+            None if self.scheduled_start(today).is_some() => Status::Scheduled,
+            None => Status::Ended,
+        }
+    }
+
+    /// The next charge of a plan that renews or hands over to another.
+    pub(super) fn next_renewal(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let plan = self
+            .active(today)
+            .map_or(self.periods.last(), |index| self.periods.get(index))?;
+        if let Some(next) = self.handed_over(plan) {
+            return plan.renewal(today).filter(|day| *day < next).or(Some(next));
+        }
+        plan.renewal(today).filter(|_| plan.terms.auto_renew)
+    }
+
+    /// How long the current payment lasts.
+    pub(super) fn covered_until(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let plan = self
+            .active(today)
+            .map_or(self.periods.last(), |index| self.periods.get(index))?;
+        plan.stop()
+            .filter(|_| self.handed_over(plan).is_none())
+            .or_else(|| self.next_renewal(today))
+    }
+
+    /// The day the latest plan stops.
+    pub(super) fn ends(&self) -> Option<NaiveDate> {
+        self.periods.last()?.stop()
+    }
+
+    /// Days since the last payment and days in the cycle it paid for.
+    pub(super) fn cycle(&self, today: NaiveDate) -> Option<(i64, i64)> {
+        let plan = &self.periods[self.active(today)?];
+        let start = plan.charges(plan.start_date, today).last()?;
+        let from = if plan.renewal(today) == Some(today) {
+            today.succ_opt()?
+        } else {
+            today
+        };
+        let end = plan.stop().into_iter().chain(plan.renewal(from)).min()?;
+        let total = (end - start).num_days();
+        (total > 0).then(|| ((today - start).num_days().clamp(0, total), total))
+    }
+
+    /// The next payment on the schedule. A free cycle is not one.
+    pub(super) fn next_charge(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.periods
+            .iter()
+            .filter(|plan| plan.terms.amount_minor > 0)
+            .filter_map(|plan| plan.charges(today, NaiveDate::MAX).next())
+            .min()
+    }
+
+    /// The first day money went out.
+    pub(super) fn first_paid(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let plans = self
+            .periods
+            .iter()
+            .filter(|plan| {
+                plan.terms.amount_minor > 0 && plan.stop().is_none_or(|stop| stop > plan.start_date)
+            })
+            .map(|plan| plan.start_date);
+        self.top_ups
+            .iter()
+            .filter(|entry| entry.amount_minor > 0)
+            .map(|entry| entry.date)
+            .chain(plans)
+            .filter(|day| *day <= today)
+            .min()
+    }
+
+    /// What this record costs in the month of `today`: a plan's monthly share, or the top-ups made.
+    pub(super) fn monthly_usd(&self, today: NaiveDate, rates: BillingRates) -> f64 {
+        match self.status(today) {
+            Status::TopUp => usd(rates, self.topped_up_in_month(today), &self.terms.currency),
+            Status::Active | Status::Cancelling => {
+                self.current(today).map_or(0.0, |plan| plan.monthly(rates))
+            }
+            Status::Scheduled | Status::Ended => 0.0,
+        }
+    }
+}
+
+impl Period {
+    pub(super) fn monthly(&self, rates: BillingRates) -> f64 {
+        usd(rates, self.terms.amount_minor, &self.terms.currency) / f64::from(self.terms.months())
+    }
+}
+
+/// A recorded amount in USD. An amount without a rate makes every total it joins unavailable.
+pub(super) fn usd(rates: BillingRates, minor: u64, code: &str) -> f64 {
+    rates.recorded_usd(minor, code).unwrap_or(f64::NAN)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum EventKind {
+    Charge,
+    TopUp,
+    Ends,
+}
+
+/// One dated payment, or the day a plan runs out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Event {
+    pub day: NaiveDate,
+    pub kind: EventKind,
+    pub record: usize,
+    /// The plan or top-up in the record.
+    entry: usize,
+    pub amount: u64,
+    pub projected: bool,
+}
+
+impl Event {
+    pub(super) fn currency<'a>(&self, records: &'a [Record]) -> &'a str {
+        let record = &records[self.record];
+        match self.kind {
+            EventKind::TopUp => &record.terms.currency,
+            _ => &record.periods[self.entry].terms.currency,
+        }
+    }
+
+    pub(super) fn plan<'a>(&self, records: &'a [Record]) -> &'a str {
+        let record = &records[self.record];
+        match self.kind {
+            EventKind::TopUp => &record.terms.plan_name,
+            _ => &record.periods[self.entry].terms.plan_name,
+        }
+    }
+
+    pub(super) fn usd(&self, records: &[Record], rates: BillingRates) -> f64 {
+        usd(rates, self.amount, self.currency(records))
+    }
+}
+
+/// Every payment and end between two days, in date order. Past plans list only what was charged.
+pub(super) fn events(
+    records: &[Record],
+    from: NaiveDate,
+    through: NaiveDate,
+    today: NaiveDate,
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let event = |day, kind, entry, amount| Event {
+            day,
+            kind,
+            record: index,
+            entry,
+            amount,
+            projected: kind != EventKind::TopUp && day > today,
+        };
+        for (entry, top_up) in record.top_ups.iter().enumerate() {
+            if (from..=through).contains(&top_up.date) {
+                events.push(event(
+                    top_up.date,
+                    EventKind::TopUp,
+                    entry,
+                    top_up.amount_minor,
+                ));
+            }
+        }
+        let active = record.active(today);
+        for (entry, plan) in record.periods.iter().enumerate() {
+            let project = active == Some(entry) || plan.start_date > today;
+            let last = if project { through } else { through.min(today) };
+            events.extend(
+                plan.charges(from, last)
+                    .map(|day| event(day, EventKind::Charge, entry, plan.terms.amount_minor)),
+            );
+            if let Some(stop) = plan.stop().filter(|stop| {
+                project
+                    && *stop > today
+                    && (from..=through).contains(stop)
+                    && record.handed_over(plan).is_none()
+            }) {
+                events.push(event(stop, EventKind::Ends, entry, 0));
+            }
+        }
+    }
+    events.sort_by_cached_key(|event| (event.day, records[event.record].service_key()));
+    events
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Document {
+    version: u64,
+    #[serde(default)]
+    pub updated_at: String,
+    pub subscriptions: Vec<Record>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Unreadable {
+    Damaged,
+    Newer,
+}
+
+impl Document {
+    pub(super) fn new(subscriptions: Vec<Record>) -> Self {
+        Self {
+            version: VERSION,
+            updated_at: String::new(),
+            subscriptions,
+            extra: Map::new(),
+        }
+    }
+
+    /// Reads a saved or shared document. Nothing is dropped: one bad record refuses the whole list,
+    /// so that saving can't erase it.
+    pub(super) fn parse(value: Value) -> Result<Self, Unreadable> {
+        if value["version"]
+            .as_u64()
+            .is_some_and(|saved| saved > VERSION)
+        {
+            return Err(Unreadable::Newer);
+        }
+        let mut document: Self = serde_json::from_value(value).map_err(|_| Unreadable::Damaged)?;
+        let mut ids = BTreeSet::new();
+        for record in &mut document.subscriptions {
+            if !record.valid() || !ids.insert(record.id.clone()) {
+                return Err(Unreadable::Damaged);
+            }
+            record.settle();
+        }
+        document.version = VERSION;
+        Ok(document)
+    }
+
+    /// The list from before plans and top-ups shared one file, read without changing either.
+    /// A file that can't be read leaves the other one listed. Also says whether both could be.
+    pub(super) fn import(directory: &Path) -> (Self, bool) {
+        let files = [
+            import_plans(&directory.join("subscriptions.json")),
+            super::top_ups::import(&directory.join("top-ups.json")),
+        ];
+        let mut complete = true;
+        let mut ids = BTreeSet::new();
+        let mut records = Vec::new();
+        for file in files {
+            let file = file.ok().filter(|file| file.iter().all(Record::valid));
+            complete &= file.is_some();
+            for mut record in file.unwrap_or_default() {
+                record.settle();
+                while !ids.insert(record.id.clone()) {
+                    record.id.push('b');
+                }
+                records.push(record);
+            }
+        }
+        (Self::new(records), complete)
+    }
+}
+
+/// An unbound record for an account label from the older files. The same label gives the same id.
+pub(super) fn imported(prefix: &str, tool: Tool, account: &str, currency: &str) -> Record {
+    let mut hash = Sha256::new();
+    for part in [tool.id(), &account.to_lowercase(), currency] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    let mut record = Record {
+        id: format!("{prefix}_{}", &format!("{:x}", hash.finalize())[..16]),
+        provider: CUSTOM.into(),
+        custom_account_name: account.to_owned(),
+        binding_mode: Some(BindingMode::None),
+        terms: Terms {
+            currency: currency.to_owned(),
+            ..Terms::default()
+        },
+        ..Record::default()
+    };
+    match services::for_tool(tool) {
+        Some(index) => record.provider = services::SERVICES[index].0.into(),
+        None => record.custom_name = tool.name().into(),
+    }
+    record
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Plan {
+struct SavedPlan {
     tool: Tool,
     account: String,
     name: String,
@@ -52,110 +644,31 @@ struct Plan {
     first_charge: NaiveDate,
     auto_renew: bool,
     custom_date: Option<NaiveDate>,
-    #[serde(default, skip_serializing_if = "RenewalMove::is_one_off")]
+    #[serde(default = "RenewalMove::one_off")]
     renewal_move: RenewalMove,
 }
 
-impl Plan {
-    fn valid(&self) -> bool {
-        valid_label(&self.account, false)
-            && valid_label(&self.name, true)
-            && (1..=MAX_PRICE).contains(&self.hundredths)
-            && currency::price_digits(&self.currency)
-                .is_some_and(|digits| digits != 0 || self.hundredths.is_multiple_of(100))
-            && (1..=24).contains(&self.count)
-            && (1..=9999).contains(&self.first_charge.year())
-            && self
-                .custom_date
-                .is_none_or(|date| date > self.first_charge && date.year() <= 9999)
-    }
-
-    fn months(&self) -> u32 {
-        match self.interval {
-            Interval::Month => self.count,
-            Interval::Year => self.count * 12,
+fn import_plans(path: &Path) -> io::Result<Vec<Record>> {
+    let plans = profile_json::read::<Vec<SavedPlan>>(path)?;
+    let records = plans.into_iter().map(|plan| {
+        let moved = plan.custom_date.filter(|_| plan.auto_renew);
+        Record {
+            start_date: Some(plan.first_charge),
+            terms: Terms {
+                plan_name: plan.name,
+                amount_minor: plan.hundredths,
+                currency: plan.currency.clone(),
+                interval: plan.interval,
+                interval_count: plan.count,
+                end_date: plan.custom_date.filter(|_| !plan.auto_renew),
+                auto_renew: plan.auto_renew,
+                next_renewal_override: moved,
+                renewal_move: moved.map_or_else(RenewalMove::default, |_| plan.renewal_move),
+            },
+            ..imported("sub", plan.tool, &plan.account, &plan.currency)
         }
-    }
-
-    fn anchored(&self, elapsed_months: u32) -> Option<NaiveDate> {
-        self.first_charge
-            .checked_add_months(Months::new(elapsed_months))
-            .filter(|date| date.year() <= 9999)
-    }
-
-    fn renewal(&self, today: NaiveDate) -> Option<NaiveDate> {
-        if !self.auto_renew {
-            return None;
-        }
-        self.schedule().first_on_or_after(today)
-    }
-
-    fn schedule(&self) -> Schedule {
-        Schedule::new(
-            self.first_charge,
-            self.months(),
-            self.coverage_end(),
-            self.custom_date.filter(|_| self.auto_renew),
-            self.renewal_move,
-        )
-    }
-
-    fn coverage_end(&self) -> Option<NaiveDate> {
-        if self.auto_renew {
-            None
-        } else {
-            self.custom_date.or_else(|| self.anchored(self.months()))
-        }
-    }
-
-    fn active(&self, today: NaiveDate) -> bool {
-        self.first_charge <= today && self.coverage_end().is_none_or(|end| end > today)
-    }
-
-    fn title(&self, ctx: &egui::Context) -> String {
-        let account = limit_settings::account_label(ctx, &self.account);
-        format!("{} · {account}", self.tool.name())
-    }
-
-    fn label(&self, ctx: &egui::Context) -> String {
-        let title = self.title(ctx);
-        if self.name.is_empty() {
-            title
-        } else {
-            let name = limit_settings::account_label(ctx, &self.name);
-            format!("{title} · {name}")
-        }
-    }
-
-    /// The plan, its price and the next date, as in "Plus · $20.00 USD / mo · renews 2026-03-31".
-    fn details(&self, ctx: &egui::Context, language: Language, today: NaiveDate) -> String {
-        let price = currency::recorded_price(&self.currency, self.hundredths);
-        let unit = match self.interval {
-            Interval::Month => language.phrase("mo"),
-            Interval::Year => language.phrase("yr"),
-        };
-        let every = match &self.count {
-            1 => unit.to_owned(),
-            count => language.fill("{count} {unit}", &[("count", count), ("unit", &unit)]),
-        };
-        let mut parts = Vec::new();
-        if !self.name.is_empty() {
-            parts.push(limit_settings::account_label(ctx, &self.name).into_owned());
-        }
-        parts.push(format!("{price} / {every}"));
-        if let Some(renewal) = self.renewal(today) {
-            parts.push(language.fill("renews {date}", &[("date", &renewal)]));
-        } else if let Some(end) = self.coverage_end() {
-            parts.push(language.fill("ends {date}", &[("date", &end)]));
-        }
-        parts.join(" · ")
-    }
-}
-
-pub(super) fn valid_label(label: &str, optional: bool) -> bool {
-    (optional || !label.trim().is_empty())
-        && label.chars().count() <= 64
-        && !label.chars().any(char::is_control)
+    });
+    Ok(records.collect())
 }
 
 pub(super) fn amount(input: &str, digits: u32) -> Option<u64> {
@@ -175,25 +688,17 @@ pub(super) fn amount(input: &str, digits: u32) -> Option<u64> {
     } else {
         whole.parse::<u64>().ok()?
     };
-    let fraction = if fraction.is_empty() {
-        0
-    } else {
-        fraction.parse::<u64>().ok()?
-    };
-    let fraction = if input
-        .split_once('.')
-        .is_some_and(|(_, fraction)| fraction.len() == 1)
-    {
-        fraction * 10
-    } else {
-        fraction
-    };
-    let hundredths = whole.checked_mul(100)?.checked_add(fraction)?;
-    (hundredths <= MAX_PRICE).then_some(hundredths)
+    let minor = format!("{fraction:0<2}").parse::<u64>().ok()?;
+    let hundredths = whole.checked_mul(100)?.checked_add(minor)?;
+    (hundredths <= MAX_AMOUNT).then_some(hundredths)
 }
 
-fn price(input: &str, digits: u32) -> Option<u64> {
-    amount(input, digits).filter(|value| *value > 0)
+/// The amount as it is typed.
+pub(super) fn amount_text(hundredths: u64) -> String {
+    match hundredths % 100 {
+        0 => (hundredths / 100).to_string(),
+        fraction => format!("{}.{fraction:02}", hundredths / 100),
+    }
 }
 
 pub(super) fn date(input: &str) -> Option<NaiveDate> {
@@ -202,972 +707,6 @@ pub(super) fn date(input: &str) -> Option<NaiveDate> {
     (input.len() == 10 && date.year() > 0 && date.to_string() == input).then_some(date)
 }
 
-#[derive(Deserialize)]
-pub(super) struct Draft {
-    tool: Tool,
-    account: String,
-    name: String,
-    currency: String,
-    price: String,
-    interval: Interval,
-    count: u32,
-    first_charge: String,
-    auto_renew: bool,
-    custom_date: String,
-    #[serde(default)]
-    renewal_move: RenewalMove,
-}
-
-impl Draft {
-    fn new() -> Self {
-        Self {
-            tool: Tool::Codex,
-            account: String::new(),
-            name: String::new(),
-            currency: "USD".into(),
-            price: String::new(),
-            interval: Interval::Month,
-            count: 1,
-            first_charge: String::new(),
-            auto_renew: true,
-            custom_date: String::new(),
-            renewal_move: RenewalMove::Reanchor,
-        }
-    }
-
-    fn from_plan(plan: &Plan) -> Self {
-        let price = if currency::price_digits(&plan.currency) == Some(0) {
-            (plan.hundredths / 100).to_string()
-        } else {
-            format!("{}.{:02}", plan.hundredths / 100, plan.hundredths % 100)
-        };
-        Self {
-            tool: plan.tool,
-            account: plan.account.clone(),
-            name: plan.name.clone(),
-            currency: plan.currency.clone(),
-            price,
-            interval: plan.interval,
-            count: plan.count,
-            first_charge: plan.first_charge.to_string(),
-            auto_renew: plan.auto_renew,
-            custom_date: plan
-                .custom_date
-                .map_or_else(String::new, |date| date.to_string()),
-            renewal_move: plan
-                .custom_date
-                .filter(|_| plan.auto_renew)
-                .map_or(RenewalMove::Reanchor, |_| plan.renewal_move),
-        }
-    }
-
-    fn plan(&self, today: NaiveDate) -> Result<Plan, &'static str> {
-        let digits = currency::price_digits(&self.currency).ok_or("Choose a billing currency.")?;
-        let hundredths = price(&self.price, digits).ok_or(if digits == 0 {
-            "Enter a whole-number amount for this currency."
-        } else {
-            "Enter the amount you pay, with up to two decimal places."
-        })?;
-        let first_charge =
-            date(&self.first_charge).ok_or("Enter the date of the first charge as YYYY-MM-DD.")?;
-        if first_charge > today {
-            return Err("That date is in the future. Enter the date it actually happened.");
-        }
-        let custom_date = if self.custom_date.trim().is_empty() {
-            None
-        } else {
-            let date = date(&self.custom_date).ok_or("Enter the date as YYYY-MM-DD.")?;
-            if date <= first_charge {
-                return Err("That date has to fall after the first charge.");
-            }
-            Some(date)
-        };
-        let plan = Plan {
-            tool: self.tool,
-            name: self.name.trim().into(),
-            account: self.account.trim().into(),
-            currency: self.currency.clone(),
-            hundredths,
-            interval: self.interval,
-            count: self.count,
-            first_charge,
-            auto_renew: self.auto_renew,
-            custom_date,
-            renewal_move: if self.auto_renew && custom_date.is_some() {
-                self.renewal_move
-            } else {
-                RenewalMove::OneOff
-            },
-        };
-        if !plan.valid() {
-            return Err("Enter an account and an interval from 1 to 24.");
-        }
-        Ok(plan)
-    }
-
-    fn ui(&mut self, ui: &mut Ui) {
-        menu_with(ui, "Provider", self.tool.name(), |ui| {
-            for tool in [Tool::Codex, Tool::Claude] {
-                ui.selectable_value(&mut self.tool, tool, tool.name());
-            }
-        });
-        text(ui, "Account", &mut self.account, 64);
-        hinted(ui, "Plan name", &mut self.name, 64, "optional, e.g. Plus");
-        hinted(ui, "Amount", &mut self.price, 32, "0.00");
-        let currency = self.currency.clone();
-        menu_with(ui, "Currency", &currency, |ui| {
-            for code in currency::codes() {
-                ui.selectable_value(&mut self.currency, code.into(), code);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label(phrase(ui, "Interval"));
-            ui.add(egui::DragValue::new(&mut self.count).range(1..=24))
-                .labelled_by(label.id);
-            ui.selectable_value(&mut self.interval, Interval::Month, phrase(ui, "Month"));
-            ui.selectable_value(&mut self.interval, Interval::Year, phrase(ui, "Year"));
-        });
-        hinted(ui, "First charge", &mut self.first_charge, 10, "YYYY-MM-DD");
-        note(
-            ui,
-            "The date money first left your account. A free trial start does not count.",
-        );
-        if switch_row(ui, "Auto-renews", &mut self.auto_renew) {
-            self.custom_date.clear();
-        }
-        let (label, help) = if self.auto_renew {
-            (
-                "Next charge",
-                "Leave empty to work it out from the first charge. Set it only when a trial, plan change or promotion shifted the date once.",
-            )
-        } else {
-            (
-                "Valid until",
-                "The day the plan runs out. Leave empty for one period after the first charge.",
-            )
-        };
-        hinted(ui, label, &mut self.custom_date, 10, "YYYY-MM-DD");
-        note(ui, help);
-        if self.auto_renew && !self.custom_date.trim().is_empty() {
-            let mut reanchor = self.renewal_move == RenewalMove::Reanchor;
-            if ui
-                .checkbox(
-                    &mut reanchor,
-                    phrase(ui, "Use this date for later renewals"),
-                )
-                .changed()
-            {
-                self.renewal_move = if reanchor {
-                    RenewalMove::Reanchor
-                } else {
-                    RenewalMove::OneOff
-                };
-            }
-        }
-    }
-}
-
-pub(super) fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
-    hinted(ui, name, value, length, "");
-}
-
-fn hinted(ui: &mut Ui, name: &str, value: &mut String, length: usize, hint: &str) {
-    let label = ui.label(phrase(ui, name));
-    ui.add(
-        text_edit(value)
-            .char_limit(length)
-            .hint_text(phrase(ui, hint)),
-    )
-    .labelled_by(label.id);
-}
-
-#[derive(Serialize)]
-pub(super) struct Row {
-    pub tool: Tool,
-    pub account: String,
-    pub price: String,
-    pub next_renewal: Option<NaiveDate>,
-    pub ends: Option<NaiveDate>,
-}
-
-pub(super) struct Subscriptions {
-    path: PathBuf,
-    plans: Vec<Plan>,
-    readable: bool,
-    editor: Option<(Option<usize>, Draft)>,
-    remove: Option<usize>,
-    /// The row in Settings whose delete button waits for a second click.
-    armed: Option<(usize, Instant)>,
-    owner: Option<egui::ViewportId>,
-    message: Option<&'static str>,
-    reload_needed: bool,
-    benchmark_day: Option<NaiveDate>,
-    benchmark_pending: bool,
-}
-
-impl Subscriptions {
-    pub fn open(directory: &Path) -> Self {
-        let path = directory.join("subscriptions.json");
-        let read = Self::read(&path);
-        let readable = read.is_ok();
-        Self {
-            path,
-            plans: read.unwrap_or_default(),
-            readable,
-            editor: None,
-            remove: None,
-            armed: None,
-            owner: None,
-            message: (!readable).then_some("Could not read the saved subscriptions."),
-            reload_needed: !readable,
-            benchmark_day: None,
-            benchmark_pending: false,
-        }
-    }
-
-    fn read(path: &Path) -> std::io::Result<Vec<Plan>> {
-        profile_json::read::<Vec<Plan>>(path).and_then(|plans| {
-            if plans.len() > MAX_PLANS || plans.iter().any(|plan| !plan.valid()) {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            Ok(plans)
-        })
-    }
-
-    fn today(&self) -> NaiveDate {
-        self.benchmark_day
-            .unwrap_or_else(|| Local::now().date_naive())
-    }
-
-    fn persist(&mut self, plans: Vec<Plan>) -> Result<(), &'static str> {
-        if !self.readable {
-            return Err("The saved subscriptions need to be readable before changes can be saved.");
-        }
-        let saved = Self::read(&self.path).map_err(|_| {
-            self.reload_needed = true;
-            "Could not read subscriptions on disk. Reload saved plans before trying again."
-        })?;
-        if self.plans != saved {
-            self.reload_needed = true;
-            return Err(
-                "Subscriptions changed on disk. Cancel this change and reload the saved plans.",
-            );
-        }
-        profile_json::write(&self.path, &plans).map_err(|_| "Could not save the subscriptions.")?;
-        self.plans = plans;
-        self.armed = None;
-        Ok(())
-    }
-
-    pub fn save(&mut self, index: Option<usize>, draft: &Draft) -> Result<(), &'static str> {
-        let plan = draft.plan(self.today())?;
-        if self.plans.iter().enumerate().any(|(i, existing)| {
-            Some(i) != index
-                && existing.tool == plan.tool
-                && existing.account.eq_ignore_ascii_case(&plan.account)
-        }) {
-            return Err("This account already has a record. Edit that one instead.");
-        }
-        let mut plans = self.plans.clone();
-        if let Some(index) = index {
-            *plans
-                .get_mut(index)
-                .ok_or("The subscription could not be found.")? = plan;
-        } else {
-            if plans.len() >= MAX_PLANS {
-                return Err("You can save up to 64 subscriptions.");
-            }
-            plans.push(plan);
-        }
-        self.persist(plans)
-    }
-
-    fn delete(&mut self, index: usize) -> Result<(), &'static str> {
-        let mut plans = self.plans.clone();
-        if index >= plans.len() {
-            return Err("The subscription could not be found.");
-        }
-        plans.remove(index);
-        self.persist(plans)
-    }
-
-    pub fn monthly_usd(
-        &self,
-        today: NaiveDate,
-        settings: currency::BillingRates,
-        provider: Option<Tool>,
-    ) -> Option<f64> {
-        if !self.readable || self.reload_needed {
-            return None;
-        }
-        self.plans
-            .iter()
-            .filter(|plan| plan.active(today) && provider.is_none_or(|tool| plan.tool == tool))
-            .try_fold(0.0, |total, plan| {
-                let next = total
-                    + settings.recorded_usd(plan.hundredths, &plan.currency)?
-                        / f64::from(plan.months());
-                next.is_finite().then_some(next)
-            })
-    }
-
-    pub(super) fn calendar_entries(
-        &self,
-        start: NaiveDate,
-        end: NaiveDate,
-        today: NaiveDate,
-        upcoming: bool,
-    ) -> Option<Vec<Entry<'_>>> {
-        if !self.readable || self.reload_needed {
-            return None;
-        }
-        let mut entries = Vec::new();
-        for (index, plan) in self.plans.iter().enumerate() {
-            let current = plan.active(today) || plan.first_charge > today;
-            let last = if current { end } else { end.min(today) };
-            let entry = |day, kind| Entry {
-                day,
-                kind,
-                origin: Origin::Plan(index),
-                tool: plan.tool,
-                label: if plan.name.is_empty() {
-                    &plan.account
-                } else {
-                    &plan.name
-                },
-                currency: &plan.currency,
-                amount: if kind == Kind::Ends {
-                    0
-                } else {
-                    plan.hundredths
-                },
-                projected: day > today,
-            };
-            let mut charges = plan
-                .schedule()
-                .between(start, last)
-                .map(|day| entry(day, Kind::Charge));
-            let stop = plan
-                .coverage_end()
-                .filter(|&stop| current && stop > today && (start..=end).contains(&stop));
-            if upcoming {
-                entries.extend(
-                    charges
-                        .next()
-                        .or_else(|| stop.map(|day| entry(day, Kind::Ends))),
-                );
-            } else {
-                entries.extend(charges);
-                entries.extend(stop.map(|day| entry(day, Kind::Ends)));
-            }
-        }
-        Some(entries)
-    }
-
-    pub(super) fn first_payment(&self, today: NaiveDate) -> Option<NaiveDate> {
-        self.plans
-            .iter()
-            .map(|plan| plan.first_charge)
-            .filter(|&day| day <= today)
-            .min()
-    }
-
-    pub(super) fn amortized_costs(
-        &self,
-        rates: currency::BillingRates,
-    ) -> Option<impl Iterator<Item = Option<super::billing_history::PlanCost>>> {
-        (self.readable && !self.reload_needed).then(|| {
-            self.plans.iter().map(move |plan| {
-                Some(super::billing_history::PlanCost {
-                    tool: plan.tool,
-                    first: plan.first_charge,
-                    end: plan.coverage_end(),
-                    monthly: rates.recorded_usd(plan.hundredths, &plan.currency)?
-                        / f64::from(plan.months()),
-                })
-            })
-        })
-    }
-
-    pub(super) fn edit_calendar_entry(&mut self, index: usize, ctx: &egui::Context) -> bool {
-        let viewport = ctx.viewport_id();
-        let Some(plan) = self
-            .plans
-            .get(index)
-            .filter(|_| self.owner.is_none_or(|owner| owner == viewport))
-        else {
-            return false;
-        };
-        self.owner = Some(viewport);
-        self.editor = Some((Some(index), Draft::from_plan(plan)));
-        self.remove = None;
-        self.message = None;
-        super::billing::repaint(ctx);
-        true
-    }
-
-    pub fn benchmark(&mut self, day: Option<NaiveDate>, item: Option<(Option<usize>, Draft)>) {
-        if let Some(day) = day {
-            self.benchmark_day = Some(day);
-        }
-        if let Some((index, item)) = item {
-            self.message = self.save(index, &item).err();
-        }
-        self.benchmark_pending = true;
-    }
-
-    pub fn ui(&mut self, ui: &mut Ui, settings: currency::BillingRates) {
-        let viewport = ui.ctx().viewport_id();
-        let owner = self.owner;
-        let can_edit = self.owner.is_none_or(|owner| owner == viewport);
-        if !can_edit {
-            ui.small(phrase(ui, "An edit is open in the other window."));
-        }
-        let today = self.today();
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs(60));
-        ui.heading(phrase(ui, "Subscriptions"));
-        let monthly = self.monthly_usd(today, settings, None);
-        if self.readable {
-            let amount = monthly.map(|usd| settings.display().cost(usd, 0, 0));
-            ui.label(amount.map_or_else(
-                || phrase(ui, "Monthly equivalent unavailable").into(),
-                |amount| format!("{}  {amount}", phrase(ui, "Monthly equivalent")),
-            ));
-        }
-        self.problem_ui(ui, can_edit);
-        if self.editor.is_none()
-            && ui
-                .add_enabled(
-                    can_edit && self.readable,
-                    egui::Button::new(phrase(ui, "Add subscription")),
-                )
-                .clicked()
-        {
-            self.edit(viewport, None);
-        }
-        let mut edit = None;
-        egui::ScrollArea::vertical()
-            .id_salt("subscriptions")
-            .show(ui, |ui| {
-                if self.plans.is_empty() && self.editor.is_none() && self.readable {
-                    ui.label(phrase(ui, "No subscriptions yet"));
-                }
-                for (index, plan) in self.plans.iter().enumerate() {
-                    ui.separator();
-                    ui.label(plan.label(ui.ctx()));
-                    let value = currency::recorded_price(&plan.currency, plan.hundredths);
-                    let unit = phrase(ui, plan.interval.name(plan.count));
-                    let gaps: [(&str, &dyn std::fmt::Display); 3] =
-                        [("price", &value), ("count", &plan.count), ("unit", &unit)];
-                    ui.label(fill(ui, "{price} every {count} {unit}", &gaps));
-                    if let Some(renewal) = plan.renewal(today) {
-                        ui.label(format!("{} {renewal}", phrase(ui, "Next renewal")));
-                    } else if let Some(end) = plan.coverage_end() {
-                        let status = if plan.active(today) {
-                            "Coverage ends"
-                        } else {
-                            "Ended"
-                        };
-                        ui.label(format!("{} {end}", phrase(ui, status)));
-                    }
-                    ui.push_id(index, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(can_edit, egui::Button::new(phrase(ui, "Edit")))
-                                .clicked()
-                            {
-                                edit = Some(index);
-                            }
-                            if ui
-                                .add_enabled(can_edit, egui::Button::new(phrase(ui, "Remove")))
-                                .clicked()
-                            {
-                                self.owner = Some(viewport);
-                                self.editor = None;
-                                self.remove = Some(index);
-                            }
-                        });
-                    });
-                }
-            });
-        if edit.is_some() {
-            self.edit(viewport, edit);
-        }
-        if self.owner == Some(viewport) {
-            self.dialogs(ui);
-        }
-        self.release(ui.ctx(), owner);
-        if std::mem::take(&mut self.benchmark_pending) {
-            let rows = self
-                .plans
-                .iter()
-                .map(|plan| Row {
-                    tool: plan.tool,
-                    account: plan.account.clone(),
-                    price: currency::recorded_price(&plan.currency, plan.hundredths),
-                    next_renewal: plan.renewal(today),
-                    ends: plan.coverage_end(),
-                })
-                .collect();
-            emit_benchmark(BenchmarkEvent::Subscriptions {
-                rows,
-                monthly_usd: monthly,
-                error: self.message,
-            });
-        }
-    }
-
-    fn problem_ui(&mut self, ui: &mut Ui, can_edit: bool) {
-        if let Some(message) = self.message {
-            ui.label(phrase(ui, message));
-        }
-        if self.reload_needed
-            && can_edit
-            && self.editor.is_none()
-            && self.remove.is_none()
-            && ui
-                .button(phrase(ui, "Reload saved subscriptions"))
-                .clicked()
-        {
-            match Self::read(&self.path) {
-                Ok(plans) => {
-                    self.plans = plans;
-                    self.armed = None;
-                    self.readable = true;
-                    self.reload_needed = false;
-                    self.message = None;
-                    super::billing::repaint(ui.ctx());
-                }
-                Err(_) => self.message = Some("Could not read the saved subscriptions."),
-            }
-        }
-    }
-
-    /// Opens the editor for a saved plan, or for a new one.
-    fn edit(&mut self, viewport: egui::ViewportId, index: Option<usize>) {
-        let draft = index
-            .and_then(|index| self.plans.get(index))
-            .map_or_else(Draft::new, Draft::from_plan);
-        self.owner = Some(viewport);
-        self.editor = Some((index, draft));
-        self.remove = None;
-        self.message = None;
-    }
-
-    /// Lets the other window edit once nothing is open here.
-    fn release(&mut self, ctx: &egui::Context, previous: Option<egui::ViewportId>) {
-        if self.owner == Some(ctx.viewport_id()) && self.editor.is_none() && self.remove.is_none() {
-            self.owner = None;
-        }
-        if self.owner != previous {
-            super::billing::repaint(ctx);
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.readable && self.plans.is_empty()
-    }
-
-    pub(super) fn active_count(&self) -> usize {
-        let today = self.today();
-        self.plans.iter().filter(|plan| plan.active(today)).count()
-    }
-
-    /// The saved plans as rows in Settings, with the editor under the row it belongs to.
-    pub(super) fn settings_rows(&mut self, ui: &mut Ui) {
-        let viewport = ui.ctx().viewport_id();
-        let owner = self.owner;
-        let can_edit = owner.is_none_or(|owner| owner == viewport);
-        if !can_edit {
-            note(ui, "An edit is open in the other window.");
-        }
-        if self.editor.is_none() {
-            self.problem_ui(ui, can_edit);
-        }
-        self.armed = self
-            .armed
-            .filter(|(_, since)| since.elapsed() < DELETE_CONFIRMATION);
-        if self.armed.is_some() {
-            ui.ctx().request_repaint_after(DELETE_CONFIRMATION);
-        }
-        let today = self.today();
-        let mut edit = None;
-        let mut delete = None;
-        for index in 0..self.plans.len() {
-            let editing = matches!(self.editor, Some((Some(open), _)) if open == index);
-            let armed = self.armed.is_some_and(|(row, _)| row == index);
-            ui.push_id(index, |ui| {
-                frame(ui, |ui| {
-                    let plan = &self.plans[index];
-                    ui.label(plan.title(ui.ctx()));
-                    note(
-                        ui,
-                        plan.details(ui.ctx(), desktop_locale::language(ui), today),
-                    );
-                    ui.add_enabled_ui(can_edit, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .button(phrase(ui, if editing { "Cancel" } else { "Edit" }))
-                                .clicked()
-                            {
-                                edit = Some(index);
-                            }
-                            let label = if armed {
-                                "Click again to delete"
-                            } else {
-                                "Delete"
-                            };
-                            if ui.button(phrase(ui, label)).clicked() {
-                                delete = Some(index);
-                            }
-                        });
-                    });
-                    if editing {
-                        self.inline_editor(ui);
-                    }
-                })
-            });
-        }
-        if let Some(index) = edit {
-            if matches!(self.editor, Some((Some(open), _)) if open == index) {
-                self.cancel_edit();
-            } else {
-                self.edit(viewport, edit);
-            }
-        }
-        if let Some(index) = delete {
-            match self.armed {
-                Some((row, since)) if row == index => {
-                    if since.elapsed() >= DOUBLE_CLICK {
-                        self.armed = None;
-                        self.delete_row(index);
-                        super::billing::repaint(ui.ctx());
-                    }
-                }
-                _ => {
-                    self.armed = Some((index, Instant::now()));
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-        self.release(ui.ctx(), owner);
-    }
-
-    fn delete_row(&mut self, index: usize) {
-        self.message = self.delete(index).err();
-        if self.message.is_none()
-            && let Some((Some(open), _)) = &mut self.editor
-        {
-            if *open == index {
-                self.editor = None;
-            } else if *open > index {
-                *open -= 1;
-            }
-        }
-    }
-
-    /// The button that opens and closes the editor for a new plan in Settings.
-    pub(super) fn settings_add(&mut self, ui: &mut Ui) {
-        let viewport = ui.ctx().viewport_id();
-        let owner = self.owner;
-        let can_edit = self.readable && owner.is_none_or(|owner| owner == viewport);
-        let adding = matches!(self.editor, Some((None, _)));
-        let button = egui::Button::new(phrase(ui, "Add subscription")).selected(adding);
-        if ui.add_enabled(can_edit, button).clicked() {
-            if adding {
-                self.cancel_edit();
-            } else {
-                self.edit(viewport, None);
-            }
-        }
-        if can_edit && matches!(self.editor, Some((None, _))) {
-            self.inline_editor(ui);
-        }
-        self.release(ui.ctx(), owner);
-    }
-
-    fn inline_editor(&mut self, ui: &mut Ui) {
-        let Some((index, mut draft)) = self.editor.take() else {
-            return;
-        };
-        let (save, cancel) = frame(ui, |ui| {
-            draft.ui(ui);
-            if let Some(message) = self.message {
-                ui.colored_label(ui.visuals().error_fg_color, phrase(ui, message));
-            }
-            ui.horizontal_wrapped(|ui| {
-                let save = ui.button(phrase(ui, save_label(index))).clicked();
-                (
-                    save,
-                    index.is_some() && ui.button(phrase(ui, "Cancel")).clicked(),
-                )
-            })
-            .inner
-        });
-        self.finish_edit(ui.ctx(), index, draft, save, cancel);
-    }
-
-    fn finish_edit(
-        &mut self,
-        ctx: &egui::Context,
-        index: Option<usize>,
-        draft: Draft,
-        save: bool,
-        cancel: bool,
-    ) {
-        if save {
-            self.message = self.save(index, &draft).err();
-            super::billing::repaint(ctx);
-        }
-        if cancel {
-            self.cancel_edit();
-        } else if !save || self.message.is_some() {
-            self.editor = Some((index, draft));
-        }
-    }
-
-    fn cancel_edit(&mut self) {
-        self.editor = None;
-        if !self.reload_needed {
-            self.message = None;
-        }
-    }
-
-    pub(super) fn form_open(&self, viewport: egui::ViewportId) -> bool {
-        self.owner == Some(viewport) && self.editor.is_some()
-    }
-
-    pub(super) fn close_dialogs(&mut self, viewport: egui::ViewportId) -> bool {
-        self.armed = None;
-        if self.owner != Some(viewport) {
-            return false;
-        }
-        self.editor = None;
-        self.remove = None;
-        self.owner = None;
-        true
-    }
-
-    fn dialogs(&mut self, ui: &Ui) {
-        if let Some((index, mut draft)) = self.editor.take() {
-            let response =
-                egui::Modal::new(egui::Id::unique("subscription-editor")).show(ui.ctx(), |ui| {
-                    let title = if index.is_some() {
-                        "Edit subscription"
-                    } else {
-                        "Add subscription"
-                    };
-                    ui.heading(phrase(ui, title));
-                    egui::ScrollArea::vertical()
-                        .max_height((ui.ctx().viewport_rect().height() - 130.0).max(80.0))
-                        .show(ui, |ui| draft.ui(ui));
-                    if let Some(message) = self.message {
-                        ui.label(phrase(ui, message));
-                    }
-                    ui.horizontal(|ui| {
-                        (
-                            ui.button(phrase(ui, save_label(index))).clicked(),
-                            ui.button(phrase(ui, "Cancel")).clicked(),
-                        )
-                    })
-                    .inner
-                });
-            let (save, cancel) = response.inner;
-            self.finish_edit(ui.ctx(), index, draft, save, cancel);
-        } else if let Some(index) = self.remove {
-            let response =
-                egui::Modal::new(egui::Id::unique("subscription-remove")).show(ui.ctx(), |ui| {
-                    let plan = self.plans[index].label(ui.ctx());
-                    ui.label(fill(
-                        ui,
-                        "Remove the saved plan for {plan}?",
-                        &[("plan", &plan)],
-                    ));
-                    ui.horizontal(|ui| {
-                        (
-                            ui.button(phrase(ui, "Remove subscription")).clicked(),
-                            ui.button(phrase(ui, "Cancel")).clicked(),
-                        )
-                    })
-                    .inner
-                });
-            let (remove, cancel) = response.inner;
-            if remove {
-                self.message = self.delete(index).err();
-                super::billing::repaint(ui.ctx());
-            }
-            if remove || cancel {
-                self.remove = None;
-            }
-        }
-    }
-}
-
-fn save_label(index: Option<usize>) -> &'static str {
-    if index.is_some() {
-        "Update subscription"
-    } else {
-        "Save subscription"
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prices_are_exact_and_respect_currency_precision() {
-        assert_eq!(price(".05", 2), Some(5));
-        assert_eq!(price("123.4", 2), Some(12_340));
-        assert_eq!(price("1000", 0), Some(100_000));
-        for invalid in [
-            "",
-            ".",
-            "-1.00",
-            "5.999",
-            "9.99.1",
-            "18446744073709551616",
-            "0.00",
-        ] {
-            assert_eq!(price(invalid, 2), None);
-        }
-        assert_eq!(price("3000.01", 0), None);
-    }
-
-    #[test]
-    fn a_legacy_one_off_replaces_the_nearest_renewal_but_keeps_the_later_anchor() {
-        let feb = date("2026-02-28").unwrap();
-        let mut draft = Draft::new();
-        draft.first_charge = "2025-01-31".to_owned();
-        draft.custom_date = "2026-02-25".to_owned();
-        draft.renewal_move = RenewalMove::OneOff;
-        draft.account = "Personal".to_owned();
-        draft.price = "20".to_owned();
-        let plan = draft.plan(feb).unwrap();
-        assert_eq!(
-            plan.renewal(date("2026-02-24").unwrap()),
-            date("2026-02-25")
-        );
-        assert_eq!(plan.renewal(feb), date("2026-03-31"));
-        assert_eq!(
-            plan.renewal(date("2026-03-01").unwrap()),
-            date("2026-03-31")
-        );
-        draft.auto_renew = false;
-        let stopped = draft.plan(feb).unwrap();
-        assert_eq!(stopped.renewal(feb), None);
-        assert!(!stopped.active(feb));
-    }
-
-    fn draft(account: &str, price: &str) -> Draft {
-        Draft {
-            account: account.into(),
-            price: price.into(),
-            first_charge: "2026-01-31".into(),
-            ..Draft::new()
-        }
-    }
-
-    fn accounts(plans: &Subscriptions) -> Vec<(&str, u64)> {
-        plans
-            .plans
-            .iter()
-            .map(|plan| (plan.account.as_str(), plan.hundredths))
-            .collect()
-    }
-
-    #[test]
-    fn settings_edit_one_plan_and_delete_on_the_second_click() {
-        use super::super::collection_settings::tests::frame;
-
-        let root = tempfile::tempdir().unwrap();
-        let mut plans = Subscriptions::open(root.path());
-        plans.save(None, &draft("Personal", "20")).unwrap();
-        plans.save(None, &draft("Work", "100")).unwrap();
-        plans.save(None, &draft("Old", "5")).unwrap();
-        let click = |plans: &mut Subscriptions, name: &str| {
-            frame(Some(name), |ui| {
-                plans.settings_rows(ui);
-                plans.settings_add(ui);
-            });
-        };
-
-        click(&mut plans, "Edit");
-        plans.editor.as_mut().unwrap().1.price = "0".into();
-        click(&mut plans, "Update subscription");
-        assert!(plans.editor.is_some() && plans.message.is_some());
-        plans.editor.as_mut().unwrap().1.price = "25".into();
-        click(&mut plans, "Update subscription");
-        assert!(plans.editor.is_none() && plans.owner.is_none());
-        let edited = [("Personal", 2500), ("Work", 10_000), ("Old", 500)];
-        assert_eq!(accounts(&Subscriptions::open(root.path())), edited);
-
-        let wait = |plans: &mut Subscriptions, time| {
-            let (row, _) = plans.armed.unwrap();
-            plans.armed = Some((row, Instant::now().checked_sub(time).unwrap()));
-        };
-        assert!(!plans.form_open(egui::ViewportId::ROOT));
-        plans.edit(egui::ViewportId::ROOT, Some(1));
-        assert!(plans.form_open(egui::ViewportId::ROOT));
-        click(&mut plans, "Delete");
-        // The second half of a double-click does not delete, however slowly this test draws.
-        plans.armed = Some((0, Instant::now() + DOUBLE_CLICK));
-        click(&mut plans, "Click again to delete");
-        assert_eq!(accounts(&plans), edited);
-        wait(&mut plans, DOUBLE_CLICK);
-        click(&mut plans, "Click again to delete");
-        assert_eq!(accounts(&Subscriptions::open(root.path())), edited[1..]);
-        // The open editor follows its plan to the new position.
-        assert!(matches!(plans.editor, Some((Some(0), _))));
-        click(&mut plans, "Cancel");
-        assert!(plans.editor.is_none() && plans.owner.is_none());
-
-        click(&mut plans, "Delete");
-        wait(&mut plans, DELETE_CONFIRMATION);
-        click(&mut plans, "Delete");
-        assert_eq!(accounts(&plans).len(), 2);
-
-        // Removing a plan elsewhere moves the rows, so the button starts over.
-        assert!(plans.armed.is_some());
-        plans.delete(0).unwrap();
-        assert!(plans.armed.is_none());
-        click(&mut plans, "Delete");
-        profile_json::write(&plans.path, &Vec::<Plan>::new()).unwrap();
-        plans.reload_needed = true;
-        click(&mut plans, "Reload saved subscriptions");
-        assert!(plans.armed.is_none() && plans.plans.is_empty());
-    }
-
-    #[test]
-    fn a_row_shows_the_plan_price_and_next_date() {
-        let today = date("2026-02-10").unwrap();
-        let mut draft = draft("Personal", "20");
-        let ctx = egui::Context::default();
-        let details = |draft: &Draft| {
-            draft
-                .plan(today)
-                .unwrap()
-                .details(&ctx, Language::English, today)
-        };
-        assert_eq!(details(&draft), "$20.00 USD / mo · renews 2026-02-28");
-        draft.name = "Plus".into();
-        draft.count = 3;
-        draft.auto_renew = false;
-        assert_eq!(
-            details(&draft),
-            "Plus · $20.00 USD / 3 mo · ends 2026-04-30"
-        );
-        limit_settings::tests::mask(&ctx);
-        draft.name = "first.last@example.com".into();
-        assert!(details(&draft).starts_with("f***t@example.com · $20.00"));
-        let label = draft.plan(today).unwrap().label(&ctx);
-        assert_eq!(label, "Codex · Personal · f***t@example.com");
-        draft.first_charge = "2026-02-11".into();
-        assert!(
-            draft
-                .plan(today)
-                .is_err_and(|error| error.contains("future"))
-        );
-    }
-}
+#[path = "subscriptions/tests.rs"]
+pub(super) mod tests;

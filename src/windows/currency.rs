@@ -84,6 +84,19 @@ pub(super) fn recorded_price(code: &str, hundredths: u64) -> String {
     }
 }
 
+/// A recorded price as people say it, such as "$20", "$12.40" or "HK$1,389".
+pub(super) fn spoken_price(language: Language, code: &str, hundredths: u64) -> String {
+    let whole = language.count(hundredths / 100);
+    let fraction = match hundredths % 100 {
+        0 => String::new(),
+        fraction => language.decimal(format!(".{fraction:02}")),
+    };
+    match Currency::known(code) {
+        Some(currency) => format!("{}{whole}{fraction}", currency.symbol),
+        None => format!("{code} {whole}{fraction}"),
+    }
+}
+
 fn valid_rate(rate: f64) -> bool {
     rate.is_finite() && rate > 0.0
 }
@@ -151,6 +164,12 @@ impl Display {
             result.push_str(" (partial)");
         }
         result
+    }
+
+    /// A total for a headline: whole units with grouped thousands.
+    pub(super) fn whole_cost(self, language: Language, usd: f64) -> String {
+        let units = fixed(usd * self.rate, 0);
+        format!("{}{}", self.currency.symbol, language.count(units))
     }
 
     pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
