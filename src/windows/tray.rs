@@ -1214,6 +1214,7 @@ mod tests {
             day: Utc::now().date_naive(),
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         assert_eq!(
             rows(Some([0; Tool::ALL.len()]), Some(&report)),
@@ -1233,6 +1234,7 @@ mod tests {
             )]),
             day: report.day,
             models: BTreeMap::new(),
+            timing: None,
         };
         assert_eq!(
             rows(Some(crate::usage::core_counts(100, 0)), Some(&priced)),

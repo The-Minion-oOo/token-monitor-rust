@@ -5,8 +5,9 @@ pub(crate) use crate::scanner_report::{
     shared_model_label,
 };
 use crate::scanner_report::{
-    Contribution, Graph, SCANNER_ALIASES, ScannerModelReport, ScannerTokens, WindowBatch, add_cost,
-    read_matched_model_report, read_model_report, read_model_report_with_coverage, scanner_tool,
+    Contribution, Counters, Graph, Performance, SCANNER_ALIASES, ScannerModelReport, ScannerTokens,
+    WindowBatch, add_cost, read_matched_model_report, read_model_report,
+    read_model_report_with_coverage, scanner_tool,
 };
 mod agent_sources;
 mod amp_cache;
@@ -23,7 +24,7 @@ pub(crate) mod wsl;
 
 use crate::collection::Cadence;
 use crate::history::{self, DailyTotal, History, Store};
-use crate::live_rate::{Counters, ModelCounters};
+use crate::live_rate::ModelCounters;
 use crate::projects::{Project, ProjectRange, ProjectReport};
 use crate::session_history::{SessionIndex, SessionRange};
 use crate::transcripts::{self, TitleCache, Transcript, Turns};
@@ -205,36 +206,6 @@ struct ReportEntry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Performance {
-    timed_tokens: Option<u64>,
-    timed_output_tokens: Option<u64>,
-    timed_reasoning_tokens: Option<u64>,
-    total_duration_ms: Option<u64>,
-}
-
-impl Performance {
-    fn counters(&self, tool: Tool, tokens: Tokens) -> Option<Counters> {
-        let duration = self.total_duration_ms.filter(|duration| *duration > 0)?;
-        let timed = self.timed_tokens?;
-        let reasoning = if tool.additive_reasoning() {
-            self.timed_reasoning_tokens.unwrap_or(0)
-        } else {
-            0
-        };
-        let output = self.timed_output_tokens?.saturating_add(reasoning);
-        Some(Counters {
-            timed_tokens: timed.into(),
-            timed_output_tokens: output
-                .min(timed)
-                .min(tokens.output.saturating_add(tokens.reasoning))
-                .into(),
-            total_duration_ms: duration.into(),
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SessionTime {
     #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
@@ -253,6 +224,10 @@ impl ReportEntry {
             reasoning: self.reasoning,
         }
         .counts(self.client)
+    }
+
+    fn timed(&self, tokens: Tokens) -> Option<Counters> {
+        self.performance.as_ref()?.counters(self.client, tokens)
     }
 }
 
@@ -301,10 +276,7 @@ fn read_usage(
     for row in report.entries {
         let tokens = row.tokens()?;
         if let Some(counters) = counters.as_deref_mut()
-            && let Some(performance) = row
-                .performance
-                .as_ref()
-                .and_then(|value| value.counters(row.client, tokens))
+            && let Some(performance) = row.timed(tokens)
         {
             counters
                 .entry((row.client, row.client.model_label(&row.model).to_owned()))
@@ -3924,6 +3896,18 @@ mod tests {
                 total_duration_ms: 2000,
             }]
         );
+        // The report by model has the same timing, for the average of a range.
+        let models = br#"{"groupBy":"client,model","entries":[
+            {"client":"codex","model":"b","input":90,"output":30,"cacheRead":10,"cacheWrite":0,"reasoning":10,"cost":0,
+             "performance":{"timedTokens":70,"timedOutputTokens":25,"timedReasoningTokens":10,"totalDurationMs":2000}},
+            {"client":"codex","model":"c","input":2,"output":1,"cacheRead":3,"cacheWrite":0,"reasoning":0,"cost":0}
+        ]}"#;
+        let models = serde_json::from_slice(models).unwrap();
+        let (report, _) = read_model_report_with_coverage(models, [].iter(), day).unwrap();
+        let live = parse_report(data, day, false).unwrap().models.unwrap();
+        let timing = report.timing.unwrap();
+        assert_eq!((timing.timed_tokens, timing.total_duration_ms), (70, 2000));
+        assert_eq!(live.timing, report.timing);
         assert_eq!(usage.total, 366);
         assert_eq!(usage.sessions.len(), 2);
         assert_eq!(usage.sessions[0].tool, Tool::Codex);

@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Presentation};
 pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
+use super::motion;
 use super::tray::Presence;
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Language, Text};
@@ -41,6 +42,8 @@ struct CaptionPixels {
     controls: u16,
     height: u16,
     locked: bool,
+    /// The end of the title mark, which takes clicks while it has a rate to show.
+    mark: u16,
 }
 
 impl CaptionPixels {
@@ -48,7 +51,7 @@ impl CaptionPixels {
         Self {
             controls: (controls * pixels_per_point).ceil() as u16,
             height: (CAPTION_HEIGHT * pixels_per_point).ceil() as u16,
-            locked: false,
+            ..Self::default()
         }
     }
 
@@ -56,13 +59,15 @@ impl CaptionPixels {
         usize::from(self.controls)
             | (usize::from(self.height) << 16)
             | (usize::from(self.locked) << 32)
+            | (usize::from(self.mark) << 33)
     }
 
     fn unpack(data: usize) -> Self {
         Self {
             controls: data as u16,
             height: (data >> 16) as u16,
-            locked: data >> 32 != 0,
+            locked: (data >> 32) & 1 != 0,
+            mark: (data >> 33) as u16,
         }
     }
 }
@@ -85,6 +90,11 @@ pub(super) struct Chrome {
     caption: CaptionPixels,
     /// Whether the totals are live, for the dot beside the title mark.
     pub(super) connected: bool,
+    /// The average rate, which appears beside the title mark under the pointer.
+    pub(super) rate: Option<String>,
+    /// Whether the mark was clicked while it had a rate.
+    pub(super) rate_clicked: bool,
+    mark_right: f32,
 }
 
 impl Chrome {
@@ -344,14 +354,16 @@ impl Chrome {
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui) {
-        self.caption_controls(ui.ctx(), CONTROLS_WIDTH + 15.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
-            self.mark(ui, width);
+            let right = ui.next_widget_position().x + width - CONTROL_GAP;
+            let mark = self.mark(ui, width);
+            self.average_rate(ui, mark, right);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.window_buttons(ui, true, CONTROL);
             });
         });
+        self.caption_controls(ui.ctx(), CONTROLS_WIDTH + 15.0);
     }
 
     /// The title bar with the date tabs, which move below it in a narrow window.
@@ -387,8 +399,9 @@ impl Chrome {
         ));
         let left = ui
             .horizontal(|ui| {
-                self.mark(ui, CAPTION_MARK_WIDTH);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mark = self.mark(ui, CAPTION_MARK_WIDTH);
+                let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+                let left = ui.with_layout(right_to_left, |ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(date_width, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -396,15 +409,16 @@ impl Chrome {
                     );
                     self.window_buttons(ui, show_buttons, size);
                     ui.next_widget_position().x
-                })
-                .inner
+                });
+                self.average_rate(ui, mark, left.inner);
+                left.inner
             })
             .inner;
         self.caption_controls(ui.ctx(), window_right - left);
     }
 
     /// The title mark, with a dot that takes the accent color while the totals are live.
-    fn mark(&self, ui: &mut Ui, width: f32) {
+    fn mark(&self, ui: &mut Ui, width: f32) -> Rect {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL.y), Sense::hover());
         let palette = Palette::workspace(ui);
         let text = bold(ui, "Σ").size(ui.text_style_height(&egui::TextStyle::Heading) * 0.96);
@@ -424,11 +438,43 @@ impl Chrome {
             palette.secondary
         };
         ui.painter().circle_filled(dot, 2.0, color);
+        Rect::from_min_size(place, egui::vec2(size.x + 5.0 + 4.0, size.y))
+    }
+
+    /// The rate appears between the mark and `right` while the pointer is over the mark.
+    fn average_rate(&mut self, ui: &Ui, mark: Rect, right: f32) {
+        self.rate_clicked = false;
+        self.mark_right = 0.0;
+        let Some(rate) = &self.rate else { return };
+        let target = mark.expand2(egui::vec2(7.0, 0.0));
+        self.mark_right = target.right() - ui.ctx().viewport_rect().left();
+        let response = ui
+            .interact(target, ui.scope_id().with("average-rate"), Sense::CLICK)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.rate_clicked = response.clicked();
+        let hovered = response.contains_pointer();
+        let shown = motion::fade(ui, response.id, hovered, motion::allowed());
+        let start = mark.right() + 6.0;
+        if shown == 0.0 || right <= start {
+            return;
+        }
+        let size = egui::TextStyle::Body.resolve(ui.style()).size * 10.0 / 11.0;
+        let color = Look::of(ui).text.gamma_multiply(0.82 * shown);
+        let text = egui::RichText::new(rate).size(size).color(color);
+        let text = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            right - start,
+            egui::TextStyle::Body,
+        );
+        let at = egui::pos2(start, mark.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, color);
     }
 
     fn caption_controls(&mut self, ctx: &Context, width: f32) {
         let caption = CaptionPixels {
             locked: self.window_mode == WindowMode::Desktop,
+            mark: (self.mark_right * ctx.pixels_per_point()).ceil() as u16,
             ..CaptionPixels::scaled(width, ctx.pixels_per_point())
         };
         if let Some(window) = self.window
@@ -682,7 +728,8 @@ fn hit_region(window: HWND, cursor: LPARAM, caption: CaptionPixels) -> Option<u3
     } else {
         i32::from(caption.height)
     };
-    (y < title_height && x < rect.right - controls).then_some(HTCAPTION)
+    let title = i32::from(caption.mark)..rect.right - controls;
+    (y < title_height && title.contains(&x)).then_some(HTCAPTION)
 }
 
 pub(super) fn client_hit_point(window: HWND, cursor: LPARAM) -> Option<(POINT, RECT)> {
@@ -900,6 +947,8 @@ mod tests {
         let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
         assert_eq!((zoomed.controls, zoomed.height), (338, 84));
         assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
+        let marked = CaptionPixels { mark: 61, ..base };
+        assert!(CaptionPixels::unpack(marked.pack()) == marked);
         let locked = CaptionPixels {
             locked: true,
             ..zoomed

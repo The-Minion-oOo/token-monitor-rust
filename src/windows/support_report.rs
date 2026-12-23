@@ -785,6 +785,7 @@ mod tests {
                 })
                 .into(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let measured = Measured {
             scanner: Version::parse("4.25.0").ok(),
@@ -955,6 +956,7 @@ systemFreeMemoryMb: 16000.0
                 Tool::Codex,
                 BTreeMap::from([("private-model".to_owned(), usage)]),
             )]),
+            timing: None,
         };
 
         std::fs::write(

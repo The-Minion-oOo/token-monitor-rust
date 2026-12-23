@@ -1,12 +1,16 @@
 # Live token rate on Windows
 
-Turn on **Show live token rate** in **Settings → Appearance**. The Home card shows output tokens per second and total tokens per minute for Codex and Claude Code. It starts hidden on new and existing profiles until enabled.
+Turn on **Show live token rate** in **Settings → Appearance** to see the latest rate in the middle of the footer. It covers Codex and Claude Code on this device, and starts hidden on new and existing profiles.
+
+Click the rate to switch between output tokens per second (tok/s) and all tokens per minute (TPM). The same choice applies to the average beside the Σ mark in the title bar, which appears under the pointer and covers the range on screen. The unit is saved as `rateUnit` in `home-layout.json`, next to the switch.
+
+Move the pointer over the rate, or reach it with Tab, to open its card. The card has both units, the readings of the last five minutes in the order they arrived, and the rate of each model. Escape closes it. The rate makes room for the Refresh button, for the project breakdown and while Settings is open.
 
 ![Compact Windows Home at the largest text setting, showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
 
-The card uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, Home combines their latest samples using the reported durations. Each sample expires after eight seconds. Usage without matching timing still appears in the normal totals.
+The rate uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, their latest samples are combined using the reported durations. Each sample expires after eight seconds. The last reading then stays up for three minutes, dimmed and marked Idle. Usage without matching timing still appears in the normal totals.
 
-Turning the setting on refreshes Today to establish a baseline. After that, the card uses the regular Today scans. The rate stays on Windows and is recomputed from fresh reports after restart.
+Turning the setting on refreshes Today to establish a baseline. After that, the rate uses the regular Today scans. The rate stays on Windows and is recomputed from fresh reports after restart.
 
 ## Compare with Javis
 

@@ -488,6 +488,7 @@ mod tests {
                 (Tool::Claude, [("claude-fixture".to_owned(), claude)].into()),
             ]
             .into(),
+            timing: None,
         };
         let aliases = [("claude-fixture".to_owned(), "My Claude".to_owned())].into();
         let counts = Some(core_counts(280, 210));

@@ -47,7 +47,7 @@ impl Switcher {
         let index = views.iter().position(|(page, _)| *page == current);
         let next = views[index.map_or(0, |index| (index + 1) % views.len())];
 
-        let text = galley(ui, name, max_width - ARROW - 38.0);
+        let text = galley(ui, name, (max_width - ARROW - 38.0).max(0.0));
         let size = egui::vec2(text.size().x + 38.0 + ARROW, 30.0);
         let (rect, area) = ui.allocate_exact_size(size, Sense::hover());
         let (left, right) = rect.split_left_right_at_x(rect.right() - ARROW);
@@ -355,6 +355,8 @@ pub(super) struct Refresh {
     state: State,
     /// When the shown usage was read.
     pub(super) at: Option<DateTime<Local>>,
+    /// Whether the pointer or the focus was near in the last frame.
+    revealed: bool,
 }
 
 impl Refresh {
@@ -488,8 +490,14 @@ impl TrayApp {
                     self.session_view.tool_filters(ui, palette);
                 }
                 ui.horizontal(|ui| {
+                    let row = ui.available_rect_before_wrap();
+                    let row = row.with_max_y(row.top() + 30.0);
+                    let rate = self.home_settings.show_live_rate();
                     let views: Vec<_> = self.workspace_views.visible().collect();
-                    let width = (ui.available_width() * 0.52).min(150.0);
+                    let width = match rate {
+                        true => (row.width() / 2.0 - 66.0).min(112.0),
+                        false => (row.width() * 0.52).min(150.0),
+                    };
                     match self.switcher.show(ui, &views, current, width) {
                         Some(Choice::View(page)) => {
                             if page == Page::Dashboard {
@@ -499,6 +507,13 @@ impl TrayApp {
                         }
                         Some(Choice::DashboardWindow) => self.open_dashboard_window(ui.ctx()),
                         None => {}
+                    }
+                    if rate {
+                        let covered = settings
+                            || (breakdown && !stacked)
+                            || self.refresh_button.revealed
+                            || self.refresh_button.state != State::Idle;
+                        self.live_rate_ui(ui, row, covered);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.utility_buttons(ui, current);
@@ -522,6 +537,9 @@ impl TrayApp {
         // Refresh appears beside Settings when the pointer or the focus comes near.
         let near = settings.rect.expand2(egui::vec2(40.0, 4.0));
         let revealed = open || settings.has_focus() || ui.rect_contains_pointer(near);
+        if std::mem::replace(&mut self.refresh_button.revealed, revealed) != revealed {
+            ui.ctx().request_repaint();
+        }
         if self.refresh_button.show(ui, revealed, motion::allowed()) {
             self.refresh_page(current, ui.ctx());
         }

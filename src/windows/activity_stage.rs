@@ -805,6 +805,7 @@ mod tests {
                                     },
                                 )]),
                                 models: BTreeMap::new(),
+                                timing: None,
                             },
                         ))
                     })

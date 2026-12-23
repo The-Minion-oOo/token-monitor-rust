@@ -192,6 +192,7 @@ mod tests {
                     ]),
                 ),
             ]),
+            timing: None,
         };
         let rows = ranked(&report, 5);
         assert_eq!(
@@ -223,6 +224,7 @@ mod tests {
                     .map(|n| (format!("model-{n:02}"), usage(n)))
                     .collect(),
             )]),
+            timing: None,
         };
         let rows = ranked(&report, 50);
         assert_eq!(rows.len(), 50);

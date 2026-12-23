@@ -177,7 +177,7 @@ impl TrayApp {
     }
 
     /// The date range that a view shows.
-    fn view_period(&self, view: Page) -> Period {
+    pub(super) fn view_period(&self, view: Page) -> Period {
         if view == Page::Sessions {
             self.session_view.selected_period()
         } else {
@@ -193,6 +193,15 @@ impl TrayApp {
     }
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui) {
+        self.chrome.rate = self.average_rate(ui);
+        self.title_and_dates(ui);
+        if self.chrome.rate_clicked {
+            self.home_settings.switch_rate_unit();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn title_and_dates(&mut self, ui: &mut Ui) {
         if self.page == Page::Settings || !self.has_headline(self.page) {
             self.chrome.header(ui);
             ui.add_space(5.0);
@@ -499,6 +508,7 @@ mod tests {
             day: date(DAY),
             tools: [(Tool::Codex, usage)].into(),
             models: [(Tool::Codex, [("model".to_owned(), usage)].into())].into(),
+            timing: None,
         }
     }
 

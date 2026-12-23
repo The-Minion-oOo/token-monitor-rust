@@ -390,6 +390,68 @@ pub struct ModelReport {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
+    /// The part of the usage that has a duration, or `None` when it wasn't read.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub timing: Option<Counters>,
+}
+
+/// Usage with the time it took to generate. Only this usage counts toward a rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub timed_tokens: u128,
+    pub timed_output_tokens: u128,
+    pub total_duration_ms: u128,
+}
+
+impl Counters {
+    pub fn add(&mut self, other: Self) {
+        self.timed_tokens += other.timed_tokens;
+        self.timed_output_tokens += other.timed_output_tokens;
+        self.total_duration_ms += other.total_duration_ms;
+    }
+
+    #[cfg(windows)]
+    pub fn delta(self, previous: Self) -> Option<Self> {
+        Some(Self {
+            timed_tokens: self.timed_tokens.checked_sub(previous.timed_tokens)?,
+            timed_output_tokens: self
+                .timed_output_tokens
+                .checked_sub(previous.timed_output_tokens)?,
+            total_duration_ms: self
+                .total_duration_ms
+                .checked_sub(previous.total_duration_ms)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Performance {
+    timed_tokens: Option<u64>,
+    timed_output_tokens: Option<u64>,
+    timed_reasoning_tokens: Option<u64>,
+    total_duration_ms: Option<u64>,
+}
+
+impl Performance {
+    pub(crate) fn counters(&self, tool: Tool, tokens: Tokens) -> Option<Counters> {
+        let duration = self.total_duration_ms.filter(|duration| *duration > 0)?;
+        let timed = self.timed_tokens?;
+        let reasoning = if tool.additive_reasoning() {
+            self.timed_reasoning_tokens.unwrap_or(0)
+        } else {
+            0
+        };
+        let output = self.timed_output_tokens?.saturating_add(reasoning);
+        Some(Counters {
+            timed_tokens: timed.into(),
+            timed_output_tokens: output
+                .min(timed)
+                .min(tokens.output.saturating_add(tokens.reasoning))
+                .into(),
+            total_duration_ms: duration.into(),
+        })
+    }
 }
 
 #[cfg(any(
@@ -510,6 +572,7 @@ pub(crate) struct ScannerModelRow {
     #[serde(flatten)]
     pub(crate) tokens: ScannerTokens,
     pub(crate) cost: f64,
+    pub(crate) performance: Option<Performance>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -734,9 +797,13 @@ fn read_model_report_inner<'a>(
     let mut total = Tokens::default();
     let mut total_cost = 0.0;
     let mut graph_matches = true;
+    let mut timing = Counters::default();
     for row in report.entries {
         let tool = row.client.tool;
         let tokens = row.tokens.counts(tool)?;
+        if let Some(timed) = row.performance.and_then(|p| p.counters(tool, tokens)) {
+            timing.add(timed);
+        }
         total.add(tokens)?;
         add_cost(&mut total_cost, row.cost)?;
         let label = shared_model_label(tool.model_label(&row.model)).to_owned();
@@ -784,7 +851,14 @@ fn read_model_report_inner<'a>(
     for rows in models.values_mut() {
         limit_models(rows)?;
     }
-    Ok((ModelReport { day, tools, models }, graph_matches))
+    let timing = Some(timing);
+    let report = ModelReport {
+        day,
+        tools,
+        models,
+        timing,
+    };
+    Ok((report, graph_matches))
 }
 
 #[derive(Deserialize)]

@@ -9,6 +9,7 @@ use super::{
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
+use crate::live_rate::RateUnit;
 use crate::{
     desktop_locale::{self, Text},
     tray_quota::{Observation, Window, duration_label},
@@ -511,6 +512,8 @@ struct Layout {
     date_tabs: Vec<Period>,
     #[serde(default)]
     show_live_rate: bool,
+    #[serde(default)]
+    rate_unit: RateUnit,
     #[serde(default = "limits_default")]
     show_limits: bool,
     #[serde(default)]
@@ -560,6 +563,7 @@ impl Default for Layout {
             middle_range: default_middle_range(),
             date_tabs: Vec::new(),
             show_live_rate: false,
+            rate_unit: RateUnit::default(),
             show_limits: true,
             limit_display: LimitDisplay::default(),
             show_exact_trend_tokens: false,
@@ -771,6 +775,29 @@ impl Settings {
         self.saved.show_live_rate
     }
 
+    pub(super) fn rate_unit(&self) -> RateUnit {
+        self.saved.rate_unit
+    }
+
+    /// The title and the footer show the same unit, and either can switch it.
+    pub(super) fn switch_rate_unit(&mut self) {
+        self.save_live_rate(self.saved.show_live_rate, self.saved.rate_unit.other());
+    }
+
+    fn save_live_rate(&mut self, show_live_rate: bool, rate_unit: RateUnit) {
+        let layout = Layout {
+            show_live_rate,
+            rate_unit,
+            ..self.saved.clone()
+        };
+        self.live_rate_save_failed = self.unreadable || layout.save(&self.path).is_err();
+        if !self.live_rate_save_failed {
+            self.draft.show_live_rate = show_live_rate;
+            self.draft.rate_unit = rate_unit;
+            self.saved = layout;
+        }
+    }
+
     pub(super) fn show_exact_trend_tokens(&self) -> bool {
         self.saved.show_exact_trend_tokens
     }
@@ -795,16 +822,12 @@ impl Settings {
     pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
         let mut show_live_rate = self.saved.show_live_rate;
         if switch_row(ui, "Show live token rate", &mut show_live_rate) {
-            let layout = Layout {
-                show_live_rate,
-                ..self.saved.clone()
-            };
-            self.live_rate_save_failed = self.unreadable || layout.save(&self.path).is_err();
-            if !self.live_rate_save_failed {
-                self.draft.show_live_rate = show_live_rate;
-                self.saved = layout;
-            }
+            self.save_live_rate(show_live_rate, self.saved.rate_unit);
         }
+        note(
+            ui,
+            "Show the latest generation speed in the footer. Click it to switch between tok/s and TPM.",
+        );
         if self.live_rate_save_failed {
             note(ui, "Could not save the live token rate setting. Try again.");
         }
@@ -904,6 +927,7 @@ impl Settings {
                     middle_range: self.saved.middle_range,
                     date_tabs: self.saved.date_tabs.clone(),
                     show_live_rate: self.saved.show_live_rate,
+                    rate_unit: self.saved.rate_unit,
                     ..Layout::default()
                 };
                 self.message = None;
@@ -940,6 +964,28 @@ mod tests {
         assert_eq!(settings.model_row_count(), usize::from(HOME_MAX_ROWS));
         assert_eq!(settings.session_row_count(), 1);
         assert!(settings.show_live_rate());
+    }
+
+    #[test]
+    fn the_rate_unit_is_saved_apart_from_the_unsaved_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        assert_eq!(settings.rate_unit(), RateUnit::TokensPerSecond);
+        settings.draft.show_limits = false;
+        settings.switch_rate_unit();
+        assert!(!settings.draft.show_limits && settings.saved.show_limits);
+        let mut settings = Settings::open(root.path());
+        assert_eq!(settings.rate_unit(), RateUnit::TokensPerMinute);
+        let path = root.path().join("home-layout.json");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(r#""rateUnit":"tokensPerMinute""#));
+
+        // A unit that can't be saved isn't shown either.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        settings.switch_rate_unit();
+        assert_eq!(settings.rate_unit(), RateUnit::TokensPerMinute);
+        assert!(settings.live_rate_save_failed);
     }
 
     #[test]

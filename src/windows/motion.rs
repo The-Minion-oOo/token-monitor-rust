@@ -107,6 +107,24 @@ pub(super) fn spinner(ui: &Ui, center: Pos2, size: f32, color: Color32, animated
     }
 }
 
+/// How far something has faded in.
+pub(super) fn fade(ui: &Ui, id: Id, shown: bool, animated: bool) -> f32 {
+    let to = f64::from(u8::from(shown));
+    tween(ui, id.with("fade"), to, 0.18, ease, animated) as f32
+}
+
+/// The size and the glow of a mark that jumps once, `done` of the way through.
+pub(super) fn flash(done: f64) -> (f32, f32) {
+    const PEAK: f64 = 0.42;
+    let ease = |at| bezier([0.22, 1.0, 0.36, 1.0], at);
+    let (from, glow) = if done < PEAK {
+        (0.86, ease(done / PEAK))
+    } else {
+        (1.0, 1.0 - ease((done - PEAK) / (1.0 - PEAK)))
+    };
+    ((from + (1.13 - from) * glow) as f32, glow as f32)
+}
+
 /// The position of a marker that slides to its new place.
 pub(super) fn slide(ui: &Ui, key: impl Hash + std::fmt::Debug, to: f32, animated: bool) -> f32 {
     let id = ui.scope_id().with(("slide", key));

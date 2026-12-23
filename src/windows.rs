@@ -62,6 +62,7 @@ mod support_report;
 mod surface;
 mod sync_settings;
 mod theme;
+mod token_rate;
 mod tool_limits;
 mod tools_usage;
 mod top_ups;
@@ -2216,6 +2217,7 @@ struct TrayApp {
     page: Page,
     switcher: footer::Switcher,
     refresh_button: footer::Refresh,
+    rate_pill: token_rate::Pill,
     /// Whether the view was opened from Home, which adds a way back.
     opened_from_home: bool,
     session_view: SessionView,
@@ -2394,6 +2396,7 @@ impl TrayApp {
             page: Page::Usage,
             switcher: footer::Switcher::default(),
             refresh_button: footer::Refresh::default(),
+            rate_pill: token_rate::Pill::default(),
             opened_from_home: false,
             session_view: SessionView::default(),
             dashboard_tab: DashboardTab::Overview,
@@ -3391,41 +3394,6 @@ impl TrayApp {
         );
     }
 
-    fn live_rate_ui(&mut self, ui: &mut Ui) {
-        let now = Instant::now();
-        let reading = self.live_rate.reading(now);
-        if let Some(reading) = reading {
-            ui.ctx()
-                .request_repaint_after(reading.expires.saturating_duration_since(now));
-        }
-        data_card(ui, |ui| {
-            ui.label(RichText::new("Live token rate").color(muted(ui)))
-                .on_hover_text("Rates use the timing reported with new usage in the local logs.");
-            if let Some(reading) = reading {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!("{} tok/s", format_rate(reading.tokens_per_second)))
-                            .strong()
-                            .color(Palette::workspace(ui).accent),
-                    )
-                    .on_hover_text("Output tokens per second");
-                    ui.label(
-                        RichText::new(format!(
-                            "{} tok/min",
-                            format_rate(reading.tokens_per_minute)
-                        ))
-                        .strong(),
-                    )
-                    .on_hover_text("Total tokens per minute");
-                });
-            } else {
-                ui.label("Idle");
-            }
-        });
-        ui.add_space(6.0);
-        self.report_live_rate(reading);
-    }
-
     fn report_live_rate(&mut self, reading: Option<live_rate::Reading>) {
         if self.benchmark {
             let (active, speed, burn) = reading.map_or((false, 0.0, 0.0), |reading| {
@@ -3445,9 +3413,6 @@ impl TrayApp {
     fn home_ui(&mut self, ui: &mut Ui) {
         if let Some(hub) = &self.hub {
             ui.label(RichText::new(format!("Hub address  {}", hub.address)).color(muted(ui)));
-        }
-        if self.home_settings.show_live_rate() {
-            self.live_rate_ui(ui);
         }
 
         let today = Local::now().date_naive();
@@ -5434,6 +5399,7 @@ mod tests {
                     BTreeMap::from([("claude-sonnet-4-6".into(), claude)]),
                 ),
             ]),
+            timing: None,
         };
         let aliases = Aliases::from([
             ("gpt-5.4".into(), "Daily Codex".into()),
@@ -5465,6 +5431,7 @@ mod tests {
                     (tool, rows)
                 })
                 .collect(),
+            timing: None,
         };
 
         for (query, rank_cost, priced, order) in [
@@ -6113,6 +6080,7 @@ mod tests {
             day: today,
             tools: Default::default(),
             models: Default::default(),
+            timing: None,
         };
         let report = ModelReport {
             tools: [(

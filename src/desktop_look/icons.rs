@@ -126,6 +126,10 @@ pub(crate) const EXTERNAL_LINK: Icon =
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
 pub(crate) const SEARCH: Icon = line("M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3");
+/// The bolt of the live rate.
+pub(crate) const ZAP: Icon =
+    line("M13.32 3V10.75H18A35 35 0 0 1 9.81 21V13.31H5A35 35 0 0 1 13.32 3z");
+pub(crate) const SWAP: Icon = line("M3 7h18M17 3l4 4-4 4M21 17H3M7 13l-4 4 4 4");
 pub(crate) const CHEVRON_LEFT: Icon = line("m15 6-6 6 6 6");
 pub(crate) const CHEVRON_RIGHT: Icon = line("m9 6 6 6-6 6");
 /// The bell of the Quota alerts plugin.
@@ -338,6 +342,8 @@ mod tests {
             HIDE,
             MORE,
             BELL,
+            ZAP,
+            SWAP,
             EXTERNAL_LINK,
             ARROW_LEFT,
             SORT,

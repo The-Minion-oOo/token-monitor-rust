@@ -1516,6 +1516,7 @@ mod tests {
             day: today + chrono::Days::new(offset),
             tools: Default::default(),
             models: Default::default(),
+            timing: None,
         };
         let mut recent = RecentModelReports {
             today: report(0),
@@ -1574,6 +1575,7 @@ mod tests {
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let overview = BTreeMap::from([
             (
@@ -1667,6 +1669,7 @@ mod tests {
             day: next,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let mut recent = RecentModelReports {
             dashboard_week: None,
@@ -1814,6 +1817,7 @@ mod tests {
             day: today,
             tools: BTreeMap::new(),
             models: BTreeMap::new(),
+            timing: None,
         };
         let mut overview = BTreeMap::from([(
             today,

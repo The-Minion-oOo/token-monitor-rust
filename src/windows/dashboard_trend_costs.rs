@@ -735,6 +735,7 @@ mod tests {
                 day: date,
                 tools: [(Tool::Codex, usage)].into(),
                 models: [(Tool::Codex, [("gpt-5.4".into(), usage)].into())].into(),
+                timing: None,
             },
         )
     }

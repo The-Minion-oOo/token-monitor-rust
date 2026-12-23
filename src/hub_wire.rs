@@ -635,6 +635,7 @@ mod tests {
                     },
                 ),
             ]),
+            timing: None,
         };
         let wire = publish(&[], Some(&lifetime));
         let all_time = &wire.stats["periods"]["allTime"];
@@ -692,6 +693,7 @@ mod tests {
                     ]),
                 ),
             ]),
+            timing: None,
         };
         for (tool, rows) in &lifetime.models {
             let mut total = ModelUsage::default();
@@ -742,6 +744,7 @@ mod tests {
                 day,
                 tools: BTreeMap::from([(Tool::Codex, usage)]),
                 models: BTreeMap::from([(Tool::Codex, BTreeMap::from([(model.into(), usage)]))]),
+                timing: None,
             }
         };
         let today = Snapshot {
