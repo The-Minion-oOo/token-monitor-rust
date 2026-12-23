@@ -19,7 +19,7 @@ from windows_baseline import (APP_PAGE, DevTools, RenderEvents, fixture_timestam
                               read_json, repeat_until, roots_and_settings, send_command,
                               write_fixture)
 from windows_model_pricing import settings as set_custom_prices
-from windows_saved_hubs import after_event
+from windows_saved_hubs import after_event, dashboard_trends
 from windows_session_search import SCANNER_SHA, digest
 
 
@@ -31,6 +31,18 @@ def expected_ranges(now):
         for key, start in dates.items():
             counts[key] += start <= stamp.date() <= now.date()
     return counts, dates
+
+
+def trend_days(now):
+    ranges = {period: {(now.date() - timedelta(days=age)).isoformat(): {} for age in range(length)}
+              for period, length in (('last30', 30), ('last7', 7))}
+    for stamp in fixture_timestamps('large', now):
+        for days in ranges.values():
+            models = days.get(stamp.date().isoformat())
+            if models is not None:
+                for name, tokens in (('Codex', 140), ('Claude Code', 210)):
+                    models[name] = models.get(name, 0) + tokens
+    return ranges
 
 
 def write_project_fixture(root):
@@ -67,16 +79,14 @@ def verify_headline(headline, count):
         raise ValueError(f'Projects headline differs from priced fixture: {headline}')
 
 
-def rust_dashboard(process, counts, check_costs=False, check_headline=False):
+def rust_dashboard(process, counts, now, check_costs=False, check_headline=False):
     events = RenderEvents(process)
     events.wait(0, render={'tokens': 350 * counts['today']})
     trends = {}
-    for command, period, days in (('dashboard', 'last30', 30), ('dashboard-last7', 'last7', 7)):
-        count = counts[period]
-        mark = time.perf_counter()
-        send_command(process, command)
-        events.wait(mark, dashboard={'days': days, 'codex': 140 * count, 'claude': 210 * count})
-        trends[period] = {'days': days, 'tokens': 350 * count}
+    send_command(process, 'dashboard-window')
+    for period, daily in trend_days(now).items():
+        dashboard_trends(process, events, period, 'tool', daily)
+        trends[period] = {'days': len(daily), 'tokens': 350 * counts[period]}
     projects = {}
     for period in ('today', 'last7', 'month', 'last30'):
         count = counts[period]
@@ -253,7 +263,7 @@ def main():
                                        stdout=subprocess.PIPE if rust else log)
             try:
                 if rust:
-                    result = rust_dashboard(process, counts, args.check_costs, args.check_headline)
+                    result = rust_dashboard(process, counts, now, args.check_costs, args.check_headline)
                 else:
                     result = javis_dashboard(process, port, counts, dates, args.check_costs, args.check_headline)
             finally:

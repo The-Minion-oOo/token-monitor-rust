@@ -41,6 +41,28 @@ def after_event(events, start, kind, expected, profile=None):
     raise TimeoutError(f'Expected {kind} {expected}. Last event {last}')
 
 
+def dashboard_trends(process, events, period, breakdown, days):
+    """Shows a range on the Dashboard window's Trends page and checks its names and days."""
+    tokens = {}
+    for models in days.values():
+        for name, count in models.items():
+            tokens[name] = tokens.get(name, 0) + count
+    rows = {day: sum(models.values()) for day, models in days.items() if models}
+    start = time.perf_counter()
+    query = {'period': period, 'breakdown': breakdown}
+    send_command(process, 'dashboard-window-controls ' + json.dumps({'query': query}))
+    last = None
+    while True:
+        try:
+            _, event = after_event(events, start, 'separatetrends', {})
+        except TimeoutError as error:
+            raise TimeoutError(f'{error}. Expected {tokens} and {rows}, last {last}') from error
+        last = event['presentation']
+        shown = {day: row['tokens'] for day, row in (last['ledger'] or {'rows': {}})['rows'].items()}
+        if (last['query']['period'], last['days'], last['tokens'], shown) == (period, len(days), tokens, rows):
+            return
+
+
 def client_state(events, start, status, total, profile):
     return after_event(events, start, 'hubclient',
                        {'status': status, 'today': total, 'profile': profile}, profile)[0]
