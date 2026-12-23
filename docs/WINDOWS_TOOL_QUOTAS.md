@@ -51,15 +51,17 @@ The other tools need a saved credential or a sign-in that is already on this com
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
 | DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
-These files are only read. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
+These files are only read, and only from a drive of this computer without a link on the way. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
 
-A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account slot and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved.
+A saved credential takes the place of those sign-ins, and a tool can have several saved accounts. Each one is encrypted for the current Windows user in `limit-credentials.json` and tied to its check, its account slot and the host it is sent to, so a value copied to another entry doesn’t open. A saved account that this Windows user can’t open is moved to its own file beside it when the next one is saved. Removing an account also takes it out of those files. If one is too damaged to check, the app says so.
 
 A profile from an earlier version keeps the tools it had on. It gets no background requests, and Codex is still asked only while its page is open.
 
-After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour, from this page either. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
+After a failed check the app waits 5 seconds and doubles the wait up to 5 minutes. **Refresh** skips that wait unless the service asked for fewer requests. When the answer says how long to wait, nothing is sent to that server until then, for up to an hour, from this page either. Turning the tool off and on or changing its credential doesn’t end a wait. The last reading stays until it is two intervals old, and at least 10 minutes. When a tool is signed out, its reading goes away and the app checks it again after **Refresh** or a restart. The same goes for a saved credential the service refused. A refused sign-in from another app is sent again only after it changes or after **Refresh**.
 
-The choices are saved in `limit-providers.json` in the app’s state folder.
+When a tool has several accounts, the tray, the bubble and the Edge Dock show the one with the least left, as in Javis’s app. The Edge Dock card says how many there are.
+
+The choices are saved in `limit-providers.json` in the app’s state folder. If that fails, the switch goes back and the page says why.
 
 ## Checks in this build
 

@@ -340,22 +340,24 @@ impl Quota {
         (!quota.windows.is_empty()).then_some(quota)
     }
 
-    /// Adds what another account of the same provider has left.
-    pub(super) fn add(&mut self, mut other: Self) {
-        // Both need an owner, so the windows of one don't pass for the other's.
-        for quota in [&mut *self, &mut other] {
-            if quota.accounts.is_empty() {
-                quota.accounts.push(Account::default());
+    /// Keeps a reading at least this long after its check, for an interval that got longer.
+    pub(super) fn keep_for(&mut self, max_age: TimeDelta) {
+        self.expires = self.expires.max(self.checked + max_age);
+        self.until = self.expires;
+    }
+
+    /// The current reading of each account on its own, so that no surface takes one
+    /// account's window for another's.
+    fn by_account(&self, now: DateTime<Utc>) -> impl Iterator<Item = Self> {
+        (0..self.accounts.len().max(1)).filter_map(move |owner| {
+            let mut quota = self.clone();
+            quota.accounts = self.accounts.get(owner).cloned().into_iter().collect();
+            quota.windows.retain(|window| window.owner == owner);
+            for window in &mut quota.windows {
+                window.owner = 0;
             }
-        }
-        for window in &mut other.windows {
-            window.owner += self.accounts.len();
-        }
-        self.accounts.append(&mut other.accounts);
-        self.windows.append(&mut other.windows);
-        self.checked = self.checked.min(other.checked);
-        self.expires = self.expires.min(other.expires);
-        self.until = self.until.min(other.until);
+            quota.current(now)
+        })
     }
 
     pub(super) fn local_codex(reading: &Observation, now: DateTime<Utc>) -> Option<Self> {
@@ -465,33 +467,64 @@ pub(super) fn arrange(shown: Vec<&limit_providers::Entry>, states: Vec<State>) -
     shown.into_iter().flat_map(own).collect()
 }
 
-/// One current reading for each provider: its checked accounts together, and `pasted` for
-/// what the Tool quotas page read itself.
+/// The current reading of each checked account, and `pasted` for what the Tool quotas page
+/// read itself.
 pub(super) fn merge(checked: Vec<Quota>, pasted: &[Quota], now: DateTime<Utc>) -> Vec<Quota> {
-    let mut readings: Vec<Quota> = Vec::new();
-    for quota in checked.iter().filter_map(|quota| quota.current(now)) {
-        match readings
-            .iter_mut()
-            .find(|known| known.provider == quota.provider)
+    let checked = checked.iter();
+    let mut readings: Vec<_> = checked.flat_map(|quota| quota.by_account(now)).collect();
+    for quota in pasted {
+        let own: Vec<_> = quota.by_account(now).collect();
+        let known = readings.iter();
+        let known = known.filter(|known| known.provider == quota.provider);
+        // A single pasted account doesn't stand for several saved ones.
+        if own.is_empty()
+            || known.clone().count() > 1
+            || known.clone().any(|known| known.checked >= quota.checked)
         {
-            Some(known) => known.add(quota),
-            None => readings.push(quota),
+            continue;
         }
-    }
-    for quota in pasted.iter().filter_map(|quota| quota.current(now)) {
-        match readings
-            .iter_mut()
-            .find(|known| known.provider == quota.provider)
-        {
-            // A single pasted account doesn't stand for several saved ones.
-            Some(known) if known.checked >= quota.checked || known.accounts.len() > 1 => (),
-            Some(known) => *known = quota,
-            None => readings.push(quota),
-        }
+        readings.retain(|known| known.provider != quota.provider);
+        readings.extend(own);
     }
     readings
 }
 
+/// The account with the least left in the chosen window, as in the desktop app. One that
+/// only has an amount comes after those with a percentage.
+pub(super) fn lowest_account(
+    quotas: &[Quota],
+    provider: Option<Provider>,
+    choice: Choice,
+) -> Option<(&Quota, &Window)> {
+    let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+    quotas
+        .iter()
+        .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
+        .filter_map(|quota| Some((quota, quota.headline(choice)?)))
+        .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+}
+
+/// One account of each provider in their order: the one with the shortest window, then the
+/// one with the least left in it.
+pub(super) fn leading(quotas: &[Quota]) -> Vec<&Quota> {
+    let mut leading: Vec<(&Quota, &Window)> = Vec::new();
+    let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+    let rank = |a: &Window, b: &Window| a.kind.cmp(&b.kind).then(left(a).total_cmp(&left(b)));
+    for quota in quotas {
+        let Some(window) = quota.window(Choice::Primary) else {
+            continue;
+        };
+        let mut known = leading.iter_mut();
+        match known.find(|(known, _)| known.provider == quota.provider) {
+            Some(known) if rank(window, known.1).is_lt() => *known = (quota, window),
+            Some(_) => (),
+            None => leading.push((quota, window)),
+        }
+    }
+    leading.into_iter().map(|(quota, _)| quota).collect()
+}
+
+/// The first account of a provider. Codex and Claude Code have one.
 pub(super) fn find(quotas: &[Quota], provider: Provider) -> Option<&Quota> {
     quotas.iter().find(|quota| quota.provider == provider)
 }
@@ -583,6 +616,38 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn one_account_leads_and_its_windows_stay_together() {
+        let provider = Provider::find("deepseek").unwrap();
+        let read = |session, weekly| {
+            let windows = [(300, session), (10_080, weekly)];
+            let windows = windows.map(|(minutes, used)| Window::timed(minutes, used, None));
+            quota(provider, windows.into())
+        };
+        // The first has less left this week, the second in this session.
+        let quotas = [read(10.0, 90.0), read(50.0, 20.0)];
+        let lowest = |choice| {
+            let (quota, window) = lowest_account(&quotas, Some(provider), choice).unwrap();
+            (quota == &quotas[1], window.used)
+        };
+        assert_eq!(lowest(Choice::Primary), (true, Some(50.0)));
+        assert_eq!(lowest(Choice::Weekly), (false, Some(90.0)));
+        assert!(lowest_account(&quotas, Some(Provider::CODEX), Choice::Primary).is_none());
+        assert_eq!(leading(&quotas), [&quotas[1]]);
+        assert_eq!(
+            quotas[1].summary(false),
+            "DeepSeek · 5h 50% left · 7d 80% left"
+        );
+        // A spent week stops that account, so it leads.
+        let spent = [read(10.0, 100.0), read(50.0, 20.0)];
+        let (first, window) = lowest_account(&spent, None, Choice::Primary).unwrap();
+        assert_eq!((first == &spent[0], window.left()), (true, Some(0.0)));
+        // An account without the short window comes after one that has it.
+        let weekly = quota(provider, vec![Window::timed(10_080, 99.0, None)]);
+        let mixed = [weekly, read(5.0, 5.0)];
+        assert_eq!(leading(&mixed), [&mixed[1]]);
+    }
+
+    #[test]
     fn a_reading_expires_and_drops_windows_that_have_reset() {
         let now = Utc::now();
         let soon = now + TimeDelta::minutes(2);
@@ -604,7 +669,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn accounts_are_shown_together_and_a_missing_sign_in_only_alone() {
+    fn accounts_stay_apart_and_a_missing_sign_in_is_shown_only_alone() {
         let now = Utc::now();
         let provider = Provider::find("deepseek").unwrap();
         let read = |used, plan: Option<&str>| {
@@ -616,23 +681,26 @@ pub(super) mod tests {
             quota
         };
         let checked = vec![read(10.0, None), read(20.0, Some("Pro"))];
-        let oldest = checked[0].checked;
         let pasted = [read(90.0, None)];
         let merged = merge(checked.clone(), &pasted, Utc::now());
-        assert_eq!(merged.len(), 1);
-        let owners: Vec<_> = merged[0]
-            .windows
-            .iter()
-            .map(|window| (window.owner, window.used))
-            .collect();
-        assert_eq!(owners, [(0, Some(10.0)), (1, Some(20.0))]);
-        assert_eq!(merged[0].accounts[1].plan.as_deref(), Some("Pro"));
-        assert_eq!((merged[0].accounts.len(), merged[0].checked), (2, oldest));
+        let used = |quota: &Quota| quota.windows[0].used.unwrap();
+        assert_eq!(merged.iter().map(used).collect::<Vec<_>>(), [10.0, 20.0]);
+        assert_eq!(merged[1].accounts[0].plan.as_deref(), Some("Pro"));
         // A newer pasted reading replaces a single account.
         let mut one = checked[0].clone();
         one.checked = now - TimeDelta::minutes(1);
         let merged = merge(vec![one], &pasted, Utc::now());
         assert_eq!(merged[0].windows[0].used, Some(90.0));
+        // One check can report several accounts.
+        let mut both = checked[1].clone();
+        both.accounts.push(Account::default());
+        both.windows.push(Window {
+            owner: 1,
+            ..Window::timed(300, 30.0, None)
+        });
+        let split = merge(vec![both], &[], Utc::now());
+        assert_eq!(split.iter().map(used).collect::<Vec<_>>(), [20.0, 30.0]);
+        assert!(split.iter().all(|quota| quota.accounts.len() == 1));
 
         let state = |id: &str, status, account| State {
             provider: Provider::find(id).unwrap(),

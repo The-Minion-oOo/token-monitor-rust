@@ -125,7 +125,9 @@ fn recorded_start_ms(value: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
-pub(super) fn local_directory(path: &Path) -> Option<bool> {
+/// Whether a folder on a drive of this computer exists. `None` when the path leaves the
+/// computer, goes through a link or isn't a folder.
+pub(crate) fn local_directory(path: &Path) -> Option<bool> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     const DRIVE_RAMDISK: u32 = 6;

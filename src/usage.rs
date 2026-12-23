@@ -12,6 +12,7 @@ use crate::scanner_report::{
 mod agent_sources;
 mod amp_cache;
 mod claude_activity;
+pub(crate) use claude_activity::local_directory;
 mod dashboard_work;
 mod home_sessions;
 mod live_totals;

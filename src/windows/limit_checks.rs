@@ -7,6 +7,7 @@ use super::limit_settings::Saved;
 use burn_rate::BurnRate;
 use chrono::{TimeDelta, Utc};
 use std::hash::{BuildHasher, RandomState};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,8 @@ const RETRY: Duration = Duration::from_secs(5);
 const RETRY_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// A provider can take a moment to start its next window.
 const AFTER_RESET: Duration = Duration::from_secs(30);
+/// A reset can bring a check forward, but no closer than this to the last one.
+const APART: Duration = Duration::from_secs(60);
 const MIN_AGE: Duration = Duration::from_secs(10 * 60);
 /// The most that is added to a wait the provider asked for.
 const JITTER: Duration = Duration::from_secs(5);
@@ -124,7 +127,8 @@ impl Timing {
                 self.burn.record(quota.checked, &quota.windows);
                 let resets = quota.windows.iter().filter_map(|window| window.reset);
                 let waits = resets.filter_map(|reset| (reset - Utc::now()).to_std().ok());
-                interval(waits.min().map(|wait| now + wait + AFTER_RESET))
+                let reset = waits.min().map(|wait| now + wait + AFTER_RESET);
+                interval(reset.map(|reset| reset.max(started + APART)))
             }
             Err(failure) => match failure.status {
                 Status::SignedOut | Status::Rejected => Next::Stopped,
@@ -148,9 +152,14 @@ impl Timing {
         };
     }
 
+    /// Whether the provider asked for fewer requests.
+    fn limited(&self) -> bool {
+        matches!(self.next, Next::Retry { limited: true, .. })
+    }
+
     /// Checks right away, unless the provider asked for fewer requests.
     pub(super) fn refresh(&mut self) {
-        if !matches!(self.next, Next::Retry { limited: true, .. }) {
+        if !self.limited() {
             self.next = Next::Now;
         }
     }
@@ -212,11 +221,16 @@ pub(super) struct Job {
 struct Lanes {
     lanes: Vec<Lane>,
     settings: Saved,
+    /// The waits of rate-limited checks that were turned off or got another credential.
+    held: Vec<(&'static str, Timing)>,
 }
 
 impl Lanes {
     fn configure(&mut self, wanted: &[Wanted], settings: Saved) {
         self.settings = settings;
+        for quota in self.lanes.iter_mut().filter_map(|lane| lane.quota.as_mut()) {
+            quota.keep_for(max_age(settings));
+        }
         for lane in &mut self.lanes {
             let keep = wanted.contains(&lane.check);
             if lane.wanted && !keep {
@@ -233,16 +247,35 @@ impl Lanes {
             }
         }
         // A cancelled check still has to end before the same one starts again.
-        self.lanes
-            .retain(|lane| lane.wanted || lane.running.is_some());
+        self.drop_unwanted();
         for check in wanted {
             if self.lanes.iter().all(|lane| lane.check != *check) {
-                self.lanes.push(Lane::new(check.clone()));
+                let mut lane = Lane::new(check.clone());
+                let held = self.held.iter().position(|(id, _)| *id == check.check);
+                if let Some(held) = held {
+                    lane.timing = self.held.remove(held).1;
+                    lane.status = Status::RateLimited;
+                }
+                self.lanes.push(lane);
             }
         }
         // The accounts of a tool stay in the order they were saved.
         self.lanes
             .sort_by_key(|lane| wanted.iter().position(|check| *check == lane.check));
+    }
+
+    /// Turning a tool off or replacing its credential doesn't end a wait the provider asked
+    /// for, so the next check of the same kind takes it over.
+    fn drop_unwanted(&mut self) {
+        let held = &mut self.held;
+        self.lanes.retain_mut(|lane| {
+            let keep = lane.wanted || lane.running.is_some();
+            if !keep && lane.timing.limited() {
+                held.retain(|(id, _)| *id != lane.check.check);
+                held.push((lane.check.check, std::mem::take(&mut lane.timing)));
+            }
+            keep
+        });
     }
 
     fn refresh(&mut self) {
@@ -297,7 +330,14 @@ impl Lanes {
             return;
         };
         if running.cancelled.load(Ordering::Relaxed) {
-            self.lanes.retain(|lane| lane.wanted);
+            if let Err(failure) = result
+                && failure.status == Status::RateLimited
+            {
+                lane.timing
+                    .finished(Err(failure), running.started, now, random);
+                lane.status = failure.status;
+            }
+            self.drop_unwanted();
             return;
         }
         let outcome = result.as_ref().map_err(|failure| match failure.status {
@@ -307,7 +347,9 @@ impl Lanes {
         });
         lane.timing.finished(outcome, running.started, now, random);
         match result {
-            Ok(quota) => {
+            Ok(mut quota) => {
+                // The interval can have changed since the check began.
+                quota.keep_for(max_age(self.settings));
                 lane.status = Status::Ready;
                 lane.quota = Some(quota);
                 lane.refused = None;
@@ -449,7 +491,9 @@ impl Checks {
                     for job in lanes.start(Instant::now()) {
                         let (check, done) = (Arc::clone(&check), done.clone());
                         thread::spawn(move || {
-                            let result = check(&job);
+                            // A check that panics has to give its place back too.
+                            let result = catch_unwind(AssertUnwindSafe(|| check(&job)))
+                                .unwrap_or_else(|_| Err(Status::Unavailable.into()));
                             let _ = done.send(Message::Done(job.wanted, result));
                         });
                     }
@@ -549,6 +593,9 @@ mod tests {
         timing.finished(Ok(&soon), now, now, 0.5);
         let due = timing.due(fixed, now).unwrap() - now;
         assert!(due > seconds(85) && due <= seconds(90), "{due:?}");
+        soon.windows[0].reset = at(5);
+        timing.finished(Ok(&soon), now, now + seconds(1), 0.5);
+        assert_eq!(timing.due(fixed, now), Some(now + seconds(60)));
         // A provider that still reports the old reset is not asked again early.
         soon.windows[0].reset = at(-5);
         timing.finished(Ok(&soon), now, now, 0.5);
@@ -760,6 +807,101 @@ mod tests {
             let saved = settings(&format!(r#"{{"refresh_minutes":{minutes}}}"#));
             assert_eq!(max_age(saved), TimeDelta::minutes(age));
         }
+    }
+
+    #[test]
+    fn a_longer_interval_keeps_the_readings_it_already_has() {
+        let now = Instant::now();
+        let every = |minutes| settings(&format!(r#"{{"refresh_minutes":{minutes}}}"#));
+        let current = |lanes: &Lanes, minutes| {
+            let at = Utc::now() + TimeDelta::minutes(minutes);
+            let quota = lanes.states().remove(0).quota.unwrap();
+            quota.current(at).is_some()
+        };
+        let mut lanes = Lanes::default();
+        lanes.configure(&[MUSE], every(5));
+        lanes.start(now);
+        lanes.finish(&MUSE, Ok(reading(40.0)), now, 0.5);
+        assert!(current(&lanes, 9) && !current(&lanes, 11));
+        lanes.configure(&[MUSE], every(30));
+        assert!(current(&lanes, 59) && !current(&lanes, 61));
+        // One that was under way when the interval changed.
+        lanes.refresh();
+        lanes.start(now);
+        lanes.finish(&MUSE, Ok(reading(50.0)), now, 0.5);
+        assert!(current(&lanes, 59));
+    }
+
+    #[test]
+    fn a_rate_limit_outlasts_a_switch_and_another_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let mut save = |replace, text: &str| {
+            let key = Credential::new(text.into(), String::new());
+            let id = credentials.save(replace, "deepseek", &key).unwrap();
+            let mut accounts = credentials.accounts("deepseek");
+            let record = accounts.find(|record| record.id == id).unwrap();
+            Wanted {
+                tool: "deepseek",
+                check: "deepseek",
+                origin: Origin::Saved(record.clone()),
+            }
+        };
+        let (first, second) = (save(None, "fixture-a"), save(Some(1), "fixture-b"));
+        let one = std::slice::from_ref;
+        let limited = || Err(Status::RateLimited.into());
+        let now = Instant::now();
+        let saved = Saved::default();
+        let mut lanes = Lanes::default();
+        lanes.configure(one(&first), saved);
+        lanes.start(now);
+        lanes.finish(&first, limited(), now, 1.0);
+        lanes.configure(&[], saved);
+        lanes.configure(one(&first), saved);
+        lanes.refresh();
+        assert!(lanes.start(now + seconds(4)).is_empty());
+        assert_eq!(lanes.states()[0].status, Status::RateLimited);
+        // The next answer doubles the wait, also for the credential after this one.
+        assert_eq!(lanes.start(now + seconds(5)).len(), 1);
+        lanes.finish(&first, limited(), now, 1.0);
+        lanes.configure(one(&second), saved);
+        assert!(lanes.start(now + seconds(9)).is_empty());
+        assert_eq!(lanes.start(now + seconds(10)).len(), 1);
+        // So does an answer that arrives after the switch.
+        lanes.configure(&[], saved);
+        lanes.finish(&second, limited(), now, 1.0);
+        lanes.configure(one(&second), saved);
+        assert!(lanes.start(now).is_empty());
+        // Another tool isn't held up.
+        lanes.configure(&[second.clone(), MUSE], saved);
+        assert_eq!(ids(&lanes.start(now)), ["muse"]);
+    }
+
+    #[test]
+    fn a_check_that_panics_gives_its_place_back() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let mut checks = Checks::new(
+            move |job| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                assert!(job.wanted == ARK, "expected by this test");
+                Ok(reading(10.0))
+            },
+            || (),
+        );
+        checks.configure(vec![AGY, MUSE, ARK], Saved::default());
+        let start = Instant::now();
+        let statuses = [Status::Unavailable, Status::Unavailable, Status::Ready];
+        while !checks
+            .states()
+            .iter()
+            .map(|state| state.status)
+            .eq(statuses)
+        {
+            assert!(start.elapsed() < seconds(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
 
     /// Asks a server on this computer and reads the percentage it returns.

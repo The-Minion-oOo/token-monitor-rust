@@ -80,10 +80,16 @@ pub(super) fn devin_plan(body: &Value) -> Option<String> {
         "/plan/name",
         "/subscription/slug",
         "/subscription/name",
-        "/name",
     ];
     let mut names = names.iter().filter_map(|path| body.pointer(path)?.as_str());
-    let name = names.find(|name| !name.trim().is_empty())?.trim();
+    let name = names.find(|name| !name.trim().is_empty());
+    // This one can name a person, so only a plan's own name counts.
+    let known = |name: &&str| {
+        let name = name.trim().to_ascii_lowercase();
+        let plans = "free trial core pro pro-trial team teams-v2 enterprise";
+        plans.split(' ').any(|plan| plan == name)
+    };
+    let name = name.or_else(|| body["name"].as_str().filter(known))?.trim();
     if name.eq_ignore_ascii_case("teams-v2") {
         return Some("Teams".into());
     }

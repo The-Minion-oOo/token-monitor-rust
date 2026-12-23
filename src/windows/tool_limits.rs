@@ -588,9 +588,14 @@ impl Source {
 /// and its text is cleared when it goes away.
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 pub(super) struct Credential {
+    // A field that a saved credential doesn't have yet must not make it unreadable.
+    #[serde(default)]
     key: String,
+    #[serde(default)]
     workspace: String,
+    #[serde(default)]
     team: Team,
+    #[serde(default)]
     third_party: third_party::Draft,
 }
 
@@ -669,6 +674,7 @@ struct Task {
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 struct Team {
     organization: String,
     project: String,

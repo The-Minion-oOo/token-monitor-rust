@@ -97,6 +97,18 @@ impl Settings {
         self.saved.value.claude = claude;
     }
 
+    /// Puts the switches back after the provider list couldn't be saved, and says why.
+    pub(super) fn revert(&mut self, codex: bool, claude: bool, message: &'static str) {
+        let next = Saved {
+            codex,
+            claude,
+            ..self.saved.value
+        };
+        self.saved.save(next, load);
+        self.set_enabled(codex, claude);
+        self.saved.message = Some(message);
+    }
+
     pub(super) fn summary(&self, language: Language) -> String {
         let enabled = usize::from(self.saved.value.codex) + usize::from(self.saved.value.claude);
         let refresh = self.saved.value.refresh_label(language);
@@ -333,5 +345,54 @@ pub(super) mod tests {
         assert_eq!(account_label(&ctx, "a@example.com"), "a@example.com");
         mask(&ctx);
         assert_eq!(account_label(&ctx, "a@example.com"), "a***@example.com");
+    }
+
+    #[test]
+    fn a_switch_goes_back_when_the_provider_list_cannot_be_saved() {
+        use super::super::limit_providers::{CODEX, Providers};
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let start = |found| {
+            let mut settings = Settings::open(root.path());
+            let providers = Providers::start(root.path(), &mut settings, false, found);
+            (settings, providers)
+        };
+        let switch = |settings: &mut Settings, codex| {
+            let next = Saved {
+                codex,
+                ..settings.saved()
+            };
+            assert!(settings.saved.save(next, load));
+        };
+        let (mut settings, mut providers) = start(Some(vec!["codex"]));
+        assert!(settings.saved().codex && providers.codex_in_background());
+        let list = root.path().join("limit-providers.json");
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&list);
+        switch(&mut settings, false);
+        providers.follow(&mut settings);
+        // The page shows what the next start will do, and why.
+        assert!(settings.saved().codex && providers.enabled(CODEX));
+        assert_eq!(settings.saved.message, Some("Could not save the settings."));
+        drop(held);
+        assert!(load(&root.path().join("limits.json")).unwrap().codex);
+
+        switch(&mut settings, false);
+        providers.follow(&mut settings);
+        assert!(!settings.saved().codex && settings.saved.message.is_none());
+        let (settings, providers) = start(None);
+        assert!(!settings.saved().codex && !providers.codex_in_background());
+
+        // A list that can't be read or written at start is named there too.
+        std::fs::write(&list, "{").unwrap();
+        assert!(start(None).0.saved.message.is_some());
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        std::fs::create_dir(root.path().join("limit-providers.json")).unwrap();
+        let found = Some(vec!["codex"]);
+        let providers = Providers::start(root.path(), &mut settings, false, found);
+        assert!(settings.saved.message.is_some() && !providers.codex_in_background());
     }
 }

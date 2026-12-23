@@ -98,6 +98,24 @@ pub(super) enum Source {
     Claude,
 }
 
+/// Keeps the limits page that is open current, and Codex behind any other page.
+pub(super) fn refresh_due(
+    open: Option<Source>,
+    [codex, claude]: [&mut Limits; 2],
+    ctx: &Context,
+    benchmark: bool,
+) {
+    if open == Some(Source::Claude) {
+        claude.refresh_when_due(ctx);
+    }
+    if open == Some(Source::Codex) {
+        codex.refresh_when_due(ctx);
+    } else if codex.in_background() {
+        codex.poll(benchmark);
+        codex.refresh_when_due(ctx);
+    }
+}
+
 impl Limits {
     pub fn new(
         source: Source,
@@ -166,6 +184,10 @@ impl Limits {
             self.close();
             self.latest = Latest::Unknown;
             self.outcome = None;
+        }
+        let age = self.max_age();
+        if let Latest::Read(quota) = &mut self.latest {
+            quota.keep_for(age);
         }
     }
 
@@ -1123,6 +1145,103 @@ mod tests {
         assert!(limits.polling.is_none() && limits.state(None, Utc::now()).is_none());
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_none());
+    }
+
+    /// A limits page over a Claude Code file, which stands in for a request.
+    fn stand_in(root: &std::path::Path) -> Limits {
+        let input = r#"{"rate_limits":{"five_hour":{"used_percentage":12}}}"#;
+        claude::record(root, None, input.as_bytes(), std::io::sink()).unwrap();
+        let history = root.join("history.json");
+        Limits::new(Source::Claude, root.into(), history, Default::default())
+    }
+
+    #[test]
+    fn codex_is_checked_behind_every_page_but_its_own() {
+        let ctx = Context::default();
+        for (open, polled) in [
+            (None, [true, false]),
+            (Some(Source::Claude), [true, true]),
+            (Some(Source::Codex), [true, false]),
+        ] {
+            let roots = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            let [mut codex, mut claude] = roots.each_ref().map(|root| stand_in(root.path()));
+            codex.configure(Default::default(), true);
+            // A page that was read once is due again after its interval.
+            claude.attempted = Instant::now().checked_sub(std::time::Duration::from_secs(3600));
+            refresh_due(open, [&mut codex, &mut claude], &ctx, false);
+            assert_eq!(
+                [&codex, &claude].map(|limits| limits.polling.is_some()),
+                polled
+            );
+        }
+    }
+
+    #[test]
+    fn a_longer_interval_keeps_the_last_background_reading() {
+        let every = |minutes| -> limit_settings::Saved {
+            let saved = serde_json::json!({"refresh_minutes": minutes});
+            serde_json::from_value(saved).unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let history = root.path().join("history.json");
+        let mut limits = Limits::new(Source::Codex, root.path().into(), history, every(1));
+        let windows = [Window::timed(300, 10.0, None)];
+        let now = Utc::now();
+        limits.latest = Latest::Read(Quota::read(Provider::CODEX, now, MAX_AGE, windows));
+        let later = now + TimeDelta::minutes(20);
+        assert!(limits.choose(None, later).is_none());
+        limits.configure(every(30), true);
+        assert!(limits.choose(None, later).is_some());
+    }
+
+    #[test]
+    fn an_existing_profile_starts_no_check() {
+        use super::super::limit_checks::Checks;
+        use super::super::limit_credentials::Credentials;
+        use super::super::limit_providers::Providers;
+        use std::sync::atomic::AtomicUsize;
+        let ctx = Context::default();
+        let asked = |new_profile: Option<Vec<&str>>| {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path();
+            std::fs::write(state.join("limits.json"), r#"{"refresh_minutes":1}"#).unwrap();
+            let mut credentials = Credentials::open(state);
+            let key = super::super::tool_limits::Credential::new("fixture".into(), String::new());
+            credentials.save(None, "deepseek", &key).unwrap();
+            let mut settings = limit_settings::Settings::open(state);
+            let providers = Providers::start(state, &mut settings, false, new_profile);
+            let count = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&count);
+            let mut checks = Checks::new(
+                move |_| {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    Err(Status::Unavailable.into())
+                },
+                || (),
+            );
+            let homes = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            let [mut codex, mut claude] = homes.each_ref().map(|home| stand_in(home.path()));
+            // What the app does at start, for each frame and for Refresh.
+            for _ in 0..3 {
+                let limits = [&mut codex, &mut claude];
+                providers.configure(true, settings.saved(), &credentials, &mut checks, limits);
+                for open in [None, Some(Source::Claude), Some(Source::Codex)] {
+                    refresh_due(open, [&mut codex, &mut claude], &ctx, false);
+                }
+                checks.refresh();
+                codex.check_again();
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let polled = [codex, claude].map(|limits| limits.attempted.is_some());
+            (count.load(Ordering::Relaxed) > 0, polled)
+        };
+        assert_eq!(asked(None), (false, [false, false]));
+        // The same steps do ask once a new profile begins with these. The stand-in for Codex
+        // follows the Claude Code switch.
+        assert_eq!(
+            asked(Some(vec!["codex", "claude", "muse"])),
+            (true, [true, false])
+        );
     }
 
     fn settings_off() -> limit_settings::Saved {

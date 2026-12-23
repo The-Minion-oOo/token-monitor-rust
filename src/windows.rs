@@ -2346,15 +2346,14 @@ impl TrayApp {
         let mut limit_settings = limit_settings::Settings::open(&state_root);
         let claude_first =
             dashboard_window.preferred_limits() == Some(dashboard_limits::Provider::Claude);
-        let mut limit_providers =
-            limit_providers::Providers::open(&state_root, limit_settings.saved(), claude_first);
         // A folder from the command line belongs to a test or a comparison.
-        if options.new_profile && !options.benchmark && !options.isolated_profile {
-            limit_providers.seed(&limit_providers::found(&options.config));
-        }
-        limit_settings.set_enabled(
-            limit_providers.enabled(limit_providers::CODEX),
-            limit_providers.enabled(limit_providers::CLAUDE),
+        let first = options.new_profile && !options.benchmark && !options.isolated_profile;
+        let found = first.then(|| limit_providers::found(&options.config));
+        let limit_providers = limit_providers::Providers::start(
+            &state_root,
+            &mut limit_settings,
+            claude_first,
+            found,
         );
         let limits = limit_settings.saved();
         limit_settings::share(&ctx, limits);
@@ -3651,32 +3650,23 @@ impl TrayApp {
     }
 
     fn sync_limit_settings(&mut self, ctx: &Context) {
-        let saved = self.limit_settings.saved();
-        limit_settings::share(ctx, saved);
-        for (id, on) in [
-            (limit_providers::CODEX, saved.codex),
-            (limit_providers::CLAUDE, saved.claude),
-        ] {
-            self.limit_providers.set_enabled(id, on);
-        }
+        self.limit_providers.follow(&mut self.limit_settings);
+        limit_settings::share(ctx, self.limit_settings.saved());
         self.configure_limits();
         self.sync_quota_sources();
         self.dashboard_window.repaint(ctx);
+        ctx.request_repaint();
     }
 
     /// Benchmarks and a closing app check nothing in the background.
     fn configure_limits(&mut self) {
-        let saved = self.limit_settings.saved();
-        let background = !self.benchmark && !self.quitting;
-        let wanted = if background {
-            self.limit_providers.background(&self.limit_credentials)
-        } else {
-            Vec::new()
-        };
-        self.limit_checks.configure(wanted, saved);
-        let codex = background && self.limit_providers.codex_in_background();
-        self.codex_limits.configure(saved, codex);
-        self.claude_limits.configure(saved, false);
+        self.limit_providers.configure(
+            !self.benchmark && !self.quitting,
+            self.limit_settings.saved(),
+            &self.limit_credentials,
+            &mut self.limit_checks,
+            [&mut self.codex_limits, &mut self.claude_limits],
+        );
     }
 
     fn sync_quota_demand(&mut self) {
@@ -4404,10 +4394,13 @@ impl eframe::App for TrayApp {
                 Action::DashboardLimitsOrder(preferred) => {
                     self.dashboard_window
                         .set_limit_provider_order(ctx, preferred);
-                    self.limit_providers.move_first(match preferred {
+                    let moved = self.limit_providers.move_first(match preferred {
                         Some(dashboard_limits::Provider::Claude) => limit_providers::CLAUDE,
                         _ => limit_providers::CODEX,
                     });
+                    if let Err(message) = moved {
+                        self.message = Some(message);
+                    }
                 }
                 Action::DashboardLimitsRestartCollector => self.restart_collection(ctx, false),
                 Action::DashboardRibbon(grouping) => {
@@ -4547,15 +4540,17 @@ impl eframe::App for TrayApp {
             self.limit_settings.saved().claude,
             self.surface_wants()[1],
         );
-        if !self.quitting
-            && self.view_visible(ctx)
-            && let Some(limits) = self.limits(self.page)
-        {
-            limits.refresh_when_due(ctx);
-        } else if self.codex_limits.in_background() {
-            self.codex_limits.poll(self.benchmark);
-            self.codex_limits.refresh_when_due(ctx);
-        }
+        let open = match self.page {
+            Page::CodexLimits => Some(codex_limits::Source::Codex),
+            Page::ClaudeLimits => Some(codex_limits::Source::Claude),
+            _ => None,
+        };
+        codex_limits::refresh_due(
+            open.filter(|_| !self.quitting && self.view_visible(ctx)),
+            [&mut self.codex_limits, &mut self.claude_limits],
+            ctx,
+            self.benchmark,
+        );
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;

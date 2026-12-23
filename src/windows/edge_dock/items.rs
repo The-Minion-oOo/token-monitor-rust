@@ -485,13 +485,25 @@ impl Item {
                 } else {
                     cell.value = "--".into();
                 }
-                if let Some(quota) = limit_readings::find(facts.quotas, provider) {
-                    let wait = (quota.until - now).to_std().unwrap_or_default();
+                let own = |quota: &&Quota| quota.provider == provider;
+                let own = facts.quotas.iter().filter(own);
+                let accounts = own.clone().count();
+                let lowest = limit_readings::lowest_account(facts.quotas, Some(provider), window);
+                let shown = lowest.map(|(quota, _)| quota);
+                if let Some(quota) = shown.or_else(|| limit_readings::find(facts.quotas, provider))
+                {
+                    // Another account can be the lowest after any of them changes.
+                    let until = own.map(|quota| quota.until).min().unwrap_or(quota.until);
+                    let wait = (until - now).to_std().unwrap_or_default();
                     expiry = Some(Instant::now() + wait);
                     if let Some(window) = quota.headline(window) {
                         cell.value = window.value(style.show_used);
                         cell.left = window.left();
                         cell.meter = meter(window, style).filter(|_| !style.automatic);
+                    }
+                    if accounts > 1 {
+                        let label = format!("Lowest of {accounts} accounts");
+                        cell.rows.push(label.into());
                     }
                     let rows = quota.windows.iter().take(5).map(|window| Line {
                         text: window.row(style.show_used),
@@ -746,6 +758,30 @@ pub(super) mod tests {
         let (cell, expiry) = read(Item::limits(missing), false, false);
         assert_eq!(cell.value, "--");
         assert_eq!((texts(&cell), expiry), (vec!["No recent reading"], None));
+    }
+
+    #[test]
+    fn a_card_shows_the_account_with_the_least_left() {
+        let provider = Provider::find("deepseek").unwrap();
+        let read = |session, weekly| {
+            let windows = [(300, session), (10_080, weekly)];
+            let windows =
+                windows.map(|(minutes, used)| limit_readings::Window::timed(minutes, used, None));
+            limit_readings::tests::quota(provider, windows.into())
+        };
+        let quotas = [read(10.0, 90.0), read(50.0, 20.0)];
+        let (cell, _) = with_facts(None, |facts| {
+            let facts = Facts {
+                quotas: &quotas,
+                ..*facts
+            };
+            Item::limits(provider).cell(&facts, &style(false, false), Utc::now())
+        });
+        assert_eq!(cell.value, "50%");
+        assert_eq!(
+            texts(&cell)[..3],
+            ["Lowest of 2 accounts", "5h 50% left", "7d 80% left"]
+        );
     }
 
     #[test]

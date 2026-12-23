@@ -69,7 +69,11 @@ fn a_saved_credential_comes_back_whole_and_leaves_nothing_readable() {
     let saved: Value = serde_json::from_str(&text).unwrap();
     let sealed = saved["accounts"].as_array().unwrap().iter();
     let sealed: Vec<Vec<u8>> = sealed
-        .map(|account| serde_json::from_value(account["protected"].clone()).unwrap())
+        .map(|account| {
+            STANDARD
+                .decode(account["protected"].as_str().unwrap())
+                .unwrap()
+        })
         .collect();
     for private in [
         "fixture-team-key",
@@ -138,9 +142,11 @@ fn values_from_another_user_or_damage_are_kept_aside() {
     }
     edit(root.path(), |saved| {
         // One flipped bit, and bytes this Windows user never encrypted.
-        let byte = &mut saved["accounts"][0]["protected"][60];
-        *byte = json!(byte.as_u64().unwrap() ^ 1);
-        saved["accounts"][1]["protected"] = json!([1, 0, 0, 0, 208, 140, 157, 223]);
+        let sealed = &mut saved["accounts"][0]["protected"];
+        let mut bytes = STANDARD.decode(sealed.as_str().unwrap()).unwrap();
+        bytes[60] ^= 1;
+        *sealed = json!(STANDARD.encode(bytes));
+        saved["accounts"][1]["protected"] = json!("AQAAANCMnd8=");
     });
     let mut credentials = Credentials::open(root.path());
     let before = credentials.saved.value.accounts.clone();
@@ -161,7 +167,7 @@ fn values_from_another_user_or_damage_are_kept_aside() {
     for bytes in [
         &b"{"[..],
         br#"{"version":2,"next_id":1,"accounts":[]}"#,
-        br#"{"version":1,"next_id":1,"accounts":[{"id":1,"check":"zai","host":"","protected":[1]}]}"#,
+        br#"{"version":1,"next_id":1,"accounts":[{"id":1,"check":"zai","host":"","protected":"AQ=="}]}"#,
     ] {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("limit-credentials.json"), bytes).unwrap();
@@ -249,4 +255,154 @@ fn a_check_from_a_newer_version_is_kept_and_ignored() {
             .contains(&later)
     );
     assert_eq!(files(root.path()).len(), 1);
+}
+
+#[test]
+fn a_removed_credential_is_gone_from_every_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("limit-credentials.json");
+    let aside = |number| {
+        root.path()
+            .join(format!("limit-credentials.unreadable-{number}.json"))
+    };
+    let mut credentials = Credentials::open(root.path());
+    for text in ["fixture-one", "fixture-two"] {
+        credentials.save(None, "zai", &key(text)).unwrap();
+    }
+    // A copy with both accounts, one of a foreign user and a part that isn't a record.
+    let mut copy = serde_json::to_value(&credentials.saved.value).unwrap();
+    let foreign = json!({"id": 1, "check": "zai", "host": "api.z.ai", "protected": "AQAAANCMnd8="});
+    let accounts = copy["accounts"].as_array_mut().unwrap();
+    accounts.push(foreign.clone());
+    let second = accounts[1].clone();
+    // The same credential under the number it had before the file was damaged.
+    let sealed = seal(9, "zai", "api.z.ai", &key("fixture-one")).unwrap();
+    accounts.push(json!({"id": 9, "check": "zai", "host": "api.z.ai", "protected": sealed}));
+    profile_json::write(&aside(1), &copy).unwrap();
+    // What a crash left while this file and another one were saved.
+    let left = root.path().join(".token-monitor-1-0.tmp");
+    fs::copy(&path, &left).unwrap();
+    let other = root.path().join(".token-monitor-1-1.tmp");
+    fs::write(&other, "{\"theme\": \"dark\"}").unwrap();
+
+    credentials.remove(1).unwrap();
+    assert_eq!(credentials.message(), None);
+    let kept: Value = profile_json::read(&aside(1)).unwrap();
+    assert_eq!(kept["accounts"], json!([second, foreign]));
+    assert!(!left.exists() && other.exists());
+    let credentials = Credentials::open(root.path());
+    assert!(opened(&credentials, "zai") == [Some(key("fixture-two"))]);
+
+    // Another one with a file that can't be checked says so and keeps that file.
+    let mut credentials = credentials;
+    fs::write(aside(2), "{\"accounts\": [{\"id\": 2, \"prot").unwrap();
+    credentials.remove(2).unwrap();
+    assert!(
+        credentials
+            .message()
+            .unwrap()
+            .contains("can still hold a copy")
+    );
+    assert!(aside(2).exists() && opened(&credentials, "zai").is_empty());
+}
+
+#[test]
+fn a_removal_that_did_not_happen_is_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("limit-credentials.json");
+    let mut credentials = Credentials::open(root.path());
+    assert!(credentials.remove(1).is_err());
+    credentials.save(None, "zai", &key("fixture-one")).unwrap();
+    assert!(credentials.remove(7).is_err());
+    let hold = |path: &Path| {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(path)
+            .unwrap()
+    };
+    // A file that can't be replaced keeps the account in the list, for another try.
+    let held = hold(&path);
+    assert!(credentials.remove(1).is_err());
+    assert_eq!(opened(&credentials, "zai").len(), 1);
+    drop(held);
+    let copy = root.path().join("limit-credentials.unreadable-1.json");
+    fs::copy(&path, &copy).unwrap();
+    let held = hold(&copy);
+    assert!(credentials.remove(1).is_err());
+    assert_eq!(opened(&credentials, "zai").len(), 1);
+    drop(held);
+    credentials.remove(1).unwrap();
+    assert!(credentials.remove(1).is_err());
+
+    fs::write(&path, "{").unwrap();
+    let error = Credentials::open(root.path()).remove(1).unwrap_err();
+    assert!(error.contains("nothing was removed"));
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+}
+
+#[test]
+fn a_failed_save_leaves_no_copy_behind() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("limit-credentials.json");
+    Credentials::open(root.path())
+        .save(None, "zai", &key("fixture-one"))
+        .unwrap();
+    edit(root.path(), |saved| {
+        saved["accounts"][0]["protected"] = json!("AQAAANCMnd8=");
+    });
+    let mut credentials = Credentials::open(root.path());
+    let held = fs::File::options().read(true).share_mode(1).open(&path);
+    for _ in 0..2 {
+        assert!(credentials.save(None, "zai", &key("fixture-two")).is_err());
+        assert_eq!(files(root.path()), std::slice::from_ref(&path));
+    }
+    drop(held);
+    credentials.save(None, "zai", &key("fixture-two")).unwrap();
+    assert_eq!(files(root.path()).len(), 2);
+}
+
+#[test]
+fn a_file_that_could_not_be_read_back_is_not_written() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("limit-credentials.json");
+    let mut credentials = Credentials::open(root.path());
+    // A credential that opens and nearly fills the file.
+    let large = Credential::new("fixture-large".into(), "x".repeat(3_140_000));
+    credentials.saved.value = Saved {
+        next_id: 2,
+        accounts: vec![Record {
+            id: 1,
+            check: "later-provider".into(),
+            host: String::new(),
+            protected: seal(1, "later-provider", "", &large).unwrap(),
+        }],
+        ..Saved::default()
+    };
+    credentials.save(None, "zai", &key("fixture")).unwrap();
+    let before = fs::read(&path).unwrap();
+    let error = credentials.save(None, "zai", &key(&"k".repeat(8192)));
+    assert!(error.unwrap_err().contains("too much space"));
+    assert!(fs::read(&path).unwrap() == before && load(&path).is_ok());
+}
+
+#[test]
+fn a_saved_credential_opens_after_fields_were_added() {
+    let sealed = |value: Value| Record {
+        id: 1,
+        check: "zai".into(),
+        host: "api.z.ai".into(),
+        protected: STANDARD.encode(
+            dpapi::protect(
+                &serde_json::to_vec(&value).unwrap(),
+                Some(scope(1, "zai", "api.z.ai").as_bytes()),
+            )
+            .unwrap(),
+        ),
+    };
+    assert!(sealed(json!({"key": "fixture"})).open() == Some(key("fixture")));
+    let newer = json!({"key": "fixture", "team": {}, "third_party": {}, "later": [1]});
+    assert!(sealed(newer).open() == Some(key("fixture")));
 }

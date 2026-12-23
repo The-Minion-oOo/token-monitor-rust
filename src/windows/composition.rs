@@ -747,10 +747,11 @@ impl Reader<'_> {
         let quotas = self.facts.quotas.iter();
         match drawn {
             Drawn::Custom | Drawn::LiveRate => Vec::new(),
-            Drawn::Limits | Drawn::FirstBars => quotas
-                .filter(|quota| quota.headline(Choice::Primary).is_some())
-                .take(2)
-                .collect(),
+            Drawn::Limits | Drawn::FirstBars => {
+                let mut leading = limit_readings::leading(self.facts.quotas);
+                leading.truncate(2);
+                leading
+            }
             Drawn::SessionBars => lowest(Choice::Session)
                 .or_else(|| lowest(Choice::Weekly))
                 .into_iter()
@@ -858,15 +859,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The provider with the least left in the window it is asked for.
     fn lowest(&self, provider: Option<Provider>, choice: Choice) -> Option<(&Quota, &Window)> {
-        let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
-        self.facts
-            .quotas
-            .iter()
-            .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
-            .filter_map(|quota| Some((quota, quota.headline(choice)?)))
-            .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+        limit_readings::lowest_account(self.facts.quotas, provider, choice)
     }
 
     fn part(&self, item: &Item, waits: &mut Vec<Duration>) -> Part {

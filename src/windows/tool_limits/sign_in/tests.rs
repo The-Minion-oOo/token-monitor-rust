@@ -106,6 +106,73 @@ fn variables_come_in_the_desktop_order_and_stay_in_their_region() {
 }
 
 #[test]
+fn a_minimax_key_goes_to_the_region_its_variables_name() {
+    for (value, china) in [
+        ("https://api.minimaxi.com", true),
+        ("https://api.minimaxi.com/v1", true),
+        ("www.minimaxi.com", true),
+        ("China", true),
+        ("cn", true),
+        ("https://api.minimax.io/v1", false),
+        ("global", false),
+        ("", false),
+    ] {
+        for variable in ["MINIMAX_API_HOST", "MINIMAX_API_REGION"] {
+            let key = ("MINIMAX_CODING_API_KEY", "fixture-minimax");
+            let computer = Computer::with(&[key, (variable, value)]);
+            let found = |source| computer.key(source).is_ok();
+            assert_eq!(found(Source::MiniMaxCn), china, "{value}");
+            assert_eq!(found(Source::MiniMax), !china, "{value}");
+        }
+    }
+}
+
+#[test]
+fn a_sign_in_behind_a_link_or_on_a_server_is_not_read() {
+    let link = |link: &Path, target: &Path| {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    };
+    let real = Computer::new();
+    real.write(".factory/.env", "FACTORY_API_KEY=fixture-key");
+    real.write(
+        "CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info.logged-out",
+        "",
+    );
+    assert!(real.key(Source::Factory).is_ok());
+
+    let linked = Computer::new();
+    let at = |path: &str| linked.home.path().join(path.replace('/', "\\"));
+    link(&at(".factory"), &real.home.path().join(".factory"));
+    link(&at("AppData/Local"), real.home.path());
+    let workbuddy = Source::Web(web::Provider::WorkBuddyCn);
+    assert_eq!(linked.key(Source::Factory), Err(Error::NoSignIn));
+    // The marker behind the link isn't looked at. Read there it would say signed out.
+    assert_eq!(linked.key(workbuddy), Err(Error::NoSignIn));
+
+    for path in [
+        r"\\server.invalid\share",
+        r"\\?\UNC\server.invalid\share",
+        "relative",
+    ] {
+        let remote = Computer::with(&[
+            ("LOCALAPPDATA", path),
+            ("APPDATA", path),
+            ("XDG_DATA_HOME", path),
+            ("CLINE_DIR", path),
+        ]);
+        for source in [workbuddy, Source::OpenCode, Source::Cline] {
+            assert_eq!(remote.key(source), Err(Error::NoSignIn), "{path}");
+        }
+    }
+}
+
+#[test]
 fn opencode_uses_only_its_own_go_key() {
     let mut computer = Computer::new();
     let file = ".local/share/opencode/auth.json";

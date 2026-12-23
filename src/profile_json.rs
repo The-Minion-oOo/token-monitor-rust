@@ -234,7 +234,7 @@ pub(crate) struct Stored<T> {
     pub(crate) path: PathBuf,
     pub(crate) value: T,
     pub(crate) message: Option<&'static str>,
-    unreadable: bool,
+    pub(crate) unreadable: bool,
 }
 
 #[cfg(windows)]

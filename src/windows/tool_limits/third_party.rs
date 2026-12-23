@@ -44,6 +44,7 @@ impl Mode {
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub(super) struct Draft {
     server: String,
     user_id: String,

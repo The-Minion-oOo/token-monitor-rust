@@ -5,8 +5,11 @@ use super::limit_providers;
 use super::profile_json::{self, Stored};
 use super::tool_limits::{self, Credential};
 use crate::dpapi;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -24,14 +27,15 @@ pub(super) struct Record {
     pub(super) check: String,
     /// The adapter's own host. Empty when the user chose the server, which is sealed too.
     host: String,
-    protected: Vec<u8>,
+    /// Base64 of what Windows encrypted.
+    protected: String,
 }
 
 fn scope(id: u64, check: &str, host: &str) -> String {
     format!("token-monitor-rust/limit/{check}/{id}/{host}")
 }
 
-fn seal(id: u64, check: &str, host: &str, credential: &Credential) -> io::Result<Vec<u8>> {
+fn seal(id: u64, check: &str, host: &str, credential: &Credential) -> io::Result<String> {
     struct Length(usize);
     impl Write for Length {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -47,13 +51,15 @@ fn seal(id: u64, check: &str, host: &str, credential: &Credential) -> io::Result
     serde_json::to_writer(&mut length, credential)?;
     let mut text = Zeroizing::new(Vec::with_capacity(length.0));
     serde_json::to_writer(&mut *text, credential)?;
-    dpapi::protect(&text, Some(scope(id, check, host).as_bytes()))
+    let protected = dpapi::protect(&text, Some(scope(id, check, host).as_bytes()))?;
+    Ok(STANDARD.encode(protected))
 }
 
 impl Record {
     fn unseal(&self) -> Option<Credential> {
         let scope = scope(self.id, &self.check, &self.host);
-        let text = dpapi::unprotect(&self.protected, Some(scope.as_bytes())).ok()?;
+        let protected = STANDARD.decode(&self.protected).ok()?;
+        let text = dpapi::unprotect(&protected, Some(scope.as_bytes())).ok()?;
         serde_json::from_slice(&Zeroizing::new(text)).ok()
     }
 
@@ -170,23 +176,32 @@ impl Credentials {
             host: host.into(),
             protected: seal(id, check, host, credential).map_err(|_| SAVE_ERROR)?,
         });
-        let kept = !lost.is_empty();
-        if kept {
+        if serde_json::to_vec_pretty(&next).map_or(true, |text| text.len() as u64 > FILE_LIMIT) {
+            return Err("The saved credentials take too much space. Remove one first.");
+        }
+        let mut kept = None;
+        if !lost.is_empty() {
             // Only those, so an account that is removed later doesn't stay in the copy.
             let lost = Saved {
                 accounts: lost,
                 ..next.clone()
             };
-            profile_json::unreadable(&self.saved.path)
-                .and_then(|path| profile_json::write(&path, &lost))
-                .map_err(|_| SAVE_ERROR)?;
+            let path = profile_json::unreadable(&self.saved.path).map_err(|_| SAVE_ERROR)?;
+            profile_json::write(&path, &lost).map_err(|_| SAVE_ERROR)?;
+            kept = Some(path);
         }
-        self.install(next)?;
+        if let Err(error) = self.install(next) {
+            // They are all still in the file that couldn't be replaced.
+            if let Some(kept) = kept {
+                let _ = fs::remove_file(kept);
+            }
+            return Err(error);
+        }
         // An unreadable file that opens again is used as it is, without this account.
         if !self.saved.value.accounts.iter().any(|known| known.id == id) {
             return Err("Loaded the saved credentials. Check them and try again.");
         }
-        if kept {
+        if kept.is_some() {
             self.saved.message = Some(
                 "Saved. The credentials this Windows user can't open were kept beside the new file.",
             );
@@ -194,11 +209,26 @@ impl Credentials {
         Ok(id)
     }
 
+    /// Deletes an account here and wherever else this app left it. After an error it is
+    /// still listed, so it can be removed again.
     #[allow(dead_code)] // For the single Limits page.
     pub(super) fn remove(&mut self, id: u64) -> Result<(), &'static str> {
+        if self.saved.unreadable {
+            return Err("Could not read the saved credentials, so nothing was removed.");
+        }
         let mut next = self.saved.value.clone();
-        next.accounts.retain(|account| account.id != id);
-        self.install(next)
+        let accounts = &mut next.accounts;
+        let place = accounts.iter().position(|account| account.id == id);
+        let gone = accounts.remove(place.ok_or("This credential isn't saved any more.")?);
+        let checked = clear_copies(&self.saved.path, &gone)
+            .map_err(|_| "Could not remove every copy of the credential. Try again.")?;
+        self.install(next)?;
+        if !checked {
+            self.saved.message = Some(
+                "Removed. A damaged limit-credentials.unreadable file can still hold a copy. Delete that file if you don't need it.",
+            );
+        }
+        Ok(())
     }
 
     fn install(&mut self, next: Saved) -> Result<(), &'static str> {
@@ -212,6 +242,57 @@ impl Credentials {
     pub(super) fn message(&self) -> Option<&'static str> {
         self.saved.message
     }
+}
+
+/// Takes an account out of the files that were set aside, and deletes what a crash left of
+/// a save. Returns false when a file is too damaged to tell what is in it.
+fn clear_copies(path: &Path, gone: &Record) -> io::Result<bool> {
+    let credential = gone.unseal();
+    let mut checked = true;
+    for file in fs::read_dir(path.parent().ok_or(io::ErrorKind::NotFound)?)? {
+        let file = file?;
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".token-monitor-") && name.ends_with(".tmp") {
+            // Other settings use the same names. They have no accounts under numbered slots.
+            let text = match fs::read(file.path()) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                text => text?,
+            };
+            let text = String::from_utf8_lossy(&text);
+            if text.contains("\"next_id\"") && text.contains("\"accounts\"") {
+                fs::remove_file(file.path())?;
+            }
+        } else if name.starts_with("limit-credentials.unreadable-") {
+            checked &= clear_copy(&file.path(), gone, credential.as_ref())?;
+        }
+    }
+    Ok(checked)
+}
+
+fn clear_copy(path: &Path, gone: &Record, credential: Option<&Credential>) -> io::Result<bool> {
+    let mut copy = match profile_json::read::<Value>(path) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(false),
+        copy => copy?,
+    };
+    let Some(accounts) = copy.get_mut("accounts").and_then(Value::as_array_mut) else {
+        return Ok(false);
+    };
+    let (before, mut checked) = (accounts.len(), true);
+    accounts.retain(|account| {
+        let Ok(record) = Record::deserialize(account) else {
+            checked = false;
+            return true;
+        };
+        let slot = (record.id, &record.check) == (gone.id, &gone.check);
+        // What this user can't open stays as it is.
+        let opened = record.unseal();
+        opened.is_none_or(|opened| !slot && Some(&opened) != credential)
+    });
+    if accounts.len() < before {
+        profile_json::write(path, &copy)?;
+    }
+    Ok(checked)
 }
 
 #[cfg(test)]

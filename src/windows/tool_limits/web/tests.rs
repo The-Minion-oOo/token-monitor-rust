@@ -1849,3 +1849,18 @@ fn bailian_console_outputs_keep_reset_and_usage_windows() {
         );
     }
 }
+
+#[test]
+fn a_devin_plan_is_never_a_persons_name() {
+    let plan = |body| parsers::devin_plan(&body);
+    assert_eq!(plan(json!({"name": "Alex Example"})), None);
+    let named = json!({"name": "Alex Example", "plan": {"name": "pro_trial"}});
+    assert_eq!(plan(named).as_deref(), Some("Pro Trial"));
+    for (name, expected) in [
+        ("Pro", "Pro"),
+        ("teams-v2", "Teams"),
+        ("pro-trial", "Pro Trial"),
+    ] {
+        assert_eq!(plan(json!({"name": name})).as_deref(), Some(expected));
+    }
+}

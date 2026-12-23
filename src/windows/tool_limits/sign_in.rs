@@ -4,6 +4,7 @@
 
 use super::{Credential, Error, MAX_KEY_LENGTH, Source, Team, web};
 use crate::desktop_import::read_local_file;
+use crate::usage::local_directory;
 use chrono::Utc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -107,7 +108,8 @@ fn matches_region(source: Source, set: &dyn Fn(&str) -> Option<String>) -> bool 
                 "MINIMAX_API_REGION",
                 "MINIMAX_API_HOST",
             ]);
-            let china = matches!(region.as_str(), "cn" | "minimaxi.com" | "api.minimaxi.com");
+            let china = matches!(region.as_str(), "minimaxi" | "minimaxi-cn" | "cn" | "china")
+                || region.contains("minimaxi.com");
             china == (source == Source::MiniMaxCn)
         }
         Source::Copilot => first(&["COPILOT_ENTERPRISE_HOST", "GITHUB_ENTERPRISE_HOST"]).is_empty(),
@@ -132,7 +134,11 @@ impl Drop for Document {
     }
 }
 
+/// A file outside this computer's drives, or behind a link, counts as missing.
 fn file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if path.parent().and_then(local_directory) != Some(true) {
+        return Err(Error::NoSignIn);
+    }
     match read_local_file(path, FILE_LIMIT) {
         Ok(Some(bytes)) => Ok(Zeroizing::new(bytes)),
         Ok(None) => Err(Error::NoSignIn),
@@ -258,7 +264,11 @@ fn workbuddy(
             None => home()?.join(folder),
         };
         let directory = root.join("CodeBuddyExtension/Data/Public/auth");
-        if directory.join(format!("{name}.logged-out")).exists() {
+        if local_directory(&directory) != Some(true) {
+            continue;
+        }
+        let logged_out = directory.join(format!("{name}.logged-out"));
+        if std::fs::symlink_metadata(logged_out).is_ok() {
             return Err(Error::Unauthorized);
         }
         let saved = match file(&directory.join(name)) {

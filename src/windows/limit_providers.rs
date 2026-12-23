@@ -1,7 +1,8 @@
 //! Every AI tool with limits in Javis's order, and the saved choice of which
 //! ones are read and which comes first.
 
-use super::limit_checks::{Origin, Wanted};
+use super::codex_limits::Limits;
+use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::Credentials;
 use super::limit_settings;
 use super::profile_json::{self, Stored};
@@ -174,6 +175,37 @@ pub(super) struct Providers {
 }
 
 impl Providers {
+    /// Opens the list for a start of the app, with the two switches of the settings page
+    /// set to it. `found` has the tools a new profile begins with.
+    pub(super) fn start(
+        state_root: &Path,
+        settings: &mut limit_settings::Settings,
+        claude_first: bool,
+        found: Option<Vec<&str>>,
+    ) -> Self {
+        let mut providers = Self::open(state_root, settings.saved(), claude_first);
+        let message = match found {
+            Some(found) => providers.seed(&found).err(),
+            None => providers.saved.message,
+        };
+        let on = [CODEX, CLAUDE].map(|id| providers.enabled(id));
+        match message {
+            Some(message) => settings.revert(on[0], on[1], message),
+            None => settings.set_enabled(on[0], on[1]),
+        }
+        providers
+    }
+
+    /// Saves the two switches of the settings page. When that fails they go back to what
+    /// is saved, so a tool never looks off while the next start would check it.
+    pub(super) fn follow(&mut self, settings: &mut limit_settings::Settings) {
+        let saved = settings.saved();
+        let mut switches = [(CODEX, saved.codex), (CLAUDE, saved.claude)].into_iter();
+        if let Err(message) = switches.try_for_each(|(id, on)| self.set_enabled(id, on)) {
+            settings.revert(self.enabled(CODEX), self.enabled(CLAUDE), message);
+        }
+    }
+
     /// Without a saved file the choices come from the older settings: the two
     /// switches in `limits` and the tool the Dashboard puts first.
     pub(super) fn open(
@@ -203,7 +235,7 @@ impl Providers {
     }
 
     /// Starts a new profile with the tools found on this computer, or Codex without any.
-    pub(super) fn seed(&mut self, found: &[&str]) {
+    fn seed(&mut self, found: &[&str]) -> Result<(), &'static str> {
         let found = if found.is_empty() {
             &[CODEX][..]
         } else {
@@ -213,7 +245,7 @@ impl Providers {
             codex_in_background: true,
             ..Saved::new(found, &[])
         };
-        self.saved.save(seeded, load);
+        self.change(seeded)
     }
 
     pub(super) fn enabled(&self, id: &str) -> bool {
@@ -271,21 +303,52 @@ impl Providers {
         self.saved.value.codex_in_background && self.enabled(CODEX)
     }
 
-    pub(super) fn set_enabled(&mut self, id: &str, on: bool) {
+    /// The background checks and the two limits pages follow the list. Without `background`
+    /// nothing is checked.
+    pub(super) fn configure(
+        &self,
+        background: bool,
+        saved: limit_settings::Saved,
+        credentials: &Credentials,
+        checks: &mut Checks,
+        [codex, claude]: [&mut Limits; 2],
+    ) {
+        let wanted = if background {
+            self.background(credentials)
+        } else {
+            Vec::new()
+        };
+        checks.configure(wanted, saved);
+        codex.configure(saved, background && self.codex_in_background());
+        claude.configure(saved, false);
+    }
+
+    fn change(&mut self, next: Saved) -> Result<(), &'static str> {
+        self.saved.save(next.clone(), load);
+        // A file that can be read again takes the place of the edit.
+        if self.saved.value == next {
+            return Ok(());
+        }
+        let message = self.saved.message;
+        Err(message.unwrap_or("Could not save the settings."))
+    }
+
+    pub(super) fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), &'static str> {
         let mut next = self.saved.value.clone();
         next.enabled.retain(|enabled| enabled != id);
         if on {
             next.enabled.push(id.into());
         }
-        if on != self.enabled(id) {
-            self.saved.save(next, load);
+        if on == self.enabled(id) {
+            return Ok(());
         }
+        self.change(next)
     }
 
-    pub(super) fn move_first(&mut self, id: &str) {
+    pub(super) fn move_first(&mut self, id: &str) -> Result<(), &'static str> {
         let mut next = self.saved.value.clone();
         next.move_first(id);
-        self.saved.save(next, load);
+        self.change(next)
     }
 }
 
@@ -403,7 +466,7 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let open = || Providers::open(root.path(), Default::default(), false);
-            open().seed(found);
+            open().seed(found).unwrap();
             // The next start finds the same choice and is no longer new.
             let providers = open();
             assert_eq!(shown(&providers), expected);
@@ -432,15 +495,15 @@ mod tests {
         assert_eq!(shown(&providers), ["muse", "claude", "codex"]);
         let credentials = Credentials::open(root.path());
         assert_eq!(checks(&providers, &credentials), ["muse"]);
-        providers.set_enabled(CLAUDE, false);
-        providers.move_first(CODEX);
+        providers.set_enabled(CLAUDE, false).unwrap();
+        providers.move_first(CODEX).unwrap();
         assert_eq!(shown(&open()), ["codex", "muse"]);
         let saved = load(&path).unwrap();
         assert_eq!(saved.enabled, ["muse", "later", "codex"]);
         assert_eq!(saved.order, ["codex", "later", "muse"]);
         // Turning it back on doesn't start a Codex check in the background.
-        providers.set_enabled(CODEX, false);
-        providers.set_enabled(CODEX, true);
+        providers.set_enabled(CODEX, false).unwrap();
+        providers.set_enabled(CODEX, true).unwrap();
         assert!(!providers.codex_in_background());
     }
 
@@ -459,7 +522,7 @@ mod tests {
         let mut providers = Providers::open(root.path(), limits(true, true), false);
         assert!(checks(&providers, &credentials).is_empty());
         for id in ["deepseek", "zai", "minimax", "qoder", "muse"] {
-            providers.set_enabled(id, true);
+            providers.set_enabled(id, true).unwrap();
         }
         // Qoder keeps its sign-in in a browser, so there is nothing to read.
         let expected = [
@@ -471,7 +534,7 @@ mod tests {
             "minimax-cn?",
         ];
         assert_eq!(checks(&providers, &credentials), expected);
-        providers.set_enabled("deepseek", false);
+        providers.set_enabled("deepseek", false).unwrap();
         credentials.remove(3).unwrap();
         let expected = ["muse", "zai?", "zai-cn?", "minimax?", "minimax-cn?"];
         assert_eq!(checks(&providers, &credentials), expected);
@@ -485,7 +548,7 @@ mod tests {
         let mut providers = Providers::open(root.path(), limits(false, true), false);
         assert_eq!(shown(&providers), ["claude"]);
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
-        providers.set_enabled(CODEX, true);
+        providers.set_enabled(CODEX, true).unwrap();
         assert_eq!(shown(&providers), ["codex", "claude"]);
         let kept = root.path().join("limit-providers.unreadable-1.json");
         assert_eq!(std::fs::read(kept).unwrap(), b"{");
