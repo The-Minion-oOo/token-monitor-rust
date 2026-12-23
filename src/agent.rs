@@ -228,13 +228,15 @@ fn next_retry(last: Duration, scanned: bool, interval: Duration) -> Duration {
     (last * 2).min(longest)
 }
 
+const FIRST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+
 async fn share(
     mut collect: impl AsyncFnMut() -> io::Result<Value>,
     mut send: impl AsyncFnMut(&Value) -> io::Result<()>,
     once: bool,
     interval: Duration,
 ) -> io::Result<()> {
-    let mut retry = Duration::from_secs(1);
+    let mut retry = FIRST_RETRY;
     let mut waiting: Option<Scan> = None;
     loop {
         let result: io::Result<Scan> = async {
@@ -246,6 +248,8 @@ async fn share(
                 None => {
                     let day = Local::now().date_naive();
                     let body = collect().await?;
+                    // The wait after failed scans says nothing about sending.
+                    retry = FIRST_RETRY;
                     let at = Instant::now();
                     Scan { body, day, at }
                 }
@@ -268,7 +272,7 @@ async fn share(
                 if once {
                     return Ok(());
                 }
-                retry = Duration::from_secs(1);
+                retry = FIRST_RETRY;
                 interval.saturating_sub(scan.at.elapsed()).max(retry)
             }
             Err(error) if once || error.kind() == io::ErrorKind::PermissionDenied => {
@@ -421,6 +425,35 @@ mod tests {
         };
         assert_eq!(longest(true), Duration::from_secs(30));
         assert_eq!(longest(false), interval);
+    }
+
+    #[tokio::test]
+    async fn a_finished_scan_is_sent_again_soon_after_many_failed_ones() {
+        let mut scans = 0;
+        let mut sent = Vec::new();
+        let result = share(
+            async || {
+                scans += 1;
+                if scans > 5 {
+                    Ok(Value::Null)
+                } else {
+                    Err(io::Error::other("generated scan failure"))
+                }
+            },
+            async |_| {
+                sent.push(Instant::now());
+                Err(match sent.len() {
+                    1 => io::Error::other("generated Hub failure"),
+                    _ => io::ErrorKind::PermissionDenied.into(),
+                })
+            },
+            false,
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!((scans, sent.len()), (6, 2));
+        assert!(sent[1] - sent[0] < FIRST_RETRY * 16);
     }
 
     #[test]
