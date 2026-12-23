@@ -84,23 +84,11 @@ pub(super) enum ReplyPricing {
 }
 
 impl ReplyPricing {
-    /// The replies are the ones the session's usage covers.
-    fn new<'a>(
-        turns: &'a Turns,
-        session: &Session,
-        replies: impl Iterator<Item = &'a Turn>,
-    ) -> Self {
+    /// `tokens` is what the replies used. The session can have more, from its subagents or from
+    /// replies that could not be read, and that part keeps its share of the cost.
+    fn new(turns: &Turns, session: &Session, tokens: u128) -> Self {
         let cost = &session.local_cost;
-        let mut complete = turns.complete;
-        let mut tokens = 0;
-        for reply in replies {
-            complete &= !reply.unavailable;
-            tokens += reply.total();
-        }
-        if !complete {
-            // The missing replies keep their part of the cost.
-            tokens = tokens.max(session.total().into());
-        }
+        let tokens = tokens.max(session.total().into());
         match session.tool {
             Tool::Reasonix => Self::Hidden,
             Tool::OpenCode => Self::Reported,
@@ -119,15 +107,20 @@ impl ReplyPricing {
 
     /// The reply's price, and its tokens that have none.
     pub(super) fn price(self, turn: &Turn) -> (Option<f64>, u128) {
-        let tokens = turn.total();
-        let usd = match self {
-            _ if turn.unavailable => return (None, 0),
-            Self::Hidden => return (None, 0),
-            Self::Unpriced => None,
-            Self::Reported => turn.reported_cost,
-            Self::Share { per_token, .. } => Some(tokens as f64 * per_token),
-        };
-        (usd, if usd.is_none() { tokens } else { 0 })
+        match (self, turn.reported_cost) {
+            _ if turn.unavailable => (None, 0),
+            (Self::Reported, None) => (None, turn.total()),
+            (Self::Reported, reported) => (reported, 0),
+            _ => self.share(turn.total()),
+        }
+    }
+
+    fn share(self, tokens: u128) -> (Option<f64>, u128) {
+        match self {
+            Self::Hidden | Self::Reported => (None, 0),
+            Self::Unpriced => (None, tokens),
+            Self::Share { per_token, .. } => (Some(tokens as f64 * per_token), 0),
+        }
     }
 }
 
@@ -150,6 +143,8 @@ pub(crate) struct PromptRows {
     pub(super) groups: Vec<Group>,
     pub(super) rows: Vec<Row>,
     pub(super) pricing: ReplyPricing,
+    /// The session's tokens in this range beyond its replies, and their price.
+    pub(super) other: Option<(u128, (Option<f64>, u128))>,
     expanded: BTreeMap<usize, PromptKey>,
     scope: Option<View>,
     anchor: Option<ScrollAnchor>,
@@ -206,7 +201,12 @@ impl PromptRows {
         };
         let (shown, covered) = (within(scope.0), within(covers));
         let replies = turns.rows.iter().filter(|turn| covered(turn));
-        self.pricing = ReplyPricing::new(turns, session, replies);
+        let tokens = replies.map(Turn::total).sum();
+        self.pricing = ReplyPricing::new(turns, session, tokens);
+        self.other = u128::from(session.total())
+            .checked_sub(tokens)
+            .filter(|&other| other > 0 && covers == scope.0)
+            .map(|other| (other, self.pricing.share(other)));
         for (source, group, occurrence) in prompts_with_occurrence(turns) {
             let replies: Vec<_> = group
                 .replies
@@ -495,14 +495,22 @@ mod tests {
         longer.native_total = Some(2_000);
         let part = prices(&turns, &longer, SessionRange::AllDates, today);
         assert_eq!(part, [(Some(0.6), 0), (Some(0.4), 0)]);
-        // The fourth reply has no usage, so the rest of the cost stays unassigned.
+        // The scanner counts Claude's subagents with the session that started them.
         turns.complete = true;
-        assert_eq!(prices(&turns, &longer, SessionRange::AllDates, today), part);
-
+        turns.rows[3].unavailable = false;
+        let mut parent = priced(Tool::Claude, 2.0, 0);
+        parent.native_total = Some(2_000);
+        assert_eq!(prices(&turns, &parent, SessionRange::AllDates, today), part);
         let mut view = PromptRows::default();
         let scope = (SessionRange::AllDates, today);
+        view.prepare(&turns, (&parent, SessionRange::AllDates), scope, false);
+        assert_eq!(view.other, Some((1_000, (Some(1.0), 0))));
+        let today_only = (SessionRange::Today, today);
+        view.prepare(&turns, (&parent, SessionRange::AllDates), today_only, false);
+        assert_eq!(view.other, None);
         let session = priced(Tool::Codex, 2.0, 300);
         view.prepare(&turns, (&session, SessionRange::AllDates), scope, false);
+        assert_eq!(view.other, None);
         assert!(matches!(
             view.pricing,
             ReplyPricing::Share { partial: true, .. }
@@ -546,7 +554,7 @@ mod tests {
             (SessionRange::AllDates, vec![1.92, 1.28]),
         ] {
             let mut view = PromptRows::default();
-            view.prepare(&turns, row.usage(range, today), (range, today), false);
+            view.prepare(&turns, row.usage(range), (range, today), false);
             let prices: Vec<_> = view
                 .groups
                 .iter()
@@ -561,12 +569,12 @@ mod tests {
                 view.groups.iter().map(|group| group.tokens).sum()
             );
         }
-        // The session was not used this week, and tomorrow the ranges are out of date.
         assert!(row.coverage(SessionRange::ThisWeek, today).is_none());
-        let tomorrow = today.succ_opt().unwrap();
-        let (usage, covers) = row.usage(SessionRange::Yesterday, tomorrow);
-        assert_eq!(usage.total(), 1_000);
-        assert!(covers == SessionRange::AllDates);
+        // Past midnight the scanned day keeps its figures until the next scan.
+        let day = index.today(today.succ_opt().unwrap());
+        for (range, tokens) in [(SessionRange::Today, 600), (SessionRange::Yesterday, 400)] {
+            assert_eq!(index.period(range, day).total.tokens, tokens);
+        }
     }
 
     #[test]

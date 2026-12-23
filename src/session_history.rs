@@ -59,8 +59,8 @@ pub struct IndexedSession {
     day: Option<NaiveDate>,
     haystack: String,
     retained: Vec<(NaiveDate, u64)>,
-    /// Usage in each range after `AllDates`, and the day those ranges end.
-    ranges: Option<(NaiveDate, RangeUsage)>,
+    /// Usage in each range after `AllDates`. The ranges end on the index's day.
+    ranges: Option<RangeUsage>,
 }
 
 type RangeUsage = [Option<Box<Session>>; 6];
@@ -104,17 +104,18 @@ impl IndexedSession {
         }
     }
 
-    fn in_range(&self, range: SessionRange, today: NaiveDate) -> Option<Option<&Session>> {
-        let (_, ranges) = self.ranges.as_ref().filter(|(day, _)| *day == today)?;
-        let usage = ranges.get((range as usize).checked_sub(1)?)?;
+    fn in_range(&self, range: SessionRange) -> Option<Option<&Session>> {
+        let usage = self
+            .ranges
+            .as_ref()?
+            .get((range as usize).checked_sub(1)?)?;
         Some(usage.as_deref())
     }
 
     /// The session's usage in the range and the range it covers, which is every
-    /// date for sources the scanner does not read, and after midnight until the
-    /// next scan.
-    pub fn usage(&self, range: SessionRange, today: NaiveDate) -> (&Session, SessionRange) {
-        self.in_range(range, today)
+    /// date for sources the scanner does not read.
+    pub fn usage(&self, range: SessionRange) -> (&Session, SessionRange) {
+        self.in_range(range)
             .flatten()
             .map_or((&self.session, SessionRange::AllDates), |usage| {
                 (usage, range)
@@ -130,7 +131,7 @@ impl IndexedSession {
         range: SessionRange,
         today: NaiveDate,
     ) -> Option<(Option<NaiveDate>, u64)> {
-        if let Some(usage) = self.in_range(range, today) {
+        if let Some(usage) = self.in_range(range) {
             return usage.map(|usage| (local_day(usage), usage.total()));
         }
         if !self.is_retained() {
@@ -208,6 +209,8 @@ pub struct SessionIndex {
     parents: Vec<Option<usize>>,
     pub more_titles: bool,
     pub retained_limited: bool,
+    /// The day the scanned ranges end on.
+    day: Option<NaiveDate>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -263,6 +266,7 @@ impl SessionIndex {
         let mut index = Self {
             more_titles: false,
             retained_limited: false,
+            day: None,
             parents: Vec::new(),
             rows: sessions
                 .into_iter()
@@ -276,6 +280,12 @@ impl SessionIndex {
         };
         index.find_subagents_under_parents();
         index
+    }
+
+    /// The day the ranges count back from. After midnight it stays on the scanned day until the
+    /// next scan, so no range shows usage from other dates.
+    pub fn today(&self, now: NaiveDate) -> NaiveDate {
+        self.day.unwrap_or(now)
     }
 
     fn find_subagents_under_parents(&mut self) {
@@ -392,7 +402,7 @@ impl SessionIndex {
         };
         for row in members.iter().map(|&row| &self.rows[row]) {
             let (day, tokens) = row.coverage(range, today).unwrap_or_default();
-            let (session, _) = row.usage(range, today);
+            let (session, _) = row.usage(range);
             let usage = &mut group.usage;
             group.day = group.day.max(day);
             group.tokens = group.tokens.saturating_add(tokens);
@@ -418,6 +428,7 @@ impl SessionIndex {
         day: NaiveDate,
         ranges: impl IntoIterator<Item = (SessionRange, Vec<Session>)>,
     ) {
+        self.day = Some(day);
         let mut usage = BTreeMap::<_, RangeUsage>::new();
         for (range, sessions) in ranges {
             let Some(slot) = (range as usize).checked_sub(1) else {
@@ -432,7 +443,7 @@ impl SessionIndex {
             let key = (row.session.tool, row.session.id.clone());
             // Reasonix sessions come from their own files.
             if row.session.tool != Tool::Reasonix && !row.is_retained() {
-                row.ranges = Some((day, usage.remove(&key).unwrap_or_default()));
+                row.ranges = Some(usage.remove(&key).unwrap_or_default());
             }
         }
     }
@@ -556,7 +567,7 @@ impl SessionIndex {
             .iter()
             .filter_map(|row| row.coverage(range, today).map(|(_, tokens)| (row, tokens)))
         {
-            let (session, _) = row.usage(range, today);
+            let (session, _) = row.usage(range);
             report.total.add(row, session, tokens);
             report.tools[row.session.tool.index()]
                 .get_or_insert_with(SessionTotals::default)

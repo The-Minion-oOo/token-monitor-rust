@@ -174,7 +174,7 @@ impl SessionView {
 
     pub(super) fn tool_filters(&mut self, ui: &mut Ui, palette: Palette) {
         let now = Local::now();
-        let today = now.date_naive();
+        let today = self.today(now.date_naive());
         self.sync_period(today, now.timestamp_millis());
         if self.in_details() {
             return;
@@ -263,7 +263,12 @@ impl SessionView {
         }
     }
 
+    fn today(&self, now: NaiveDate) -> NaiveDate {
+        self.index.as_ref().map_or(now, |index| index.today(now))
+    }
+
     pub(super) fn sync_period(&mut self, today: NaiveDate, now_ms: i64) {
+        let today = self.today(today);
         if let Some(index) = &self.index
             && !self
                 .period
@@ -352,6 +357,7 @@ impl SessionView {
         recent: &Arc<[HomeSession]>,
     ) -> Option<usize> {
         let now_ms = Utc::now().timestamp_millis();
+        let today = self.today(today);
         self.sync_period(today, now_ms);
         self.match_live(recent);
         if self.group.is_some() && self.open_group().is_none() {
@@ -913,12 +919,8 @@ impl SessionView {
         if let Some(Ok(turns)) = turns
             && !row.is_retained()
         {
-            self.prompts.prepare(
-                turns,
-                row.usage(scope.0, scope.1),
-                scope,
-                self.prompts_by_tokens,
-            );
+            self.prompts
+                .prepare(turns, row.usage(scope.0), scope, self.prompts_by_tokens);
         }
         let back_to = self
             .open_group()
@@ -927,7 +929,7 @@ impl SessionView {
         let order =
             (!row.is_retained() && matches!(turns, Some(Ok(_))) && !self.prompts.groups.is_empty())
                 .then_some(&mut self.prompts_by_tokens);
-        let title = session_title(row, scope, &models.aliases);
+        let title = session_title(row, scope.0, &models.aliases);
         let back =
             session_detail_heading(ui, &title, back_to.as_deref().unwrap_or("Sessions"), order);
         if std::mem::take(&mut self.focus_details) {
@@ -953,7 +955,7 @@ impl SessionView {
             if row.is_retained() {
                 return;
             }
-            let usage = row.usage(scope.0, scope.1).0;
+            let usage = row.usage(scope.0).0;
             let model = model_text(usage, &row.setup, &models.aliases);
             let time = compact_activity(usage, scope.1);
             let note = [Some(model).filter(|model| !model.is_empty()), time];
@@ -976,12 +978,8 @@ impl SessionView {
             return;
         }
         let (tokens, measured, unavailable) = if let Some(Ok(turns)) = turns {
-            self.prompts.prepare(
-                turns,
-                row.usage(scope.0, scope.1),
-                scope,
-                self.prompts_by_tokens,
-            );
+            self.prompts
+                .prepare(turns, row.usage(scope.0), scope, self.prompts_by_tokens);
             self.prompts.groups.iter().fold(
                 (0, false, false),
                 |(total, measured, unavailable), group| {
@@ -1539,7 +1537,7 @@ fn list_usage<'a>(
     }
     let row = &index.rows[position];
     let (day, tokens) = row.coverage(range, today).unwrap_or_default();
-    (day, tokens, row.usage(range, today).0)
+    (day, tokens, row.usage(range).0)
 }
 
 /// The name the scanner uses for a model that a transcript spells in full.
@@ -1652,15 +1650,11 @@ fn tool_and_model(tool: &str, model: &str) -> String {
     }
 }
 
-fn session_title(
-    row: &IndexedSession,
-    (range, today): (SessionRange, NaiveDate),
-    aliases: &Aliases,
-) -> String {
+fn session_title(row: &IndexedSession, range: SessionRange, aliases: &Aliases) -> String {
     if row.titled {
         return row.title.clone();
     }
-    let model = model_text(row.usage(range, today).0, &row.setup, aliases);
+    let model = model_text(row.usage(range).0, &row.setup, aliases);
     tool_and_model(row.session.provider_name(), &model)
 }
 
@@ -1981,7 +1975,7 @@ fn session_row(
         Some(group) => (group.day, group.tokens, &group.usage),
         None => {
             let (day, tokens) = row.coverage(view.range, view.today).unwrap_or_default();
-            (day, tokens, row.usage(view.range, view.today).0)
+            (day, tokens, row.usage(view.range).0)
         }
     };
     let retained = row.is_retained();
@@ -2270,11 +2264,23 @@ fn show_turns(
         && turns.total != u128::from(session.total());
     if !turns.complete {
         ui.label("Some turn records could not be read.");
-    } else if mismatch {
+    } else if mismatch && groups.other.is_none() {
         ui.label("Recorded turns do not add up to the session total.");
     }
-    let height = detail_row_height(ui);
     let partial = matches!(groups.pricing, ReplyPricing::Share { partial: true, .. });
+    if let Some((tokens, price)) = groups.other {
+        let mode = detail_tokens::Mode::read(ui);
+        let mut line = format!(
+            "Subagents and other usage · {} tokens",
+            mode.count(tokens, desktop_locale::language(ui))
+        );
+        if let Some(price) = detail_price_text(currency, price, partial) {
+            let _ = write!(line, " · {price}");
+        }
+        ui.label(RichText::new(line).small().color(palette.secondary))
+            .on_hover_text("The part of the session's total that these replies did not record.");
+    }
+    let height = detail_row_height(ui);
     let peak = groups
         .groups
         .iter()
