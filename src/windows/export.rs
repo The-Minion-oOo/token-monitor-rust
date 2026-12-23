@@ -6,7 +6,7 @@ use crate::desktop_look::rows::{button_row, card, menu_with, note};
 use crate::usage::{ModelUsage, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{Context, Ui};
-use schedule::{Schedule, choose_folder};
+use schedule::{SELECT_FOLDER, Schedule, choose_folder};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io;
@@ -485,7 +485,7 @@ impl Settings {
         };
         let clicked = button_row(ui, "CSV / JSON", label, available).clicked();
         if clicked && let Some(export) = UsageExport::new(selected, data.today, &days, range) {
-            match choose_folder(owner) {
+            match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
                 Ok(folder) => {
                     self.message = None;
                     if let Some(folder) = folder {

@@ -5,7 +5,10 @@ mod wizard;
 pub(crate) use files::read_local_file;
 pub(crate) use wizard::Wizard;
 
-use crate::{desktop_locale::Language, profile_json};
+use crate::{
+    desktop_locale::{Language, Text},
+    profile_json,
+};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,11 +29,11 @@ enum TextSize {
 }
 
 impl TextSize {
-    fn label(self) -> &'static str {
+    fn label(self) -> Text {
         match self {
-            Self::Standard => "Standard",
-            Self::Larger => "Larger",
-            Self::Largest => "Largest",
+            Self::Standard => Text::FontSizeStandard,
+            Self::Larger => Text::FontSizeLarger,
+            Self::Largest => Text::FontSizeLargest,
         }
     }
 }

@@ -170,7 +170,8 @@ impl Form {
             if cfg!(windows)
                 && let Some(size) = preview.settings.text_size
             {
-                ui.label(format!("{}  {}", phrase(ui, "Text size"), size.label()));
+                let size = desktop_locale::language(ui).text(size.label());
+                ui.label(format!("{}  {size}", phrase(ui, "Text size")));
             }
             if let Some(zoom) = preview.settings.zoom {
                 ui.label(format!("{}  {zoom}%", phrase(ui, "Zoom")));

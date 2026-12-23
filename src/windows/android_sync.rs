@@ -180,18 +180,15 @@ fn address_label(address: Ipv4Addr, language: Language) -> String {
     address.to_string()
 }
 
-fn start_error(error: &io::Error, port: u16) -> String {
+fn start_error(error: &io::Error) -> &'static str {
     match error.kind() {
-        io::ErrorKind::AddrInUse => {
-            return format!("Port {port} already in use. Choose another port.");
-        }
+        io::ErrorKind::AddrInUse => "Port {port} already in use. Choose another port.",
         io::ErrorKind::AddrNotAvailable => {
             "That address is unavailable. Refresh and choose a current address."
         }
         io::ErrorKind::PermissionDenied => "Windows did not allow a Hub on that address and port.",
         _ => "Could not start the Hub. Check the address and regenerate the secret.",
     }
-    .to_owned()
 }
 
 pub struct AndroidSync {
@@ -203,7 +200,9 @@ pub struct AndroidSync {
     port: String,
     addresses: Vec<Ipv4Addr>,
     addresses_unavailable: bool,
-    message: Option<(bool, String)>,
+    message: Option<(bool, &'static str)>,
+    /// The port a message is about.
+    tried_port: u16,
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
@@ -228,7 +227,8 @@ impl AndroidSync {
             port: String::new(),
             addresses: Vec::new(),
             addresses_unavailable: false,
-            message: message.map(|message| (true, message.to_owned())),
+            message: message.map(|message| (true, message)),
+            tried_port: 0,
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
@@ -275,7 +275,7 @@ impl AndroidSync {
         wait: Duration,
     ) -> Option<Hub> {
         self.retry = None;
-        let port = self.saved.as_ref()?.address.port();
+        self.tried_port = self.saved.as_ref()?.address.port();
         match opened.and_then(|(listener, settings)| Hub::start_on(listener, settings)) {
             Ok(hub) => {
                 self.message = None;
@@ -284,9 +284,9 @@ impl AndroidSync {
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::AddrNotAvailable {
                     self.retry = Some((Instant::now() + wait, wait));
-                    "The saved address is not available yet. The Hub starts when it is.".to_owned()
+                    "The saved address is not available yet. The Hub starts when it is."
                 } else {
-                    start_error(&error, port)
+                    start_error(&error)
                 };
                 self.message = Some((true, message));
                 None
@@ -342,7 +342,7 @@ impl AndroidSync {
     /// panel, even if an earlier session used it.
     pub fn host(&mut self, hub: &mut Option<Hub>) {
         if let Err(message) = self.recover() {
-            self.message = Some((true, message.to_owned()));
+            self.message = Some((true, message));
             return;
         }
         self.reset_draft();
@@ -364,14 +364,11 @@ impl AndroidSync {
     }
 
     pub fn turn_off(&mut self, hub: &mut Option<Hub>) {
-        self.message = self
-            .stop(hub)
-            .err()
-            .map(|message| (true, message.to_owned()));
+        self.message = self.stop(hub).err().map(|message| (true, message));
     }
 
     /// A running Hub keeps serving until the new address is open and saved.
-    fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), String> {
+    fn start(&mut self, hub: &mut Option<Hub>) -> Result<(), &'static str> {
         let address = self.address.ok_or("Choose a local address first.")?;
         let port = self
             .port
@@ -387,6 +384,7 @@ impl AndroidSync {
             dpapi::protect(secret.as_bytes(), None)
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
+        self.tried_port = port;
         let next = SavedPairing {
             version: SETTINGS_VERSION,
             enabled: true,
@@ -400,7 +398,7 @@ impl AndroidSync {
         if hub.is_some()
             && let Err(error) = &opened
         {
-            return Err(start_error(error, port));
+            return Err(start_error(error));
         }
         next.save(&self.path)
             .map_err(|_| "Could not save the Hub settings. Try again.")?;
@@ -488,10 +486,7 @@ impl AndroidSync {
         let stored = saved.save(&self.path).is_ok();
         if !stored {
             saved.accept_titles = !accept;
-            self.message = Some((
-                true,
-                "Could not save the Hub permission. Try again.".to_owned(),
-            ));
+            self.message = Some((true, "Could not save the Hub permission. Try again."));
         }
         // Turning titles off takes effect even when the profile can't be written.
         if let Some(hub) = hub.filter(|_| stored || !accept) {
@@ -584,7 +579,8 @@ impl AndroidSync {
 
     pub fn message_ui(&self, ui: &mut Ui) {
         if let Some((error, message)) = &self.message {
-            let text = RichText::new(phrase(ui, message));
+            let port = [("port", &self.tried_port as &dyn std::fmt::Display)];
+            let text = RichText::new(fill(ui, message, &port));
             ui.label(if *error {
                 text.color(if ui.visuals().dark_mode {
                     Color32::LIGHT_RED
@@ -625,16 +621,14 @@ impl AndroidSync {
                 match saved.secret() {
                     Ok(secret) if copy => {
                         if secret_clipboard::copy(&secret).is_err() {
-                            self.message =
-                                Some((true, "Could not copy the secret. Try again.".to_owned()));
+                            self.message = Some((true, "Could not copy the secret. Try again."));
                         }
                     }
                     Ok(secret) => self.revealed_secret = Some(secret),
                     Err(_) => {
                         self.message = Some((
                             true,
-                            "Windows could not read this secret. Regenerate it to pair again."
-                                .to_owned(),
+                            "Windows could not read this secret. Regenerate it to pair again.",
                         ));
                     }
                 }
@@ -652,8 +646,8 @@ impl AndroidSync {
             ui.horizontal_wrapped(|ui| {
                 if ui.button(phrase(ui, "Regenerate secret")).clicked() {
                     self.message = Some(match self.rotate(hub) {
-                        Ok(()) => (false, "Shared secret regenerated.".to_owned()),
-                        Err(message) => (true, message.to_owned()),
+                        Ok(()) => (false, "Shared secret regenerated."),
+                        Err(message) => (true, message),
                     });
                 }
                 if ui.button(phrase(ui, "Cancel")).clicked() {
@@ -885,8 +879,9 @@ mod tests {
                 SocketAddr::from(SavedPairing::load(&path).unwrap().address),
                 first
             );
-            let message = format!("Port {port} already in use. Choose another port.");
+            let message = "Port {port} already in use. Choose another port.";
             assert_eq!(sync.message, Some((true, message)));
+            assert_eq!(sync.tried_port, port);
         }
         drop((taken, same_port));
 
@@ -913,7 +908,7 @@ mod tests {
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
         sync.host(&mut hub);
         assert!(hub.is_none() && !sync.enabled());
-        assert_eq!(sync.message, Some((true, LOCKED.to_owned())));
+        assert_eq!(sync.message, Some((true, LOCKED)));
         drop(locked);
         sync.host(&mut hub);
         assert!(hub.is_some());

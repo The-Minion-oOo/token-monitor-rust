@@ -22,7 +22,6 @@ use windows_sys::Win32::UI::Shell::{
     BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, GPFIDL_DEFAULT,
     SHBrowseForFolderW, SHGetPathFromIDListEx,
 };
-use windows_sys::w;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,7 +178,7 @@ impl Schedule {
                 }
             });
             if ui.button(phrase(ui, "Choose folder…")).clicked() {
-                match choose_folder(owner) {
+                match choose_folder(owner, phrase(ui, SELECT_FOLDER)) {
                     Ok(Some(folder)) => next.folder = folder,
                     Ok(None) => (),
                     Err(problem) => self.saved.message = Some(problem),
@@ -214,13 +213,17 @@ impl Schedule {
     }
 }
 
-pub(super) fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, &'static str> {
+pub(super) const SELECT_FOLDER: &str = "Select the export folder.";
+
+/// `title` is the instruction inside the Windows dialog.
+pub(super) fn choose_folder(owner: HWND, title: &str) -> Result<Option<PathBuf>, &'static str> {
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut display = [0_u16; 260];
     let mut path = vec![0_u16; 32_768];
     let info = BROWSEINFOW {
         hwndOwner: owner,
         pszDisplayName: display.as_mut_ptr(),
-        lpszTitle: w!("Select the export folder."),
+        lpszTitle: title.as_ptr(),
         ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS | BIF_EDITBOX,
         ..Default::default()
     };
