@@ -40,10 +40,11 @@ macro_rules! logos {
 
 logos! {
     "alibaba" "amp" "antigravity" "cherrystudio" "claude" "cline" "codebuddy" "codex" "cohere"
-    "copilot" "cursor" "deepseek" "doubao" "ernie" "gemini" "gemini-cli" "goose" "grok"
-    "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "manus" "meta" "minimax"
-    "mistral" "newapi" "notion" "nvidia" "openclaw" "opencode" "openrouter" "qoder" "qwen"
-    "thirdparty" "trae" "unsloth" "volcengine" "workbuddy" "xai" "zai"
+    "commandcode" "copilot" "cursor" "deepseek" "devin" "doubao" "ernie" "gemini" "gemini-cli"
+    "goose" "grok" "hermes-agent" "hunyuan" "junie" "kilo" "kimi" "kiro" "lmstudio" "manus" "meta"
+    "minimax" "mistral" "newapi" "notion" "nvidia" "ollama" "openclaw" "opencode" "openrouter"
+    "pi" "qoder" "qwen" "stepfun" "sub2api" "thirdparty" "trae" "unsloth" "volcengine" "workbuddy"
+    "xai" "xiaomi" "zai"
 }
 
 /// The one logo that keeps its own colors.
@@ -64,6 +65,7 @@ impl Mark<'_> {
             "dsh" => "deepseek",
             "hermes" => "hermes-agent",
             "mcode" => "minimax",
+            "mimo" => "xiaomi",
             "muse" => "meta",
             "qodercn" => "qoder",
             "zcode" | "zaiteam" => "zai",
@@ -249,7 +251,8 @@ mod tests {
         assert_eq!(name(Mark::Tool(Tool::Grok)), Ok("xai"));
         assert_eq!(name(Mark::Vendor(Some("xai"))), Ok("grok"));
         assert_eq!(name(Mark::Provider("grok")), Ok("grok"));
-        assert_eq!(name(Mark::Provider("sub2api")), Err('S'));
+        assert_eq!(name(Mark::Tool(Tool::Mimo)), Ok("xiaomi"));
+        assert_eq!(name(Mark::Provider("zed")), Err('Z'));
         assert_eq!(name(Mark::Vendor(None)), Err('Σ'));
         let letters: Vec<_> = Tool::ALL
             .into_iter()
@@ -261,15 +264,11 @@ mod tests {
             [
                 "zed",
                 "droid",
-                "pi",
                 "omp",
                 "senpi",
-                "mimo",
                 "proma",
                 "catpaw",
-                "commandcode",
                 "reasonix",
-                "devin",
                 "fx",
                 "prime-agent",
                 "jcode",

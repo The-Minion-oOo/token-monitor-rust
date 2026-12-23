@@ -1,14 +1,13 @@
 The logos in src/desktop_look/logos identify tools, model vendors and quota providers. They
 are trademarks of their owners and do not imply endorsement.
 
-The files come from Token Monitor (https://github.com/Javis603/token-monitor), which took
+Most files come from Token Monitor (https://github.com/Javis603/token-monitor), which took
 them from these projects.
 
 LobeHub Icons: https://github.com/lobehub/lobe-icons
-Every logo except thirdparty. Some differ in color or number format from the published files.
-The origin is stated in amp, antigravity, ernie, gemini-cli, newapi and unsloth. Cherry Studio,
-Cline, Hunyuan, Junie, LM Studio, Manus and OpenRouter were matched by the project's file
-format, and the others by their path data.
+Every logo except thirdparty. All were matched by their path data. Some differ in color or
+number format from the published files. commandcode, devin, ollama, pi, stepfun, sub2api and
+xiaomi were taken from the project itself, because Token Monitor's files for them differ.
 
 Lucide: https://github.com/lucide-icons/lucide
 thirdparty, which is code-xml. Its license is with the interface icons.
