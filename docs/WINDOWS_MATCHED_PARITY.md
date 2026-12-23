@@ -25,6 +25,8 @@ The fixture has 290 Claude Code tokens on December 13 and 240 Codex tokens on De
 | Appearance, effective Dark, standard text | [Window capture](assets/windows-matched/appearance-javis.jpg) | [Window capture](assets/windows-matched/appearance-rust.jpg) | Javis followed Windows’ Dark setting and Rust explicitly selected Dark. Theme choices, glass controls, and the rest of the section differ. |
 | Codex Limits, Day, signed out | [Window capture](assets/windows-matched/limits-javis.jpg) | [Window capture](assets/windows-matched/limits-rust.jpg) | Both show 290 tokens and Unavailable. The placement, styling, and sign-in hint differ. |
 | Dashboard session drawer, Day | [Window capture](assets/windows-matched/dashboard-drawer-javis.jpg) | [Window capture](assets/windows-matched/dashboard-drawer-rust.jpg) | Both show the same tokens, cost, context, and token shares. [Differences](#windows-dashboard-drawer) |
+| Dashboard Overview with Live Flow, Day | [Window capture](assets/windows-matched/dashboard-live-flow-javis.jpg) | [Window capture](assets/windows-matched/dashboard-live-flow-rust.jpg) | Both show the same totals, workspaces, sessions, and history figures. [Differences](#windows-dashboard-overview) |
+| Dashboard Overview with 3D activity, Day | [Window capture](assets/windows-matched/dashboard-activity-3d-javis.jpg) | [Window capture](assets/windows-matched/dashboard-activity-3d-rust.jpg) | Both show the same year from the same camera. [Differences](#windows-dashboard-overview) |
 
 This comparison covers the shared main Windows views. The other Settings panels, signed-in quota states, tray and overlays, mixed DPI, and the remaining themes and sizes are in the checklist for the next passes. Views that only one app has are listed with their entry points above.
 
@@ -823,7 +825,27 @@ These parts of the drawer are still different:
 - Rust has no icons beside **Tokens** and **Cost**, and the tool’s mark sits in a small tile.
 - Rust writes **This device** where Javis writes the computer’s name.
 
-The page behind the drawer still differs too. Rust shows the total in a lighter weight with its short form below, has no icons for messages, active time, and cache hits, and puts the history figures under their labels. In Live Flow, the cards of recent sessions show the price where Javis shows the context window, leave out the reasoning effort, and mark active sessions with a dot. The device card and the last workspace card are cut off at the bottom, and Rust counts 12 sessions where Javis counts 10.
+## Windows Dashboard Overview
+
+Overview shows the period's total, the live velocity, and a stage that switches between **Live Flow**, **3D**, and **2D**. [How Overview works](WINDOWS_DASHBOARD.md)
+
+I used the same generated usage in both apps, in Dark at 1180 × 900 and 100% scaling. Javis ran v0.109.0. Both show 1,925,800 tokens, $10.23, 48 messages, a 15% cache hit, and 10 sessions in three workspaces. The sessions leave out two automatic Codex reviews, which ran in the background.
+
+| Stage | Javis v0.109.0 | Rust |
+| --- | --- | --- |
+| Live Flow | ![Javis Dashboard Overview with Live Flow](assets/windows-matched/dashboard-live-flow-javis.jpg) | ![Rust Dashboard Overview with Live Flow](assets/windows-matched/dashboard-live-flow-rust.jpg) |
+| 3D | ![Javis Dashboard Overview with a year of activity in 3D](assets/windows-matched/dashboard-activity-3d-javis.jpg) | ![Rust Dashboard Overview with a year of activity in 3D](assets/windows-matched/dashboard-activity-3d-rust.jpg) |
+
+These parts are still different:
+
+- Active cards in Live Flow have a fainter outline. Javis adds a soft glow around them.
+- Rust writes **≈** before the cost of a workspace with unpriced tokens, and **—** for a session without any price. Javis shows $0.0000 there.
+- An information icon beside **Total cost** says that some tokens have no price.
+- Rust uses simpler tool marks and writes **Claude Code** where Javis writes **Claude**.
+- The selected tab of a switch has no outline.
+- The cards are up to five pixels higher or lower.
+
+The **Limits** card isn't part of this comparison. Only the Rust fixture had limits.
 
 ## Dashboard 3D camera motion
 
