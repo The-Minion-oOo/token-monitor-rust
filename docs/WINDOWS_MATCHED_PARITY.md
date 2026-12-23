@@ -1274,6 +1274,8 @@ Taskbar placement, hover, and native tray delivery remain under the Windows tray
 
 I compared every control in the four tabs with the Javis v0.108.0 source. Changes now save as I make them, so the Save buttons are gone. A dot on each optional tab shows whether that surface is on. The captures above are from before this change.
 
+![Window settings with the Main Window and Edge Dock tabs.](assets/windows-window-settings.png)
+
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
 | Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
