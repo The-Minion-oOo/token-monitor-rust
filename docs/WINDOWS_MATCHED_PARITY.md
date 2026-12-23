@@ -1349,3 +1349,21 @@ I used generated five-hour and weekly Codex windows with **65%** and **80%** rem
 | ![Rust Home with compact limit meters](assets/windows-matched/limit-display-default-rust.jpg) | ![Rust Home with percentages and no limit meters](assets/windows-matched/limit-display-text-rust.jpg) | ![Rust Home with a wide meter below each limit reading](assets/windows-matched/limit-display-bars-rust.jpg) |
 
 [Main display setting](assets/windows-matched/limit-display-setting-rust.jpg) · [Issue #462](https://github.com/The-Minion-oOo/token-monitor-rust/issues/462)
+
+## Windows General release checks
+
+Open **Settings → General → About** to see the installed version. Choose **Stable** for full releases or **Preview** to include prereleases. Preview builds start on Preview, and stable builds start on Stable. The choice is saved when you change it. **Check for updates** reads the public release list. The result can show an available release, the latest published version, an empty channel, or a retry message. **View release notes** opens the matching release page.
+
+| Generated release feed | Rust | Javis v0.109.0 metadata check |
+| --- | --- | --- |
+| Installed and published are both 0.1.0-preview.5 | Up to date | Current |
+| Installed 0.1.0-preview.5, published 0.1.0 | Update available, with a release notes preview | Newer release, with a link to view the release |
+| Feed connection fails | Could not reach GitHub | Update check error |
+
+I exercised the Rust window with a local release feed at 760 × 760 in Light. I changed to Stable, retried after the connection failure, and confirmed Stable after reopening. The Javis comparison uses its pinned release metadata and Settings presentation code with the same generated versions. Rust checks also cover page ordering, prerelease filtering, rate limiting, and an empty channel.
+
+| Update available | Offline |
+| --- | --- |
+| ![Windows General shows a newer release and generated notes](assets/windows-matched/update-check-available-rust.jpg) | ![Windows General shows a connection error and a check button](assets/windows-matched/update-check-offline-rust.jpg) |
+
+[Issue #464](https://github.com/The-Minion-oOo/token-monitor-rust/issues/464)
