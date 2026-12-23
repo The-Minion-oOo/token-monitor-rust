@@ -467,6 +467,12 @@ impl Home {
             .is_some_and(|copy| copy.tools.contains(&tool))
     }
 
+    pub(super) fn claude_sessions(&self) -> impl Iterator<Item = &ClaudeSession> {
+        self.claims
+            .values()
+            .flat_map(|(_, claims)| claims.sessions.iter())
+    }
+
     /// Copies what changed since the last call.
     pub(super) fn refresh(
         &mut self,

@@ -14,6 +14,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::w;
 
 use super::{CREATE_NO_WINDOW, Tool};
+use crate::history::Claim;
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Halted, Home, LIMITS};
@@ -320,6 +321,26 @@ impl Sources {
         for home in &state.homes {
             home.reports.retry();
         }
+    }
+
+    /// Claude Code sessions that OpenCode ran, for homes that were counted.
+    pub(super) fn claims(&self) -> Vec<Claim> {
+        let state = self.lock();
+        if state.no_answer {
+            return Vec::new();
+        }
+        state
+            .homes
+            .iter()
+            .filter(|home| !home.reports.missing())
+            .flat_map(|home| {
+                let by_opencode = home.copies(Tool::OpenCode);
+                home.claude_sessions().map(move |session| Claim {
+                    session: session.clone(),
+                    by_opencode,
+                })
+            })
+            .collect()
     }
 
     /// What the totals are missing, if anything.

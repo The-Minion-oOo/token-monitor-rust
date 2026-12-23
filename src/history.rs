@@ -1,5 +1,6 @@
 pub(crate) use crate::calendar::activity_start;
 use crate::profile_json;
+use crate::transcripts::ClaudeSession;
 use crate::usage::{
     ByTool, Session, Snapshot, Tokens, Tool, dashboard_token_parts, empty_tool_counts,
 };
@@ -236,6 +237,13 @@ impl Sources {
     }
 }
 
+/// A Claude Code session that OpenCode ran. Both tools saved it, and it counts once.
+pub(crate) struct Claim {
+    pub session: ClaudeSession,
+    /// The current scan counts it under OpenCode, not under Claude.
+    pub by_opencode: bool,
+}
+
 fn source_day<'day>(
     days: &'day mut BTreeMap<String, ToolDay>,
     key: Option<&str>,
@@ -387,6 +395,36 @@ impl Day {
         Ok(changed)
     }
 
+    /// Drops the row that the current scan replaced with the other tool's.
+    fn settle(&mut self, snapshot: &Snapshot, claims: &[Claim]) -> bool {
+        if claims.is_empty() {
+            return false;
+        }
+        let current: BTreeSet<_> = snapshot
+            .sessions
+            .iter()
+            .map(|row| (row.tool, row.id.as_str()))
+            .collect();
+        let mut changed = false;
+        for Claim {
+            session,
+            by_opencode,
+        } in claims
+        {
+            let claude = (Tool::Claude, session.claude.as_str());
+            let opencode = (Tool::OpenCode, session.opencode.as_str());
+            let (tool, id) = if *by_opencode { claude } else { opencode };
+            if current.contains(&(tool, id)) || !(*by_opencode || current.contains(&claude)) {
+                continue;
+            }
+            if let Some(counts) = self.tools.get_mut(&tool) {
+                changed |= counts.sessions.remove(id).is_some();
+                counts.session_parts.remove(id);
+            }
+        }
+        changed
+    }
+
     fn clear_parts(&mut self) {
         for counts in self
             .tools
@@ -508,6 +546,7 @@ pub struct Store {
     dir: PathBuf,
     scope: Scope,
     sources: Sources,
+    claims: Vec<Claim>,
     // Compare file stamps so another instance's archive updates become visible.
     totals: BTreeMap<NaiveDate, (SystemTime, u64, DailyTotal)>,
     pruned: Option<NaiveDate>,
@@ -532,6 +571,7 @@ impl Store {
                 timezone: timezone.into(),
             },
             sources: Sources::default(),
+            claims: Vec::new(),
             totals: BTreeMap::new(),
             pruned: None,
             live: None,
@@ -546,6 +586,16 @@ impl Store {
     pub fn with_sources(mut self, sources: Sources) -> Self {
         self.sources = sources;
         self
+    }
+
+    /// Sets the claims for the days recorded next.
+    pub(crate) fn claim(&mut self, claims: Vec<Claim>) {
+        self.claims = claims;
+    }
+
+    /// Whether an empty scan of `day` can still correct a saved one.
+    pub(crate) fn settles(&self, day: NaiveDate) -> bool {
+        !self.claims.is_empty() && self.day_path(day).is_file()
     }
 
     fn day_path(&self, day: NaiveDate) -> PathBuf {
@@ -732,7 +782,7 @@ impl Store {
             antigravity: BTreeMap::new(),
             amp: BTreeMap::new(),
         });
-        let changed = data.observe(snapshot, &self.sources)?;
+        let changed = data.observe(snapshot, &self.sources)? | data.settle(snapshot, &self.claims);
         let mut total = data.total(&self.sources)?;
         let path = self.day_path(day);
         // Without current logs, a day set aside is unavailable rather than zero.

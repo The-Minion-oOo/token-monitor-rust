@@ -63,7 +63,7 @@ const UNMATCHED_RETRIES: u8 = 3;
 /// Minimum gap between activity-driven model scans.
 const MODEL_SPACING: Duration = Duration::from_secs(30);
 /// How long a stopped collector may take before it is left behind.
-const STOP_WAIT: Duration = Duration::from_secs(5);
+const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const REPORT_LIMIT: u64 = 24 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1573,12 +1573,14 @@ fn scan_activity(
         .and_then(|days| {
             // Empty days need no new file. Saved session totals survive log removal.
             let mut saved = true;
-            for day in days
-                .into_iter()
-                .filter(|day| !config.preserve_deleted || day.total > 0 || !day.sessions.is_empty())
-            {
+            store.claim(config.wsl_sources.claims());
+            for day in days {
                 if cancelled() {
                     break;
+                }
+                let empty = day.total == 0 && day.sessions.is_empty();
+                if empty && config.preserve_deleted && !store.settles(day.day) {
+                    continue;
                 }
                 saved &= store.record(&day).is_ok();
             }
@@ -1788,7 +1790,7 @@ pub struct Collector {
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<Worker>,
 }
 
 impl Collector {
@@ -1814,7 +1816,7 @@ impl Collector {
         config: Config,
         live_rate: bool,
         wake: impl Fn() + Send + 'static,
-        previous: Option<(JoinHandle<()>, Receiver<Update>)>,
+        previous: Option<(Worker, Receiver<Update>)>,
         clear_archive: bool,
     ) -> Self {
         let (requests, incoming) = mpsc::channel();
@@ -1844,11 +1846,13 @@ impl Collector {
         let price_revision = Arc::new(AtomicU64::new(0));
         let price_requested = Arc::clone(&price_revision);
         let forward = requests.clone();
+        let left_behind = Arc::new(AtomicBool::new(false));
         let worker = {
+            let left_behind = Arc::clone(&left_behind);
             thread::spawn(move || {
                 if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
-                    join(worker, STOP_WAIT);
+                    worker.finish(STOP_WAIT);
                     let clear = clear_archive.then(|| config.state_root());
                     if let Some(cleared) = finish_clear(&updates, clear) {
                         let _ = publish.send(Update::ArchiveCleared(cleared));
@@ -1982,7 +1986,7 @@ impl Collector {
                     .flatten();
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
-                let _amp_cleanup = amp_cache::Cleanup::new(&config);
+                let _amp_cleanup = amp_cache::Cleanup::new(&config, left_behind);
                 let cursor_source = config
                     .cursor_error
                     .is_none()
@@ -2199,6 +2203,7 @@ impl Collector {
                                     observed_at: Instant::now(),
                                     revision,
                                 });
+                                store.claim(config.wsl_sources.claims());
                                 let archived = store.record(&snapshot).ok();
                                 let cached = !config.preserve_deleted
                                     || key.is_some_and(|key| {
@@ -2595,6 +2600,7 @@ impl Collector {
                                     let mut retained_days = Vec::new();
                                     let mut shared = collect_sessions.then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
+                                    store.claim(config.wsl_sources.claims());
                                     for day in days {
                                         if cancelled() {
                                             break;
@@ -2802,7 +2808,10 @@ impl Collector {
             hub_title_epoch,
             rate_revision,
             price_revision,
-            worker: Some(worker),
+            worker: Some(Worker {
+                thread: worker,
+                left_behind,
+            }),
         }
     }
 
@@ -3041,23 +3050,32 @@ fn finish_clear(updates: &Receiver<Update>, archive: Option<PathBuf>) -> Option<
 impl Drop for Collector {
     fn drop(&mut self) {
         self.stop();
-        if let Some(thread) = self.worker.take() {
-            join(thread, STOP_WAIT);
+        if let Some(worker) = self.worker.take() {
+            worker.finish(STOP_WAIT);
         }
     }
 }
 
-/// Waits for a stopped worker. One that hangs on an unreachable folder is left to end
-/// by itself, and it checks for the stop before it saves a report.
-fn join(worker: JoinHandle<()>, wait: Duration) {
-    let end = Instant::now() + wait;
-    while !worker.is_finished() {
-        if Instant::now() >= end {
-            return;
+struct Worker {
+    thread: JoinHandle<()>,
+    /// Another collector may be using the shared cache folders by now.
+    left_behind: Arc<AtomicBool>,
+}
+
+impl Worker {
+    /// Waits for a stopped worker. One that hangs on an unreachable folder is left to end
+    /// by itself, and it checks for the stop before it saves a report.
+    fn finish(self, wait: Duration) {
+        let end = Instant::now() + wait;
+        while !self.thread.is_finished() {
+            if Instant::now() >= end {
+                self.left_behind.store(true, Ordering::Relaxed);
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        thread::sleep(Duration::from_millis(10));
+        let _ = self.thread.join();
     }
-    let _ = worker.join();
 }
 
 #[cfg(test)]
@@ -3065,17 +3083,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hung_worker_does_not_block_its_collector() {
+    fn a_restart_leaves_a_hung_worker_and_its_folders_alone() {
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        config.scan_wsl = true;
+        let write = |path: &str, bytes: &[u8]| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let mut collector = Collector::start(config.clone(), false, || ());
         let (release, wait) = mpsc::channel::<()>();
-        let hung = thread::spawn(move || {
-            let _ = wait.recv();
-        });
+        let (ended, end) = mpsc::channel();
+        let left_behind = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&left_behind);
+        let old = config.clone();
+        let hung = Worker {
+            thread: thread::spawn(move || {
+                let cleanup = amp_cache::Cleanup::new(&old, flag);
+                let _ = wait.recv();
+                drop(cleanup);
+                let _ = ended.send(());
+            }),
+            left_behind,
+        };
+        collector.stop();
+        let first = collector.worker.replace(hung).unwrap();
+        first.finish(Duration::from_secs(20));
+
+        // Copies from an earlier run go away even though the setting is now off.
+        write("tokscale/wsl-staging/h00000000/.token-monitor-copy", b"");
+        let copy = write("tokscale/wsl-staging/h00000000/kilo.db", b"rows");
+        config.scan_wsl = false;
         let start = Instant::now();
-        join(hung, Duration::from_millis(50));
+        collector.restart(config.clone(), false, false, || ());
         assert!(start.elapsed() < STOP_WAIT);
+        // The new collector works, although the old one never ended.
+        collector
+            .updates
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+        assert!(!copy.exists());
+        assert!(!config.cache.join("wsl-staging/h00000000").exists());
+        drop(collector);
+
+        write(
+            "tokscale/amp-cache/threads/.token-monitor-imported/.token-monitor-rust",
+            b"",
+        );
+        let thread = write(
+            "tokscale/amp-cache/threads/.token-monitor-imported/T-new.json",
+            b"{}",
+        );
         drop(release);
-        join(thread::spawn(|| ()), STOP_WAIT);
-        assert!(start.elapsed() < STOP_WAIT);
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(thread.is_file());
     }
 
     #[test]

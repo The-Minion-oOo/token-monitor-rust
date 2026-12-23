@@ -1,8 +1,9 @@
 use super::*;
 use crate::history::Store;
+use crate::transcripts::ClaudeSession;
 use crate::usage::{
-    Calendar, Config, graph_command, run_report, run_scanner, scan_today, scan_with_sources,
-    scanner_clients,
+    Calendar, Collector, Config, graph_command, run_report, run_scanner, scan_today,
+    scan_with_sources, scanner_clients,
 };
 use serde_json::{Value, json};
 use snapshots::Limits;
@@ -910,6 +911,7 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     let roots = fixture.read();
     assert_eq!(roots.in_place, std::slice::from_ref(&projects));
     assert_eq!(roots.copies[0].snapshot.clients(), "opencode");
+    assert!(fixture.config.wsl_sources.claims().is_empty());
 
     source.run(CLAUDE_MESSAGE);
     // The scanner drops the repeats when it reads both in one scan.
@@ -917,6 +919,13 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     assert_eq!(roots.in_place, []);
     assert_eq!(roots.titles, [projects]);
     assert_eq!(roots.copies[0].snapshot.clients(), "opencode,claude");
+    let claims = fixture.config.wsl_sources.claims();
+    assert_eq!(claims.len(), 1);
+    assert!(claims[0].by_opencode);
+    assert_eq!(
+        (&*claims[0].session.claude, &*claims[0].session.opencode),
+        ("one", "o")
+    );
 
     // Without room for both, only Claude Code's own logs are read.
     let mut home = Home::new(fixture.home());
@@ -929,6 +938,7 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     assert!(fixture.copy(&mut home, &limits, &|| ()));
     assert!(home.current.is_none());
     assert_eq!(home.left_out, ["OpenCode"]);
+    assert_eq!(home.claude_sessions().count(), 1);
 }
 
 #[test]
@@ -948,9 +958,117 @@ fn an_active_opencode_database_is_copied_once_for_each_refresh() {
     assert!(copy.tools.contains(&Tool::Claude));
     let copied = Sqlite::read(&copy.path().join(".local/share/opencode/opencode.db"));
     let rows = copied.run("SELECT count(*) FROM session_message");
-    let path = copy.path().join(".local/share/opencode/opencode.db");
-    let sessions = crate::transcripts::claude_sessions(&path, || false).0;
-    assert_eq!(rows, [sessions.len().to_string()]);
+    assert_eq!(rows, [home.claude_sessions().count().to_string()]);
+}
+
+#[test]
+fn saved_history_counts_a_session_once_when_the_other_tool_takes_it_over() {
+    let mut fixture = Fixture::new();
+    let source = opencode(&fixture);
+    fixture.write(".claude/projects/p/one.jsonl", b"{}\n");
+    let calendar = Calendar::read().unwrap();
+    let mut store = Store::new(&fixture.config.state_root(), "fixture", &calendar.zone);
+    let yesterday = calendar.day.pred_opt().unwrap();
+    // Each pass saves today and yesterday, as the collector does.
+    let mut scan = |fixture: &Fixture| {
+        fixture.config.wsl_sources.invalidate();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        store.claim(fixture.config.wsl_sources.claims());
+        store.record(&today.snapshot).unwrap();
+        let mut earlier = today.snapshot;
+        earlier.day = yesterday;
+        store.record(&earlier).unwrap();
+        // Read the files again, not what this store remembers.
+        let mut saved = Store::new(&fixture.config.state_root(), "fixture", &calendar.zone);
+        let days = saved.history(calendar.day).days;
+        assert_eq!(days.len(), 2);
+        days.iter()
+            .map(|day| day.tokens.iter().sum::<u64>())
+            .collect::<Vec<_>>()
+    };
+    let other = row("claude", "own", 5);
+    let claude = report(&[row("claude", "one", 100), other.clone()]);
+    fixture.scanner(&claude, &report(&[]));
+    assert_eq!(scan(&fixture), [105, 105]);
+
+    // The next copy shows that OpenCode ran it, with a newer total.
+    source.run(CLAUDE_MESSAGE);
+    let taken = report(&[row("opencode", "o", 120), other.clone()]);
+    fixture.scanner(&report(&[]), &taken);
+    assert_eq!(scan(&fixture), [125, 125]);
+    assert_eq!(scan(&fixture), [125, 125]);
+
+    // OpenCode's database is gone, so Claude Code's own logs count again.
+    drop(source);
+    let folder = fixture.home().join(".local/share/opencode");
+    fs::remove_dir_all(folder).unwrap();
+    fixture.scanner(&claude, &report(&[]));
+    assert_eq!(scan(&fixture), [105, 105]);
+}
+
+#[test]
+fn the_collector_corrects_saved_history() {
+    let mut fixture = Fixture::new();
+    let source = opencode(&fixture);
+    fixture.write(".claude/projects/p/one.jsonl", b"{}\n");
+    let calendar = Calendar::read().unwrap();
+    let claude = report(&[row("claude", "one", 100)]);
+    fixture.scanner(&claude, &report(&[]));
+    let collector = Collector::start(fixture.config.clone(), false, || ());
+    let wait = |expected: u64| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let key = fixture.config.source_key();
+            let mut store = Store::new(&fixture.config.state_root(), &key, &calendar.zone);
+            let days = store.history(calendar.day).days;
+            let total: u64 = days.iter().flat_map(|day| day.tokens.iter()).sum();
+            if total == expected {
+                return;
+            }
+            assert!(Instant::now() < end, "{total} instead of {expected}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait(100);
+    source.run(CLAUDE_MESSAGE);
+    let folder = fixture.root.path();
+    fs::write(folder.join("main.json"), report(&[]).to_string()).unwrap();
+    fixture.copied_report(&report(&[row("opencode", "o", 120)]).to_string());
+    collector.refresh();
+    wait(120);
+}
+
+#[test]
+fn a_claim_keeps_every_row_the_scan_still_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let calendar = Calendar::read().unwrap();
+    let mut fixture = Fixture::new();
+    let mut store = Store::new(root.path(), "fixture", &calendar.zone);
+    let claim = |by_opencode| {
+        vec![Claim {
+            session: ClaudeSession {
+                claude: "one".into(),
+                opencode: "o".into(),
+            },
+            by_opencode,
+        }]
+    };
+    let mut record = |rows: &[Value], by_opencode| {
+        fixture.scanner(&report(rows), &report(&[]));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let today = scan_today(&fixture.config, &calendar, &stop, false).unwrap();
+        store.claim(claim(by_opencode));
+        let total = store.record(&today.snapshot).unwrap();
+        total.tokens.iter().sum::<u64>()
+    };
+    assert_eq!(record(&[row("opencode", "o", 7)], true), 7);
+    // Claude Code's logs no longer hold the session either.
+    assert_eq!(record(&[], false), 7);
+    // A row that the scan still counts always stays.
+    let both = [row("opencode", "o", 7), row("claude", "one", 3)];
+    assert_eq!(record(&both, true), 10);
+    assert_eq!(record(&both, false), 10);
 }
 
 #[test]
