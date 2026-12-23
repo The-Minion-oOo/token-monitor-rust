@@ -853,6 +853,43 @@ async fn remove_device(
 mod standalone_tests {
     use super::*;
 
+    /// Waits for the change that the first age check makes.
+    pub(super) async fn next_age_check(
+        latest: watch::Sender<LatestSnapshot>,
+        uploads: Arc<Mutex<uploads::Uploads>>,
+    ) {
+        let mut changes = latest.subscribe();
+        let state = ServerState {
+            latest,
+            subscribers: Arc::new(Semaphore::new(1)),
+            uploads,
+            upload_slots: Arc::new(Semaphore::new(1)),
+        };
+        tokio::select! {
+            _ = update_staleness(state) => {},
+            change = tokio::time::timeout(Duration::from_secs(10), changes.changed()) => {
+                change.unwrap().unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_age_check_moves_the_hub_to_the_new_day() {
+        let today = Local::now().date_naive();
+        let mut latest = LatestSnapshot {
+            standalone: true,
+            ..LatestSnapshot::default()
+        };
+        assert!(latest.refresh(
+            today.pred_opt().unwrap(),
+            Utc::now(),
+            &uploads::Uploads::default()
+        ));
+        let latest = watch::Sender::new(latest);
+        next_age_check(latest.clone(), Arc::default()).await;
+        assert_eq!(latest.borrow().frame.as_ref().unwrap().day, today);
+    }
+
     #[test]
     fn empty_standalone_frame_advances_when_the_calendar_changes() {
         let first = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
@@ -1103,6 +1140,28 @@ mod tests {
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
+    }
+
+    #[tokio::test]
+    async fn the_age_check_marks_usage_that_stopped_arriving() {
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let snapshot = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![],
+        };
+        hub.publish_and_wait(&snapshot, Utc::now(), false);
+        hub.latest.send_modify(|latest| {
+            latest.local.as_mut().unwrap().1.at -= TimeDelta::minutes(20);
+        });
+        let stale = || {
+            hub.latest.borrow().frame.as_ref().unwrap().published.stats["devices"][0]["stale"]
+                .clone()
+        };
+        assert_eq!(stale(), false);
+        super::standalone_tests::next_age_check(hub.latest.clone(), Arc::clone(&hub.uploads)).await;
+        assert_eq!(stale(), true);
     }
 
     #[test]
