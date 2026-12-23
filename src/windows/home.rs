@@ -424,6 +424,26 @@ pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
     }
 }
 
+/// What Home shows when every section is hidden. Returns true to open its settings.
+pub(super) fn empty(ui: &mut Ui) -> bool {
+    let look = Look::of(ui);
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    ui.add_space(28.0);
+    ui.spacing_mut().item_spacing.y = 8.0;
+    let title = bold(ui, phrase(ui, "Home is empty")).size(body * 13.0 / 11.0);
+    ui.label(title.color(look.text));
+    ui.scope(|ui| {
+        ui.set_max_width(body * 14.0);
+        let text = phrase(ui, "Show Home modules to build your overview.");
+        let line = Some(body * 1.45);
+        ui.label(RichText::new(text).line_height(line).color(look.muted));
+    });
+    let text = RichText::new(phrase(ui, "Customize Home")).color(look.accent);
+    let border = egui::Stroke::new(1.0, look.tint(look.accent, 0.24));
+    let button = egui::Button::new(text).stroke(border).corner_radius(7);
+    ui.add(button.min_size(egui::vec2(0.0, 28.0))).clicked()
+}
+
 /// The hairline between two sections.
 pub(super) fn rule(ui: &mut Ui) {
     let size = egui::vec2(ui.available_width(), 13.0);
@@ -462,6 +482,7 @@ pub(super) fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
 pub(super) enum Section {
     Summary,
     Models,
+    Sessions,
     Trends,
     Activity,
 }
@@ -475,6 +496,7 @@ impl Section {
         match self {
             Self::Summary => "Usage summary",
             Self::Models => "Model breakdown",
+            Self::Sessions => "Sessions",
             Self::Trends => "Usage trends",
             Self::Activity => "Activity calendar",
         }
@@ -503,8 +525,8 @@ pub(super) enum LimitDisplay {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
-    order: [Section; 4],
-    hidden: [bool; 4],
+    order: [Section; 5],
+    hidden: [bool; 5],
     default_range: Period,
     #[serde(default = "default_middle_range")]
     middle_range: Period,
@@ -549,16 +571,39 @@ fn read_row_count<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u8, D::E
     }))
 }
 
+/// Older layouts have no place for the sessions, which were always shown before the first
+/// visible activity section.
+fn place_sessions(layout: &mut serde_json::Value) {
+    let sessions = serde_json::json!(Section::Sessions);
+    let activity = [Section::Trends, Section::Activity].map(|section| serde_json::json!(section));
+    let Some(order) = layout["order"]
+        .as_array()
+        .filter(|o| !o.contains(&sessions))
+    else {
+        return;
+    };
+    let hidden = layout["hidden"].as_array();
+    let shown = |index: usize| hidden.is_none_or(|h| h.get(index) != Some(&true.into()));
+    let place = (0..order.len()).find(|&index| activity.contains(&order[index]) && shown(index));
+    let place = place.unwrap_or(order.len());
+    for (list, value) in [("order", sessions), ("hidden", false.into())] {
+        if let Some(list) = layout.get_mut(list).and_then(|list| list.as_array_mut()) {
+            list.insert(place.min(list.len()), value);
+        }
+    }
+}
+
 impl Default for Layout {
     fn default() -> Self {
         Self {
             order: [
                 Section::Summary,
                 Section::Models,
+                Section::Sessions,
                 Section::Activity,
                 Section::Trends,
             ],
-            hidden: [false; 4],
+            hidden: [false; 5],
             default_range: Period::Today,
             middle_range: default_middle_range(),
             date_tabs: Vec::new(),
@@ -577,7 +622,9 @@ impl Default for Layout {
 
 impl Layout {
     fn read(path: &Path) -> io::Result<Self> {
-        let mut layout: Self = profile_json::read_limited(path, FILE_LIMIT)?;
+        let mut saved = profile_json::read_limited(path, FILE_LIMIT)?;
+        place_sessions(&mut saved);
+        let mut layout: Self = serde_json::from_value(saved)?;
         if !Self::default()
             .order
             .iter()
@@ -1215,6 +1262,79 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_home_offers_its_settings_in_every_language() {
+        let root = tempfile::tempdir().unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 300.0));
+        for language in desktop_locale::Language::CHOICES {
+            let ctx = egui::Context::default();
+            desktop_locale::Settings::open(root.path(), &ctx, true).choose(language, &ctx);
+            let mut opened = false;
+            for key in [Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+                let events = key.map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: events.into_iter().collect(),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| opened = empty(ui));
+                output.textures_delta.clear();
+                for shape in output.shapes {
+                    if let egui::Shape::Text(text) = shape.shape {
+                        let rect = text.galley.rect.translate(text.pos.to_vec2());
+                        assert!(screen.contains_rect(rect), "{language:?}");
+                    }
+                }
+            }
+            assert!(opened, "{language:?}");
+        }
+    }
+
+    #[test]
+    fn sessions_keep_their_place_in_older_layouts() {
+        use Section::*;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("home-layout.json");
+        for (order, hidden, expected) in [
+            (
+                r#"["summary","models","trends","activity"]"#,
+                "[false,false,true,false]",
+                vec![Summary, Models, Sessions, Activity],
+            ),
+            (
+                r#"["activity","summary","trends","models"]"#,
+                "[false,true,false,false]",
+                vec![Sessions, Activity, Trends, Models],
+            ),
+            (
+                r#"["trends","activity","models","summary"]"#,
+                "[true,true,false,true]",
+                vec![Models, Sessions],
+            ),
+            (
+                r#"["sessions","activity","trends","models","summary"]"#,
+                "[true,true,false,true,true]",
+                vec![Trends],
+            ),
+        ] {
+            let layout = format!(r#"{{"order":{order},"hidden":{hidden},"defaultRange":"today"}}"#);
+            fs::write(&path, layout).unwrap();
+            let settings = Settings::open(root.path());
+            assert!(!settings.unreadable, "{order}");
+            assert_eq!(settings.sections().collect::<Vec<_>>(), expected, "{order}");
+            settings.saved.save(&path).unwrap();
+            assert_eq!(Settings::open(root.path()).saved, settings.saved);
+        }
+        fs::write(&path, r#"{"order":3,"hidden":[],"defaultRange":"today"}"#).unwrap();
+        assert!(Settings::open(root.path()).unreadable);
+    }
+
+    #[test]
     fn older_profile_starts_with_defaults_and_reopens_a_saved_layout() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1233,6 +1353,7 @@ mod tests {
             [
                 Section::Summary,
                 Section::Models,
+                Section::Sessions,
                 Section::Activity,
                 Section::Trends
             ],
@@ -1279,10 +1400,11 @@ mod tests {
             .unwrap();
         assert_eq!(Settings::open(&root).middle_range(), Period::Last7);
         let mut draft = previous_layout.saved.clone();
-        draft.move_row(3, 0);
+        draft.move_row(4, 0);
         assert!(!draft.visible().any(|section| section == Section::Activity));
         draft.hidden[0] = false;
         draft.hidden[2] = true;
+        draft.hidden[3] = true;
         draft.default_range = Period::Month;
         draft.show_live_rate = true;
         draft.show_exact_trend_tokens = true;

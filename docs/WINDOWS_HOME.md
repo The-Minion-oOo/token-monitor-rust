@@ -4,11 +4,11 @@
 
 [Home header comparison](assets/windows-matched/home-rust-after.jpg) · [Previous visual pass](assets/windows-final-home.jpg) · [Original window capture](assets/windows-home.jpg)
 
-Home puts **Day**, **Month**, and **Total** in the title row. Use the chevron for more ranges. The **Home** menu at the bottom opens **Dashboard**, **Sessions**, and **Codex limits**, and includes the usage and price refresh actions. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. Choose the panel's **Limits display** under **Settings → Main**. Default uses compact meters, Text uses the readings alone, and Progress bars puts the meters below the readings. [Home limits displays](WINDOWS_MATCHED_PARITY.md#windows-home-limits-display) [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
+Home puts **Day**, **Month**, and **Total** in the title row. Select the active middle tab for more ranges. The **Home** button at the bottom goes to the next view, and the arrow beside it opens the list of views. **Refresh** appears beside the settings button. **Refresh prices** is under **Settings → Collection → Models and pricing**. The limits panel shows the remaining percentage and reset countdown for each current Codex window from local logs. Select the panel to open **Codex Limits**. Choose the panel's **Limits display** under **Settings → Main**. Default uses compact meters, Text uses the readings alone, and Progress bars puts the meters below the readings. [Home limits displays](WINDOWS_MATCHED_PARITY.md#windows-home-limits-display) [Home limits comparison](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
 
 Select **Models** to open the model breakdown and costs for the selected usage range. Select a session on Home to open its details. Local Codex and Claude activity labels come from their transcripts. [Home rows comparison](WINDOWS_MATCHED_PARITY.md#home-model-and-session-rows)
 
-Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order. **Model rows** and **Session rows** each accept 1 to 50, with five as the default. Active sessions can appear beyond the recent-session count. Select **Save layout** to apply the changes. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
+Open **Settings → Main** to choose the default usage range and which sections appear. Use **Up** and **Down** to change their order. **Sessions** is a section like the others. In a layout saved before that, it keeps its place above the first visible activity section. With every section and the limits turned off, Home offers a button back to these settings. **Model rows** and **Session rows** each accept 1 to 50, with five as the default. Active sessions can appear beyond the recent-session count. Select **Save layout** to apply the changes. The tray’s **Open Home** command opens the saved range. Switching ranges on Home is temporary.
 
 ![Home layout with the Progress bars choice selected](assets/windows-matched/limit-display-setting-rust.jpg)
 
@@ -18,7 +18,7 @@ Open **Settings → Main** to choose the default usage range and which sections 
 
 [Original test capture](assets/windows-home-settings.jpg)
 
-Usage summary, model breakdown, activity, and trend are enabled on a fresh profile. Model breakdowns are available for Today, This Month, and All Time.
+Usage summary, model breakdown, sessions, activity, and trend are enabled on a fresh profile. Model breakdowns are available for Today, This Month, and All Time.
 
 Home activity shows the current calendar month and the previous 11 months in one row of weeks. Scroll sideways to see older dates. Select a tile or the active-day count to open Dashboard Activity. The trend shows up to 45 days with usage, includes Today, and stays on the same dates when you switch the Home summary range. Focus the line and use the arrow keys, Home, or End to read a date's total. [Latest activity capture](assets/windows-home-activity/rust-home-activity-wide.jpg) · [Home activity comparison](WINDOWS_MATCHED_PARITY.md#home-activity-and-trend)
 

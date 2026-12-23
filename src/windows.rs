@@ -2836,7 +2836,11 @@ impl TrayApp {
             && self.session_view.range != SessionRange::Yesterday
             && !self.hub_receiver.remote_sessions();
         let separate_dashboard = self.dashboard_window.overview_period().is_some();
-        let preview_rows = if visible && self.page == Page::Usage {
+        let home_sessions = || {
+            let mut sections = self.home_settings.sections();
+            sections.any(|section| section == home::Section::Sessions)
+        };
+        let preview_rows = if visible && self.page == Page::Usage && home_sessions() {
             self.home_settings
                 .session_row_count()
                 .max(HOME_DEFAULT_ROWS)
@@ -3441,7 +3445,6 @@ impl TrayApp {
         } else {
             &saved_sessions
         };
-        let mut sections = self.home_settings.sections().peekable();
         let limits = self.home_settings.show_limits();
         let limit_display = self.home_settings.limit_display();
         let has_summary = self
@@ -3487,26 +3490,33 @@ impl TrayApp {
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut show_sessions = true;
-                if limits && !has_summary && home::limits(ui, self.quota, limit_display) {
-                    destination = Some(Page::CodexLimits);
-                }
-                while let Some(section) = sections.next() {
-                    if section.uses_activity() && std::mem::take(&mut show_sessions) {
-                        sessions_destination = home::session_rows::show(
-                            ui,
-                            home_sessions,
-                            &self.session_view.claude_processes,
-                            &self.model_settings.aliases,
-                            session_limit,
-                        );
+                // Without the summary, the limits stay on top.
+                let top = (!has_summary).then_some(home::Section::Summary);
+                let sections = top.into_iter().chain(self.home_settings.sections());
+                let mut previous = None;
+                for section in sections {
+                    if section == home::Section::Summary && !limits {
+                        continue;
+                    }
+                    let joined = [home::Section::Activity, home::Section::Trends];
+                    if previous.is_some_and(|previous| [previous, section] != joined) {
                         home::rule(ui);
                     }
+                    previous = Some(section);
                     match section {
                         home::Section::Summary => {
-                            if limits && home::limits(ui, self.quota, limit_display) {
+                            if home::limits(ui, self.quota, limit_display) {
                                 destination = Some(Page::CodexLimits);
                             }
+                        }
+                        home::Section::Sessions => {
+                            sessions_destination = home::session_rows::show(
+                                ui,
+                                home_sessions,
+                                &self.session_view.claude_processes,
+                                &self.model_settings.aliases,
+                                session_limit,
+                            );
                         }
                         home::Section::Models => {
                             let unavailable = match self.period {
@@ -3551,23 +3561,9 @@ impl TrayApp {
                             }
                         }
                     }
-                    if !(section == home::Section::Activity
-                        && sections.peek() == Some(&home::Section::Trends))
-                    {
-                        home::rule(ui);
-                    }
                 }
-                if show_sessions {
-                    sessions_destination = home::session_rows::show(
-                        ui,
-                        home_sessions,
-                        &self.session_view.claude_processes,
-                        &self.model_settings.aliases,
-                        session_limit,
-                    );
-                }
-                if !limits && self.home_settings.sections().next().is_none() {
-                    ui.label("Choose sections under Settings → Main.");
+                if previous.is_none() && home::empty(ui) {
+                    destination = Some(Page::Settings);
                 }
             });
         if self.benchmark
@@ -3595,11 +3591,13 @@ impl TrayApp {
             self.session_view.selected_claude_process = process;
             self.session_view.focus_details |= self.session_view.selected_claude_process.is_some();
         } else if let Some(page) = destination {
-            if page == Page::Dashboard {
+            if page == Page::Settings {
+                self.settings.open(settings::Section::Main);
+            } else if page == Page::Dashboard {
                 self.dashboard_tab = home_dashboard_tab;
             }
             self.set_page(page, ui.ctx());
-            self.opened_from_home = true;
+            self.opened_from_home = page != Page::Settings;
         }
     }
 
