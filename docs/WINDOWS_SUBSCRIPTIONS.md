@@ -8,13 +8,13 @@ Each service has a card with its accounts, records, the total paid to date and i
 
 Every record has a row with its price, its next charge or end date, and a ring for the days left in the cycle. For top-ups the ring shows how much of the last recorded balance is left. Ended records fold away under their count. The filters are **All**, **Active**, **Top-ups**, **Unbound** and **Ended**, and a filter without records is hidden. Sort by cost, next charge or name.
 
-The figures above the services are the monthly spend, the amounts paid this year and to date, and this year’s usage at API prices with its multiple. Usage from before a service’s first payment is left out of the year.
+The figures above the services are the monthly spend, the amounts paid this year and to date, and this year’s usage at API prices with its multiple. Usage from before a service’s first payment is left out of the year. When an amount is converted with a rate that comes with the app rather than a downloaded one or your own, the total says so.
 
 ## Adding and editing
 
-**Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open, so nothing typed is lost. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.
+**Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open. Leaving a form with changes asks **Discard changes?** first, and closing the Dashboard keeps the form for the next time. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.
 
-A plan has a price in its billing currency, a cycle of 1–24 months or years and the date of its first charge. A date under **Next charge** moves that renewal, and later renewals follow the moved date. Moves saved as one-off by an earlier version still change only that renewal. On a January 31 plan in a short year, a saved one-off move to February 25 replaces February 28 and the next charge is March 31.
+A plan has a price in its billing currency, a cycle of 1–24 months or years and the date of its first charge. Type a date or choose **Pick a date** for a small calendar. A date under **Next charge** moves that renewal, and later renewals follow the moved date. Clear it to go back to the automatic date. Moves saved as one-off by an earlier version still change only that renewal. On a January 31 plan in a short year, a saved one-off move to February 25 replaces February 28 and the next charge is March 31.
 
 **Switch plan** ends the current plan today and starts a new one. **Add an earlier plan** records what came before. **Remove this plan** takes a switch back and restores the earlier renewal date. **Stop renewing** keeps the plan until the next charge would have been due, and **Resume** undoes that.
 
