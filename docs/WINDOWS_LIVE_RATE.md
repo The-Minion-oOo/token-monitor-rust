@@ -2,7 +2,7 @@
 
 Turn on **Show live token rate** in **Settings → Appearance** to see the latest rate in the middle of the footer. It covers Codex and Claude Code on this device, and starts hidden on new and existing profiles.
 
-Click the rate to switch between output tokens per second (tok/s) and all tokens per minute (TPM). The same choice applies to the average beside the Σ mark in the title bar, which appears under the pointer and covers the range on screen. The unit is saved as `rateUnit` in `home-layout.json`, next to the switch.
+Click the rate to switch between output tokens per second (tok/s) and all tokens per minute (TPM). The same choice applies to the average beside the Σ mark in the title bar, which appears under the pointer or with keyboard focus and covers the range on screen. Enter and Space switch it too. The unit is saved as `rateUnit` in `home-layout.json`, next to the switch.
 
 Move the pointer over the rate, or reach it with Tab, to open its card. The card has both units, the readings of the last five minutes in the order they arrived, and the rate of each model. Escape closes it. The rate makes room for the Refresh button, for the project breakdown and while Settings is open.
 

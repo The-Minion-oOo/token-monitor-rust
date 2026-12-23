@@ -4,8 +4,8 @@ pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::motion;
 use super::tray::Presence;
-use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{menu, note, switch_row};
 use crate::desktop_look::{Look, bold, icons, paint};
 use crate::profile_json;
@@ -449,10 +449,21 @@ impl Chrome {
         let target = mark.expand2(egui::vec2(7.0, 0.0));
         self.mark_right = target.right() - ui.ctx().viewport_rect().left();
         let response = ui
-            .interact(target, ui.scope_id().with("average-rate"), Sense::CLICK)
+            .interact(target, ui.scope_id().with("average-rate"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let name = fill(ui, "Average rate: {value}", &[("value", rate)]);
+        let action = phrase(ui, "Switch tok/s and TPM");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(action);
+        });
         self.rate_clicked = response.clicked();
-        let hovered = response.contains_pointer();
+        if response.has_focus() {
+            let ring = egui::Stroke::new(1.5, Look::of(ui).accent);
+            ui.painter()
+                .rect_stroke(target, 6, ring, egui::StrokeKind::Inside);
+        }
+        let hovered = response.contains_pointer() || response.has_focus();
         let shown = motion::fade(ui, response.id, hovered, motion::allowed());
         let start = mark.right() + 6.0;
         if shown == 0.0 || right <= start {
@@ -784,6 +795,50 @@ pub(super) fn resize_hit_region(x: i32, y: i32, width: i32, height: i32, dpi: u3
 mod tests {
     use super::*;
     use egui::WindowLevel;
+
+    #[test]
+    fn the_keyboard_shows_the_title_rate_and_switches_its_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        chrome.rate = Some("≈ 42 tok/s".into());
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| chrome.header(ui));
+            output.textures_delta.clear();
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("42"))
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let named = nodes.iter().any(|(_, node)| {
+                node.label() == Some("Average rate: ≈ 42 tok/s")
+                    && node.description() == Some("Switch tok/s and TPM")
+            });
+            (shown, named, chrome.rate_clicked)
+        };
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(frame(vec![]), (false, true, false));
+        frame(vec![press(egui::Key::Tab)]);
+        for _ in 0..20 {
+            frame(vec![]);
+        }
+        assert_eq!(frame(vec![]), (true, true, false));
+        assert_eq!(frame(vec![press(egui::Key::Enter)]), (true, true, true));
+    }
 
     #[test]
     fn tray_only_mode_blocks_maximizing_and_updates_the_taskbar_at_once() {

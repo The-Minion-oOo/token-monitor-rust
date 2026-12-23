@@ -334,6 +334,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Automatic", "自動", "自动", "자동", "自動", "Automático", "Automático"],
     ["Automation", "自動化", "自动化", "자동화", "自動化", "Automação", "Automatización"],
     ["Available", "可用", "可用", "사용 가능", "利用可能", "Disponíveis", "Disponibles"],
+    ["Average rate: {value}", "平均速率：{value}", "平均速率：{value}", "평균 속도: {value}", "平均速度: {value}", "Taxa média: {value}", "Velocidad media: {value}"],
     ["Back to Home", "返回主頁", "返回主页", "홈으로 돌아가기", "ホームに戻る", "Voltar para a Home", "Volver a Inicio"],
     ["Bars show", "額度條顯示", "额度条显示", "막대 표시", "バーの表示", "As barras mostram", "Las barras muestran"],
     ["Blank uses Tokscale’s default behavior. Zero is free.", "留空則採用 Tokscale 的預設行為。零表示免費。", "留空则采用 Tokscale 的默认行为。零表示免费。", "비워 두면 Tokscale의 기본 동작을 따릅니다. 0은 무료입니다.", "空欄の場合は Tokscale の既定の動作になります。0 は無料です。", "Em branco, usa o comportamento padrão do Tokscale. Zero é grátis.", "En blanco se usa el comportamiento predeterminado de Tokscale. Cero es gratis."],
