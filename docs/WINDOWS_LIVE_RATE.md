@@ -6,7 +6,7 @@ Click the rate to switch between output tokens per second (tok/s) and all tokens
 
 Move the pointer over the rate, or reach it with Tab, to open its card. The card has both units, the readings of the last five minutes in the order they arrived, and the rate of each model. Escape closes it. The rate makes room for the Refresh button, for the project breakdown and while Settings is open.
 
-![Compact Windows Home at the largest text setting, showing a live Codex reading of 20 tok/s and 4,200 tok/min.](assets/windows-live-rate.jpg)
+![Compact Windows Home with the live rate card open above the footer, showing 8 tok/s and 1.6K TPM for claude-sonnet-4-6.](assets/windows-live-rate-card.jpg)
 
 The rate uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, their latest samples are combined using the reported durations. Each sample expires after eight seconds. The last reading then stays up for three minutes, dimmed and marked Idle. Usage without matching timing still appears in the normal totals.
 
