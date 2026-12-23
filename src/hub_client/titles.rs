@@ -188,7 +188,7 @@ async fn capability(client: &Client, endpoint: &Endpoint) -> Result<bool, Outcom
     match response.status() {
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED => return Err(Outcome::Unauthorized),
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => return Err(Outcome::Unsupported),
+        StatusCode::NOT_FOUND => return Err(Outcome::Unsupported),
         _ => return Err(Outcome::Waiting),
     }
     let body: Value = read_json(&mut response, MAX_POLICY_BYTES)

@@ -836,7 +836,7 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
-            for status in ["404 Not Found", "401 Unauthorized"] {
+            for status in ["403 Forbidden", "401 Unauthorized"] {
                 let (mut socket, _) = server.accept().unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {

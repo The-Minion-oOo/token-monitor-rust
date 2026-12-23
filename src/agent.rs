@@ -309,7 +309,7 @@ async fn upload(
         .await
         .map_err(|_| rejected())?;
     match response.status() {
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => Err(io::Error::new(
+        reqwest::StatusCode::UNAUTHORIZED => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "The Hub rejected the agent secret.",
         )),
@@ -390,6 +390,25 @@ mod tests {
         assert!(scan.is_current(interval, at, today));
         assert!(!scan.is_current(interval, at + interval, today));
         assert!(!scan.is_current(interval, at, today.succ_opt().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn only_a_wrong_secret_ends_the_agent() {
+        use axum::{Router, http::StatusCode, routing::post};
+        for (status, kind) in [
+            (StatusCode::FORBIDDEN, io::ErrorKind::Other),
+            (StatusCode::UNAUTHORIZED, io::ErrorKind::PermissionDenied),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let router = Router::new().route("/api/ingest", post(move || async move { status }));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let endpoint = Endpoint::new(&address, "generated-secret").unwrap();
+            let result = upload(&client, &endpoint, "generated", &Value::Null).await;
+            assert_eq!(result.unwrap_err().kind(), kind);
+            server.abort();
+        }
     }
 
     #[test]

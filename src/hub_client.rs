@@ -577,7 +577,8 @@ async fn read_stream(
         Err(_) => return Some(Failure::Timeout),
     };
     let status = response.status();
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+    // A Hub answers a wrong secret with 401. A proxy or firewall can answer 403.
+    if status == StatusCode::UNAUTHORIZED {
         return None;
     }
     let event_stream = response
@@ -986,14 +987,14 @@ mod tests {
                 "Content-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup";
             for reply in [
                 format!("HTTP/1.1 302 Found\r\nLocation: http://{target}/\r\n{page}"),
-                format!("HTTP/1.1 404 Not Found\r\n{page}"),
+                format!("HTTP/1.1 403 Forbidden\r\n{page}"),
                 format!("HTTP/1.1 200 OK\r\n{page}"),
                 concat!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
                     "event: snapshot\ndata: {\"type\":\"stats\",\"stats\":{\"devices\":[]}}\n\n",
                 )
                 .to_owned(),
-                format!("HTTP/1.1 403 Forbidden\r\n{page}"),
+                format!("HTTP/1.1 401 Unauthorized\r\n{page}"),
             ] {
                 let (mut socket, _) = server.accept().unwrap();
                 let mut request = Vec::new();
@@ -1031,7 +1032,7 @@ mod tests {
             failures,
             [
                 Failure::Server(Some(302)),
-                Failure::Server(Some(404)),
+                Failure::Server(Some(403)),
                 Failure::Server(None),
                 Failure::Dropped,
             ]
