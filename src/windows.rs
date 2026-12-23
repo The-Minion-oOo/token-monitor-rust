@@ -939,8 +939,14 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     };
                     Action::Export(request)
                 }
+                line if line.starts_with("capture-dashboard ") => {
+                    let path = line["capture-dashboard ".len()..].into();
+                    captures.save(&ctx, dashboard_window::id(), path);
+                    continue;
+                }
                 line if line.starts_with("capture ") => {
-                    captures.save(&ctx, line["capture ".len()..].into());
+                    let path = line["capture ".len()..].into();
+                    captures.save(&ctx, egui::ViewportId::ROOT, path);
                     continue;
                 }
                 _ => {

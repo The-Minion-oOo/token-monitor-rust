@@ -1,7 +1,7 @@
-//! Pictures of the main window for benchmark runs with a generated profile.
+//! Pictures of the main window and the Dashboard for benchmark runs with a generated profile.
 
 use super::{BenchmarkEvent, emit_benchmark};
-use eframe::egui::{self, Context};
+use eframe::egui::{self, Context, ViewportId};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, ImageResult};
 use std::fs::File;
@@ -18,7 +18,7 @@ impl Captures {
 
     /// Saves the next frame as a PNG in a new file. It reads the app's own frame, so the
     /// window needs neither focus nor a place on the active desktop.
-    pub(super) fn save(&self, ctx: &Context, path: PathBuf) {
+    pub(super) fn save(&self, ctx: &Context, window: ViewportId, path: PathBuf) {
         let save = egui::ScreenshotCallback::new(move |frame| {
             let size = [frame.width() as u32, frame.height() as u32];
             let saved = write(&path, frame.as_raw(), size);
@@ -26,9 +26,8 @@ impl Captures {
                 size: saved.is_ok().then_some(size),
             });
         });
-        let root = egui::ViewportId::ROOT;
-        ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Screenshot(save));
-        ctx.request_repaint_of(root);
+        ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Screenshot(save));
+        ctx.request_repaint_of(window);
     }
 }
 
@@ -47,7 +46,7 @@ mod tests {
         let commands = |benchmark| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 if let Some(captures) = Captures::new(benchmark) {
-                    captures.save(ui.ctx(), "unused.png".into());
+                    captures.save(ui.ctx(), ViewportId::ROOT, "unused.png".into());
                 }
             });
             output.textures_delta.clear();
