@@ -8,9 +8,9 @@ Codex history follows the signed-in ChatGPT user and workspace. Token Monitor ch
 
 The Claude Code status line reports quota windows without an account identifier. To save profile history, use a separate Claude Code config folder for each account and add `--claude-history-profile personal` to that profile’s status line command. Replace `personal` with a label made of up to 32 letters, digits, hyphens, or underscores. The app groups the reading by config folder and the label supplied at capture. Using the same folder and label for different sign-ins puts their readings in the same history. [Claude Code status line setup](WINDOWS_CLAUDE_LIMITS.md#set-up-the-claude-code-status-line)
 
-Providers other than Codex and Claude Code get a history while the app checks them in the background. It is kept in `limit-history.json`, separately for each saved account.
+Providers other than Codex and Claude Code get a history while the app checks them in the background. It is kept in `limit-history.json`, separately for each saved account. A replaced credential goes on with the history of its account, so I add another account for another person’s key. A sign-in on this computer can change without notice. It gets a history only when the provider names its account.
 
-Quota history stays in the Windows app profile. The archive uses opaque keys and saves window readings and their timestamps. It has no names, credentials or balances, and it stays when an account is removed. On the next verified check, the app drops readings older than 180 days. The archive holds up to 96 entries per account and 64 accounts per file.
+Quota history stays in the Windows app profile. The archive uses opaque keys and saves window readings and their timestamps. It has no names, credentials or balances, and it stays when an account is removed. On the next verified check, the app drops readings older than 180 days. It keeps every reading of the last six hours. Of older ones it keeps those that show what each day used and one for every two hours, and after 14 days one a day. Each file has up to 512 entries per account and 64 accounts. A new account then takes the place of the one that was read the longest ago.
 
 ## Windows replay
 

@@ -19,9 +19,10 @@ pub(super) struct Chart {
     pub(super) days: [Option<f64>; DAYS],
 }
 
-type Point = (DateTime<Utc>, f64, Option<DateTime<Utc>>);
+pub(super) type Point = (DateTime<Utc>, f64, Option<DateTime<Utc>>);
 
-fn same_cycle(a: &Point, b: &Point) -> bool {
+/// Whether `b` is a later reading of the same window before its reset.
+pub(super) fn same_cycle(a: &Point, b: &Point) -> bool {
     let resets = match (a.2, b.2) {
         (Some(first), Some(second)) => (first - second).abs() <= SAME_RESET && first > b.0,
         (None, None) => true,
