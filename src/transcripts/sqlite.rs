@@ -1,3 +1,5 @@
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -163,20 +165,94 @@ impl Statement<'_> {
     }
 }
 
-/// Whether OpenCode ran Claude Code sessions, which Claude Code also saves itself. An
-/// unfinished check counts as yes, since that can't count a session twice.
-pub(crate) fn claims_claude_sessions(path: &Path, cancelled: impl Fn() -> bool) -> bool {
+/// A Claude Code session that OpenCode ran, which both tools saved.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ClaudeSession {
+    pub claude: String,
+    pub opencode: String,
+}
+
+/// Lists the Claude Code sessions in an OpenCode database by the scanner's rule, and
+/// whether the whole database was read.
+pub(crate) fn claude_sessions(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+) -> (BTreeSet<ClaudeSession>, bool) {
+    let mut sessions = BTreeSet::new();
     let Some(db) = Database::open(path) else {
-        return false;
+        return (sessions, false);
     };
-    db.with_progress(&cancelled, || {
+    let complete = db.with_progress(&cancelled, || {
+        let mut found = false;
+        let listed = db
+            .prepare(c"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+            .is_some_and(|mut tables| {
+                tables.scan("session_message", |_| {
+                    found = true;
+                    true
+                })
+            });
+        if !found {
+            // Older databases don't have this table.
+            return listed;
+        }
         let Some(mut statement) = db.prepare(
-            c"SELECT 1 FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%' LIMIT 1",
+            c"SELECT data, session_id FROM session_message WHERE type = ?1 AND data LIKE '%\"native\"%sessionID%'",
         ) else {
             return false;
         };
-        !statement.scan("assistant", |_| false)
-    })
+        let mut readable = true;
+        statement.scan("assistant", |row| {
+            let (Some(data), Some(opencode)) = (row.text(0), row.text(1)) else {
+                readable = false;
+                return true;
+            };
+            if let Ok(data) = serde_json::from_str::<Value>(data)
+                && counts_as_usage(&data)
+            {
+                native_sessions(&data, &mut |claude| {
+                    sessions.insert(ClaudeSession {
+                        claude: claude.to_owned(),
+                        opencode: opencode.to_owned(),
+                    });
+                });
+            }
+            true
+        }) && readable
+    });
+    (sessions, complete)
+}
+
+/// The scanner skips an OpenCode message without one of these.
+fn counts_as_usage(message: &Value) -> bool {
+    let tokens = &message["tokens"];
+    let counts = [
+        &tokens["input"],
+        &tokens["output"],
+        &tokens["cache"]["read"],
+        &tokens["cache"]["write"],
+    ];
+    counts.iter().all(|count| count.is_i64())
+        && message["time"]["created"].is_number()
+        && (message["modelID"].is_string() || message["model"]["id"].is_string())
+        && message["role"]
+            .as_str()
+            .is_none_or(|role| role == "assistant")
+}
+
+fn native_sessions(value: &Value, found: &mut impl FnMut(&str)) {
+    if let Some(id) = value["native"]["sessionID"].as_str()
+        && !id.is_empty()
+    {
+        found(id);
+    }
+    match value {
+        Value::Object(fields) => fields
+            .values()
+            .for_each(|field| native_sessions(field, found)),
+        Value::Array(items) => items.iter().for_each(|item| native_sessions(item, found)),
+        _ => (),
+    }
 }
 
 pub(super) fn titles(

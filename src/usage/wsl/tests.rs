@@ -16,11 +16,62 @@ use std::ptr;
 fn wsl_inventory_handles_both_output_encodings_and_rejects_unusable_mounts() {
     let sample = "\u{feff}Ubuntu 24.04\r\nDebian\r\ndebian\r\ndocker-desktop\r\n..\\something\r\nname,extra\r\n";
     let expected = ["Debian", "Ubuntu 24.04"];
-    assert_eq!(parse_distros(sample.as_bytes()), expected);
+    let parse = |bytes: &[u8]| parse_distros(bytes).ok_or(());
+    assert_eq!(parse(sample.as_bytes()).unwrap(), expected);
     let wide: Vec<_> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    assert_eq!(parse_distros(&wide), expected);
-    assert!(parse_distros(&[0xff, 0xfe, 0]).is_empty());
-    assert!(parse_distros(b"").is_empty());
+    assert_eq!(parse(&wide).unwrap(), expected);
+    assert!(parse(&[0xff, 0xfe, 0]).is_err());
+    assert!(parse(b"").unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_listing_is_not_an_empty_one() {
+    let list = |script: &str| {
+        let mut command = Command::new(std::env::var_os("ComSpec").unwrap());
+        command.args(["/d", "/c", script]);
+        list_distros(command)
+    };
+    assert_eq!(list("echo Debian").unwrap(), ["Debian"]);
+    assert!(list("exit 0").unwrap().is_empty());
+    assert!(list("echo Debian& exit 1").is_err());
+    assert!(list_distros(Command::new("no-such-program.exe")).is_err());
+
+    let fixture = Fixture::new();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    fixture.write(".codex/sessions/one.jsonl", b"{}\n");
+    let sources = &fixture.config.wsl_sources;
+    let good = fixture.read();
+    let (id, folder) = {
+        let copy = &good.copies[0].snapshot;
+        (copy.id, copy.path().to_owned())
+    };
+    drop(good);
+    let skipped = |roots: Roots| {
+        assert_eq!((roots.in_place.len(), roots.copies.len()), (0, 0));
+        assert_eq!(
+            sources.notice().unwrap(),
+            "WSL didn't answer, so its usage isn't counted now."
+        );
+        assert!(folder.is_dir());
+    };
+    let fail = || *sources.fixture.lock().unwrap() = Some(Err(NoAnswer));
+    fail();
+    skipped(fixture.refresh());
+    // The same goes for a failure while a home is read.
+    fixture.run(&["Sample"]);
+    let calls = Cell::new(0);
+    sources.invalidate();
+    skipped(sources.read(&fixture.config.cache, &|| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 5 {
+            fail();
+        }
+        false
+    }));
+    fixture.run(&["Sample"]);
+    let back = fixture.read();
+    assert_eq!((back.in_place.len(), back.copies[0].snapshot.id), (1, id));
+    assert_eq!(sources.notice(), None);
 }
 
 #[test]
@@ -184,7 +235,7 @@ impl Fixture {
             name: name.into(),
             path: self.mount(name),
         });
-        *self.config.wsl_sources.fixture.lock().unwrap() = Some(mounts.collect());
+        *self.config.wsl_sources.fixture.lock().unwrap() = Some(Ok(mounts.collect()));
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
@@ -229,7 +280,7 @@ impl Fixture {
             hook();
             false
         };
-        let guard = Guard::new(&cancelled, &|| true);
+        let guard = Guard::new(&cancelled, &|| Ok(true), Instant::now());
         home.refresh(&self.config.cache, limits, &guard).is_ok()
     }
 }
@@ -508,7 +559,7 @@ fn a_tool_over_the_limit_is_left_out_and_named() {
         entries: 1000,
     });
     assert_eq!(tools, [Tool::Unsloth, Tool::Zcode]);
-    assert_eq!(home.left_out, [Tool::Kilo]);
+    assert_eq!(home.left_out, ["Kilo"]);
     let sources = &fixture.config.wsl_sources;
     assert_eq!(sources.notice(), None);
     sources.lock().homes.push(home);
@@ -522,26 +573,345 @@ fn a_tool_over_the_limit_is_left_out_and_named() {
         entries: 10,
     });
     assert_eq!(tools, [Tool::Kilo, Tool::Unsloth]);
-    assert_eq!(home.left_out, [Tool::Zcode]);
+    assert_eq!(home.left_out, [Tool::Zcode.name()]);
+
+    // OpenCode's database counts without its older message files.
+    for index in 0..20 {
+        fixture.write(
+            &format!(".local/share/opencode/storage/message/s/{index}.json"),
+            b"{}",
+        );
+    }
+    let opencode = ".local/share/opencode/opencode.db";
+    fixture.write(opencode, &database(b"rows"));
+    let (tools, home) = copy(Limits {
+        bytes: 1_000_000,
+        entries: 10,
+    });
+    assert_eq!(tools, [Tool::Kilo, Tool::OpenCode, Tool::Unsloth]);
+    let copied = home.current.as_ref().unwrap().path();
+    assert!(copied.join(opencode).is_file());
+    assert!(!copied.join(".local/share/opencode/storage").exists());
+    assert_eq!(
+        home.left_out,
+        ["OpenCode message files", Tool::Zcode.name()]
+    );
+}
+
+#[test]
+fn claude_code_is_not_named_when_only_claude_desktop_is_too_large() {
+    let fixture = Fixture::new();
+    fixture.write(".claude/projects/p/one.jsonl", b"{}\n");
+    fixture.write(
+        ".config/Claude/local-agent-mode-sessions/a/.claude/projects/p/two.jsonl",
+        &[b' '; 5000],
+    );
+    let mut home = Home::new(fixture.home());
+    let limits = Limits {
+        bytes: 1000,
+        entries: 1000,
+    };
+    assert!(fixture.copy(&mut home, &limits, &|| ()));
+    assert_eq!(home.left_out, ["Claude Desktop"]);
+    assert!(!home.copies(Tool::Claude));
+}
+
+#[test]
+fn usage_without_a_copy_is_named() {
+    let path = ".local/share/kilo/kilo.db";
+    let named = |fixture: &Fixture| {
+        assert_eq!(
+            fixture.config.wsl_sources.notice().unwrap(),
+            "Could not copy every file from WSL, so totals may be low: Kilo."
+        );
+    };
+    let clear = |fixture: &Fixture| assert_eq!(fixture.config.wsl_sources.notice(), None);
+
+    // A transaction is open the first time.
+    let fixture = Fixture::new();
+    fixture.write(path, &database(b"rows"));
+    let hot = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let journal = fixture.write(".local/share/kilo/kilo.db-journal", &hot);
+    fixture.write(".zcode/cli/db/db.sqlite", &database(b"rows"));
+    fixture.read();
+    named(&fixture);
+    fixture.refresh();
+    named(&fixture);
+    fs::remove_file(journal).unwrap();
+    assert!(copied(&fixture.refresh(), path).is_some());
+    clear(&fixture);
+
+    // A file that can't be read once keeps the good copy, even when another one changes.
+    let source = fixture.write(path, &database(b"newer rows"));
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(source)
+        .unwrap();
+    fixture.write(".zcode/cli/db/db.sqlite", &database(b"other rows"));
+    let roots = fixture.refresh();
+    assert_eq!(copied(&roots, path).unwrap(), database(b"rows"));
+    clear(&fixture);
+    drop(locked);
+    let roots = fixture.refresh();
+    assert_eq!(copied(&roots, path).unwrap(), database(b"newer rows"));
+
+    // The staging folder can't be created.
+    let fixture = Fixture::new();
+    fixture.write(path, &database(b"rows"));
+    fs::create_dir_all(&fixture.config.cache).unwrap();
+    fs::write(fixture.config.cache.join(STAGING), b"").unwrap();
+    assert_eq!(fixture.read().copies.len(), 0);
+    named(&fixture);
+
+    // SQLite couldn't open the copy at the end of a long path.
+    let mut fixture = Fixture::new();
+    let length = |cache: &Path| cache.as_os_str().len() + "/wsl-staging/h00000000/".len();
+    while length(&fixture.config.cache) + path.len() + "-journal".len() < 260 {
+        fixture.config.cache.push("folder");
+    }
+    fixture.write(path, &database(b"rows"));
+    fixture.read();
+    named(&fixture);
+}
+
+#[test]
+fn a_database_near_the_path_limit_still_opens() {
+    let fixture = Fixture::new();
+    let path = ".local/share/kilo/kilo.db";
+    let source = Sqlite::wal(&fixture.home().join(path));
+    source.run("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)");
+    let mut cache = fixture.config.cache.clone();
+    let rest = "/wsl-staging/h00000000/".len() + path.len() + "-journal".len();
+    let room = 259 - rest - cache.as_os_str().len() - 1;
+    cache.push("x".repeat(room));
+    let mut home = Home::new(fixture.home());
+    let guard = Guard::new(&|| false, &|| Ok(true), Instant::now());
+    home.refresh(&cache, &LIMITS, &guard).unwrap();
+    let copy = home.current.as_ref().unwrap().path().join(path);
+    assert_eq!(copy.as_os_str().len(), 251);
+    assert_eq!(Sqlite::read(&copy).rows(), ["1"]);
+}
+
+#[test]
+fn a_name_that_windows_cannot_hold_is_reported() {
+    let fixture = Fixture::new();
+    fixture.write(".zcode/projects/p/one.jsonl", b"{}\n");
+    let folder = fixture.home().join(".zcode/projects");
+    let odd = PathBuf::from(format!(r"\\?\{}\odd.", folder.display()).replace('/', r"\"));
+    fs::create_dir(&odd).unwrap();
+    let roots = fixture.read();
+    assert!(copied(&roots, ".zcode/projects/p/one.jsonl").is_some());
+    let notice = fixture.config.wsl_sources.notice().unwrap();
+    assert!(notice.ends_with(&format!(": {}.", Tool::Zcode.name())));
+    fs::remove_dir(odd).unwrap();
+}
+
+fn junction(link: &Path, target: &Path) {
+    // `mklink` takes a forward slash for an option.
+    let native = |path: &Path| path.components().collect::<PathBuf>();
+    let made = Command::new(std::env::var_os("ComSpec").unwrap())
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([native(link), native(target)])
+        .output()
+        .unwrap();
+    assert!(made.status.success() && link.is_dir());
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn DeviceIoControl(
+        file: *mut c_void,
+        code: u32,
+        input: *const c_void,
+        input_size: u32,
+        output: *mut c_void,
+        output_size: u32,
+        returned: *mut u32,
+        overlapped: *mut c_void,
+    ) -> c_int;
+}
+
+/// Makes `path` look like a Linux named pipe, which would block its reader.
+fn named_pipe(path: &Path) {
+    use std::os::windows::io::AsRawHandle;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+    const LX_FIFO: u32 = 0x8000_0024;
+    let file = fs::File::create(path).unwrap();
+    let data = [LX_FIFO, 0];
+    let mut returned = 0;
+    let set = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle().cast(),
+            FSCTL_SET_REPARSE_POINT,
+            data.as_ptr().cast(),
+            8,
+            ptr::null_mut(),
+            0,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+#[test]
+fn links_are_not_followed() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.jsonl"), b"{}\n").unwrap();
+    fixture.write(".zcode/projects/p/one.jsonl", b"{}\n");
+    let link = fixture.home().join(".zcode/projects/link");
+    junction(&link, &outside);
+    let pipe = fixture.home().join(".zcode/projects/p/pipe.jsonl");
+    named_pipe(&pipe);
+    assert!(fs::symlink_metadata(&pipe).unwrap().is_file());
+    let roots = fixture.read();
+    assert!(copied(&roots, ".zcode/projects/p/one.jsonl").is_some());
+    assert!(copied(&roots, ".zcode/projects/link/secret.jsonl").is_none());
+    let copy = roots.copies[0].snapshot.path();
+    assert_eq!(
+        copy.join(".zcode/projects/p").read_dir().unwrap().count(),
+        1
+    );
+    assert_eq!(fixture.config.wsl_sources.notice(), None);
+    fs::remove_dir(link).unwrap();
+
+    // Copies never go through a link either.
+    let fixture = Fixture::new();
+    fixture.write(".zcode/projects/p/one.jsonl", b"{}\n");
+    let outside = fixture.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir_all(&fixture.config.cache).unwrap();
+    let staging = fixture.config.cache.join(STAGING);
+    junction(&staging, &outside);
+    assert_eq!(fixture.read().copies.len(), 0);
+    assert_eq!(outside.read_dir().unwrap().count(), 0);
+    fs::remove_dir(staging).unwrap();
+}
+
+#[test]
+fn leftovers_below_a_relocated_profile_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    let copy = real.join("cache/wsl-staging/h00000000");
+    fs::create_dir_all(&copy).unwrap();
+    fs::write(copy.join(".token-monitor-copy"), b"").unwrap();
+    fs::write(copy.join("kilo.db"), b"rows").unwrap();
+    let link = root.path().join("link");
+    junction(&link, &real);
+    clean_leftovers(&link.join("cache"));
+    assert!(!copy.exists());
+    fs::remove_dir(link).unwrap();
+}
+
+#[test]
+fn many_databases_are_checked_one_by_one_but_wsl_is_asked_rarely() {
+    const COUNT: usize = 300;
+    let fixture = Fixture::new();
+    for index in 0..COUNT {
+        fixture.write(
+            &format!(".gemini/antigravity/conversations/{index}.db"),
+            &database(b"rows"),
+        );
+    }
+    let sources = &fixture.config.wsl_sources;
+    let listings = || {
+        sources
+            .listings
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    };
+    listings();
+    let start = Instant::now();
+    fixture.read();
+    // One listing, one check of the home and one before the scan, then one each second.
+    let first = listings();
+    assert!(first <= 3 + start.elapsed().as_secs() as usize);
+    let start = Instant::now();
+    fixture.refresh();
+    let unchanged = listings();
+    assert!(unchanged <= 3 + start.elapsed().as_secs() as usize);
+
+    // With a check before each file, every step must stop with the distribution.
+    let run = |home: &mut Home, stop: usize| {
+        let calls = Cell::new(0);
+        let running = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get() != stop)
+        };
+        let mut guard = Guard::new(&|| false, &running, Instant::now());
+        guard.interval = Duration::ZERO;
+        let result = home.refresh(&fixture.config.cache, &LIMITS, &guard);
+        (result, calls.get())
+    };
+    let mut home = Home::new(fixture.home());
+    let (result, first) = run(&mut home, 0);
+    assert!(result.is_ok());
+    let (_, unchanged) = run(&mut home, 0);
+    // Each database is listed, measured and read, and a new one is copied after two checks.
+    assert!(unchanged >= 3 * COUNT, "{unchanged}");
+    assert!(first >= unchanged + 2 * COUNT, "{first} {unchanged}");
+    for stop in (1..first).step_by(COUNT / 3) {
+        let mut home = Home::new(fixture.home());
+        assert_eq!(run(&mut home, stop), (Err(Halted::Stopped), stop));
+        assert!(home.current.is_none());
+    }
+    let cancelled = Cell::new(0);
+    let cancel = || {
+        cancelled.set(cancelled.get() + 1);
+        cancelled.get() == 2 * COUNT
+    };
+    let guard = Guard::new(&cancel, &|| Ok(true), Instant::now());
+    let mut home = Home::new(fixture.home());
+    let result = home.refresh(&fixture.config.cache, &LIMITS, &guard);
+    assert_eq!(result, Err(Halted::Cancelled));
+    assert_eq!(cancelled.get(), 2 * COUNT);
+}
+
+#[test]
+fn a_reused_copy_keeps_its_wal() {
+    let fixture = Fixture::new();
+    let path = ".local/share/kilo/kilo.db";
+    let source = Sqlite::wal(&fixture.home().join(path));
+    source.run("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (7)");
+    let other = ".local/share/zed/threads/threads.db";
+    fixture.write(other, &database(b"one"));
+    let first = fixture.read();
+    fixture.write(other, &database(b"two"));
+    let second = fixture.refresh();
+    let (first, second) = (&first.copies[0].snapshot, &second.copies[0].snapshot);
+    assert_ne!(first.path(), second.path());
+    assert_eq!(Sqlite::read(&second.path().join(path)).rows(), ["7"]);
+}
+
+const CLAUDE_MESSAGE: &str = r#"INSERT INTO session_message VALUES
+    ('m', 'o', 'assistant', '{"modelID":"m","time":{"created":1},
+    "tokens":{"input":9,"output":0,"cache":{"read":0,"write":0}},
+    "content":[{"native":{"sessionID":"one"}}]}')"#;
+
+fn opencode(fixture: &Fixture) -> Sqlite {
+    let path = fixture.home().join(".local/share/opencode/opencode.db");
+    let source = Sqlite::wal(&path);
+    source.run("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT)");
+    source
 }
 
 #[test]
 fn sessions_that_opencode_ran_through_claude_code_count_once() {
     let fixture = Fixture::new();
-    let database = fixture.home().join(".local/share/opencode/opencode.db");
-    let source = Sqlite::wal(&database);
-    source.run("CREATE TABLE session_message (id TEXT, type TEXT, data TEXT)");
+    let source = opencode(&fixture);
     fixture.write(".claude/projects/p/one.jsonl", &[b' '; 3000]);
     let projects = (Tool::Claude, fixture.home().join(".claude/projects"));
 
-    // Nothing is claimed, so Claude Code's logs are read in place.
+    // Nothing is claimed, so Claude Code's logs are read in place. The scanner ignores a
+    // message without a model.
+    source.run(&CLAUDE_MESSAGE.replace("modelID", "other"));
     let roots = fixture.read();
     assert_eq!(roots.in_place, std::slice::from_ref(&projects));
     assert_eq!(roots.copies[0].snapshot.clients(), "opencode");
 
-    source.run(
-        r#"INSERT INTO session_message VALUES ('m', 'assistant', '{"native":{"sessionID":"one"}}')"#,
-    );
+    source.run(CLAUDE_MESSAGE);
     // The scanner drops the repeats when it reads both in one scan.
     let roots = fixture.refresh();
     assert_eq!(roots.in_place, []);
@@ -550,6 +920,7 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
 
     // Without room for both, only Claude Code's own logs are read.
     let mut home = Home::new(fixture.home());
+    let database = fixture.home().join(".local/share/opencode/opencode.db");
     let wal = fs::metadata(database.with_extension("db-wal")).unwrap();
     let limits = Limits {
         bytes: fs::metadata(&database).unwrap().len() + wal.len() + 100,
@@ -557,7 +928,29 @@ fn sessions_that_opencode_ran_through_claude_code_count_once() {
     };
     assert!(fixture.copy(&mut home, &limits, &|| ()));
     assert!(home.current.is_none());
-    assert_eq!(home.left_out, [Tool::OpenCode]);
+    assert_eq!(home.left_out, ["OpenCode"]);
+}
+
+#[test]
+fn an_active_opencode_database_is_copied_once_for_each_refresh() {
+    let fixture = Fixture::new();
+    let source = opencode(&fixture);
+    source.run(CLAUDE_MESSAGE);
+    fixture.write(".claude/projects/p/one.jsonl", b"{}\n");
+    let mut home = Home::new(fixture.home());
+    let next = Cell::new(0);
+    // Every step adds a session, so a second copy would hold more than the answer.
+    assert!(fixture.copy(&mut home, &LIMITS, &|| {
+        next.set(next.get() + 1);
+        source.run(&CLAUDE_MESSAGE.replace("one", &format!("s{}", next.get())));
+    }));
+    let copy = home.current.as_ref().unwrap();
+    assert!(copy.tools.contains(&Tool::Claude));
+    let copied = Sqlite::read(&copy.path().join(".local/share/opencode/opencode.db"));
+    let rows = copied.run("SELECT count(*) FROM session_message");
+    let path = copy.path().join(".local/share/opencode/opencode.db");
+    let sessions = crate::transcripts::claude_sessions(&path, || false).0;
+    assert_eq!(rows, [sessions.len().to_string()]);
 }
 
 #[test]
@@ -764,6 +1157,30 @@ fn a_copied_home_is_scanned_again_only_after_a_change() {
     fixture.config.wsl_sources.invalidate();
     assert_eq!(scan(&fixture), (140, 2));
     assert_eq!(notice(&fixture), None);
+
+    // One failed request must not leave the message after another one worked.
+    fixture.write(path, &database(b"more rows"));
+    fixture.config.wsl_sources.invalidate();
+    fixture.copied_report("failed");
+    let range = |fixture: &Fixture, first: &str| {
+        let dates = ["--since", first];
+        run_report(
+            &fixture.config,
+            &calendar.zone,
+            "client,model",
+            dates,
+            || false,
+        )
+        .unwrap();
+    };
+    range(&fixture, "2026-01-01");
+    assert!(notice(&fixture).is_some());
+    fixture.copied_report(&copied(40).to_string());
+    for home in &fixture.config.wsl_sources.lock().homes {
+        home.reports.end_wait();
+    }
+    range(&fixture, "2026-02-01");
+    assert_eq!(notice(&fixture), None);
 }
 
 #[test]
@@ -859,10 +1276,10 @@ fn copied_homes_match_the_pinned_scanner() {
     for folder in [&fixture.config.home, &fixture.config.cache] {
         fs::create_dir_all(folder).unwrap();
     }
-    *fixture.config.wsl_sources.fixture.lock().unwrap() = Some(vec![Mount {
+    *fixture.config.wsl_sources.fixture.lock().unwrap() = Some(Ok(vec![Mount {
         name: "Fixture".into(),
         path: mount.clone(),
-    }]);
+    }]));
     let calendar = Calendar::read().unwrap();
     let today = calendar.day.to_string();
     let group = crate::usage::SESSION_WORKSPACE_GROUP;

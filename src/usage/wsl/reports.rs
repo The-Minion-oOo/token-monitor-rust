@@ -1,6 +1,6 @@
 //! Scanner reports for copied WSL homes, kept until something they depend on changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ use crate::usage::{Config, run_scanner};
 
 /// A failed scan that took this long isn't tried again until the next copy.
 const SLOW: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
+/// How long a failure is reported when nothing asks again.
+const FAILURE_AGE: Duration = Duration::from_secs(3600);
 /// Enough for every page and range in use on one day.
 const MAX_REPORTS: usize = 32;
 
@@ -34,8 +36,8 @@ struct Saved {
     day: NaiveDate,
     reports: HashMap<Vec<OsString>, Report>,
     retry_at: Option<Instant>,
-    /// Requests that failed with no earlier report to use.
-    missing: HashSet<Vec<OsString>>,
+    /// The last request that failed with no earlier report to use.
+    missing: Option<Instant>,
 }
 
 struct Report {
@@ -52,13 +54,21 @@ impl Reports {
     }
 
     pub(super) fn missing(&self) -> bool {
-        !self.lock().missing.is_empty()
+        self.lock()
+            .missing
+            .is_some_and(|at| at.elapsed() < FAILURE_AGE)
+    }
+
+    /// Skips the wait after a slow failure, but keeps the message.
+    #[cfg(test)]
+    pub(super) fn end_wait(&self) {
+        self.lock().retry_at = None;
     }
 
     pub(super) fn retry(&self) {
         let mut saved = self.lock();
         saved.retry_at = None;
-        saved.missing.clear();
+        saved.missing = None;
     }
 }
 
@@ -96,7 +106,7 @@ impl Copy {
             if saved.day != today {
                 saved.day = today;
                 saved.reports.clear();
-                saved.missing.clear();
+                saved.missing = None;
             }
             if let Some(report) = saved.reports.get(arguments)
                 && report.snapshot == self.snapshot.id
@@ -122,7 +132,7 @@ impl Copy {
                 && let Ok(value) = serde_json::from_slice(&json)
             {
                 saved.retry_at = None;
-                saved.missing.remove(arguments);
+                saved.missing = None;
                 if saved.reports.len() >= MAX_REPORTS {
                     saved.reports.clear();
                 }
@@ -144,7 +154,7 @@ impl Copy {
             .get(arguments)
             .and_then(|report| serde_json::from_slice(&report.json).ok());
         if earlier.is_none() {
-            saved.missing.insert(arguments.to_vec());
+            saved.missing = Some(Instant::now());
         }
         Ok(earlier)
     }

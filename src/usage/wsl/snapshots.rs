@@ -4,10 +4,11 @@
 //! shared-memory file inside a distribution.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,15 +17,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::reports::Reports;
 use super::sources::{self, Source, is_database};
-use super::{STAGING, safe_dir, safe_folders};
-use crate::transcripts::{claims_claude_sessions, ordinary};
+use super::{NoAnswer, STAGING, safe_dir, safe_folders};
+use crate::transcripts::{ClaudeSession, claude_sessions, ordinary};
 use crate::usage::Tool;
 
-pub(super) const PREFIX: &str = "home-";
 /// Marks a folder as a copy. It stays open while the copy is in use, which keeps another
 /// collector from cleaning or reusing the folder.
 const MARKER: &str = ".token-monitor-copy";
 const COPY_ATTEMPTS: usize = 3;
+/// How long a check of the running distributions lasts between files.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// SQLite can't open a path past the usual Windows limit, and it adds `-journal`.
+const MAX_DATABASE_PATH: usize = 259 - "-journal".len();
 const HOT_JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
 pub(super) struct Limits {
@@ -39,41 +43,58 @@ pub(super) const LIMITS: Limits = Limits {
     entries: 65_536,
 };
 
-/// The scan was cancelled or the distribution stopped, so its files can't be touched.
-#[derive(Debug)]
-pub(super) struct Halted;
+/// Why reading a distribution ended early.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Halted {
+    Cancelled,
+    /// Opening another file would start the distribution again.
+    Stopped,
+    /// WSL didn't say what is running.
+    NoAnswer,
+}
 
 pub(super) struct Guard<'a> {
     cancelled: &'a dyn Fn() -> bool,
-    running: &'a dyn Fn() -> bool,
+    running: &'a dyn Fn() -> Result<bool, NoAnswer>,
     checked: Cell<Instant>,
+    pub interval: Duration,
 }
 
 impl<'a> Guard<'a> {
-    pub(super) fn new(cancelled: &'a dyn Fn() -> bool, running: &'a dyn Fn() -> bool) -> Self {
+    /// `checked` is when the distribution was last seen running.
+    pub(super) fn new(
+        cancelled: &'a dyn Fn() -> bool,
+        running: &'a dyn Fn() -> Result<bool, NoAnswer>,
+        checked: Instant,
+    ) -> Self {
         Self {
             cancelled,
             running,
-            checked: Cell::new(Instant::now()),
+            checked: Cell::new(checked),
+            interval: CHECK_INTERVAL,
         }
     }
 
-    /// Opening a file in a stopped distribution would start it again.
+    /// Asks WSL, for the start of a home and after a failed read.
     pub(super) fn check(&self) -> Result<(), Halted> {
-        if (self.cancelled)() || !(self.running)() {
-            return Err(Halted);
+        if (self.cancelled)() {
+            return Err(Halted::Cancelled);
         }
-        self.checked.set(Instant::now());
+        match (self.running)() {
+            Ok(true) => self.checked.set(Instant::now()),
+            Ok(false) => return Err(Halted::Stopped),
+            Err(NoAnswer) => return Err(Halted::NoAnswer),
+        }
         Ok(())
     }
 
-    /// Between many small files, asks whether the distribution runs once a second.
+    /// Runs before each file, and asks WSL again only after a while.
     pub(super) fn tick(&self) -> Result<(), Halted> {
-        if self.checked.get().elapsed() >= Duration::from_secs(1) {
+        if self.checked.get().elapsed() >= self.interval {
             return self.check();
         }
         if (self.cancelled)() {
-            return Err(Halted);
+            return Err(Halted::Cancelled);
         }
         Ok(())
     }
@@ -111,40 +132,145 @@ struct Copied {
 }
 
 enum Problem {
-    /// A write is in progress. The last good copy stays in use until the next check.
-    Busy,
-    /// Not a database, or not readable.
-    Unusable,
-    Halted,
+    /// A write is in progress, or the file can't be read now. The last good copy stays.
+    Unread,
+    NotDatabase,
+    Halted(Halted),
 }
 
 impl From<io::Error> for Problem {
     fn from(error: io::Error) -> Self {
         match error.kind() {
-            io::ErrorKind::Interrupted => Self::Halted,
-            // SQLite removed its WAL during the copy.
-            io::ErrorKind::NotFound => Self::Busy,
-            _ => Self::Unusable,
+            io::ErrorKind::Interrupted => Self::Halted(Halted::Cancelled),
+            _ => Self::Unread,
         }
     }
 }
 
 impl From<Halted> for Problem {
-    fn from(_: Halted) -> Self {
-        Self::Halted
+    fn from(halted: Halted) -> Self {
+        Self::Halted(halted)
     }
 }
 
 struct Found {
+    root: &'static str,
     path: PathBuf,
     target: PathBuf,
     file: FileStamp,
 }
 
+/// One tool's files, by the name Windows compares.
+struct Search {
+    files: BTreeMap<String, Found>,
+    entries: usize,
+    /// Linux allows names that Windows can't hold side by side.
+    unnamed: bool,
+}
+
+impl Search {
+    fn run<'a>(
+        home: &Path,
+        sources: impl Iterator<Item = &'static Source> + 'a,
+        entries: usize,
+        guard: &Guard,
+    ) -> Result<Self, Halted> {
+        let mut search = Self {
+            files: BTreeMap::new(),
+            entries,
+            unnamed: false,
+        };
+        for source in sources {
+            search.collect(home, source, guard)?;
+        }
+        Ok(search)
+    }
+
+    fn collect(
+        &mut self,
+        home: &Path,
+        source: &'static Source,
+        guard: &Guard,
+    ) -> Result<(), Halted> {
+        let mut folders = safe_folders(home, &source.root, &mut self.entries, &|| guard.tick())?;
+        while let Some(folder) = folders.pop() {
+            guard.tick()?;
+            let Ok(listed) = fs::read_dir(home.join(&folder)) else {
+                guard.check()?;
+                continue;
+            };
+            for entry in listed {
+                guard.tick()?;
+                if self.entries == 0 {
+                    return Ok(());
+                }
+                self.entries -= 1;
+                let Some((entry, meta)) = entry.ok().and_then(|entry| {
+                    let meta = entry.metadata().ok()?;
+                    ordinary(&meta).then_some((entry, meta))
+                }) else {
+                    continue;
+                };
+                let name = entry.file_name();
+                let below = folder.join(&name);
+                let wanted = if meta.is_dir() {
+                    source.dedicated
+                } else {
+                    meta.is_file() && (source.matches)(&below)
+                };
+                if !wanted {
+                    continue;
+                }
+                if name.to_string_lossy().ends_with(['.', ' ']) {
+                    self.unnamed = true;
+                } else if meta.is_dir() {
+                    folders.push(below);
+                } else if let Ok(modified) = meta.modified() {
+                    let target = match source.target {
+                        Some(target) => {
+                            let rest = below.strip_prefix(&source.root).unwrap_or(&below);
+                            Path::new(target).join(rest)
+                        }
+                        None => below,
+                    };
+                    let key = target.to_string_lossy().replace('\\', "/").to_lowercase();
+                    match self.files.entry(key) {
+                        // An earlier source comes first.
+                        Entry::Occupied(old) => self.unnamed |= old.get().root == source.root,
+                        Entry::Vacant(new) => {
+                            new.insert(Found {
+                                root: &source.root,
+                                path: entry.path(),
+                                target,
+                                file: (meta.len(), modified),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The size of all files, or `None` past the limit.
+    fn size(&self, limit: u64, guard: &Guard) -> Result<Option<u64>, Halted> {
+        if self.entries == 0 {
+            return Ok(None);
+        }
+        let mut size = 0_u64;
+        for found in self.files.values() {
+            guard.tick()?;
+            size = size.saturating_add(found.file.0 + wal_size(&found.path));
+        }
+        Ok((size <= limit).then_some(size))
+    }
+}
+
 struct Wanted {
+    tool: Tool,
     path: PathBuf,
     target: PathBuf,
-    /// Unset while a write is in progress.
+    /// Unset while the file can't be read, so an earlier copy is used.
     stamp: Option<Stamp>,
 }
 
@@ -155,11 +281,15 @@ enum Added {
     TooLarge,
 }
 
-/// The files a copy should hold, by the name Windows compares.
+/// The files a copy should hold.
 struct Plan {
     tools: Vec<Tool>,
     files: BTreeMap<String, Wanted>,
-    left_out: Vec<Tool>,
+    left_out: Vec<&'static str>,
+    /// Tools with a name that has no place in the copy.
+    unnamed: Vec<Tool>,
+    /// Tools with a file that has no copy at all.
+    unread: BTreeSet<Tool>,
     bytes: u64,
 }
 
@@ -167,54 +297,63 @@ impl Plan {
     fn add(
         &mut self,
         home: &Path,
-        sources: &[Source],
+        sources: &'static [Source],
         entries: usize,
         guard: &Guard,
     ) -> Result<Added, Halted> {
-        guard.check()?;
+        guard.tick()?;
         let tool = sources[0].tool;
-        let mut remaining = entries;
-        let mut found = BTreeMap::new();
-        for source in sources {
-            collect(home, source, &mut remaining, guard, &mut found)?;
+        let mut found = Search::run(home, sources.iter(), entries, guard)?;
+        let mut size = found.size(self.bytes, guard)?;
+        if size.is_none() && tool == Tool::OpenCode {
+            // Its database is listed first, and holds what the older message files did.
+            found.files.retain(|_, file| is_database(&file.path));
+            found.entries = 1;
+            if !found.files.is_empty() {
+                size = found.size(self.bytes, guard)?;
+            }
+            if size.is_some() {
+                self.left_out.push("OpenCode message files");
+            }
         }
-        if remaining == 0 {
-            self.left_out.push(tool);
+        let Some(size) = size else {
+            self.left_out.push(match tool {
+                // Claude Code's own logs are then read in place.
+                Tool::Claude => "Claude Desktop",
+                _ => tool.name(),
+            });
             return Ok(Added::TooLarge);
+        };
+        if found.unnamed {
+            self.unnamed.push(tool);
         }
-        if found.is_empty() {
+        if found.files.is_empty() {
             return Ok(Added::Nothing);
-        }
-        let size = found
-            .values()
-            .map(|found| found.file.0 + wal_size(&found.path))
-            .fold(0, u64::saturating_add);
-        if size > self.bytes {
-            self.left_out.push(tool);
-            return Ok(Added::TooLarge);
         }
         self.bytes -= size;
         self.tools.push(tool);
-        for (key, Found { path, target, file }) in found {
-            let stamp = if is_database(&path) {
-                match database_stamp(&path) {
+        for (key, found) in found.files {
+            guard.tick()?;
+            let stamp = if is_database(&found.path) {
+                match database_stamp(&found.path) {
                     Ok(stamp) => Some(stamp),
-                    Err(Problem::Busy) => None,
+                    Err(Problem::NotDatabase) => continue,
                     Err(_) => {
                         guard.check()?;
-                        continue;
+                        None
                     }
                 }
             } else {
                 Some(Stamp {
-                    file,
+                    file: found.file,
                     header: Vec::new(),
                     wal: None,
                 })
             };
             let wanted = Wanted {
-                path,
-                target,
+                tool,
+                path: found.path,
+                target: found.target,
                 stamp,
             };
             self.files.insert(key, wanted);
@@ -230,16 +369,14 @@ impl Plan {
 
     fn drop_opencode(&mut self) {
         self.tools.retain(|&tool| tool != Tool::OpenCode);
-        self.files
-            .retain(|_, file| !file.target.starts_with(OPENCODE));
-        self.left_out.push(Tool::OpenCode);
+        self.files.retain(|_, file| file.tool != Tool::OpenCode);
+        self.left_out.retain(|name| !name.starts_with("OpenCode"));
+        self.left_out.push(Tool::OpenCode.name());
     }
 }
 
-const OPENCODE: &str = ".local/share/opencode";
-
 fn opencode_database(target: &Path) -> bool {
-    target.starts_with(OPENCODE) && is_database(target)
+    target.starts_with(".local/share/opencode") && is_database(target)
 }
 
 /// One finished copy. It is never edited while a scan can read it.
@@ -271,11 +408,27 @@ impl Snapshot {
                 .keys()
                 .all(|key| plan.files.contains_key(key))
             && plan.files.iter().all(|(key, wanted)| {
+                let old = self.slot.files.get(key).map(|file| &file.stamp);
                 wanted
                     .stamp
                     .as_ref()
-                    .is_none_or(|stamp| self.slot.holds(key, stamp))
+                    .or(old)
+                    .is_some_and(|stamp| self.slot.holds(key, stamp))
             })
+    }
+}
+
+/// The Claude Code sessions that one OpenCode database ran.
+#[derive(Clone)]
+struct Claims {
+    sessions: Arc<[ClaudeSession]>,
+    /// An unfinished check counts as a claim, since that can't count a session twice.
+    complete: bool,
+}
+
+impl Claims {
+    fn any(&self) -> bool {
+        !self.complete || !self.sessions.is_empty()
     }
 }
 
@@ -285,12 +438,13 @@ pub(super) struct Home {
     pub path: PathBuf,
     pub current: Option<Arc<Snapshot>>,
     pub reports: Arc<Reports>,
-    /// Tools with too much data to copy.
-    pub left_out: Vec<Tool>,
+    /// Usage with too much data to copy.
+    pub left_out: Vec<&'static str>,
+    /// Tools with files that couldn't be copied.
+    pub unread: BTreeSet<Tool>,
     previous: Option<Arc<Snapshot>>,
     spare: Option<Slot>,
-    /// Whether an OpenCode database lists sessions that Claude Code also saved.
-    claims: BTreeMap<String, (Stamp, bool)>,
+    claims: BTreeMap<String, (Stamp, Claims)>,
 }
 
 impl Home {
@@ -300,6 +454,7 @@ impl Home {
             current: None,
             reports: Arc::default(),
             left_out: Vec::new(),
+            unread: BTreeSet::new(),
             previous: None,
             spare: None,
             claims: BTreeMap::new(),
@@ -323,6 +478,8 @@ impl Home {
             tools: Vec::new(),
             files: BTreeMap::new(),
             left_out: Vec::new(),
+            unnamed: Vec::new(),
+            unread: BTreeSet::new(),
             bytes: limits.bytes,
         };
         let all = sources::all();
@@ -332,21 +489,18 @@ impl Home {
         }
         // The scanner drops Claude Code's copy of a session that OpenCode ran, but only
         // when it reads both in one scan.
-        let claimed = self.claimed(cache, &plan, guard)?;
-        let mut desktop = BTreeMap::new();
-        let mut entries = limits.entries;
-        guard.check()?;
-        for source in claude.iter().filter(|source| !source.claude_code) {
-            collect(&self.path, source, &mut entries, guard, &mut desktop)?;
-        }
-        if claimed || !desktop.is_empty() {
+        let claimed = self.claimed(cache, &mut plan, guard)?;
+        let desktop = claude.iter().filter(|source| !source.claude_code);
+        let desktop = Search::run(&self.path, desktop, limits.entries, guard)?;
+        let desktop = !desktop.files.is_empty();
+        if claimed || desktop {
             let added = plan.add(&self.path, claude, limits.entries, guard)?;
             if added == Added::TooLarge && claimed {
                 // Claude Code's logs are then read in place, and already include them.
                 plan.drop_opencode();
-                if desktop.is_empty() {
-                    plan.left_out.retain(|&tool| tool != Tool::Claude);
-                }
+            }
+            if added == Added::TooLarge && !desktop {
+                plan.left_out.retain(|&name| name != "Claude Desktop");
             }
         }
         if plan.files.is_empty() {
@@ -356,10 +510,12 @@ impl Home {
             .as_ref()
             .is_some_and(|copy| copy.matches(&plan))
         {
-            self.fill(cache, &plan, guard)?;
+            self.fill(cache, &mut plan, guard)?;
             self.publish(plan.tools);
         }
         self.left_out = plan.left_out;
+        self.unread = plan.unread;
+        self.unread.extend(plan.unnamed);
         Ok(())
     }
 
@@ -384,7 +540,7 @@ impl Home {
     }
 
     /// Brings the unused folder up to date. An interrupted copy continues next time.
-    fn fill(&mut self, cache: &Path, plan: &Plan, guard: &Guard) -> Result<(), Halted> {
+    fn fill(&mut self, cache: &Path, plan: &mut Plan, guard: &Guard) -> Result<(), Halted> {
         if self.spare.is_none() {
             self.spare = self
                 .previous
@@ -397,7 +553,7 @@ impl Home {
                 self.spare = Slot::claim(cache, &self.path);
             }
             let Some(slot) = &mut self.spare else {
-                return Ok(());
+                break;
             };
             if slot.fill(plan, self.current.as_deref(), guard)? {
                 return Ok(());
@@ -405,25 +561,42 @@ impl Home {
             // Something still has an old file open, so use another folder.
             self.spare = None;
         }
+        // Without a folder only the files in use now are counted.
+        let current = self.current.as_ref();
+        plan.unread = plan
+            .files
+            .iter()
+            .filter(|(key, wanted)| {
+                !current.is_some_and(|copy| match &wanted.stamp {
+                    Some(stamp) => copy.slot.holds(key, stamp),
+                    None => copy.slot.files.contains_key(*key),
+                })
+            })
+            .map(|(_, wanted)| wanted.tool)
+            .collect();
         Ok(())
     }
 
-    fn claimed(&mut self, cache: &Path, plan: &Plan, guard: &Guard) -> Result<bool, Halted> {
-        let known = |claims: &BTreeMap<String, (Stamp, bool)>, key: &str, stamp: &Stamp| {
+    /// Whether OpenCode ran sessions that Claude Code also saved.
+    fn claimed(&mut self, cache: &Path, plan: &mut Plan, guard: &Guard) -> Result<bool, Halted> {
+        let known = |claims: &BTreeMap<String, (Stamp, Claims)>, key: &str, stamp: &Stamp| {
             claims
                 .get(key)
-                .filter(|(old, _)| old == stamp)
-                .map(|(_, claimed)| *claimed)
+                .filter(|(old, claims)| old == stamp && claims.complete)
+                .map(|(_, claims)| claims.clone())
         };
         let answers: Option<Vec<_>> = plan
             .opencode()
             .map(|(key, file)| known(&self.claims, key, file.stamp.as_ref()?))
             .collect();
         if let Some(answers) = answers {
-            return Ok(answers.contains(&true));
+            return Ok(answers.iter().any(Claims::any));
         }
         self.fill(cache, plan, guard)?;
-        let mut claimed = false;
+        if self.spare.is_none() {
+            // Nothing new was copied, so the copy in use and its answers still belong together.
+            return Ok(self.claims.values().any(|(_, claims)| claims.any()));
+        }
         let mut claims = BTreeMap::new();
         let copied = self.spare.iter().flat_map(|slot| {
             slot.files
@@ -432,16 +605,20 @@ impl Home {
                 .map(|(key, file)| (key, slot.folder.join(&file.target), &file.stamp))
         });
         for (key, path, stamp) in copied {
-            let answer = known(&self.claims, key, stamp)
-                .unwrap_or_else(|| claims_claude_sessions(&path, guard.cancelled));
+            let answer = known(&self.claims, key, stamp).unwrap_or_else(|| {
+                let (sessions, complete) = claude_sessions(&path, guard.cancelled);
+                Claims {
+                    sessions: sessions.into_iter().collect(),
+                    complete,
+                }
+            });
             if (guard.cancelled)() {
-                return Err(Halted);
+                return Err(Halted::Cancelled);
             }
-            claimed |= answer;
             claims.insert(key.clone(), (stamp.clone(), answer));
         }
         self.claims = claims;
-        Ok(claimed)
+        Ok(self.claims.values().any(|(_, claims)| claims.any()))
     }
 }
 
@@ -461,9 +638,10 @@ impl Slot {
         }
         let mut hash = DefaultHasher::new();
         home.hash(&mut hash);
-        let name = hash.finish();
+        // A short name leaves more of the path for the files below it.
+        let name = hash.finish() & 0xfff_ffff;
         (0..8).find_map(|index| {
-            let folder = parent.join(format!("{PREFIX}{name:016x}-{index}"));
+            let folder = parent.join(format!("h{name:07x}{index}"));
             // Only an empty folder can be replaced without its marker.
             let _ = fs::remove_dir(&folder);
             let new = fs::create_dir(&folder).is_ok();
@@ -535,7 +713,7 @@ impl Slot {
 
     fn fill(
         &mut self,
-        plan: &Plan,
+        plan: &mut Plan,
         current: Option<&Snapshot>,
         guard: &Guard,
     ) -> Result<bool, Halted> {
@@ -548,7 +726,8 @@ impl Slot {
         if !stale.iter().all(|key| self.remove(key)) {
             return Ok(false);
         }
-        for (key, wanted) in &plan.files {
+        plan.unread.clear();
+        for (key, wanted) in &mut plan.files {
             guard.tick()?;
             let old = current.and_then(|copy| {
                 let file = copy.slot.files.get(key)?;
@@ -563,21 +742,21 @@ impl Slot {
                 return Ok(false);
             }
             let target = self.folder.join(&wanted.target);
-            if target
+            let ready = target
                 .parent()
-                .is_none_or(|parent| fs::create_dir_all(parent).is_err())
-            {
-                continue;
-            }
+                .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
+                && !(is_database(&target)
+                    && target.as_os_str().encode_wide().count() > MAX_DATABASE_PATH);
             let link = || {
                 let (path, stamp) = old.as_ref()?;
                 link(path, &target, stamp).ok()
             };
             let copied = match &wanted.stamp {
+                _ if !ready => None,
                 Some(stamp) if old.as_ref().is_none_or(|old| old.1 != stamp) => {
                     match copy_wanted(wanted, stamp, &target, guard) {
                         Ok(stamp) => Some(stamp),
-                        Err(Problem::Halted) => return Err(Halted),
+                        Err(Problem::Halted(halted)) => return Err(halted),
                         // The last good copy stays in use, for example on a full disk.
                         Err(_) => {
                             guard.check()?;
@@ -587,9 +766,16 @@ impl Slot {
                 }
                 _ => link(),
             };
+            // The rest of this pass compares with what was copied, not with a file that
+            // has grown since.
+            wanted.stamp.clone_from(&copied);
             if let Some(stamp) = copied {
                 let target = wanted.target.clone();
                 self.files.insert(key.clone(), Copied { target, stamp });
+            } else if fs::symlink_metadata(&wanted.path)
+                .map_or_else(|error| error.kind() != io::ErrorKind::NotFound, |_| true)
+            {
+                plan.unread.insert(wanted.tool);
             }
         }
         Ok(true)
@@ -626,60 +812,6 @@ pub(super) fn clean_numbered(folder: &Path) {
     let _ = fs::remove_dir(folder);
 }
 
-fn collect(
-    home: &Path,
-    source: &Source,
-    entries: &mut usize,
-    guard: &Guard,
-    found: &mut BTreeMap<String, Found>,
-) -> Result<(), Halted> {
-    let mut folders = safe_folders(home, &source.root, entries);
-    while let Some(folder) = folders.pop() {
-        let Ok(listed) = fs::read_dir(home.join(&folder)) else {
-            guard.check()?;
-            continue;
-        };
-        for entry in listed {
-            guard.tick()?;
-            if *entries == 0 {
-                return Ok(());
-            }
-            *entries -= 1;
-            let Some((entry, meta)) = entry.ok().and_then(|entry| {
-                let meta = entry.metadata().ok()?;
-                ordinary(&meta).then_some((entry, meta))
-            }) else {
-                continue;
-            };
-            let below = folder.join(entry.file_name());
-            if meta.is_dir() {
-                if source.dedicated {
-                    folders.push(below);
-                }
-            } else if meta.is_file()
-                && (source.matches)(&below)
-                && let Ok(modified) = meta.modified()
-            {
-                let target = match source.target {
-                    Some(target) => {
-                        let rest = below.strip_prefix(&source.root).unwrap_or(&below);
-                        Path::new(target).join(rest)
-                    }
-                    None => below,
-                };
-                // Windows folders ignore case, and an earlier source comes first.
-                let key = target.to_string_lossy().replace('\\', "/").to_lowercase();
-                found.entry(key).or_insert(Found {
-                    path: entry.path(),
-                    target,
-                    file: (meta.len(), modified),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(suffix);
@@ -704,7 +836,7 @@ fn wal_size(path: &Path) -> u64 {
 fn read_stamp(path: &Path, header: u64) -> Result<Option<(FileStamp, Vec<u8>)>, Problem> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && ordinary(&meta) => (),
-        Ok(_) => return Err(Problem::Unusable),
+        Ok(_) => return Err(Problem::NotDatabase),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
@@ -719,11 +851,11 @@ fn database_stamp(path: &Path) -> Result<Stamp, Problem> {
     let journal = read_stamp(&sidecar(path, "-journal"), 8)?;
     if journal.is_some_and(|(_, header)| header == HOT_JOURNAL) {
         // Part of a transaction is still in the journal.
-        return Err(Problem::Busy);
+        return Err(Problem::Unread);
     }
-    let (file, header) = read_stamp(path, 100)?.ok_or(Problem::Unusable)?;
+    let (file, header) = read_stamp(path, 100)?.ok_or(Problem::NotDatabase)?;
     if header.len() != 100 || !header.starts_with(b"SQLite format 3\0") {
-        return Err(Problem::Unusable);
+        return Err(Problem::NotDatabase);
     }
     let wal = read_stamp(&sidecar(path, "-wal"), 32)?.filter(|((len, _), _)| *len > 0);
     Ok(Stamp { file, header, wal })
@@ -739,19 +871,20 @@ fn copy_wanted(
         copy(&wanted.path, target, stamp.file, guard)?;
         return Ok(stamp.clone());
     }
-    let mut result = Err(Problem::Busy);
+    let mut result = Err(Problem::Unread);
     for _ in 0..COPY_ATTEMPTS {
-        guard.check()?;
+        guard.tick()?;
         result = copy_database(&wanted.path, target, guard);
         if result.is_err() {
             // A WAL left beside another copy of the database would be applied to it.
             if !(gone(target) && gone(&sidecar(target, "-wal"))) {
-                return Err(Problem::Unusable);
+                return Err(Problem::Unread);
             }
         }
-        if !matches!(result, Err(Problem::Busy)) {
+        if !matches!(result, Err(Problem::Unread)) {
             break;
         }
+        guard.check()?;
     }
     result
 }
@@ -772,7 +905,7 @@ fn copy_database(source: &Path, target: &Path, guard: &Guard) -> Result<Stamp, P
     if before.allows(&database_stamp(source)?) {
         Ok(before)
     } else {
-        Err(Problem::Busy)
+        Err(Problem::Unread)
     }
 }
 

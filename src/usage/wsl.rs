@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::windows::process::CommandExt;
@@ -15,7 +16,7 @@ use windows_sys::w;
 use super::{CREATE_NO_WINDOW, Tool};
 use crate::transcripts::ordinary;
 
-use snapshots::{Guard, Home, LIMITS};
+use snapshots::{Guard, Halted, Home, LIMITS};
 mod merge;
 mod minimax;
 mod reports;
@@ -120,8 +121,15 @@ pub(crate) struct Sources {
     state: Mutex<State>,
     /// Folders that stand in for running distributions.
     #[cfg(test)]
-    fixture: Mutex<Option<Vec<Mount>>>,
+    fixture: Mutex<Option<Result<Vec<Mount>, NoAnswer>>>,
+    /// How often WSL was asked for them.
+    #[cfg(test)]
+    listings: std::sync::atomic::AtomicUsize,
 }
+
+/// WSL failed or took too long to list its distributions.
+#[derive(Clone, Copy, Debug)]
+struct NoAnswer;
 
 /// A running distribution and the network folder that reads it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,6 +146,7 @@ struct State {
     mounts: Vec<Mount>,
     homes: Vec<Home>,
     roots: Roots,
+    no_answer: bool,
 }
 
 #[derive(Clone, Default)]
@@ -169,18 +178,18 @@ impl Sources {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn running(&self) -> Vec<Mount> {
+    fn running(&self) -> Result<Vec<Mount>, NoAnswer> {
         #[cfg(test)]
         if let Some(mounts) = &*self.fixture.lock().unwrap() {
+            self.listings
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return mounts.clone();
         }
-        running_distros()
-            .into_iter()
-            .map(|name| Mount {
-                path: PathBuf::from(format!(r"\\wsl$\{name}")),
-                name,
-            })
-            .collect()
+        let mounts = running_distros()?.into_iter().map(|name| Mount {
+            path: PathBuf::from(format!(r"\\wsl$\{name}")),
+            name,
+        });
+        Ok(mounts.collect())
     }
 
     pub(super) fn read(&self, cache: &Path, cancelled: &impl Fn() -> bool) -> Roots {
@@ -188,7 +197,13 @@ impl Sources {
         let state = &mut *state;
         // Recheck the running set before reusing any UNC path. A cached path
         // can outlive its distribution even within the discovery interval.
-        let mounts = self.running();
+        let listed = Instant::now();
+        let Ok(mounts) = self.running() else {
+            // The copies stay for the next pass.
+            state.no_answer = true;
+            return Roots::default();
+        };
+        state.no_answer = false;
         if cancelled() {
             return Roots::default();
         }
@@ -207,11 +222,11 @@ impl Sources {
         let mut profiles = Vec::new();
         let mut read = Vec::new();
         for mount in &mounts {
-            let running = || self.running().contains(mount);
-            let guard = Guard::new(cancelled, &running);
+            let running = || Ok(self.running()?.contains(mount));
+            let guard = Guard::new(cancelled, &running, listed);
             let first = state.homes.len();
             let finished = (|| {
-                guard.check()?;
+                guard.tick()?;
                 let mut found = Roots::default();
                 let mut sessions = Vec::new();
                 for path in homes(mount.path.clone()) {
@@ -236,7 +251,7 @@ impl Sources {
                     found.titles.extend::<Vec<_>>(titles);
                     found.in_place.extend(senpi_project_children(&home.path));
                     found.titles.extend(file_roots(&home.path, COPIED_ROOTS));
-                    sessions.extend(minimax::profiles(&home.path, cancelled));
+                    sessions.extend(minimax::profiles(&home.path, &|| guard.tick().is_err()));
                     if let Some(snapshot) = &home.current {
                         found.copies.push(reports::Copy {
                             snapshot: snapshot.clone(),
@@ -246,16 +261,20 @@ impl Sources {
                 }
                 // The scanner opens these folders next.
                 guard.check()?;
-                Ok::<_, snapshots::Halted>((found, sessions))
+                Ok((found, sessions))
             })();
-            if cancelled() {
-                state.homes.append(&mut previous);
-                return Roots::default();
-            }
-            let Ok((found, sessions)) = finished else {
-                // This distribution stopped, so nothing of it is used or opened again.
-                state.homes.truncate(first);
-                continue;
+            let (found, sessions) = match finished {
+                Ok(found) => found,
+                // Nothing of a stopped distribution is used or opened again.
+                Err(Halted::Stopped) => {
+                    state.homes.truncate(first);
+                    continue;
+                }
+                Err(halted) => {
+                    state.no_answer = halted == Halted::NoAnswer;
+                    state.homes.append(&mut previous);
+                    return Roots::default();
+                }
             };
             roots.in_place.extend(found.in_place);
             roots.titles.extend(found.titles);
@@ -263,14 +282,24 @@ impl Sources {
             profiles.extend(sessions);
             read.push(mount.clone());
         }
-        let running = || {
-            let running = self.running();
-            read.iter().all(|mount| running.contains(mount))
-        };
-        let guard = Guard::new(cancelled, &running);
-        if !profiles.is_empty() && guard.check().is_ok() {
-            let old = state.roots.minimax.take();
-            roots.minimax = minimax::stage(cache, &profiles, old, &|| guard.tick().is_err());
+        if !profiles.is_empty() {
+            let running = || {
+                let running = self.running()?;
+                Ok(read.iter().all(|mount| running.contains(mount)))
+            };
+            let guard = Guard::new(cancelled, &running, listed);
+            match guard.check() {
+                Ok(()) => {
+                    let old = state.roots.minimax.take();
+                    let stop = || guard.tick().is_err();
+                    roots.minimax = minimax::stage(cache, &profiles, old, &stop);
+                }
+                Err(Halted::NoAnswer) => {
+                    state.no_answer = true;
+                    return Roots::default();
+                }
+                Err(_) => (),
+            }
         }
         if cancelled() {
             return Roots::default();
@@ -296,25 +325,32 @@ impl Sources {
     /// What the totals are missing, if anything.
     pub(super) fn notice(&self) -> Option<String> {
         let state = self.lock();
-        let mut tools: Vec<_> = state
-            .homes
-            .iter()
-            .flat_map(|home| &home.left_out)
-            .map(|tool| tool.name())
-            .collect();
-        tools.sort_unstable();
-        tools.dedup();
-        if !tools.is_empty() {
-            let tools = tools.join(", ");
-            return Some(format!(
-                "Too large to copy from WSL, so not counted: {tools}."
-            ));
-        }
-        state
-            .homes
-            .iter()
-            .any(|home| home.reports.missing())
-            .then(|| "Could not read some WSL usage, so totals may be low.".to_owned())
+        let homes = &state.homes;
+        let list = |message: &str, names: BTreeSet<&str>| {
+            let names: Vec<_> = names.into_iter().collect();
+            (!names.is_empty()).then(|| format!("{message}: {}.", names.join(", ")))
+        };
+        let large = homes.iter().flat_map(|home| home.left_out.iter().copied());
+        let unread = homes.iter().flat_map(|home| &home.unread);
+        let messages = [
+            state
+                .no_answer
+                .then(|| "WSL didn't answer, so its usage isn't counted now.".to_owned()),
+            list(
+                "Too large to copy from WSL, so not counted",
+                large.collect(),
+            ),
+            list(
+                "Could not copy every file from WSL, so totals may be low",
+                unread.map(|tool| tool.name()).collect(),
+            ),
+            homes
+                .iter()
+                .any(|home| home.reports.missing())
+                .then(|| "Could not read some WSL usage, so totals may be low.".to_owned()),
+        ];
+        let messages: Vec<_> = messages.into_iter().flatten().collect();
+        (!messages.is_empty()).then(|| messages.join(" "))
     }
 }
 
@@ -322,7 +358,7 @@ impl Sources {
 /// are named or marked, so anything else stays in place.
 pub(super) fn clean_leftovers(cache: &Path) {
     let staging = &cache.join(STAGING);
-    if !safe_ancestors(staging) {
+    if !safe_dir(staging) {
         return;
     }
     let own = std::process::id().to_string();
@@ -340,33 +376,35 @@ pub(super) fn clean_leftovers(cache: &Path) {
             {
                 minimax::clean(&folder);
             }
-        } else if name.starts_with(snapshots::PREFIX) {
-            snapshots::clean(folder);
         } else if let Some((process, stage)) = name.split_once('-')
             && number(process)
             && number(stage)
             && process != own
         {
             snapshots::clean_numbered(&folder);
+        } else {
+            snapshots::clean(folder);
         }
     }
 }
 
 /// Lists the running distributions without starting any.
-fn running_distros() -> Vec<String> {
-    if !installed() {
-        return Vec::new();
+fn running_distros() -> Result<Vec<String>, NoAnswer> {
+    // Tests never ask this computer's WSL.
+    if cfg!(test) || !installed() {
+        return Ok(Vec::new());
     }
-    let Some(exe) =
-        std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32/wsl.exe"))
-    else {
-        return Vec::new();
-    };
-    if !exe.is_absolute() {
-        return Vec::new();
-    }
-    let Ok(mut child) = Command::new(exe)
-        .args(["--list", "--running", "--quiet"])
+    let exe = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32/wsl.exe"))
+        .filter(|exe| exe.is_absolute())
+        .ok_or(NoAnswer)?;
+    let mut command = Command::new(exe);
+    command.args(["--list", "--running", "--quiet"]);
+    list_distros(command)
+}
+
+fn list_distros(mut command: Command) -> Result<Vec<String>, NoAnswer> {
+    let mut child = command
         .env("WSL_UTF8", "1")
         .env_remove(crate::hub::SECRET_ENV)
         .stdin(Stdio::null())
@@ -374,9 +412,7 @@ fn running_distros() -> Vec<String> {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-    else {
-        return Vec::new();
-    };
+        .map_err(|_| NoAnswer)?;
     let mut stdout = child
         .stdout
         .take()
@@ -408,7 +444,8 @@ fn running_distros() -> Vec<String> {
     }
     bytes
         .filter(|bytes| bytes.len() as u64 <= LIST_LIMIT)
-        .map_or_else(Vec::new, |bytes| parse_distros(&bytes))
+        .and_then(|bytes| parse_distros(&bytes))
+        .ok_or(NoAnswer)
 }
 
 fn installed() -> bool {
@@ -429,25 +466,17 @@ fn installed() -> bool {
     opened
 }
 
-fn parse_distros(bytes: &[u8]) -> Vec<String> {
-    let decoded = if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
-        if !bytes.len().is_multiple_of(2) {
-            return Vec::new();
-        }
-        let utf16 = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes)
-            .collect::<Vec<_>>();
-        String::from_utf16(&utf16)
-    } else {
-        return std::str::from_utf8(bytes)
-            .map(distinct_distros)
-            .unwrap_or_default();
+fn parse_distros(bytes: &[u8]) -> Option<Vec<String>> {
+    if !(bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0)) {
+        return std::str::from_utf8(bytes).ok().map(distinct_distros);
+    }
+    let (units, []) = bytes.as_chunks::<2>() else {
+        return None;
     };
-    decoded.as_deref().map(distinct_distros).unwrap_or_default()
+    let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+    String::from_utf16(&units)
+        .ok()
+        .map(|text| distinct_distros(&text))
 }
 
 fn distinct_distros(text: &str) -> Vec<String> {
@@ -513,9 +542,11 @@ fn distribution_name(path: &Path) -> Option<&str> {
 
 pub(crate) fn path_is_available(path: &Path) -> bool {
     distribution_name(path).is_none_or(|requested| {
-        running_distros()
-            .iter()
-            .any(|current| current.eq_ignore_ascii_case(requested))
+        running_distros().is_ok_and(|names| {
+            names
+                .iter()
+                .any(|current| current.eq_ignore_ascii_case(requested))
+        })
     })
 }
 
@@ -548,7 +579,12 @@ fn homes(mount: PathBuf) -> impl Iterator<Item = PathBuf> {
 /// Finds the folders below `home` that match `pattern`, where `*` is any folder name.
 /// Redirected folders are rejected before anything in them is read, including a Linux
 /// home which symlinks its configuration onto the Windows filesystem.
-fn safe_folders(home: &Path, pattern: &str, entries: &mut usize) -> Vec<PathBuf> {
+fn safe_folders(
+    home: &Path,
+    pattern: &str,
+    entries: &mut usize,
+    tick: &dyn Fn() -> Result<(), Halted>,
+) -> Result<Vec<PathBuf>, Halted> {
     let mut found = vec![PathBuf::new()];
     for part in pattern.split('/') {
         let mut next = Vec::new();
@@ -558,6 +594,7 @@ fn safe_folders(home: &Path, pattern: &str, entries: &mut usize) -> Vec<PathBuf>
                 continue;
             }
             for entry in fs::read_dir(home.join(&folder)).into_iter().flatten() {
+                tick()?;
                 if *entries == 0 {
                     break;
                 }
@@ -565,15 +602,20 @@ fn safe_folders(home: &Path, pattern: &str, entries: &mut usize) -> Vec<PathBuf>
                 next.extend(entry.ok().map(|entry| folder.join(entry.file_name())));
             }
         }
-        next.retain(|folder| safe_dir(&home.join(folder)));
-        found = next;
+        found = Vec::new();
+        for folder in next {
+            tick()?;
+            if safe_dir(&home.join(&folder)) {
+                found.push(folder);
+            }
+        }
     }
-    found
+    Ok(found)
 }
 
 fn safe_folder(home: &Path, path: &str) -> Option<PathBuf> {
-    let folder = safe_folders(home, path, &mut 0).pop()?;
-    Some(home.join(folder))
+    let folders = safe_folders(home, path, &mut 0, &|| Ok(())).ok()?;
+    folders.first().map(|folder| home.join(folder))
 }
 
 fn file_roots(
