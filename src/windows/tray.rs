@@ -1,14 +1,18 @@
 use super::{
-    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView, appearance::muted,
-    chrome::WindowMode, currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
+    Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
+    chrome::{Chrome, WindowMode},
+    currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
+    settings_rows::{RELOADED, card, choices, hero, menu, note, surface, switch_row},
+    surface::Rect,
 };
 use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
 use chrono::Utc;
-use eframe::egui::{self, Context, RichText, Ui};
+use eframe::egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant};
@@ -52,6 +56,47 @@ const DISPLAY_PRESETS: [(&str, Layout); 10] = [
         Layout::combined(Period::Today, false, false),
     ),
 ];
+
+/// Settings names for `DISPLAY_PRESETS`, followed by the custom layout.
+pub(super) const DISPLAY_LABELS: [&str; DISPLAY_PRESETS.len() + 1] = [
+    "Tokens Today",
+    "Cost Today ($1.23)",
+    "Tokens + Cost Today",
+    "Tokens This Month",
+    "Cost This Month ($1.23)",
+    "Tokens + Cost This Month",
+    "Tokens Total",
+    "Cost Total ($8.28)",
+    "Tokens + Cost Total",
+    "Icon only",
+    "Custom…",
+];
+
+/// How the app uses the tray. Tray-only mode needs the icon.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Presence {
+    pub(super) show_icon: bool,
+    pub(super) tray_only: bool,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self {
+            show_icon: true,
+            tray_only: false,
+        }
+    }
+}
+
+impl Presence {
+    fn normalized(self) -> Self {
+        Self {
+            tray_only: self.tray_only && self.show_icon,
+            ..self
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -171,105 +216,146 @@ impl Layout {
     }
 }
 
+fn read_layout(path: &Path) -> io::Result<Layout> {
+    let layout: Layout = profile_json::read(path)?;
+    PERIODS
+        .contains(&layout.period)
+        .then_some(layout)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
 pub(super) struct Settings {
     path: PathBuf,
     pub(super) saved: Layout,
-    draft: Layout,
+    composing: bool,
+    unreadable: bool,
     message: Option<&'static str>,
+    presence_path: PathBuf,
+    presence: Presence,
+    presence_unreadable: bool,
+    presence_message: Option<&'static str>,
 }
 
 impl Settings {
     pub(super) fn open(root: &Path) -> Self {
         let path = root.join("tray-layout.json");
-        let (saved, message) = match profile_json::read::<Layout>(&path) {
-            Ok(layout) if PERIODS.contains(&layout.period) => (layout, None),
-            _ => (Layout::default(), Some("Could not read saved tray layout.")),
+        let (saved, message) = match read_layout(&path) {
+            Ok(layout) => (layout, None),
+            Err(_) => (Layout::default(), Some("Could not read saved tray layout.")),
+        };
+        let presence_path = root.join("tray-presence.json");
+        let (presence, presence_message) = match profile_json::read::<Presence>(&presence_path) {
+            Ok(presence) => (presence.normalized(), None),
+            Err(_) => (
+                Presence::default(),
+                Some("Could not read the tray icon settings."),
+            ),
         };
         Self {
             path,
             saved,
-            draft: saved,
+            composing: false,
+            unreadable: message.is_some(),
             message,
+            presence_path,
+            presence,
+            presence_unreadable: presence_message.is_some(),
+            presence_message,
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, rows: &[String]) -> bool {
-        ui.heading("Tray readouts");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Usage range");
-            egui::ComboBox::from_id_salt("tray-range")
-                .selected_text(self.draft.period.label())
-                .show_ui(ui, |ui| {
-                    for period in PERIODS {
-                        ui.selectable_value(&mut self.draft.period, period, period.label());
-                    }
-                });
-        });
-        ui.checkbox(&mut self.draft.tokens, "Show tokens");
-        ui.checkbox(&mut self.draft.cost, "Show estimated cost");
-        ui.add_enabled_ui(self.draft.shows_usage(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Usage layout");
-                ui.selectable_value(&mut self.draft.by_tool, false, "Combined");
-                ui.selectable_value(&mut self.draft.by_tool, true, "By tool");
-            });
-        });
-        ui.checkbox(
-            &mut self.draft.quota,
-            "Show Codex quota from local sessions",
-        );
-        if self.draft.quota {
-            ui.small("Shows recent limits recorded by Codex. Values expire after 15 minutes or when the limit window resets.");
+    fn save_presence(&mut self, presence: Presence) -> bool {
+        let presence = presence.normalized();
+        if presence == self.presence && !self.presence_unreadable {
+            return true;
         }
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.draft != self.saved || self.message.is_some(),
-                    egui::Button::new("Save tray layout"),
-                )
-                .clicked()
-            {
-                changed = self.save(self.draft);
+        let unreadable = &mut self.presence_unreadable;
+        let saved = profile_json::replace(
+            &self.presence_path,
+            &presence,
+            unreadable,
+            profile_json::read,
+        );
+        let Ok(current) = saved else {
+            self.presence_message = Some("Could not save the tray icon settings.");
+            return false;
+        };
+        self.presence_message = current.is_some().then_some(RELOADED);
+        self.presence = current.map_or(presence, Presence::normalized);
+        current.is_none()
+    }
+
+    fn label(&self) -> &'static str {
+        let preset = self.saved.display_preset().filter(|_| !self.composing);
+        DISPLAY_LABELS[preset.unwrap_or(DISPLAY_PRESETS.len())]
+    }
+
+    fn ui(&mut self, ui: &mut Ui, rows: &[String]) -> bool {
+        let previous = self.saved;
+        let mut next = previous;
+        let mut chosen = false;
+        if let Some(index) = menu(ui, "Tray text", self.label(), DISPLAY_LABELS.into_iter()) {
+            let preset = DISPLAY_PRESETS.get(index);
+            self.composing = preset.is_none();
+            chosen = true;
+            next = preset.map_or(next, |(_, layout)| *layout);
+        }
+        self.composing |= next.display_preset().is_none();
+        if self.composing {
+            let periods = PERIODS.map(|period| (period, period.label()));
+            chosen |= choices(ui, "Usage range", &mut next.period, &periods);
+            switch_row(ui, "Show tokens", &mut next.tokens);
+            switch_row(ui, "Show estimated cost", &mut next.cost);
+            ui.add_enabled_ui(next.shows_usage(), |ui| {
+                let layouts = [(false, "Combined"), (true, "By tool")];
+                chosen |= choices(ui, "Usage layout", &mut next.by_tool, &layouts);
+            });
+            switch_row(ui, "Show Codex quota from local sessions", &mut next.quota);
+            if next.quota {
+                note(
+                    ui,
+                    "Shows recent limits recorded by Codex. Values expire after 15 minutes or when the limit window resets.",
+                );
             }
-            if ui.button("Reset to default").clicked() {
-                self.draft = Layout::default();
-            }
-        });
+        }
+        if next != previous || (self.unreadable && chosen) {
+            self.save(next);
+        }
         if let Some(message) = self.message {
             ui.label(message);
         }
-        ui.separator();
-        ui.label(RichText::new("Current tray menu").color(muted(ui)));
-        ui.small("Hover for a quick view. Right-click the tray icon for every row.");
+        ui.label("Live preview");
         if rows.is_empty() {
-            ui.label("Icon only");
+            ui.monospace("Icon only");
         }
         for row in rows {
-            ui.label(row);
+            ui.monospace(row);
         }
-        changed
+        note(
+            ui,
+            "Hover over the tray icon for a quick view. Right-click it for every row.",
+        );
+        self.saved != previous
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        if profile_json::write(&self.path, &layout).is_err() {
+        let saved = profile_json::replace(&self.path, &layout, &mut self.unreadable, read_layout);
+        let Ok(current) = saved else {
             self.message = Some("Could not save the tray layout.");
             return false;
-        }
-        self.saved = layout;
-        self.message = None;
-        true
+        };
+        self.message = current.is_some().then_some(RELOADED);
+        self.saved = current.unwrap_or(layout);
+        current.is_none()
     }
 
     fn apply_display(&mut self, layout: Layout) -> bool {
         let previous = self.saved;
-        if previous.display_preset() == layout.display_preset() || !self.save(layout) {
-            return false;
+        let current = previous.display_preset() == layout.display_preset();
+        if self.unreadable || !current {
+            self.composing &= !self.save(layout);
         }
-        if self.draft == previous {
-            self.draft = layout;
-        }
-        true
+        self.saved != previous
     }
 }
 
@@ -279,7 +365,8 @@ struct MenuCommands {
     display: Submenu,
     displays: Vec<CheckMenuItem>,
     window: Submenu,
-    window_checks: Vec<(CheckMenuItem, WindowMode)>,
+    /// `None` is the tray-only window.
+    window_checks: Vec<(CheckMenuItem, Option<WindowMode>)>,
     dock: Submenu,
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     settings: MenuItem,
@@ -290,7 +377,7 @@ enum MenuAction {
     Route(fn() -> Action),
     Display(Layout),
     Dock(edge_dock::Shortcut),
-    Window(WindowMode),
+    Window(Option<WindowMode>),
 }
 
 impl MenuAction {
@@ -347,19 +434,26 @@ impl MenuCommands {
         ));
         commands.displays.push(custom);
         for (mode, label) in [
-            (WindowMode::Floating, "Floating Above Apps"),
-            (WindowMode::Normal, "Normal Window"),
+            (None, "Tray Popover"),
+            (Some(WindowMode::Floating), "Floating Above Apps"),
+            (Some(WindowMode::Normal), "Normal Window"),
+            (Some(WindowMode::Desktop), "Desktop Pinned"),
         ] {
             let check = CheckMenuItem::new(label, true, false, None);
             commands.window.append(&check)?;
             callbacks.push((check.id().clone(), MenuAction::Window(mode)));
             commands.window_checks.push((check, mode));
         }
-        use edge_dock::Shortcut;
+        use edge_dock::{Shortcut, Visibility};
         for (separator, label, shortcut) in [
             (false, "Show Edge Dock", Shortcut::Toggle),
-            (true, "Auto-hide", Shortcut::AutoHide(true)),
-            (false, "Always visible", Shortcut::AutoHide(false)),
+            (true, "Auto-hide", Shortcut::Mode(Visibility::AutoHide)),
+            (false, "Always visible", Shortcut::Mode(Visibility::Always)),
+            (
+                false,
+                "Fullscreen auto-hide",
+                Shortcut::Mode(Visibility::AlwaysExceptFullScreen),
+            ),
             (true, "Left", Shortcut::Side(Edge::Left)),
             (false, "Right", Shortcut::Side(Edge::Right)),
         ] {
@@ -381,7 +475,7 @@ impl MenuCommands {
         }
     }
 
-    fn sync_window_mode(&self, mode: WindowMode) {
+    fn sync_window_mode(&self, mode: Option<WindowMode>) {
         for (item, choice) in &self.window_checks {
             if item.is_checked() != (*choice == mode) {
                 item.set_checked(*choice == mode);
@@ -446,6 +540,9 @@ impl Surface {
             .with_tooltip(TITLE)
             .with_icon(Icon::from_rgba(icon_pixels(), 32, 32)?)
             .build()?;
+        if !settings.presence.show_icon {
+            let _ = icon.set_visible(false);
+        }
         let menu_ctx = ctx.clone();
         let menu_sender = sender.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -484,12 +581,61 @@ impl Surface {
         self.icon.rect().is_some()
     }
 
-    pub(super) fn settings_ui(&mut self, ui: &mut Ui) -> bool {
+    /// The icon's place on the screen, in physical pixels.
+    pub(super) fn icon_bounds(&self) -> Option<Rect> {
+        self.icon.rect().map(|bounds| Rect {
+            x: bounds.position.x as i32,
+            y: bounds.position.y as i32,
+            width: bounds.size.width as i32,
+            height: bounds.size.height as i32,
+        })
+    }
+
+    pub(super) fn presence(&self) -> Presence {
+        self.settings.presence
+    }
+
+    pub(super) fn set_presence(&mut self, presence: Presence) -> bool {
+        let shown = self.presence().show_icon;
+        let saved = self.settings.save_presence(presence);
+        let show = self.presence().show_icon;
+        if show != shown {
+            let _ = self.icon.set_visible(show);
+        }
+        saved
+    }
+
+    pub(super) fn settings_ui(&mut self, ui: &mut Ui, chrome: &mut Chrome) -> bool {
         let quota = self.shows_quota();
-        if self.settings.ui(ui, &self.rows) {
-            self.commands.sync_display(self.settings.saved);
-            self.invalidate();
-            ui.ctx().request_repaint();
+        let mut presence = self.presence();
+        let mut summary = String::from(self.settings.label());
+        if presence.tray_only {
+            summary.push_str(" · Tray-only mode");
+        }
+        hero(
+            ui,
+            "System Tray",
+            "Keep live token usage or quotas visible in the system tray.",
+            &summary,
+            &mut presence.show_icon,
+        );
+        surface(ui, presence.show_icon, |ui| {
+            card(ui, "Content", |ui| {
+                if self.settings.ui(ui, &self.rows) {
+                    self.commands.sync_display(self.settings.saved);
+                    self.invalidate();
+                    ui.ctx().request_repaint();
+                }
+            });
+            card(ui, "Window & taskbar", |ui| {
+                window_settings(ui, &mut presence, chrome);
+            });
+        });
+        if presence != self.presence() {
+            self.set_presence(presence);
+        }
+        if let Some(message) = self.settings.presence_message {
+            ui.label(message);
         }
         quota != self.shows_quota()
     }
@@ -508,7 +654,8 @@ impl Surface {
     }
 
     pub(super) fn sync_window_mode(&self, mode: WindowMode) {
-        self.commands.sync_window_mode(mode);
+        let window = !self.presence().tray_only;
+        self.commands.sync_window_mode(window.then_some(mode));
     }
 
     pub(super) fn sync_dock(&self, dock: &edge_dock::Dock) {
@@ -611,6 +758,23 @@ impl Surface {
             ctx.request_repaint_after(delay);
             Some(Instant::now() + delay)
         };
+    }
+}
+
+fn window_settings(ui: &mut Ui, presence: &mut Presence, chrome: &mut Chrome) {
+    *presence = presence.normalized();
+    ui.add_enabled_ui(presence.show_icon, |ui| {
+        switch_row(ui, "Tray-only mode", &mut presence.tray_only);
+    });
+    if presence.tray_only {
+        note(
+            ui,
+            "Hide the main window; show a popover from the system tray.",
+        );
+    } else if presence.show_icon {
+        chrome.taskbar_settings(ui);
+    } else {
+        chrome.taskbar_error_ui(ui);
     }
 }
 
@@ -780,7 +944,6 @@ mod tests {
 
     #[test]
     fn window_presentation_menu_keeps_native_ids_and_follows_the_saved_mode() {
-        use super::super::chrome::Chrome;
         use tray_icon::menu::ContextMenu;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_CHECKED,
@@ -797,8 +960,8 @@ mod tests {
         let state = |menu: &Menu| {
             let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 3) };
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 2);
-            [0, 1].map(|index| {
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 4);
+            [0, 1, 2, 3].map(|index| {
                 let id = unsafe { GetMenuItemID(submenu, index) };
                 let checked = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
                 assert_ne!(id, u32::MAX);
@@ -807,27 +970,38 @@ mod tests {
             })
         };
 
-        commands.sync_window_mode(chrome.window_mode());
+        commands.sync_window_mode(Some(chrome.window_mode()));
         let original = commands.menu(&[]).unwrap();
         let before = state(&original);
-        assert_eq!(before.map(|(_, checked)| checked), [false, true]);
+        assert_eq!(
+            before.map(|(_, checked)| checked),
+            [false, false, true, false]
+        );
         assert!(chrome.set_window_mode(&ctx, WindowMode::Floating));
         assert!(chrome.set_window_mode(&ctx, WindowMode::Floating));
 
         let reopened = Chrome::open(temp.path(), &Context::default());
-        commands.sync_window_mode(reopened.window_mode());
+        commands.sync_window_mode(Some(reopened.window_mode()));
         let rebuilt = commands
             .menu(&[MenuItem::new("Today", false, None)])
             .unwrap();
         drop(original);
         let after = state(&rebuilt);
         assert_eq!(before.map(|(id, _)| id), after.map(|(id, _)| id));
-        assert_eq!(after.map(|(_, checked)| checked), [true, false]);
+        assert_eq!(
+            after.map(|(_, checked)| checked),
+            [false, true, false, false]
+        );
+        commands.sync_window_mode(None);
+        assert_eq!(
+            state(&rebuilt).map(|(_, checked)| checked),
+            [true, false, false, false]
+        );
     }
 
     #[test]
     fn dock_menu_commands_keep_native_ids_and_follow_the_saved_layout() {
-        use edge_dock::Shortcut;
+        use edge_dock::{Shortcut, Visibility};
         use tray_icon::menu::ContextMenu;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_CHECKED,
@@ -840,8 +1014,8 @@ mod tests {
         let state = |menu: &Menu| {
             let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 4) };
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 7);
-            [0, 2, 3, 5, 6].map(|index| {
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
+            [0, 2, 3, 4, 6, 7].map(|index| {
                 let id = unsafe { GetMenuItemID(submenu, index) };
                 let state = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
                 assert_ne!(id, u32::MAX);
@@ -854,7 +1028,7 @@ mod tests {
         let old = state(&menu);
         assert_eq!(
             old.map(|(_, checked)| checked),
-            [false, true, false, false, true]
+            [false, true, false, false, false, true]
         );
         for (index, (item, _)) in commands.dock_checks.iter().enumerate() {
             let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
@@ -864,14 +1038,18 @@ mod tests {
             assert!(matches!(
                 (index, shortcut),
                 (0, Shortcut::Toggle)
-                    | (1, Shortcut::AutoHide(true))
-                    | (2, Shortcut::AutoHide(false))
-                    | (3, Shortcut::Side(Edge::Left))
-                    | (4, Shortcut::Side(Edge::Right))
+                    | (1, Shortcut::Mode(Visibility::AutoHide))
+                    | (2, Shortcut::Mode(Visibility::Always))
+                    | (3, Shortcut::Mode(Visibility::AlwaysExceptFullScreen))
+                    | (4, Shortcut::Side(Edge::Left))
+                    | (5, Shortcut::Side(Edge::Right))
             ));
         }
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Ok(true));
-        assert_eq!(dock.apply_shortcut(Shortcut::AutoHide(false)), Ok(false));
+        assert_eq!(
+            dock.apply_shortcut(Shortcut::Mode(Visibility::Always)),
+            Ok(false)
+        );
         assert_eq!(dock.apply_shortcut(Shortcut::Side(Edge::Left)), Ok(false));
         let reopened = edge_dock::Dock::open(root.path(), sender, true);
         commands.sync_dock(&reopened);
@@ -883,26 +1061,28 @@ mod tests {
         assert_eq!(old.map(|(id, _)| id), new.map(|(id, _)| id));
         assert_eq!(
             new.map(|(_, checked)| checked),
-            [true, false, true, true, false]
+            [true, false, true, false, true, false]
         );
     }
 
     #[test]
-    fn display_preset_reopens_and_preserves_an_unsaved_custom_layout() {
+    fn display_preset_reopens_and_replaces_a_custom_layout() {
         let root =
             std::env::temp_dir().join(format!("token-monitor-tray-{}", uuid::Uuid::new_v4()));
         let mut settings = Settings::open(&root);
         let month = Layout::combined(Period::Month, false, true);
         assert!(settings.apply_display(month));
         assert_eq!(settings.saved, month);
-        assert_eq!(settings.draft, month);
         assert_eq!(Settings::open(&root).saved, month);
 
-        settings.draft.quota = true;
-        let custom_draft = settings.draft;
+        assert!(settings.save(Layout {
+            quota: true,
+            ..month
+        }));
+        assert_eq!(settings.label(), "Custom…");
         let icon = Layout::combined(Period::Today, false, false);
         assert!(settings.apply_display(icon));
-        assert_eq!(settings.draft, custom_draft);
+        assert_eq!(settings.label(), "Icon only");
         assert!(!settings.apply_display(icon));
         assert_eq!(Settings::open(&root).saved, icon);
         assert_eq!(
@@ -920,9 +1100,84 @@ mod tests {
         assert!(!settings.apply_display(month));
         assert!(settings.message.is_some());
         assert_eq!(settings.saved, icon);
-        assert_eq!(settings.draft, custom_draft);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn tray_only_mode_reopens_and_ends_when_the_icon_is_hidden() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        assert_eq!(settings.presence, Presence::default());
+        let tray_only = Presence {
+            show_icon: true,
+            tray_only: true,
+        };
+        assert!(settings.save_presence(tray_only));
+        assert_eq!(Settings::open(root.path()).presence, tray_only);
+
+        let hidden = Presence {
+            show_icon: false,
+            tray_only: false,
+        };
+        assert!(settings.save_presence(Presence {
+            show_icon: false,
+            ..tray_only
+        }));
+        assert_eq!(settings.presence, hidden);
+        assert_eq!(Settings::open(root.path()).presence, hidden);
+
+        std::fs::write(
+            &settings.presence_path,
+            r#"{"showIcon":false,"trayOnly":true}"#,
+        )
+        .unwrap();
+        assert_eq!(Settings::open(root.path()).presence, hidden);
+        settings.presence_path = root.path().to_owned();
+        assert!(!settings.save_presence(tray_only));
+        assert_eq!(settings.presence, hidden);
+        assert!(settings.presence_message.is_some());
+    }
+
+    #[test]
+    fn choosing_the_default_replaces_unreadable_tray_settings() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["tray-layout.json", "tray-presence.json"] {
+            std::fs::write(root.path().join(name), "{damaged").unwrap();
+        }
+        let mut settings = Settings::open(root.path());
+        assert!(settings.message.is_some() && settings.presence_message.is_some());
+        assert!(!settings.apply_display(Layout::default()));
+        assert!(settings.save_presence(Presence::default()));
+        assert_eq!((settings.message, settings.presence_message), (None, None));
+        let reopened = Settings::open(root.path());
+        assert_eq!((reopened.message, reopened.presence_message), (None, None));
+        for name in ["tray-layout", "tray-presence"] {
+            let kept = root.path().join(format!("{name}.unreadable-1.json"));
+            assert_eq!(std::fs::read(kept).unwrap(), b"{damaged");
+        }
+    }
+
+    #[test]
+    fn window_settings_follow_the_tray_icon() {
+        use super::super::settings_rows::drawn;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut chrome = Chrome::open(root.path(), &Context::default());
+        let mut panel = |show_icon, tray_only| {
+            let mut presence = Presence {
+                show_icon,
+                tray_only,
+            };
+            let labels = drawn(|ui| window_settings(ui, &mut presence, &mut chrome));
+            (
+                labels["Tray-only mode"],
+                labels.contains_key("Hide taskbar icon"),
+            )
+        };
+        assert_eq!(panel(true, false), (true, true));
+        assert_eq!(panel(true, true), (true, false));
+        assert_eq!(panel(false, true), (false, false));
     }
 
     #[test]

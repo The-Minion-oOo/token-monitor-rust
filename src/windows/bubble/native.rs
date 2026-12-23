@@ -1,4 +1,4 @@
-use super::{Content, ICON_SIZE, Layout, Position, Readout, dimensions, placement};
+use super::{Content, Event, ICON_SIZE, Layout, Position, Readout, Trigger, dimensions, placement};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -14,14 +14,18 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, HDC, SetBkMode, SetWindowRgn, TRANSPARENT,
 };
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
 const DRAG_TIMER: usize = 1;
+const HOVER_TIMER: usize = 2;
+const HOVER_DELAY_MS: u32 = 250;
 
 pub(super) struct Window {
     _events: fullscreen::Watch,
@@ -47,15 +51,13 @@ struct State {
     dpi: u32,
     fullscreen: HWND,
     press: Option<Press>,
-    action: Box<dyn Fn(Option<Position>)>,
+    hovered: bool,
+    action: Box<dyn Fn(Event)>,
     benchmark: bool,
 }
 
 impl Window {
-    pub(super) fn new(
-        benchmark: bool,
-        action: impl Fn(Option<Position>) + 'static,
-    ) -> Option<Self> {
+    pub(super) fn new(benchmark: bool, action: impl Fn(Event) + 'static) -> Option<Self> {
         static REGISTERED: OnceLock<bool> = OnceLock::new();
         let capture =
             benchmark && std::env::var_os("TOKEN_MONITOR_BENCHMARK_BUBBLE_CAPTURE").is_some();
@@ -77,6 +79,7 @@ impl Window {
                 dpi: 96,
                 fullscreen: null_mut(),
                 press: None,
+                hovered: false,
                 action: Box::new(action),
                 benchmark,
             },
@@ -92,6 +95,7 @@ impl Window {
         let window = self.popup.window;
         let mut state = self.popup.state.borrow_mut();
         let content = layout.content();
+        state.layout.trigger = layout.trigger;
         let content_changed = state.layout.content() != content;
         let needs_placement =
             content_changed || state.layout.position != layout.position || state.data.is_none();
@@ -262,7 +266,37 @@ impl State {
         }
     }
 
+    /// Starts one preview delay each time the pointer enters the bubble.
+    fn hover(&mut self, window: HWND) {
+        if self.hovered || self.press.is_some() || self.layout.trigger != Trigger::Hover {
+            return;
+        }
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: window,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            self.hovered = TrackMouseEvent(&mut track) != 0;
+            if self.hovered {
+                SetTimer(window, HOVER_TIMER, HOVER_DELAY_MS, None);
+            }
+        }
+    }
+
+    fn preview(&self) {
+        if let Some(bounds) = self.bounds
+            && self.press.is_none()
+            && self.layout.trigger == Trigger::Hover
+            && cursor().is_some_and(|at| bounds.contains(at.x, at.y))
+        {
+            (self.action)(Event::Preview(bounds));
+        }
+    }
+
     fn down(&mut self, window: HWND) {
+        unsafe { KillTimer(window, HOVER_TIMER) };
         if let (Some(at), Some(bounds)) = (cursor(), self.bounds) {
             self.press = Some(Press {
                 start: at,
@@ -344,12 +378,12 @@ impl State {
                 Position::from_bounds(display.preferred_id().to_owned(), display.work, bounds);
             self.layout.position = Some(position.clone());
             self.record_placement();
-            (self.action)(Some(position));
+            (self.action)(Event::Move(position));
         } else if cursor().is_some_and(|at| bounds.contains(at.x, at.y)) {
             if self.benchmark {
                 emit_benchmark(BenchmarkEvent::BubbleOpened);
             }
-            (self.action)(None);
+            (self.action)(Event::Open);
         }
         if self.needs_price_resize() {
             self.reflow(window);
@@ -420,8 +454,19 @@ unsafe extern "system" fn window_proc(
                         state.up(window);
                     }
                 }
+                WM_TIMER if wparam == HOVER_TIMER => {
+                    KillTimer(window, HOVER_TIMER);
+                    state.preview();
+                }
                 WM_LBUTTONDOWN => state.down(window),
-                WM_MOUSEMOVE => state.motion(window),
+                WM_MOUSEMOVE => {
+                    state.hover(window);
+                    state.motion(window);
+                }
+                WM_MOUSELEAVE => {
+                    state.hovered = false;
+                    KillTimer(window, HOVER_TIMER);
+                }
                 WM_LBUTTONUP => state.up(window),
                 WM_CANCELMODE => {
                     state.release_pointer(window);

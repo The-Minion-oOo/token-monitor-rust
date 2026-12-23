@@ -57,6 +57,21 @@ impl Hover {
         }
     }
 
+    pub(super) fn auto_hides(&self) -> bool {
+        self.idle == View::Peek
+    }
+
+    /// Returns whether the rail has to open now. It collapses on its own once
+    /// the pointer is away.
+    pub(super) fn set_auto_hide(&mut self, auto_hide: bool) -> bool {
+        self.idle = if auto_hide { View::Peek } else { View::Rail };
+        let opens = !auto_hide && self.view == View::Peek;
+        if opens {
+            self.set_view(View::Rail);
+        }
+        opens
+    }
+
     fn set_view(&mut self, view: View) {
         self.view = view;
         self.dwell = None;
@@ -218,6 +233,22 @@ mod tests {
             hover.update(Pointer::WakeZone, t + Duration::from_millis(230)),
             Some(Change::Reveal(_))
         ));
+    }
+
+    #[test]
+    fn a_fixed_rail_collapses_for_fullscreen_and_opens_again_afterwards() {
+        let t = Instant::now();
+        let mut hover = Hover::new(false);
+        assert!(!hover.set_auto_hide(true));
+        hover.update(Pointer::Away, t);
+        assert!(matches!(
+            hover.update(Pointer::Away, t + HIDE_DELAY),
+            Some(Change::Hide(_))
+        ));
+        assert_eq!(hover.view, View::Peek);
+        assert!(hover.set_auto_hide(false) && !hover.auto_hides());
+        assert_eq!(hover.view, View::Rail);
+        assert!(!hover.set_auto_hide(false));
     }
 
     #[test]

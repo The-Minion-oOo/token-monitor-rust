@@ -33,9 +33,11 @@ pub(crate) mod file_picker;
 mod home;
 mod http;
 mod hub_receiver;
+mod launch;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
+mod popover;
 mod project_rows;
 mod project_shares;
 use crate::{atomic_file, profile_json};
@@ -44,6 +46,7 @@ mod release_check;
 mod search_field;
 mod sessions;
 mod settings;
+mod settings_rows;
 mod shortcuts;
 mod startup;
 mod subscriptions;
@@ -104,13 +107,17 @@ enum Action {
     Shortcut,
     Show,
     MoveBubble(bubble::Position),
+    PreviewBubble(surface::Rect),
+    /// A second launch of this profile.
+    Reveal,
     Settings,
     SettingsGeneral,
     SettingsTray,
+    SettingsWindow(settings::WindowSection),
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
-    TrayWindow(chrome::WindowMode),
+    TrayWindow(Option<chrome::WindowMode>),
     Sessions,
     Tools,
     Models,
@@ -409,10 +416,16 @@ pub fn run() -> eframe::Result {
         .write(true)
         .open(state_dir.join("app.lock"))
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    let launches = launch::Signal::open(&state_dir);
     // Keep a single scan and archive writer for this app profile until quit.
     match instance.try_lock() {
         Ok(()) => (),
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            if let Some(running) = launches {
+                running.notify();
+            }
+            return Ok(());
+        }
         Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
     }
     options.config.cursor_error = collection_settings::configure_cursor(&options.config)
@@ -456,7 +469,13 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         TITLE,
         native,
-        Box::new(move |cc| Ok(Box::new(TrayApp::new(cc.egui_ctx.clone(), options)?))),
+        Box::new(move |cc| {
+            Ok(Box::new(TrayApp::new(
+                cc.egui_ctx.clone(),
+                options,
+                launches,
+            )?))
+        }),
     )
 }
 
@@ -474,6 +493,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings" => Action::Settings,
                 "settings-general" => Action::SettingsGeneral,
                 "settings-tray" => Action::SettingsTray,
+                "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
+                "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
+                "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
                 "support-report" => Action::SupportReport,
                 "sessions" => Action::Sessions,
                 "inspect-session-activity" => Action::InspectSessionActivity,
@@ -2127,6 +2149,9 @@ struct TrayApp {
     tray: tray::Surface,
     edge_dock: edge_dock::Dock,
     bubble: bubble::Bubble,
+    popover: popover::Popover,
+    /// The main window closed without a tray icon while the Dashboard was open.
+    quit_after_dashboard: bool,
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
@@ -2221,8 +2246,17 @@ impl TrayApp {
     fn new(
         ctx: Context,
         options: Options,
+        launches: Option<launch::Signal>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (sender, actions) = mpsc::channel();
+        if let Some(launches) = launches {
+            let (sender, ctx) = (sender.clone(), ctx.clone());
+            thread::spawn(move || {
+                while launches.wait() {
+                    dispatch(&sender, &ctx, Action::Reveal);
+                }
+            });
+        }
         let state_root = options.config.state_root();
         let advanced_settings =
             advanced_settings::Settings::new(options.config.scanner.clone(), state_root.clone());
@@ -2230,6 +2264,9 @@ impl TrayApp {
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root)?;
         tray.sync_window_mode(chrome.window_mode());
+        // Without a tray icon the window has to open, or nothing could.
+        let presence = tray.presence();
+        let tray_start = presence.show_icon && (options.tray_start || presence.tray_only);
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
@@ -2281,6 +2318,8 @@ impl TrayApp {
             tray,
             edge_dock,
             bubble,
+            popover: popover::Popover::default(),
+            quit_after_dashboard: false,
             shortcuts,
             startup,
             quota: None,
@@ -2363,10 +2402,10 @@ impl TrayApp {
             message: None,
             home_sessions: Arc::default(),
             model_query: String::new(),
-            visible: !options.tray_start,
+            visible: !tray_start,
             quitting: false,
             benchmark: options.benchmark,
-            tray_start: options.tray_start,
+            tray_start,
             hide_after_frame: false,
             report_hidden: false,
             drawn_total: None,
@@ -2485,8 +2524,11 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        let tray_only = self.tray.presence().tray_only;
         if !visible {
-            if self.visible {
+            // The tray window closes whenever it loses the focus, so it keeps
+            // unfinished subscription and top-up entries.
+            if self.visible && !tray_only {
                 self.billing
                     .lock()
                     .expect("Billing")
@@ -2507,8 +2549,15 @@ impl TrayApp {
         if !visible && let Some(settings) = &mut self.android_sync {
             settings.conceal();
         }
+        if let Some(window) = self.chrome.window() {
+            self.popover.end_preview(window, visible);
+            if visible && !self.visible && tray_only {
+                self.popover.open_at_tray(window, self.tray.icon_bounds());
+            }
+        }
         self.tray_start = false;
         self.hide_after_frame = false;
+        self.quit_after_dashboard = false;
         self.visible = visible;
         self.report_hidden = self.benchmark && !visible;
         self.drawn_total = None;
@@ -2516,9 +2565,98 @@ impl TrayApp {
         ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
         if visible {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            if !tray_only
+                && self.popover.take_maximized()
+                && self.chrome.window_mode().can_maximize()
+            {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         self.sync_detail_visibility(ctx);
+        ctx.request_repaint();
+    }
+
+    fn preview_from_bubble(&mut self, ctx: &Context, bubble: surface::Rect) {
+        let floating = self.chrome.window_mode() == chrome::WindowMode::Floating;
+        if let Some(window) = self.chrome.window()
+            && (!self.visible || unsafe { IsIconic(window) } != 0)
+            && self.popover.preview(window, bubble, floating)
+        {
+            self.chrome.refresh_native_on_show();
+            self.visible = true;
+            self.drawn_total = None;
+            self.reported_total = None;
+            self.sync_detail_visibility(ctx);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Closes a bubble preview or tray window that is no longer in use.
+    fn sync_popover(&mut self, ctx: &Context) {
+        let Some(window) = self.chrome.window().filter(|_| self.visible) else {
+            return;
+        };
+        match self.popover.poll_preview(window) {
+            Some(popover::Preview::Focused) => {
+                self.popover.end_preview(window, true);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            }
+            Some(popover::Preview::Idle) => {
+                if !self.popover.end_preview(window, false) {
+                    self.set_visible(ctx, false);
+                }
+            }
+            Some(popover::Preview::Open) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            None if self.tray.presence().tray_only => {
+                // The focus event wakes the app, so nothing has to poll here.
+                let foreground = popover::foreground(window);
+                match self.popover.closes_in(foreground, Instant::now()) {
+                    Some(wait) if wait.is_zero() => {
+                        let icon = self.tray.icon_bounds();
+                        self.popover.focus_lost(icon, surface::cursor());
+                        self.set_visible(ctx, false);
+                    }
+                    Some(wait) => ctx.request_repaint_after(wait),
+                    None => (),
+                }
+            }
+            None => (),
+        }
+    }
+
+    fn sync_tray_presence(&mut self, ctx: &Context, previous: tray::Presence) {
+        let presence = self.tray.presence();
+        self.tray.sync_window_mode(self.chrome.window_mode());
+        if presence.tray_only == previous.tray_only {
+            return;
+        }
+        if presence.tray_only {
+            if let Some(window) = self.chrome.window() {
+                self.popover.enter_tray(window);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+            self.set_visible(ctx, false);
+        } else {
+            if let Some(window) = self.chrome.window() {
+                self.popover.leave_tray(window);
+            }
+            self.set_visible(ctx, true);
+        }
+    }
+
+    fn quit(&mut self, ctx: &Context) {
+        self.dashboard_window.close(ctx, self.benchmark);
+        self.codex_limits.close();
+        self.claude_limits.close();
+        self.tool_limits.close();
+        self.plugins.close_quota_alert();
+        self.quitting = true;
+        if self.export.in_progress() {
+            self.message = Some("Finishing the export before quitting.");
+        }
         ctx.request_repaint();
     }
 
@@ -3972,6 +4110,7 @@ impl eframe::App for TrayApp {
         if self.hide_after_frame {
             self.set_visible(ctx, false);
         }
+        self.sync_popover(ctx);
         if self.page == Page::Settings
             && ctx.input(|input| input.viewport().focused == Some(false))
             && let Some(settings) = &mut self.android_sync
@@ -4258,6 +4397,9 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, !was_focused);
                 }
                 Action::Toggle => {
+                    if self.popover.hidden_by_this_click() {
+                        continue;
+                    }
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
                     if self.visible && !minimized {
                         self.set_visible(ctx, false);
@@ -4267,12 +4409,20 @@ impl eframe::App for TrayApp {
                 }
                 Action::Show => self.open_home(ctx),
                 Action::MoveBubble(position) => self.bubble.move_to(position),
-                Action::Settings | Action::SettingsGeneral | Action::SettingsTray => {
+                Action::Reveal => self.set_visible(ctx, true),
+                Action::PreviewBubble(bounds) => self.preview_from_bubble(ctx, bounds),
+                Action::Settings
+                | Action::SettingsGeneral
+                | Action::SettingsTray
+                | Action::SettingsWindow(_) => {
+                    if let Action::SettingsWindow(section) = action {
+                        self.settings.open_window(section);
+                    }
                     if matches!(action, Action::SettingsGeneral) {
                         self.settings.open_general();
                     }
                     if matches!(action, Action::SettingsTray) {
-                        self.settings.open_tray();
+                        self.settings.open_window(settings::WindowSection::Tray);
                         self.tray.restore_display_check();
                     }
                     self.set_page(Page::Settings, ctx);
@@ -4297,7 +4447,7 @@ impl eframe::App for TrayApp {
                         Ok(true) => self.sync_quota_sources(),
                         Ok(false) => (),
                         Err(_) => {
-                            self.settings.open_edge_dock();
+                            self.settings.open_window(settings::WindowSection::EdgeDock);
                             self.set_page(Page::Settings, ctx);
                             self.set_visible(ctx, true);
                         }
@@ -4305,12 +4455,26 @@ impl eframe::App for TrayApp {
                     self.tray.sync_dock(&self.edge_dock);
                 }
                 Action::TrayWindow(mode) => {
-                    if !self.chrome.set_window_mode(ctx, mode) {
-                        self.settings.open_main_window();
+                    let previous = self.tray.presence();
+                    let next = tray::Presence {
+                        tray_only: mode.is_none(),
+                        ..previous
+                    };
+                    let saved = self.tray.set_presence(next);
+                    if !saved {
+                        self.settings.open_window(settings::WindowSection::Tray);
+                    }
+                    let applied = mode.is_none_or(|mode| self.chrome.set_window_mode(ctx, mode));
+                    if !applied {
+                        self.settings.open_window(settings::WindowSection::Main);
+                    }
+                    self.sync_tray_presence(ctx, previous);
+                    if !saved || !applied {
                         self.set_page(Page::Settings, ctx);
                     }
-                    self.tray.sync_window_mode(self.chrome.window_mode());
-                    self.set_visible(ctx, true);
+                    if mode.is_some() || !saved {
+                        self.set_visible(ctx, true);
+                    }
                 }
                 Action::Sessions => {
                     self.hub_receiver.local_sessions();
@@ -4640,17 +4804,7 @@ impl eframe::App for TrayApp {
                     ctx,
                 ),
                 Action::Refresh => self.refresh(),
-                Action::Quit => {
-                    self.dashboard_window.close(ctx, self.benchmark);
-                    self.codex_limits.close();
-                    self.claude_limits.close();
-                    self.tool_limits.close();
-                    self.plugins.close_quota_alert();
-                    self.quitting = true;
-                    if self.export.in_progress() {
-                        self.message = Some("Finishing the export before quitting.");
-                    }
-                }
+                Action::Quit => self.quit(ctx),
             }
         }
         self.dashboard_window
@@ -4693,9 +4847,15 @@ impl eframe::App for TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if !self.quitting {
+            let show_icon = self.tray.presence().show_icon;
+            if !self.quitting && (show_icon || self.dashboard_window.shown()) {
                 self.set_visible(ctx, false);
+                self.quit_after_dashboard = !show_icon;
+            } else if !self.quitting {
+                self.quit(ctx);
             }
+        } else if self.quit_after_dashboard && !self.quitting && !self.dashboard_window.shown() {
+            self.quit(ctx);
         }
         if !self.quitting && self.export.schedule_enabled() {
             let freshness = self.usage_freshness();
@@ -4777,7 +4937,10 @@ impl eframe::App for TrayApp {
                 self.lifetime.as_ref().filter(|_| self.lifetime_reconciled),
             )
         };
-        self.bubble.update(ctx, currency, || {
+        // A pinned or tray-only window never collapses into the bubble.
+        let collapsible = !self.tray.presence().tray_only
+            && self.chrome.window_mode() != chrome::WindowMode::Desktop;
+        self.bubble.update(ctx, currency, collapsible, || {
             let mut readout = usage();
             if !self.recent_reconciled {
                 readout.recent = None;

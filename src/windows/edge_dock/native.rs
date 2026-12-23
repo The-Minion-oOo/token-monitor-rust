@@ -1,5 +1,5 @@
 use super::hover::{Change, Hover, Pointer, View};
-use super::{Card, Layout, Readouts, geometry::Geometry};
+use super::{Card, Layout, Readouts, TriggerRange, Visibility, geometry::Geometry};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -9,6 +9,7 @@ use crate::windows::{
         paint, popup_message, px, rect, select_display, text,
     },
 };
+use eframe::egui::{Color32, Visuals};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -71,16 +72,17 @@ impl Window {
 
     pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
         let window = self.popup.window;
-        if layout.hide_on_fullscreen && self.watch.is_none() {
+        let watches = layout.hides_on_fullscreen() || layout.collapses_on_fullscreen();
+        if watches && self.watch.is_none() {
             self.watch = Some(fullscreen::Watch::new(window));
-        } else if !layout.hide_on_fullscreen {
+        } else if !watches {
             self.watch = None;
         }
         let mut state = self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
         let changed_order = state.layout.order != layout.order;
         if changed {
-            state.hover = Hover::new(layout.auto_hide);
+            state.hover = Hover::new(layout.visibility() == Visibility::AutoHide);
             state.pressed = None;
             state.layout = layout.clone();
         }
@@ -116,7 +118,7 @@ impl State {
         let geometry = Geometry::new(
             display.work,
             self.layout.edge,
-            self.dpi,
+            self.layout.scales(self.dpi, display.work),
             self.hover.view == View::Peek,
             self.hover.view.card().map(|card| {
                 self.data
@@ -169,13 +171,18 @@ impl State {
 
     fn sync_visibility(&mut self, window: HWND, recheck_display: bool) {
         let previous = self.fullscreen;
-        self.fullscreen = if self.layout.hide_on_fullscreen {
+        let collapses = self.layout.collapses_on_fullscreen();
+        self.fullscreen = if collapses || self.layout.hides_on_fullscreen() {
             let display = select_display(&self.displays, self.layout.display.as_deref());
             fullscreen::tracked_window(window, display, previous, recheck_display)
         } else {
             null_mut()
         };
-        let suppressed = !self.fullscreen.is_null();
+        if collapses && self.hover.set_auto_hide(!self.fullscreen.is_null()) {
+            self.reflow(window, false);
+            return;
+        }
+        let suppressed = self.suppressed();
         let visible = self.geometry.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
         if self.benchmark
@@ -198,10 +205,14 @@ impl State {
         self.schedule_hover(window, Instant::now());
     }
 
+    fn suppressed(&self) -> bool {
+        !self.fullscreen.is_null() && self.layout.hides_on_fullscreen()
+    }
+
     fn schedule_hover(&self, window: HWND, now: Instant) {
         unsafe {
             KillTimer(window, HOVER_TIMER);
-            if self.geometry.is_none() || !self.fullscreen.is_null() {
+            if self.geometry.is_none() || self.suppressed() {
                 return;
             }
             let wait = self
@@ -211,7 +222,7 @@ impl State {
                 .or(match self.hover.view {
                     View::Peek => Some(PEEK_POLL_MS),
                     View::Card(_) => Some(OPEN_POLL_MS),
-                    View::Rail if self.layout.auto_hide => Some(OPEN_POLL_MS),
+                    View::Rail if self.hover.auto_hides() => Some(OPEN_POLL_MS),
                     View::Rail => None,
                 });
             if let Some(wait) = wait {
@@ -221,7 +232,7 @@ impl State {
     }
 
     fn pointer(&self) -> Pointer {
-        let Some(geometry) = self.geometry.filter(|_| self.fullscreen.is_null()) else {
+        let Some(geometry) = self.geometry.filter(|_| !self.suppressed()) else {
             return Pointer::Away;
         };
         let Some(at) = cursor() else {
@@ -232,7 +243,8 @@ impl State {
                 return Pointer::Handle;
             }
             let left_held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
-            if geometry.edge_wake.contains(at.x, at.y)
+            let whole_rail = self.layout.trigger_range == TriggerRange::Rail;
+            if (whole_rail && geometry.edge_wake.contains(at.x, at.y))
                 || (!left_held && geometry.near_wake.contains(at.x, at.y))
             {
                 return Pointer::WakeZone;
@@ -360,16 +372,28 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+fn quota_color(data: &Readouts) -> Option<Color32> {
+    let visuals = if data.dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    match data.quota_left? {
+        left if left <= 10.0 => Some(visuals.error_fg_color),
+        left if left <= 25.0 => Some(visuals.warn_fg_color),
+        _ => None,
+    }
+}
+
 fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let palette = Palette::for_dark(data.dark);
-    let scale = |points| px(points, state.dpi);
+    let scale = |points| px(points, geometry.scales.rail);
     if state.hover.view == View::Peek {
         fill(dc, rect(geometry.rail), palette.accent);
         return;
     }
     let font_size = |size: i32| (scale(size) as f32 * data.text_size.factor()).round() as i32;
     let label = Font::new(font_size(12), 400);
-    let detail = Font::new(font_size(14), 400);
     let value = Font::new(font_size(16), 600);
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
@@ -420,7 +444,11 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             &value,
             row,
             &data.rail[card.index()],
-            palette.accent,
+            if card == Card::Limits && state.layout.warn_colors {
+                quota_color(data).unwrap_or(palette.accent)
+            } else {
+                palette.accent
+            },
             true,
         );
     }
@@ -441,6 +469,11 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             },
             palette.secondary,
         );
+        let scale = |points| px(points, geometry.scales.card);
+        let font_size = |size: i32| (scale(size) as f32 * data.text_size.factor()).round() as i32;
+        let label = Font::new(font_size(12), 400);
+        let detail = Font::new(font_size(14), 400);
+        let value = Font::new(font_size(16), 600);
         let gutter = scale(15);
         let row = |span: std::ops::Range<i32>| RECT {
             left: bounds.left + gutter,
@@ -478,5 +511,28 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             palette.secondary,
             false,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_quota_changes_colour_at_25_and_10_percent() {
+        let color = |quota_left| {
+            quota_color(&Readouts {
+                rail: Default::default(),
+                cards: Default::default(),
+                quota_left,
+                dark: true,
+                text_size: Default::default(),
+            })
+        };
+        let visuals = Visuals::dark();
+        assert_eq!(color(None), None);
+        assert_eq!(color(Some(25.1)), None);
+        assert_eq!(color(Some(25.0)), Some(visuals.warn_fg_color));
+        assert_eq!(color(Some(10.0)), Some(visuals.error_fg_color));
     }
 }

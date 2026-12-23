@@ -1,8 +1,12 @@
 use super::appearance::Palette;
 use super::dashboard_backdrop::{self, Background, Native as NativeBackdrop, Presentation};
-use crate::desktop_locale::{self, Text};
+pub(super) use super::dashboard_display_mode::Mode as WindowMode;
+use super::dashboard_display_mode::is_pinned_command;
+use super::settings_rows::{menu, note, switch_row};
+use super::tray::Presence;
+use crate::desktop_locale::{self, Language, Text};
 use crate::profile_json;
-use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand, WindowLevel};
+use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,7 +19,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsWindowVisible, IsZoomed,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
     SetWindowPos, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WS_THICKFRAME,
 };
@@ -32,6 +36,7 @@ const HOME_HEADER_INLINE_WIDTH: f32 = 313.0;
 struct CaptionPixels {
     controls: u16,
     height: u16,
+    locked: bool,
 }
 
 impl CaptionPixels {
@@ -39,34 +44,21 @@ impl CaptionPixels {
         Self {
             controls: (controls * pixels_per_point).ceil() as u16,
             height: (CAPTION_HEIGHT * pixels_per_point).ceil() as u16,
+            locked: false,
         }
     }
 
     fn pack(self) -> usize {
-        usize::from(self.controls) | (usize::from(self.height) << 16)
+        usize::from(self.controls)
+            | (usize::from(self.height) << 16)
+            | (usize::from(self.locked) << 32)
     }
 
     fn unpack(data: usize) -> Self {
         Self {
             controls: data as u16,
             height: (data >> 16) as u16,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum WindowMode {
-    #[default]
-    Normal,
-    Floating,
-}
-
-impl WindowMode {
-    fn level(self) -> WindowLevel {
-        match self {
-            Self::Normal => WindowLevel::Normal,
-            Self::Floating => WindowLevel::AlwaysOnTop,
+            locked: data >> 32 != 0,
         }
     }
 }
@@ -80,6 +72,7 @@ pub(super) struct Chrome {
     window_mode: WindowMode,
     window_path: PathBuf,
     window_error: Option<&'static str>,
+    tray: Presence,
     hide_taskbar: bool,
     taskbar_path: PathBuf,
     taskbar_error: Option<&'static str>,
@@ -109,6 +102,9 @@ impl Chrome {
         if window_mode == WindowMode::Floating {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(window_mode.level()));
         }
+        if window_mode == WindowMode::Desktop {
+            ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
+        }
         Self {
             window_mode,
             window_path,
@@ -118,6 +114,10 @@ impl Chrome {
             taskbar_error,
             ..Self::default()
         }
+    }
+
+    pub(super) fn window(&self) -> Option<HWND> {
+        self.window
     }
 
     pub(super) fn window_mode(&self) -> WindowMode {
@@ -135,43 +135,80 @@ impl Chrome {
         self.window_error = None;
         self.window_mode = mode;
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(mode.level()));
+        if mode == WindowMode::Desktop {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Resizable(mode.can_maximize()));
         true
     }
 
     pub(super) fn window_settings(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for (mode, label) in [
-                (WindowMode::Normal, "Normal window"),
-                (WindowMode::Floating, "Floating above apps"),
-            ] {
-                if ui
-                    .selectable_label(self.window_mode == mode, label)
-                    .clicked()
-                {
-                    self.set_window_mode(ui.ctx(), mode);
-                }
-            }
-        });
+        let language = desktop_locale::language(ui);
+        if let Some(index) = menu(
+            ui,
+            language.text(Text::DashboardDisplayMode),
+            language.text(self.window_mode.label()),
+            WindowMode::ALL
+                .iter()
+                .map(|mode| language.text(mode.label())),
+        ) {
+            self.set_window_mode(ui.ctx(), WindowMode::ALL[index]);
+        }
+        if self.window_mode == WindowMode::Desktop {
+            note(
+                ui,
+                "Desktop pinned keeps the widget below other apps and locks drag/resize while staying clickable.",
+            );
+        }
         if let Some(error) = self.window_error {
             ui.small(error);
         }
     }
 
     pub(super) fn taskbar_settings(&mut self, ui: &mut Ui) {
-        ui.separator();
-        ui.small("Window & taskbar");
         let mut hidden = self.hide_taskbar;
-        if ui.checkbox(&mut hidden, "Hide taskbar icon").changed() {
+        if switch_row(ui, "Hide taskbar icon", &mut hidden) {
             self.save_taskbar_visibility(hidden);
             ui.ctx().request_repaint();
         }
-        if let Some(error) = self.taskbar_error {
-            ui.small(error);
+        if self.taskbar_error.is_some() {
+            self.taskbar_error_ui(ui);
         } else if self.hide_taskbar
             && self.next_taskbar_check.is_some()
             && !self.applied_hide_taskbar
         {
             ui.small("The taskbar icon stays visible while the tray is unavailable.");
+        } else if self.hide_taskbar {
+            note(
+                ui,
+                "The widget stays on the desktop; use the tray icon or the shortcut to bring it to the front.",
+            );
+        }
+    }
+
+    pub(super) fn taskbar_error_ui(&self, ui: &mut Ui) {
+        if let Some(error) = self.taskbar_error {
+            ui.small(error);
+        }
+    }
+
+    fn apply_presence(&mut self, ctx: &Context, presence: Presence, new_window: bool) {
+        if new_window || presence.tray_only != self.tray.tray_only {
+            // The tray window takes its size from its last use, so it can't be
+            // maximized with a double-click, a snap or Win+Up either.
+            ctx.send_viewport_cmd(ViewportCommand::EnableButtons {
+                close: true,
+                minimized: true,
+                maximize: !presence.tray_only,
+            });
+            self.next_taskbar_check = None;
+        }
+        self.tray = presence;
+        if !presence.show_icon && self.hide_taskbar {
+            // Without a tray icon, the taskbar is the only place left to find the
+            // window, even if this can't be saved.
+            self.save_taskbar_visibility(false);
+            self.hide_taskbar = false;
         }
     }
 
@@ -204,6 +241,7 @@ impl Chrome {
             install_frame(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         }
+        self.apply_presence(ctx, tray.presence(), new_window);
         self.sync_taskbar(ctx, frame, window, tray);
         let backdrop = self.native_backdrop.sync_window(
             window,
@@ -248,7 +286,8 @@ impl Chrome {
         handle: HWND,
         tray: &super::tray::Surface,
     ) {
-        if !self.hide_taskbar && !self.applied_hide_taskbar {
+        let hide = self.hide_taskbar || self.tray.tray_only;
+        if !hide && !self.applied_hide_taskbar {
             return;
         }
         if unsafe { IsWindowVisible(handle) } == 0 {
@@ -266,12 +305,12 @@ impl Chrome {
             ctx.request_repaint_after(next - now);
             return;
         }
-        let hidden = self.hide_taskbar && tray.is_registered();
+        let hidden = hide && tray.is_registered();
         if hidden != self.applied_hide_taskbar || (hidden && self.next_taskbar_check.is_none()) {
             window.set_skip_taskbar(hidden);
             self.applied_hide_taskbar = hidden;
         }
-        if self.hide_taskbar {
+        if hide {
             let interval = Duration::from_secs(5);
             self.next_taskbar_check = Some(now + interval);
             ctx.request_repaint_after(interval);
@@ -401,7 +440,10 @@ impl Chrome {
     }
 
     fn caption_controls(&mut self, ctx: &Context, width: f32) {
-        let caption = CaptionPixels::scaled(width, ctx.pixels_per_point());
+        let caption = CaptionPixels {
+            locked: self.window_mode == WindowMode::Desktop,
+            ..CaptionPixels::scaled(width, ctx.pixels_per_point())
+        };
         if let Some(window) = self.window
             && self.caption != caption
             // Updating an existing subclass replaces its reference data on this UI thread.
@@ -413,36 +455,51 @@ impl Chrome {
 
     fn window_buttons(&mut self, ui: &mut Ui, visible: bool) {
         let maximized = ui.input(|input| input.viewport().maximized == Some(true));
-        if control(ui, Control::Close, "Close to tray", false, visible).clicked() {
+        let close = if self.tray.show_icon {
+            "Close to tray"
+        } else {
+            "Close"
+        };
+        if control(ui, Control::Close, close, false, visible).clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
         if control(ui, Control::Minimize, "Minimize", false, visible).clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
-        if control(
-            ui,
-            Control::Maximize,
-            if maximized {
-                "Restore window"
+            // The tray window has no taskbar button to minimize to.
+            ui.ctx().send_viewport_cmd(if self.tray.tray_only {
+                ViewportCommand::Close
             } else {
-                "Maximize"
-            },
-            maximized,
-            visible,
-        )
-        .clicked()
+                ViewportCommand::Minimized(true)
+            });
+        }
+        let can_maximize = self.window_mode.can_maximize() && !self.tray.tray_only;
+        if can_maximize
+            && control(
+                ui,
+                Control::Maximize,
+                if maximized {
+                    "Restore window"
+                } else {
+                    "Maximize"
+                },
+                maximized,
+                visible,
+            )
+            .clicked()
         {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
-        let pinned = self.window_mode == WindowMode::Floating;
-        let pin = control(ui, Control::Pin, "Always on top", pinned, visible || pinned);
+        let mode = self.window_mode;
+        let position = WindowMode::ALL.iter().position(|item| *item == mode);
+        let next = WindowMode::ALL[position.map_or(0, |index| (index + 1) % 3)];
+        let [current, following] = [mode, next].map(|mode| Language::English.text(mode.label()));
+        let pinned = mode != WindowMode::Normal;
+        let icon = Control::Pin {
+            desktop: mode == WindowMode::Desktop,
+        };
+        let name = format!("{current}; click for {following}");
+        let pin = control(ui, icon, &name, pinned, visible || pinned);
         if pin.clicked() {
-            let next = if pinned {
-                WindowMode::Normal
-            } else {
-                WindowMode::Floating
-            };
             self.set_window_mode(ui.ctx(), next);
         }
         if let Some(error) = self.window_error {
@@ -471,7 +528,7 @@ enum Control {
     Close,
     Minimize,
     Maximize,
-    Pin,
+    Pin { desktop: bool },
     Settings,
 }
 
@@ -537,7 +594,10 @@ fn control(
             }
             box_at(center);
         }
-        Control::Pin => {
+        Control::Pin { desktop } => {
+            if desktop {
+                line((-4.0, 6.0), (4.0, 6.0));
+            }
             painter.circle(
                 center,
                 3.5,
@@ -589,8 +649,17 @@ unsafe extern "system" fn frame_hit_test(
     subclass: usize,
     caption: usize,
 ) -> LRESULT {
+    let caption = CaptionPixels::unpack(caption);
+    if caption.locked {
+        if is_pinned_command(message, wparam) {
+            return 0;
+        }
+        if message == WM_NCHITTEST {
+            return HTCLIENT as LRESULT;
+        }
+    }
     if message == WM_NCHITTEST
-        && let Some(region) = hit_region(window, lparam, CaptionPixels::unpack(caption))
+        && let Some(region) = hit_region(window, lparam, caption)
     {
         return region as LRESULT;
     }
@@ -674,6 +743,61 @@ pub(super) fn resize_hit_region(x: i32, y: i32, width: i32, height: i32, dpi: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::WindowLevel;
+
+    #[test]
+    fn tray_only_mode_blocks_maximizing_and_updates_the_taskbar_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        let mut apply = |tray_only| {
+            chrome.next_taskbar_check = Some(Instant::now() + Duration::from_secs(5));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let presence = Presence {
+                    tray_only,
+                    ..Presence::default()
+                };
+                chrome.apply_presence(ui.ctx(), presence, false);
+            });
+            output.textures_delta.clear();
+            let maximize: Vec<_> = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    ViewportCommand::EnableButtons { maximize, .. } => Some(*maximize),
+                    _ => None,
+                })
+                .collect();
+            (maximize, chrome.next_taskbar_check.is_some())
+        };
+        assert_eq!(apply(true), (vec![false], false));
+        assert_eq!(apply(true), (vec![], true));
+        assert_eq!(apply(false), (vec![true], false));
+    }
+
+    #[test]
+    fn hiding_the_tray_icon_always_brings_back_the_taskbar_icon() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let hidden = Presence {
+            show_icon: false,
+            tray_only: false,
+        };
+        let path = root.path().join("hide-taskbar.json");
+        std::fs::write(&path, "true").unwrap();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        chrome.apply_presence(&ctx, Presence::default(), true);
+        assert!(chrome.hide_taskbar);
+        chrome.apply_presence(&ctx, hidden, false);
+        assert!(!chrome.hide_taskbar && chrome.taskbar_error.is_none());
+        assert!(!Chrome::open(root.path(), &ctx).hide_taskbar);
+
+        std::fs::write(&path, "true").unwrap();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        chrome.taskbar_path = root.path().to_owned();
+        chrome.apply_presence(&ctx, hidden, true);
+        assert!(!chrome.hide_taskbar && chrome.taskbar_error.is_some());
+    }
 
     #[test]
     fn resize_regions_scale_with_monitor_dpi() {
@@ -742,7 +866,13 @@ mod tests {
             [WindowLevel::Normal]
         );
         assert!(Chrome::open(root.path(), &Context::default()).window_mode == WindowMode::Normal);
-        std::fs::write(saved, br#""desktop""#).unwrap();
+        let pinned = Context::default();
+        let _ = levels(&pinned, |ctx| {
+            assert!(reopened.set_window_mode(ctx, WindowMode::Desktop));
+        });
+        let reopened = Chrome::open(root.path(), &Context::default());
+        assert!(reopened.window_mode == WindowMode::Desktop && reopened.window_error.is_none());
+        std::fs::write(saved, b"null").unwrap();
         let unsupported = Chrome::open(root.path(), &Context::default());
         assert!(
             unsupported.window_mode == WindowMode::Normal && unsupported.window_error.is_some()
@@ -779,6 +909,11 @@ mod tests {
         let zoomed = CaptionPixels::scaled(CONTROLS_WIDTH + 15.0, 1.25 * 1.6);
         assert_eq!((zoomed.controls, zoomed.height), (314, 68));
         assert!(CaptionPixels::unpack(zoomed.pack()) == zoomed);
+        let locked = CaptionPixels {
+            locked: true,
+            ..zoomed
+        };
+        assert!(CaptionPixels::unpack(locked.pack()) == locked);
     }
 
     #[test]

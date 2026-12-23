@@ -1,8 +1,10 @@
 # Windows shortcuts and launch at sign-in
 
-Open **Settings → Window → Main Window**. Click **Record** and press a combination, or enter it in the field. Click **Save shortcut** to make it active. The shortcut opens a hidden or unfocused window and hides it when it has focus. **Clear** and **Save shortcut** turn it off. A replacement that Windows cannot register leaves the previous shortcut active.
+Open **Settings → Window → Main Window**. Click **Record** and press a combination to save it and make it active. Esc cancels. The button then shows the shortcut, and clicking it records another. The shortcut opens a hidden or unfocused window and hides it when it has focus. **Clear** turns it off and is only available when there is a shortcut to clear. A replacement that Windows cannot register leaves the previous shortcut active.
 
 Use Ctrl or Alt, with optional Shift, and a letter, number, Space, Tab, Enter, or F1–F24 except F12. Windows reserves Windows-key shortcuts and F12. [Windows hotkey rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
+
+Opening the app again shows the window that is already running for that profile.
 
 In **Settings → General**, **Register launch at sign-in** adds the current copy to the Run entries for your Windows account. Windows **Settings → Apps → Startup** controls whether the entry is allowed to run. The app uses the same tray startup path when launched from the registered command. If you move the portable folder, open the new copy and register it there. [Windows sign-in entries](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
 

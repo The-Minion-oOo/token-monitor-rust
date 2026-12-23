@@ -51,15 +51,18 @@ impl Mode {
         }
     }
 
-    pub(super) fn apply(self, builder: ViewportBuilder) -> ViewportBuilder {
-        let level = if self == Self::Floating {
+    pub(super) fn level(self) -> WindowLevel {
+        if self == Self::Floating {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
-        };
+        }
+    }
+
+    pub(super) fn apply(self, builder: ViewportBuilder) -> ViewportBuilder {
         builder
             .with_decorations(false)
-            .with_window_level(level)
+            .with_window_level(self.level())
             .with_resizable(self.can_maximize())
     }
 
@@ -514,7 +517,7 @@ unsafe extern "system" fn window_frame(
     }
 }
 
-fn is_pinned_command(message: u32, wparam: WPARAM) -> bool {
+pub(super) fn is_pinned_command(message: u32, wparam: WPARAM) -> bool {
     let command = (wparam & 0xfff0) as u32;
     message == WM_SYSCOMMAND && matches!(command, SC_MOVE | SC_SIZE | SC_MAXIMIZE)
 }
