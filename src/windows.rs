@@ -216,6 +216,8 @@ struct Options {
     tray_start: bool,
     hub: Option<HubSettings>,
     isolated_profile: bool,
+    /// No version has used the profile yet.
+    new_profile: bool,
     scanner_override: Option<PathBuf>,
 }
 
@@ -411,6 +413,7 @@ fn options() -> io::Result<Options> {
         tray_start: (!benchmark && profile.is_none()) || start_in_tray,
         hub,
         isolated_profile: profile.is_some(),
+        new_profile: false,
         scanner_override,
     })
 }
@@ -427,6 +430,8 @@ pub fn run() -> eframe::Result {
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
     let state_dir = options.config.state_root();
+    options.new_profile =
+        std::fs::read_dir(&state_dir).map_or(true, |mut files| files.next().is_none());
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let instance = std::fs::File::options()
@@ -2392,7 +2397,7 @@ impl TrayApp {
             advanced_settings,
             release_check: release_check::Settings::open(&state_root, options.benchmark),
             support_report: support_report::Panel::default(),
-            workspace_views: workspace_views::Settings::open(&state_root),
+            workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing: Arc::clone(&billing),
             page: Page::Usage,
             switcher: footer::Switcher::default(),

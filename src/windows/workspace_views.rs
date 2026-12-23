@@ -57,6 +57,11 @@ fn view(page: Page) -> Option<&'static View> {
     VIEWS.iter().find(|view| view.page == page)
 }
 
+#[cfg(test)]
+pub(super) fn pages() -> impl Iterator<Item = Page> {
+    default_order()
+}
+
 pub(super) fn label(page: Page) -> Text {
     view(page).map_or(Text::Settings, |view| view.label)
 }
@@ -77,6 +82,22 @@ struct Layout {
 }
 
 impl Layout {
+    /// What versions before the default views showed: every view, in this order. They saved
+    /// it only after a change, so a profile from one of them can lack the file.
+    fn earlier() -> Self {
+        Self {
+            order: vec![
+                Page::Usage,
+                Page::Tools,
+                Page::Models,
+                Page::Dashboard,
+                Page::Projects,
+                Page::Sessions,
+            ],
+            hidden: Vec::new(),
+        }
+    }
+
     fn new_profile() -> Self {
         Self {
             order: default_order().collect(),
@@ -160,13 +181,24 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn open(root: &Path) -> Self {
+    /// `new_profile` says that no version has used the profile yet.
+    pub(super) fn open(root: &Path, new_profile: bool) -> Self {
         let path = root.join("workspace-views.json");
         let (saved, error) = match profile_json::read_limited::<Layout>(&path, 4096) {
             Ok(layout) => (layout, None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (Layout::new_profile(), None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if new_profile {
+                    let layout = Layout::new_profile();
+                    // The next start finds a used profile, so it needs the file.
+                    let saved = profile_json::write(&path, &layout);
+                    let failed = saved.err().map(|_| "Could not save the view preferences.");
+                    (layout, failed)
+                } else {
+                    (Layout::earlier(), None)
+                }
+            }
             Err(_) => (
-                Layout::new_profile(),
+                Layout::earlier(),
                 Some("Could not read the saved view preferences."),
             ),
         };
@@ -435,11 +467,11 @@ mod tests {
     #[test]
     fn preserves_hidden_slots_through_reorder_and_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         settings.save(Edit::Show(Page::Tools, false));
         settings.save(Edit::Move(Page::Models, 0));
         assert_eq!(settings.saved.order[4], Page::Tools);
-        let mut reopened = Settings::open(dir.path());
+        let mut reopened = Settings::open(dir.path(), true);
         assert_eq!(
             reopened.saved.order[..6],
             [
@@ -463,14 +495,39 @@ mod tests {
     #[test]
     fn only_a_new_profile_starts_with_the_default_views() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = Settings::open(dir.path());
+        let settings = Settings::open(dir.path(), true);
         assert!(settings.saved.order.iter().copied().eq(default_order()));
         assert_eq!(settings.saved.hidden, [Page::ProviderStatus]);
+        // The next start keeps them, although the profile is no longer new.
+        let reopened = Settings::open(dir.path(), false);
+        assert_eq!(reopened.saved, settings.saved);
+
+        // An earlier version left the file out until the views were changed.
+        std::fs::remove_file(&settings.path).unwrap();
+        let earlier = Settings::open(dir.path(), false);
+        assert!(!settings.path.exists());
+        assert!(earlier.saved.hidden.is_empty());
+        let order = [
+            Page::Usage,
+            Page::Tools,
+            Page::Models,
+            Page::Dashboard,
+            Page::Projects,
+            Page::Sessions,
+            Page::CodexLimits,
+            Page::ClaudeLimits,
+            Page::ToolLimits,
+            Page::ProviderStatus,
+            Page::Plugins,
+            Page::Subscriptions,
+            Page::TopUps,
+        ];
+        assert_eq!(earlier.saved.order[..13], order);
 
         // A saved layout keeps its own order, and only its own hidden views stay hidden.
         let saved = r#"{"order":["home","tools","models"],"hidden":["tools"]}"#;
         std::fs::write(&settings.path, saved).unwrap();
-        let settings = Settings::open(dir.path());
+        let settings = Settings::open(dir.path(), true);
         assert_eq!(
             settings.saved.order[..3],
             [Page::Usage, Page::Tools, Page::Models]
@@ -502,13 +559,13 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_the_active_menu() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), false);
         std::fs::create_dir(&settings.path).unwrap();
 
         settings.save(Edit::Show(Page::Usage, false));
 
         assert_eq!(settings.first(), Page::Usage);
-        assert_eq!(settings.visible().count(), VIEWS.len() - 1);
+        assert_eq!(settings.visible().count(), VIEWS.len());
         assert!(settings.error.is_some());
     }
 
@@ -517,7 +574,7 @@ mod tests {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         settings.selected = Page::Models;
         settings.save(Edit::Show(Page::Models, false));
         let mut models = model_settings::Settings::open(dir.path(), dir.path());
@@ -565,7 +622,7 @@ mod tests {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::open(dir.path());
+        let mut settings = Settings::open(dir.path(), true);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut models = model_settings::Settings::open(dir.path(), dir.path());

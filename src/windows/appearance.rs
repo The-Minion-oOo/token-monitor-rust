@@ -1767,7 +1767,7 @@ mod tests {
                 }
             };
             let mut models = model_settings::Settings::open(path, path);
-            let mut views = workspace_views::Settings::open(path);
+            let mut views = workspace_views::Settings::open(path, true);
             check("views", &mut |ui| views.ui(ui, &mut models, |_, _| {}));
             models.edit("gpt-5.4");
             check("models", &mut |ui| {
