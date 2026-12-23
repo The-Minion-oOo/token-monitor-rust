@@ -1,5 +1,5 @@
 use super::super::{Aliases, model_label};
-use super::{Controls, ExtendedRange, Graph, Period, TrendBreakdown, selection};
+use super::{Controls, ExtendedRange, Graph, Period, TrendBreakdown};
 use crate::usage::Tool;
 use eframe::egui::{self, Align, Button, FontId, Layout, Rect, RichText, Stroke, Ui, vec2};
 use std::collections::BTreeSet;
@@ -20,18 +20,18 @@ pub(super) fn show(
     period: &mut Period,
     breakdown: &mut TrendBreakdown,
     aliases: &Aliases,
-    options: impl FnOnce(TrendBreakdown, &BTreeSet<String>) -> Vec<(String, String)>,
+    options: &[(String, String)],
 ) -> Geometry {
     let font = egui::TextStyle::Small.resolve(ui.style());
     let graph = ["Bars", "K-line"];
     let metric = ["Tokens", "Cost"];
     let axis = ["By tool", "By model"];
     let width = |labels: &[&str]| strip_width(ui, labels, &font);
-    let full_dates = ["7 days", "30 days", "90 days", "1 year", "All", "Week"];
+    let full_dates = ["7 days", "30 days", "90 days", "1 year", "All"];
     let dates = if width(&full_dates) <= ui.available_width() {
         full_dates
     } else {
-        ["7D", "30D", "90D", "1Y", "All", "Week"]
+        ["7D", "30D", "90D", "1Y", "All"]
     };
     let fixed = [
         width(&graph),
@@ -93,16 +93,7 @@ pub(super) fn show(
                     .allocate_ui_with_layout(
                         vec2(FILTER_WIDTH, HEIGHT),
                         Layout::left_to_right(Align::Center),
-                        |ui| {
-                            selection(
-                                ui,
-                                label,
-                                search,
-                                picks,
-                                Some((FILTER_WIDTH, caption)),
-                                |selected| options(*breakdown, selected),
-                            )
-                        },
+                        |ui| filter(ui, &caption, search, picks, options),
                     )
                     .response
                     .rect;
@@ -116,10 +107,7 @@ pub(super) fn show(
             Some(ExtendedRange::Last90) => 2,
             Some(ExtendedRange::Last365) => 3,
             Some(ExtendedRange::All) => 4,
-            None if *period == Period::Last7 => 0,
-            None if *period == Period::Last30 => 1,
-            None if *period == Period::Week => 5,
-            None => usize::MAX,
+            None => usize::from(*period != Period::Last7),
         };
         let (rect, next) = strip(ui, "range", dates, active, &font);
         match next {
@@ -134,10 +122,6 @@ pub(super) fn show(
             Some(2) => *extended = Some(ExtendedRange::Last90),
             Some(3) => *extended = Some(ExtendedRange::Last365),
             Some(4) => *extended = Some(ExtendedRange::All),
-            Some(5) => {
-                *period = Period::Week;
-                *extended = None;
-            }
             _ => (),
         }
         rect
@@ -169,6 +153,75 @@ pub(super) fn show(
         .inner;
     Geometry {
         groups: [graph, metric, axis, filter, range],
+    }
+}
+
+fn filter(
+    ui: &mut Ui,
+    caption: &str,
+    query: &mut String,
+    picks: &mut BTreeSet<String>,
+    options: &[(String, String)],
+) {
+    let trigger = ui.add_sized(
+        [FILTER_WIDTH, 25.0],
+        Button::selectable(!picks.is_empty(), format!("{caption} ⌄")).truncate(),
+    );
+    let opened = trigger.clicked();
+    let popup = egui::Popup::menu(&trigger)
+        .width(280.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .accessible_name("Filter trends")
+        .show(|ui| {
+            let search = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text("Search options")
+                    .margin(vec2(8.0, 6.0))
+                    .desired_width(f32::INFINITY),
+            );
+            if opened {
+                search.request_focus();
+            }
+            let needle = query.trim().to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(235.0)
+                .show(ui, |ui| {
+                    let mut found = false;
+                    for (label, value) in options {
+                        if !label.to_lowercase().contains(&needle)
+                            && !value.to_lowercase().contains(&needle)
+                        {
+                            continue;
+                        }
+                        found = true;
+                        let mut set = picks.contains(value);
+                        if ui.checkbox(&mut set, label).changed() {
+                            if set {
+                                picks.insert(value.clone());
+                            } else {
+                                picks.remove(value);
+                            }
+                        }
+                    }
+                    if !found {
+                        ui.small("No matching entries");
+                    }
+                });
+            ui.horizontal(|ui| {
+                let clear = ui.add_enabled(!picks.is_empty(), Button::new("Clear selection"));
+                if clear.clicked() {
+                    picks.clear();
+                    search.request_focus();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+        });
+    if popup.is_none() {
+        query.clear();
     }
 }
 
@@ -218,22 +271,20 @@ fn strip<const N: usize>(
                 for (index, label) in labels.into_iter().enumerate() {
                     let button = ui
                         .push_id((id, index), |ui| {
-                            let response = ui.add_sized(
-                                [measured[index] * scale, HEIGHT - 6.0],
-                                Button::selectable(
-                                    active == index,
-                                    RichText::new(label).font(font.clone()),
-                                )
+                            let selected = active == index;
+                            let alpha = if selected { 1.0 } else { 0.62 };
+                            let text = RichText::new(label)
+                                .font(font.clone())
+                                .color(tint.gamma_multiply(alpha));
+                            let mut button = Button::selectable(selected, text)
                                 .frame_when_inactive(false)
-                                .truncate(),
-                            );
-                            if id == "range" && label == "All" {
-                                response.on_hover_text(
-                                    "All available daily history, up to 370 calendar days.",
-                                )
-                            } else {
-                                response
+                                .truncate();
+                            if selected {
+                                button = button
+                                    .fill(tint.gamma_multiply(0.11))
+                                    .stroke(Stroke::new(1.0, tint.gamma_multiply(0.13)));
                             }
+                            ui.add_sized([measured[index] * scale, HEIGHT - 6.0], button)
                         })
                         .inner;
                     if button.clicked() {
@@ -285,14 +336,7 @@ mod tests {
                 ..RawInput::default()
             },
             |ui| {
-                geometry = Some(show(
-                    controls,
-                    ui,
-                    period,
-                    axis,
-                    &Aliases::default(),
-                    |_, _| Vec::new(),
-                ));
+                geometry = Some(show(controls, ui, period, axis, &Aliases::default(), &[]));
             },
         );
         output.textures_delta.clear();
@@ -381,8 +425,7 @@ mod tests {
             &mut axis,
             Some(click(narrow.groups[4], 0.94)),
         );
-        assert_eq!(period, Period::Week);
-        assert!(controls.extended.is_none());
+        assert_eq!(controls.extended, Some(ExtendedRange::All));
         assert!(controls.pricing);
         assert_eq!(axis, TrendBreakdown::Model);
     }

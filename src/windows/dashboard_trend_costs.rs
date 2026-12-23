@@ -5,7 +5,6 @@ use super::{Aliases, ChartDay, ModelChart, TrendBreakdown, data_card, history_da
 use crate::desktop_locale::{self, Language};
 use crate::desktop_look;
 use crate::desktop_ui::compact_tokens;
-use crate::hub::history::dashboard::trends::TrendAmount;
 use crate::usage::{ModelReport, ModelUsage, OTHER_MODELS, Tool};
 use chrono::NaiveDate;
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -16,16 +15,6 @@ struct Usage {
     usd: f64,
     tokens: u128,
     unpriced: u128,
-}
-
-impl From<TrendAmount> for Usage {
-    fn from(value: TrendAmount) -> Self {
-        Self {
-            usd: value.usd,
-            tokens: value.tokens,
-            unpriced: value.unpriced,
-        }
-    }
 }
 
 impl Usage {
@@ -74,19 +63,6 @@ fn group_overflow(series: &mut BTreeMap<&str, Usage>, named: &[(&str, Color32)])
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub(super) struct LedgerPresentation {
-    pub complete_days: usize,
-    pub usd: f64,
-    pub rows: BTreeMap<NaiveDate, LedgerDay>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub(super) struct LedgerDay {
-    pub tokens: Option<u128>,
-    pub usd: Option<f64>,
-}
-
 pub(super) fn draw(
     ui: &mut Ui,
     days: &[ChartDay],
@@ -94,25 +70,18 @@ pub(super) fn draw(
     models: Option<&ModelChart<'_>>,
     controls: &Controls,
     breakdown: TrendBreakdown,
-    display: (&Aliases, currency::Display, bool),
-) -> Option<LedgerPresentation> {
+    display: (&Aliases, currency::Display),
+) {
     let by_model = breakdown == TrendBreakdown::Model;
     let prices = priced_days(days, Some(reports), models, controls, by_model);
     data_card(ui, |ui| {
-        price_panel(
-            ui,
-            &prices,
-            models,
-            controls.graph,
-            by_model,
-            (display.0, display.1),
-        )
+        price_panel(ui, &prices, models, controls.graph, by_model, display)
     });
     ui.add_space(8.0);
-    render_ledger(ui, days, &prices, models, controls, by_model, display)
+    render_ledger(ui, days, &prices, models, controls, by_model, display);
 }
 
-pub(super) fn price_panel(
+fn price_panel(
     ui: &mut Ui,
     prices: &[Day<'_>],
     models: Option<&ModelChart<'_>>,
@@ -170,70 +139,7 @@ pub(super) fn price_panel(
     }
 }
 
-pub(super) fn scoped_prices<'a>(
-    points: &[super::dashboard_trends::scoped::Point<'a>],
-    chart: &ModelChart<'_>,
-    by_model: bool,
-) -> Vec<Day<'a>> {
-    points
-        .iter()
-        .map(|point| {
-            let mut by_series: BTreeMap<_, _> = point
-                .series
-                .iter()
-                .map(|(&key, &amount)| (key, amount.into()))
-                .collect();
-            if by_model {
-                group_overflow(&mut by_series, &chart.legend);
-            }
-            Day {
-                date: point.date,
-                usage: point.amount.map(Usage::from),
-                by_series,
-                activity: point.recorded,
-            }
-        })
-        .collect()
-}
-
-pub(super) fn scoped_ledger(
-    ui: &mut Ui,
-    points: &[super::dashboard_trends::scoped::Point<'_>],
-    prices: &[Day<'_>],
-    by_model: bool,
-    display: (&Aliases, currency::Display, bool, bool),
-) -> Option<LedgerPresentation> {
-    let (aliases, currency, filtered, benchmark) = display;
-    let accounting: Vec<_> = points
-        .iter()
-        .map(|point| {
-            let amount = point.amount?;
-            let lead = point
-                .series
-                .iter()
-                .filter(|(_, row)| row.tokens > 0)
-                .max_by_key(|(_, row)| row.tokens)
-                .map(|(&name, _)| {
-                    if by_model {
-                        model_label(aliases, name)
-                    } else {
-                        name
-                    }
-                });
-            Some((amount.tokens, lead))
-        })
-        .collect();
-    draw_accounting(
-        ui,
-        prices,
-        &accounting,
-        by_model,
-        filtered,
-        (currency, benchmark),
-    )
-}
-
-pub(super) fn priced_days<'a>(
+fn priced_days<'a>(
     days: &[ChartDay],
     reports: Option<&'a BTreeMap<NaiveDate, ModelReport>>,
     models: Option<&'a ModelChart<'a>>,
@@ -269,16 +175,16 @@ pub(super) fn priced_days<'a>(
         .collect()
 }
 
-pub(super) fn render_ledger(
+fn render_ledger(
     ui: &mut Ui,
     days: &[ChartDay],
     prices: &[Day<'_>],
     models: Option<&ModelChart<'_>>,
     controls: &Controls,
     by_model: bool,
-    display: (&Aliases, currency::Display, bool),
-) -> Option<LedgerPresentation> {
-    let (aliases, currency, record_chart) = display;
+    display: (&Aliases, currency::Display),
+) {
+    let (aliases, currency) = display;
     let accounting: Vec<_> = days
         .iter()
         .enumerate()
@@ -314,27 +220,8 @@ pub(super) fn render_ledger(
     } else {
         !controls.tools.is_empty()
     };
-    draw_accounting(
-        ui,
-        prices,
-        &accounting,
-        by_model,
-        filtered,
-        (currency, record_chart),
-    )
-}
-
-fn draw_accounting(
-    ui: &mut Ui,
-    prices: &[Day<'_>],
-    accounting: &[Option<(u128, Option<&str>)>],
-    by_model: bool,
-    filtered: bool,
-    display: (currency::Display, bool),
-) -> Option<LedgerPresentation> {
-    let (currency, record_chart) = display;
     let empty_selection = filtered
-        && !prices.iter().zip(accounting).any(|(day, row)| {
+        && !prices.iter().zip(&accounting).any(|(day, row)| {
             day.activity
                 && (row.is_some_and(|(tokens, _)| tokens > 0)
                     || day
@@ -348,31 +235,8 @@ fn draw_accounting(
         .filter(|&index| !empty_selection && prices[index].activity)
         .collect();
     data_card(ui, |ui| {
-        ledger(ui, prices, accounting, &recorded, by_model, currency)
+        ledger(ui, prices, &accounting, &recorded, by_model, currency)
     });
-    record_chart.then(|| {
-        let mut result = LedgerPresentation {
-            complete_days: 0,
-            usd: 0.0,
-            rows: BTreeMap::new(),
-        };
-        for &index in &recorded {
-            let day = &prices[index];
-            let accounting = accounting[index];
-            if let Some(usd) = day.complete_cost() {
-                result.complete_days += 1;
-                result.usd += usd;
-            }
-            result.rows.insert(
-                day.date,
-                LedgerDay {
-                    tokens: accounting.map(|(count, _)| count),
-                    usd: day.usage.as_ref().and_then(Usage::cost),
-                },
-            );
-        }
-        result
-    })
 }
 
 fn price_day<'a>(

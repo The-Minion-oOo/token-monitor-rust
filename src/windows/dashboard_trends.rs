@@ -2,7 +2,7 @@ use super::appearance::Palette;
 use super::{
     Aliases, BarMode, BenchmarkEvent, ChartDay, ModelChart, Period, TrayApp, TrendBreakdown,
     activity::ActivityView, appearance::ToolRows, chart_days, currency, daily_bars,
-    dashboard_trend_costs, data_card, data_card_frame, emit_benchmark, history_date, range_totals,
+    dashboard_trend_costs, data_card, emit_benchmark, history_date, range_totals,
     show_range_summary,
 };
 use crate::desktop_locale;
@@ -12,8 +12,14 @@ use crate::usage::{ByTool, DetailView, ModelTrends, Tool};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
+mod panel;
+#[cfg(test)]
+mod panel_tests;
 pub(super) mod scoped;
 mod toolbar;
 
@@ -108,7 +114,7 @@ impl Controls {
         ui.horizontal_wrapped(|ui| {
             self.chart_controls(ui, breakdown);
             let (axis, search, picks) = self.series_filter(*breakdown);
-            selection(ui, axis, search, picks, None, |selected| {
+            selection(ui, axis, search, picks, |selected| {
                 local_options(*breakdown, days, chart, aliases, selected)
             });
         });
@@ -226,7 +232,6 @@ fn selection(
     label: &str,
     query: &mut String,
     picks: &mut BTreeSet<String>,
-    trigger: Option<(f32, String)>,
     choices: impl FnOnce(&BTreeSet<String>) -> Vec<(String, String)>,
 ) {
     let caption = if picks.is_empty() {
@@ -234,7 +239,7 @@ fn selection(
     } else {
         format!("{} selected", picks.len())
     };
-    let body = |ui: &mut Ui| {
+    ui.menu_button(caption, |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(query).hint_text(format!("Search {label}")));
             if ui.button("Clear").clicked() {
@@ -262,18 +267,7 @@ fn selection(
                     }
                 }
             });
-    };
-    if let Some((width, label)) = trigger {
-        let response = ui.add_sized(
-            [width, 25.0],
-            egui::Button::new(format!("{label} ⌄")).truncate(),
-        );
-        egui::Popup::menu(&response)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(body);
-    } else {
-        ui.menu_button(caption, body);
-    }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -665,7 +659,7 @@ pub(super) struct Presentation {
     models: BTreeSet<String>,
     days: usize,
     tokens: BTreeMap<String, u128>,
-    ledger: Option<dashboard_trend_costs::LedgerPresentation>,
+    ledger: panel::LedgerPresentation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -695,6 +689,10 @@ pub(super) struct View {
     reported_presentation: Option<Presentation>,
     reported_scoped: Option<scoped::Evidence>,
     reported_toolbar: Option<toolbar::Geometry>,
+    panel: Option<panel::Panel>,
+    /// The series picked in the legend.
+    solo: Option<String>,
+    page: usize,
 }
 
 impl Default for View {
@@ -708,6 +706,9 @@ impl Default for View {
             reported_presentation: None,
             reported_scoped: None,
             reported_toolbar: None,
+            panel: None,
+            solo: None,
+            page: 0,
         }
     }
 }
@@ -718,7 +719,7 @@ impl View {
         ui: &mut Ui,
         aliases: &Aliases,
         benchmark: bool,
-        options: impl FnOnce(TrendBreakdown, &BTreeSet<String>) -> Vec<(String, String)>,
+        options: &[(String, String)],
     ) {
         let width = ui.available_width();
         let geometry = toolbar::show(
@@ -743,6 +744,7 @@ impl View {
     pub(super) fn scope_changed(&mut self) {
         self.reported_presentation = None;
         self.reported_scoped = None;
+        self.page = 0;
     }
 
     pub(super) fn query(&self) -> Query {
@@ -787,56 +789,6 @@ impl View {
         }
     }
 
-    fn presentation(&self, frame: &Frame, chart: Option<&ModelChart<'_>>) -> Option<Presentation> {
-        if self.controls.extended.is_some() && frame.extended_status.is_some()
-            || self.controls.pricing && frame.model_report.as_ref()?.pricing.is_none()
-        {
-            return None;
-        }
-        let mut tokens = BTreeMap::<String, u128>::new();
-        match self.breakdown {
-            TrendBreakdown::Tool => {
-                for counts in frame.days.iter().filter_map(|day| day.tokens) {
-                    for (tool, count) in Tool::ALL.into_iter().zip(counts) {
-                        if count != 0
-                            && (self.controls.tools.is_empty()
-                                || self.controls.tools.contains(tool.id()))
-                        {
-                            *tokens.entry(tool.name().to_owned()).or_default() += u128::from(count);
-                        }
-                    }
-                }
-            }
-            TrendBreakdown::Model => {
-                let chart = chart?;
-                for index in 0..frame.days.len() {
-                    if !chart.incomplete_on_day(index) {
-                        for (model, count) in chart.models(index) {
-                            *tokens.entry(model.to_owned()).or_default() += count;
-                        }
-                    }
-                }
-            }
-        }
-        Some(Presentation {
-            query: TrendRangeEvidence {
-                period: self.period,
-                extended_days: self.controls.extended.map(ExtendedRange::days),
-                by_model: self.breakdown == TrendBreakdown::Model,
-                candles: self.controls.graph == Graph::Candles,
-                pricing: self.controls.pricing,
-            },
-            tools: Tool::ALL
-                .into_iter()
-                .filter(|tool| self.controls.tools.contains(tool.id()))
-                .collect(),
-            models: self.controls.models.clone(),
-            days: frame.days.len(),
-            tokens,
-            ledger: None,
-        })
-    }
-
     pub(super) fn draw(
         &mut self,
         ui: &mut Ui,
@@ -845,7 +797,7 @@ impl View {
         separate: bool,
     ) {
         if separate {
-            self.draw_separate_local(ui, frame, benchmark);
+            self.draw_window(ui, frame.map(panel::Input::Local), benchmark);
             return;
         }
         self.controls.dates(ui, &mut self.period);
@@ -914,7 +866,7 @@ impl View {
                             displayed_chart,
                             &self.controls,
                             self.breakdown,
-                            (&frame.aliases, frame.currency, false),
+                            (&frame.aliases, frame.currency),
                         );
                     } else if problem.is_none() {
                         ui.label("Reading daily cost…");
@@ -998,131 +950,16 @@ impl View {
             }
         }
     }
-
-    fn draw_separate_local(&mut self, ui: &mut Ui, frame: Option<&Frame>, benchmark: bool) {
-        let current = self.query();
-        let frame = frame.filter(|frame| frame.query == current);
-        let days = frame.map_or(&[][..], |frame| frame.days.as_slice());
-        let model_report = frame.and_then(|frame| frame.model_report.as_deref());
-        let palette = Palette::workspace(ui);
-        let chart = model_report
-            .filter(|_| current.breakdown == TrendBreakdown::Model)
-            .map(|report| ModelChart::new(days, report, palette));
-        let no_aliases = Aliases::default();
-        let aliases = frame.map_or(&no_aliases, |frame| &frame.aliases);
-        egui::ScrollArea::vertical()
-            .id_salt("dashboard-trends")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut card = data_card_frame(ui).begin(ui);
-                let inside = &mut card.content_ui;
-                inside.set_min_width(inside.available_width());
-                self.separate_toolbar(inside, aliases, benchmark, |axis, selected| {
-                    local_options(axis, days, chart.as_ref(), aliases, selected)
-                });
-                inside.add_space(8.0);
-                let Some(frame) = frame.filter(|_| self.query() == current) else {
-                    inside.small("Reading daily usage…");
-                    card.end(ui);
-                    return;
-                };
-                if let Some(error) = frame.history_error {
-                    inside.label(error);
-                }
-                if let Some(status) = frame.extended_status.filter(|_| current.extended.is_some()) {
-                    inside.label(status);
-                }
-                if days.is_empty() {
-                    inside.label("No recorded daily history.");
-                    card.end(ui);
-                    return;
-                }
-                let by_model = self.breakdown == TrendBreakdown::Model;
-                let filtered_chart = chart
-                    .as_ref()
-                    .filter(|_| !self.controls.models.is_empty())
-                    .map(|chart| chart.filtered(&self.controls.models, palette));
-                let visible_chart = filtered_chart.as_ref().or(chart.as_ref());
-                let reports = model_report.and_then(|report| report.pricing.as_ref());
-                let prices = dashboard_trend_costs::priced_days(
-                    days,
-                    reports,
-                    visible_chart,
-                    &self.controls,
-                    by_model,
-                );
-                let mut filtered_days = Vec::new();
-                let mut draw_mode = None;
-                let mut plot_days = days;
-                let cost_error = model_report.and_then(|report| report.pricing_error);
-                if self.controls.pricing {
-                    if let Some(error) = cost_error.or(frame.model_error) {
-                        inside.label(error);
-                    }
-                    if reports.is_some() {
-                        dashboard_trend_costs::price_panel(
-                            inside,
-                            &prices,
-                            visible_chart,
-                            self.controls.graph,
-                            by_model,
-                            (aliases, frame.currency),
-                        );
-                    } else if cost_error.or(frame.model_error).is_none() {
-                        inside.label("Reading daily cost…");
-                    }
-                } else {
-                    if by_model {
-                        draw_mode = visible_chart.map(|chart| BarMode::Model(chart, aliases));
-                        if let Some(error) = frame.model_error.or(if draw_mode.is_none() {
-                            Some("Reading daily model usage…")
-                        } else {
-                            None
-                        }) {
-                            inside.label(error);
-                        }
-                    } else {
-                        if !self.controls.tools.is_empty() {
-                            filtered_days.extend_from_slice(days);
-                            filter_tools(&mut filtered_days, &self.controls.tools);
-                            plot_days = &filtered_days;
-                        }
-                        draw_mode = Some(BarMode::Tool);
-                    }
-                    if let Some(mode) = draw_mode {
-                        self.controls.plot(inside, plot_days, mode);
-                    }
-                }
-                card.end(ui);
-                ui.add_space(8.0);
-                let ledger = dashboard_trend_costs::render_ledger(
-                    ui,
-                    days,
-                    &prices,
-                    visible_chart,
-                    &self.controls,
-                    by_model,
-                    (aliases, frame.currency, benchmark),
-                );
-                if let Some(mode) = draw_mode {
-                    exact_counts(ui, plot_days, mode);
-                }
-                if benchmark && let Some(mut presentation) = self.presentation(frame, visible_chart)
-                {
-                    presentation.ledger = ledger;
-                    if self.reported_presentation.as_ref() != Some(&presentation) {
-                        self.reported_presentation = Some(presentation.clone());
-                        emit_benchmark(BenchmarkEvent::SeparateTrends { presentation });
-                    }
-                }
-            });
-    }
 }
 
 pub(super) struct Frame {
     pub query: Query,
+    /// Names this frame, so the page can tell when to prepare it again.
+    stamp: u64,
     today: NaiveDate,
     days: Vec<ChartDay>,
+    /// The day before the range, for the oldest row's change.
+    before: Option<Box<ChartDay>>,
     history_error: Option<&'static str>,
     extended_status: Option<&'static str>,
     model_report: Option<Arc<ModelTrends>>,
@@ -1136,8 +973,10 @@ impl PartialEq for Frame {
     fn eq(&self, other: &Self) -> bool {
         let Self {
             query,
+            stamp: _,
             today,
             days,
+            before,
             history_error,
             extended_status,
             model_report,
@@ -1149,6 +988,7 @@ impl PartialEq for Frame {
         self.query == *query
             && self.today == *today
             && self.days == *days
+            && self.before == *before
             && self.history_error == *history_error
             && self.extended_status == *extended_status
             && super::dashboard::same_report(&self.model_report, model_report)
@@ -1177,15 +1017,31 @@ impl TrayApp {
         } else {
             chart_days(query.period, today, history, self.snapshot.as_ref())
         };
+        // All already starts at the first day with usage.
+        let before = days
+            .first()
+            .filter(|_| query.extended != Some(ExtendedRange::All))
+            .and_then(|day| day.date.pred_opt())
+            .map(|date| {
+                let saved = query
+                    .extended
+                    .and_then(|_| activity.retained_history(today))
+                    .or(history);
+                let tokens = super::saved_tokens(saved, date);
+                Box::new(ChartDay { date, tokens })
+            });
         let model_start = if query.extended.is_some() {
             crate::calendar::activity_start(today)
         } else {
             crate::history::window_start(today)
         };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Frame {
             query,
+            stamp: NEXT.fetch_add(1, Ordering::Relaxed),
             today,
             days,
+            before,
             history_error: self.history_error.or(self.message),
             extended_status: activity.trend_status(today),
             model_report: model_report
@@ -1202,68 +1058,6 @@ impl TrayApp {
 #[cfg(test)]
 mod window_tests {
     use super::*;
-    use crate::usage::core_counts;
-
-    #[test]
-    fn model_filter_evidence_keeps_unattributed_days_unavailable() {
-        let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
-        let report = ModelTrends {
-            first: day,
-            through: day,
-            days: BTreeMap::from([(
-                day,
-                BTreeMap::from([(Tool::Codex, BTreeMap::from([("example-model".into(), 30)]))]),
-            )]),
-            pricing: None,
-            pricing_error: Some("The scanner returned unreadable prices."),
-        };
-        let query = Query {
-            breakdown: TrendBreakdown::Model,
-            ..Query::default()
-        };
-        let mut view = View::default();
-        view.set_query(query);
-        view.controls.models.insert("example-model".into());
-        let profile = tempfile::tempdir().unwrap();
-        let frame = Frame {
-            query,
-            today: day,
-            days: vec![ChartDay {
-                date: day,
-                tokens: Some(core_counts(40, 0)),
-            }],
-            history_error: None,
-            extended_status: None,
-            model_report: Some(Arc::new(report)),
-            model_error: None,
-            aliases: Aliases::default(),
-            currency: currency::Settings::open(profile.path()).display(),
-            tool_rows: ToolRows::default(),
-        };
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let palette = Palette::workspace(ui);
-            let original =
-                ModelChart::new(&frame.days, frame.model_report.as_deref().unwrap(), palette);
-            assert_eq!(
-                BarMode::Model(&original, &frame.aliases).day_total(0, &frame.days[0]),
-                Some(40)
-            );
-            let selected = original.filtered(&view.controls.models, palette);
-            assert!(
-                BarMode::Model(&selected, &frame.aliases)
-                    .day_total(0, &frame.days[0])
-                    .is_none()
-            );
-            let result = view.presentation(&frame, Some(&selected)).unwrap();
-            assert!(result.tokens.is_empty());
-            view.controls.models.clear();
-            view.draw(ui, Some(&frame), true, true);
-            let presented = view.reported_presentation.as_ref().unwrap();
-            assert!(presented.ledger.as_ref().unwrap().rows[&day].usd.is_none());
-        });
-        output.textures_delta.clear();
-    }
 
     #[test]
     fn resetting_collection_keeps_the_widget_range_and_breakdown() {
