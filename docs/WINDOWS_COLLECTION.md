@@ -1,6 +1,6 @@
 # Collection and retention on Windows
 
-Open **Settings → Collection → Sources and export**. Choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Click **Save collection** to apply the change while Windows is running. Both tools still read their default locations. Each extra folder includes its subfolders.
+Open **Settings → Collection → Sources and export**. Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose Codex or Claude Code, paste the full path to an extra log folder, and click **Add folder**. Both tools still read their default locations. Each extra folder includes its subfolders.
 
 ![Current Collection section and source controls.](assets/windows-settings-collection.jpg)
 
@@ -8,7 +8,17 @@ Open **Settings → Collection → Sources and export**. Choose Codex or Claude 
 
 **Live watch** picks up file changes and also checks every five minutes. **Smart** checks for activity at ten-minute intervals and skips scans when its file watches report no changes. Choose **Every 5, 15, or 30 minutes** for timed collection. **Refresh** still works in every mode.
 
-**Preserve deleted session usage** is on by default. The active archive keeps up to 400 calendar days of observed usage. Turning the switch off skips that archive, so the activity calendar and date ranges use counts from the available logs. The existing archive stays on disk and is available again when the switch is turned back on. Each set of source folders and time zone has its own archive. Switching folders leaves the previous set’s archive available if you switch back.
+**Trend scan interval** sets how often the daily history behind This Month and the trend views is scanned again. It can be 5, 10, 15, 30, or 60 minutes and starts at 15. Today still follows the collection frequency.
+
+**Start scan** under **Full scan** reads Today, the daily history, This Month, and All Time again. The button stays off until every report is in, then the line below it says whether the scan finished.
+
+**Preserve deleted session usage** is on by default. The active archive keeps up to 400 calendar days of observed usage. Turning the switch off skips that archive, so the activity calendar and date ranges use counts from the available logs. The existing archive stays on disk and is available again when the switch is turned back on. After the Sessions view has loaded, Collection also shows how many sessions exist only in the archive. Each set of source folders and time zone has its own archive. Switching folders leaves the previous set’s archive available if you switch back.
+
+**Clear retained data** asks for confirmation, stops collection, deletes the saved days for every set of folders and time zone, and starts collection again. Settings, source logs, renamed copies of damaged days, and any other files in those folders stay in place. If a file can’t be deleted, the app still deletes the rest and says that some data may already be gone. Usage still in the logs comes back with the next scan.
+
+**Scan tools inside WSL** reads the running WSL distributions and is off by default.
+
+If the saved settings can’t be read when the app starts, Collection uses the defaults and leaves the file alone. The next change tries the file again. If it opens, the app loads your saved settings and asks you to make the change again. If its contents are damaged, the app keeps it beside the new file as `collection.unreadable-1.json`. AI Tool Limits and the export schedule work the same way.
 
 ## Compare with Javis
 

@@ -1,19 +1,24 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Entry, Kind, Origin},
-    currency, emit_benchmark, profile_json,
+    collection_settings::note,
+    currency, emit_benchmark, limit_settings, profile_json,
 };
 use crate::usage::Tool;
 use chrono::{Datelike, Local, Months, NaiveDate};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 mod schedule;
 use schedule::{RenewalMove, Schedule};
 
 const MAX_PLANS: usize = 64;
 pub(super) const MAX_PRICE: u64 = 999_999_999;
+const DELETE_CONFIRMATION: Duration = Duration::from_secs(4);
+/// A second click this soon belongs to a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,12 +111,43 @@ impl Plan {
         self.first_charge <= today && self.coverage_end().is_none_or(|end| end > today)
     }
 
-    fn label(&self) -> String {
+    fn title(&self, ctx: &egui::Context) -> String {
+        let account = limit_settings::account_label(ctx, &self.account);
+        format!("{} · {account}", self.tool.name())
+    }
+
+    fn label(&self, ctx: &egui::Context) -> String {
+        let title = self.title(ctx);
         if self.name.is_empty() {
-            format!("{} · {}", self.tool.name(), self.account)
+            title
         } else {
-            format!("{} · {} · {}", self.tool.name(), self.account, self.name)
+            let name = limit_settings::account_label(ctx, &self.name);
+            format!("{title} · {name}")
         }
+    }
+
+    /// The plan, its price and the next date, as in "Plus · $20.00 USD / mo · renews 2026-03-31".
+    fn details(&self, ctx: &egui::Context, today: NaiveDate) -> String {
+        let price = currency::recorded_price(&self.currency, self.hundredths);
+        let unit = match self.interval {
+            Interval::Month => "mo",
+            Interval::Year => "yr",
+        };
+        let every = match self.count {
+            1 => unit.to_owned(),
+            count => format!("{count} {unit}"),
+        };
+        let mut parts = Vec::new();
+        if !self.name.is_empty() {
+            parts.push(limit_settings::account_label(ctx, &self.name).into_owned());
+        }
+        parts.push(format!("{price} / {every}"));
+        if let Some(renewal) = self.renewal(today) {
+            parts.push(format!("renews {renewal}"));
+        } else if let Some(end) = self.coverage_end() {
+            parts.push(format!("ends {end}"));
+        }
+        parts.join(" · ")
     }
 }
 
@@ -182,7 +218,7 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    fn new(today: NaiveDate) -> Self {
+    fn new() -> Self {
         Self {
             tool: Tool::Codex,
             account: String::new(),
@@ -191,7 +227,7 @@ impl Draft {
             price: String::new(),
             interval: Interval::Month,
             count: 1,
-            first_charge: today.to_string(),
+            first_charge: String::new(),
             auto_renew: true,
             custom_date: String::new(),
             renewal_move: RenewalMove::Reanchor,
@@ -227,21 +263,23 @@ impl Draft {
     fn plan(&self, today: NaiveDate) -> Result<Plan, &'static str> {
         let digits = currency::price_digits(&self.currency).ok_or("Choose a billing currency.")?;
         let hundredths = price(&self.price, digits).ok_or(if digits == 0 {
-            "Enter a positive whole-unit price."
+            "Enter a whole-number amount for this currency."
         } else {
-            "Enter a positive price with up to two decimal places."
+            "Enter the amount you pay, with up to two decimal places."
         })?;
-        let first_charge = date(&self.first_charge)
-            .filter(|date| *date <= today)
-            .ok_or("Enter a first charge date on or before today (YYYY-MM-DD).")?;
+        let first_charge =
+            date(&self.first_charge).ok_or("Enter the date of the first charge as YYYY-MM-DD.")?;
+        if first_charge > today {
+            return Err("That date is in the future. Enter the date it actually happened.");
+        }
         let custom_date = if self.custom_date.trim().is_empty() {
             None
         } else {
-            Some(
-                date(&self.custom_date)
-                    .filter(|&date| date > first_charge)
-                    .ok_or("Enter a date after the first charge (YYYY-MM-DD).")?,
-            )
+            let date = date(&self.custom_date).ok_or("Enter the date as YYYY-MM-DD.")?;
+            if date <= first_charge {
+                return Err("That date has to fall after the first charge.");
+            }
+            Some(date)
         };
         let plan = Plan {
             tool: self.tool,
@@ -261,48 +299,67 @@ impl Draft {
             },
         };
         if !plan.valid() {
-            return Err("Enter an account label and a billing interval from 1 to 24.");
+            return Err("Enter an account and an interval from 1 to 24.");
         }
         Ok(plan)
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        egui::ComboBox::from_label("Provider")
-            .selected_text(self.tool.name())
-            .show_ui(ui, |ui| {
-                for tool in [Tool::Codex, Tool::Claude] {
-                    ui.selectable_value(&mut self.tool, tool, tool.name());
-                }
-            });
-        text(ui, "Account label", &mut self.account, 64);
-        text(ui, "Plan name (optional)", &mut self.name, 64);
-        text(ui, "Charge per billing period", &mut self.price, 32);
-        egui::ComboBox::from_label("Billing currency")
-            .selected_text(self.currency.as_str())
-            .show_ui(ui, |ui| {
-                for code in currency::codes() {
-                    ui.selectable_value(&mut self.currency, code.into(), code);
-                }
-            });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Bill every");
-            ui.add(egui::DragValue::new(&mut self.count).range(1..=24));
-            ui.selectable_value(&mut self.interval, Interval::Month, "Months");
-            ui.selectable_value(&mut self.interval, Interval::Year, "Years");
+            let label = ui.label("Provider");
+            egui::ComboBox::from_id_salt("subscription-provider")
+                .selected_text(self.tool.name())
+                .show_ui(ui, |ui| {
+                    for tool in [Tool::Codex, Tool::Claude] {
+                        ui.selectable_value(&mut self.tool, tool, tool.name());
+                    }
+                })
+                .response
+                .labelled_by(label.id);
         });
-        text(ui, "First charge (YYYY-MM-DD)", &mut self.first_charge, 10);
-        if ui
-            .checkbox(&mut self.auto_renew, "Automatically renews")
-            .changed()
-        {
+        text(ui, "Account", &mut self.account, 64);
+        hinted(ui, "Plan name", &mut self.name, 64, "optional, e.g. Plus");
+        hinted(ui, "Amount", &mut self.price, 32, "0.00");
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Currency");
+            egui::ComboBox::from_id_salt("subscription-currency")
+                .selected_text(self.currency.as_str())
+                .show_ui(ui, |ui| {
+                    for code in currency::codes() {
+                        ui.selectable_value(&mut self.currency, code.into(), code);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Interval");
+            ui.add(egui::DragValue::new(&mut self.count).range(1..=24))
+                .labelled_by(label.id);
+            ui.selectable_value(&mut self.interval, Interval::Month, "Month");
+            ui.selectable_value(&mut self.interval, Interval::Year, "Year");
+        });
+        hinted(ui, "First charge", &mut self.first_charge, 10, "YYYY-MM-DD");
+        note(
+            ui,
+            "The date money first left your account. A free trial start does not count.",
+        );
+        if ui.checkbox(&mut self.auto_renew, "Auto-renews").changed() {
             self.custom_date.clear();
         }
-        let label = if self.auto_renew {
-            "Moved renewal date (optional)"
+        let (label, help) = if self.auto_renew {
+            (
+                "Next charge",
+                "Leave empty to work it out from the first charge. Set it only when a trial, plan change or promotion shifted the date once.",
+            )
         } else {
-            "End date (optional)"
+            (
+                "Valid until",
+                "The day the plan runs out. Leave empty for one period after the first charge.",
+            )
         };
-        text(ui, label, &mut self.custom_date, 10);
+        hinted(ui, label, &mut self.custom_date, 10, "YYYY-MM-DD");
+        note(ui, help);
         if self.auto_renew && !self.custom_date.trim().is_empty() {
             let mut reanchor = self.renewal_move == RenewalMove::Reanchor;
             if ui
@@ -320,9 +377,17 @@ impl Draft {
 }
 
 pub(super) fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
+    hinted(ui, name, value, length, "");
+}
+
+fn hinted(ui: &mut Ui, name: &str, value: &mut String, length: usize, hint: &str) {
     let label = ui.label(name);
-    ui.add(egui::TextEdit::singleline(value).char_limit(length))
-        .labelled_by(label.id);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .char_limit(length)
+            .hint_text(hint),
+    )
+    .labelled_by(label.id);
 }
 
 #[derive(Serialize)]
@@ -340,6 +405,8 @@ pub(super) struct Subscriptions {
     readable: bool,
     editor: Option<(Option<usize>, Draft)>,
     remove: Option<usize>,
+    /// The row in Settings whose delete button waits for a second click.
+    armed: Option<(usize, Instant)>,
     owner: Option<egui::ViewportId>,
     message: Option<&'static str>,
     reload_needed: bool,
@@ -358,6 +425,7 @@ impl Subscriptions {
             readable,
             editor: None,
             remove: None,
+            armed: None,
             owner: None,
             message: (!readable).then_some("Could not read the saved subscriptions."),
             reload_needed: !readable,
@@ -396,6 +464,7 @@ impl Subscriptions {
         }
         profile_json::write(&self.path, &plans).map_err(|_| "Could not save the subscriptions.")?;
         self.plans = plans;
+        self.armed = None;
         Ok(())
     }
 
@@ -406,7 +475,7 @@ impl Subscriptions {
                 && existing.tool == plan.tool
                 && existing.account.eq_ignore_ascii_case(&plan.account)
         }) {
-            return Err("That provider and account already have a saved plan.");
+            return Err("This account already has a record. Edit that one instead.");
         }
         let mut plans = self.plans.clone();
         if let Some(index) = index {
@@ -575,26 +644,7 @@ impl Subscriptions {
                 |amount| format!("Monthly equivalent  {amount}"),
             ));
         }
-        if let Some(message) = self.message {
-            ui.label(message);
-        }
-        if self.reload_needed
-            && can_edit
-            && self.editor.is_none()
-            && self.remove.is_none()
-            && ui.button("Reload saved subscriptions").clicked()
-        {
-            match Self::read(&self.path) {
-                Ok(plans) => {
-                    self.plans = plans;
-                    self.readable = true;
-                    self.reload_needed = false;
-                    self.message = None;
-                    super::billing::repaint(ui.ctx());
-                }
-                Err(_) => self.message = Some("Could not read the saved subscriptions."),
-            }
-        }
+        self.problem_ui(ui, can_edit);
         if self.editor.is_none()
             && ui
                 .add_enabled(
@@ -603,20 +653,18 @@ impl Subscriptions {
                 )
                 .clicked()
         {
-            self.owner = Some(viewport);
-            self.editor = Some((None, Draft::new(today)));
-            self.remove = None;
-            self.message = None;
+            self.edit(viewport, None);
         }
+        let mut edit = None;
         egui::ScrollArea::vertical()
             .id_salt("subscriptions")
             .show(ui, |ui| {
                 if self.plans.is_empty() && self.editor.is_none() && self.readable {
-                    ui.label("No subscriptions saved.");
+                    ui.label("No subscriptions yet");
                 }
                 for (index, plan) in self.plans.iter().enumerate() {
                     ui.separator();
-                    ui.label(plan.label());
+                    ui.label(plan.label(ui.ctx()));
                     let value = currency::recorded_price(&plan.currency, plan.hundredths);
                     ui.label(format!(
                         "{value} every {} {}",
@@ -639,10 +687,7 @@ impl Subscriptions {
                                 .add_enabled(can_edit, egui::Button::new("Edit"))
                                 .clicked()
                             {
-                                self.owner = Some(viewport);
-                                self.editor = Some((Some(index), Draft::from_plan(plan)));
-                                self.remove = None;
-                                self.message = None;
+                                edit = Some(index);
                             }
                             if ui
                                 .add_enabled(can_edit, egui::Button::new("Remove"))
@@ -656,15 +701,13 @@ impl Subscriptions {
                     });
                 }
             });
+        if edit.is_some() {
+            self.edit(viewport, edit);
+        }
         if self.owner == Some(viewport) {
             self.dialogs(ui);
-            if self.editor.is_none() && self.remove.is_none() {
-                self.owner = None;
-            }
         }
-        if self.owner != owner {
-            super::billing::repaint(ui.ctx());
-        }
+        self.release(ui.ctx(), owner);
         if std::mem::take(&mut self.benchmark_pending) {
             let rows = self
                 .plans
@@ -685,7 +728,218 @@ impl Subscriptions {
         }
     }
 
+    fn problem_ui(&mut self, ui: &mut Ui, can_edit: bool) {
+        if let Some(message) = self.message {
+            ui.label(message);
+        }
+        if self.reload_needed
+            && can_edit
+            && self.editor.is_none()
+            && self.remove.is_none()
+            && ui.button("Reload saved subscriptions").clicked()
+        {
+            match Self::read(&self.path) {
+                Ok(plans) => {
+                    self.plans = plans;
+                    self.armed = None;
+                    self.readable = true;
+                    self.reload_needed = false;
+                    self.message = None;
+                    super::billing::repaint(ui.ctx());
+                }
+                Err(_) => self.message = Some("Could not read the saved subscriptions."),
+            }
+        }
+    }
+
+    /// Opens the editor for a saved plan, or for a new one.
+    fn edit(&mut self, viewport: egui::ViewportId, index: Option<usize>) {
+        let draft = index
+            .and_then(|index| self.plans.get(index))
+            .map_or_else(Draft::new, Draft::from_plan);
+        self.owner = Some(viewport);
+        self.editor = Some((index, draft));
+        self.remove = None;
+        self.message = None;
+    }
+
+    /// Lets the other window edit once nothing is open here.
+    fn release(&mut self, ctx: &egui::Context, previous: Option<egui::ViewportId>) {
+        if self.owner == Some(ctx.viewport_id()) && self.editor.is_none() && self.remove.is_none() {
+            self.owner = None;
+        }
+        if self.owner != previous {
+            super::billing::repaint(ctx);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.readable && self.plans.is_empty()
+    }
+
+    pub(super) fn active_count(&self) -> usize {
+        let today = self.today();
+        self.plans.iter().filter(|plan| plan.active(today)).count()
+    }
+
+    /// The saved plans as rows in Settings, with the editor under the row it belongs to.
+    pub(super) fn settings_rows(&mut self, ui: &mut Ui) {
+        let viewport = ui.ctx().viewport_id();
+        let owner = self.owner;
+        let can_edit = owner.is_none_or(|owner| owner == viewport);
+        if !can_edit {
+            note(ui, "An edit is open in the other window.");
+        }
+        if self.editor.is_none() {
+            self.problem_ui(ui, can_edit);
+        }
+        self.armed = self
+            .armed
+            .filter(|(_, since)| since.elapsed() < DELETE_CONFIRMATION);
+        if self.armed.is_some() {
+            ui.ctx().request_repaint_after(DELETE_CONFIRMATION);
+        }
+        let today = self.today();
+        let mut edit = None;
+        let mut delete = None;
+        for index in 0..self.plans.len() {
+            let editing = matches!(self.editor, Some((Some(open), _)) if open == index);
+            let armed = self.armed.is_some_and(|(row, _)| row == index);
+            ui.push_id(index, |ui| {
+                let plan = &self.plans[index];
+                ui.label(plan.title(ui.ctx()));
+                note(ui, plan.details(ui.ctx(), today));
+                ui.add_enabled_ui(can_edit, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(if editing { "Cancel" } else { "Edit" }).clicked() {
+                            edit = Some(index);
+                        }
+                        let label = if armed {
+                            "Click again to delete"
+                        } else {
+                            "Delete"
+                        };
+                        if ui.button(label).clicked() {
+                            delete = Some(index);
+                        }
+                    });
+                });
+                if editing {
+                    self.inline_editor(ui);
+                }
+            });
+            ui.separator();
+        }
+        if let Some(index) = edit {
+            if matches!(self.editor, Some((Some(open), _)) if open == index) {
+                self.cancel_edit();
+            } else {
+                self.edit(viewport, edit);
+            }
+        }
+        if let Some(index) = delete {
+            match self.armed {
+                Some((row, since)) if row == index => {
+                    if since.elapsed() >= DOUBLE_CLICK {
+                        self.armed = None;
+                        self.delete_row(index);
+                        super::billing::repaint(ui.ctx());
+                    }
+                }
+                _ => {
+                    self.armed = Some((index, Instant::now()));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        self.release(ui.ctx(), owner);
+    }
+
+    fn delete_row(&mut self, index: usize) {
+        self.message = self.delete(index).err();
+        if self.message.is_none()
+            && let Some((Some(open), _)) = &mut self.editor
+        {
+            if *open == index {
+                self.editor = None;
+            } else if *open > index {
+                *open -= 1;
+            }
+        }
+    }
+
+    /// The button that opens and closes the editor for a new plan in Settings.
+    pub(super) fn settings_add(&mut self, ui: &mut Ui) {
+        let viewport = ui.ctx().viewport_id();
+        let owner = self.owner;
+        let can_edit = self.readable && owner.is_none_or(|owner| owner == viewport);
+        let adding = matches!(self.editor, Some((None, _)));
+        let button = egui::Button::new("Add subscription").selected(adding);
+        if ui.add_enabled(can_edit, button).clicked() {
+            if adding {
+                self.cancel_edit();
+            } else {
+                self.edit(viewport, None);
+            }
+        }
+        if can_edit && matches!(self.editor, Some((None, _))) {
+            self.inline_editor(ui);
+        }
+        self.release(ui.ctx(), owner);
+    }
+
+    fn inline_editor(&mut self, ui: &mut Ui) {
+        let Some((index, mut draft)) = self.editor.take() else {
+            return;
+        };
+        let (save, cancel) = ui
+            .group(|ui| {
+                draft.ui(ui);
+                if let Some(message) = self.message {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+                ui.horizontal(|ui| {
+                    let save = ui.button(save_label(index)).clicked();
+                    (save, index.is_some() && ui.button("Cancel").clicked())
+                })
+                .inner
+            })
+            .inner;
+        self.finish_edit(ui.ctx(), index, draft, save, cancel);
+    }
+
+    fn finish_edit(
+        &mut self,
+        ctx: &egui::Context,
+        index: Option<usize>,
+        draft: Draft,
+        save: bool,
+        cancel: bool,
+    ) {
+        if save {
+            self.message = self.save(index, &draft).err();
+            super::billing::repaint(ctx);
+        }
+        if cancel {
+            self.cancel_edit();
+        } else if !save || self.message.is_some() {
+            self.editor = Some((index, draft));
+        }
+    }
+
+    fn cancel_edit(&mut self) {
+        self.editor = None;
+        if !self.reload_needed {
+            self.message = None;
+        }
+    }
+
+    pub(super) fn form_open(&self, viewport: egui::ViewportId) -> bool {
+        self.owner == Some(viewport) && self.editor.is_some()
+    }
+
     pub(super) fn close_dialogs(&mut self, viewport: egui::ViewportId) -> bool {
+        self.armed = None;
         if self.owner != Some(viewport) {
             return false;
         }
@@ -712,26 +966,20 @@ impl Subscriptions {
                     }
                     ui.horizontal(|ui| {
                         (
-                            ui.button("Save subscription").clicked(),
+                            ui.button(save_label(index)).clicked(),
                             ui.button("Cancel").clicked(),
                         )
                     })
                     .inner
                 });
             let (save, cancel) = response.inner;
-            if save {
-                self.message = self.save(index, &draft).err();
-                super::billing::repaint(ui.ctx());
-            }
-            if !cancel && (!save || self.message.is_some()) {
-                self.editor = Some((index, draft));
-            }
+            self.finish_edit(ui.ctx(), index, draft, save, cancel);
         } else if let Some(index) = self.remove {
             let response =
                 egui::Modal::new(egui::Id::unique("subscription-remove")).show(ui.ctx(), |ui| {
                     ui.label(format!(
                         "Remove the saved plan for {}?",
-                        self.plans[index].label()
+                        self.plans[index].label(ui.ctx())
                     ));
                     ui.horizontal(|ui| {
                         (
@@ -750,6 +998,14 @@ impl Subscriptions {
                 self.remove = None;
             }
         }
+    }
+}
+
+fn save_label(index: Option<usize>) -> &'static str {
+    if index.is_some() {
+        "Update subscription"
+    } else {
+        "Save subscription"
     }
 }
 
@@ -779,7 +1035,7 @@ mod tests {
     #[test]
     fn a_legacy_one_off_replaces_the_nearest_renewal_but_keeps_the_later_anchor() {
         let feb = date("2026-02-28").unwrap();
-        let mut draft = Draft::new(feb);
+        let mut draft = Draft::new();
         draft.first_charge = "2025-01-31".to_owned();
         draft.custom_date = "2026-02-25".to_owned();
         draft.renewal_move = RenewalMove::OneOff;
@@ -799,5 +1055,111 @@ mod tests {
         let stopped = draft.plan(feb).unwrap();
         assert_eq!(stopped.renewal(feb), None);
         assert!(!stopped.active(feb));
+    }
+
+    fn draft(account: &str, price: &str) -> Draft {
+        Draft {
+            account: account.into(),
+            price: price.into(),
+            first_charge: "2026-01-31".into(),
+            ..Draft::new()
+        }
+    }
+
+    fn accounts(plans: &Subscriptions) -> Vec<(&str, u64)> {
+        plans
+            .plans
+            .iter()
+            .map(|plan| (plan.account.as_str(), plan.hundredths))
+            .collect()
+    }
+
+    #[test]
+    fn settings_edit_one_plan_and_delete_on_the_second_click() {
+        use super::super::collection_settings::tests::frame;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut plans = Subscriptions::open(root.path());
+        plans.save(None, &draft("Personal", "20")).unwrap();
+        plans.save(None, &draft("Work", "100")).unwrap();
+        plans.save(None, &draft("Old", "5")).unwrap();
+        let click = |plans: &mut Subscriptions, name: &str| {
+            frame(Some(name), |ui| {
+                plans.settings_rows(ui);
+                plans.settings_add(ui);
+            });
+        };
+
+        click(&mut plans, "Edit");
+        plans.editor.as_mut().unwrap().1.price = "0".into();
+        click(&mut plans, "Update subscription");
+        assert!(plans.editor.is_some() && plans.message.is_some());
+        plans.editor.as_mut().unwrap().1.price = "25".into();
+        click(&mut plans, "Update subscription");
+        assert!(plans.editor.is_none() && plans.owner.is_none());
+        let edited = [("Personal", 2500), ("Work", 10_000), ("Old", 500)];
+        assert_eq!(accounts(&Subscriptions::open(root.path())), edited);
+
+        let wait = |plans: &mut Subscriptions, time| {
+            let (row, _) = plans.armed.unwrap();
+            plans.armed = Some((row, Instant::now().checked_sub(time).unwrap()));
+        };
+        assert!(!plans.form_open(egui::ViewportId::ROOT));
+        plans.edit(egui::ViewportId::ROOT, Some(1));
+        assert!(plans.form_open(egui::ViewportId::ROOT));
+        click(&mut plans, "Delete");
+        // The second half of a double-click does not delete, however slowly this test draws.
+        plans.armed = Some((0, Instant::now() + DOUBLE_CLICK));
+        click(&mut plans, "Click again to delete");
+        assert_eq!(accounts(&plans), edited);
+        wait(&mut plans, DOUBLE_CLICK);
+        click(&mut plans, "Click again to delete");
+        assert_eq!(accounts(&Subscriptions::open(root.path())), edited[1..]);
+        // The open editor follows its plan to the new position.
+        assert!(matches!(plans.editor, Some((Some(0), _))));
+        click(&mut plans, "Cancel");
+        assert!(plans.editor.is_none() && plans.owner.is_none());
+
+        click(&mut plans, "Delete");
+        wait(&mut plans, DELETE_CONFIRMATION);
+        click(&mut plans, "Delete");
+        assert_eq!(accounts(&plans).len(), 2);
+
+        // Removing a plan elsewhere moves the rows, so the button starts over.
+        assert!(plans.armed.is_some());
+        plans.delete(0).unwrap();
+        assert!(plans.armed.is_none());
+        click(&mut plans, "Delete");
+        profile_json::write(&plans.path, &Vec::<Plan>::new()).unwrap();
+        plans.reload_needed = true;
+        click(&mut plans, "Reload saved subscriptions");
+        assert!(plans.armed.is_none() && plans.plans.is_empty());
+    }
+
+    #[test]
+    fn a_row_shows_the_plan_price_and_next_date() {
+        let today = date("2026-02-10").unwrap();
+        let mut draft = draft("Personal", "20");
+        let ctx = egui::Context::default();
+        let details = |draft: &Draft| draft.plan(today).unwrap().details(&ctx, today);
+        assert_eq!(details(&draft), "$20.00 USD / mo · renews 2026-02-28");
+        draft.name = "Plus".into();
+        draft.count = 3;
+        draft.auto_renew = false;
+        assert_eq!(
+            details(&draft),
+            "Plus · $20.00 USD / 3 mo · ends 2026-04-30"
+        );
+        limit_settings::tests::mask(&ctx);
+        draft.name = "first.last@example.com".into();
+        assert!(details(&draft).starts_with("f***t@example.com · $20.00"));
+        let label = draft.plan(today).unwrap().label(&ctx);
+        assert_eq!(label, "Codex · Personal · f***t@example.com");
+        draft.first_charge = "2026-02-11".into();
+        assert!(
+            draft
+                .plan(today)
+                .is_err_and(|error| error.contains("future"))
+        );
     }
 }

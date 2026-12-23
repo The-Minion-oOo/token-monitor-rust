@@ -1,7 +1,7 @@
 use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
     chrome::{Chrome, WindowMode},
-    currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
+    currency, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings, profile_json,
     settings_rows::{card, choices, hero, menu, note, surface, switch_row},
     surface::Rect,
 };
@@ -146,6 +146,7 @@ impl Layout {
         usage: RangeUsage<'_>,
         currency: currency::Display,
         quota: impl Iterator<Item = Window>,
+        show_used: bool,
     ) -> Vec<String> {
         let mut rows = Vec::new();
         if self.shows_usage() {
@@ -179,7 +180,7 @@ impl Layout {
         if self.quota {
             let mut row = String::from("Codex quota (local)");
             for window in quota {
-                let _ = write!(row, " · {}", window.remaining_label());
+                let _ = write!(row, " · {}", window.label(show_used));
             }
             if row == "Codex quota (local)" {
                 row.push_str(" · Unavailable");
@@ -724,7 +725,12 @@ impl Surface {
         } else {
             usage.range(layout.period, None)
         };
-        let rows = layout.readouts(usage, currency, windows.into_iter().flatten());
+        let rows = layout.readouts(
+            usage,
+            currency,
+            windows.into_iter().flatten(),
+            limit_settings::show_used(ctx),
+        );
         self.set_readouts(rows, ctx)
     }
 
@@ -1192,7 +1198,12 @@ mod tests {
         let settings = currency::Settings::open(Path::new("nonexistent-benchmark-profile"));
         let display = settings.display();
         let rows = |totals, pricing| {
-            layout.readouts(RangeUsage { totals, pricing }, display, std::iter::empty())
+            layout.readouts(
+                RangeUsage { totals, pricing },
+                display,
+                std::iter::empty(),
+                false,
+            )
         };
         assert_eq!(
             rows(None, None),

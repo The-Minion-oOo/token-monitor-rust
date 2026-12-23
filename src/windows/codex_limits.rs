@@ -1,10 +1,11 @@
 pub(super) mod accounts;
+pub(super) mod burn_rate;
 pub(super) mod claude;
 pub(super) mod history;
 mod rpc;
 
 use super::appearance::Palette;
-use super::{BenchmarkEvent, emit_benchmark, home, proxy};
+use super::{BenchmarkEvent, emit_benchmark, home, limit_settings, proxy};
 use crate::desktop_plugins::QuotaReading;
 use crate::usage::Tool;
 use accounts::{Action, Choice, Profiles};
@@ -15,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
@@ -43,6 +45,11 @@ pub(super) struct Limits {
     home: PathBuf,
     history: Arc<Mutex<PathBuf>>,
     state: State,
+    settings: limit_settings::Saved,
+    /// A timed read that keeps the last reading on screen until it finishes.
+    polling: Option<Request>,
+    attempted: Option<Instant>,
+    burn: burn_rate::BurnRate,
     accounts: Option<Profiles>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
@@ -74,7 +81,12 @@ pub(super) enum Source {
 }
 
 impl Limits {
-    pub fn new(source: Source, home: PathBuf, history: PathBuf) -> Self {
+    pub fn new(
+        source: Source,
+        home: PathBuf,
+        history: PathBuf,
+        settings: limit_settings::Saved,
+    ) -> Self {
         let accounts = (source == Source::Codex).then(|| {
             Profiles::open(
                 history.with_file_name("codex-quota-profiles.json"),
@@ -92,6 +104,10 @@ impl Limits {
             home,
             history: Arc::new(Mutex::new(history)),
             state: State::Idle,
+            settings,
+            polling: None,
+            attempted: None,
+            burn: Default::default(),
             accounts,
             proxy,
             switching: None,
@@ -102,6 +118,9 @@ impl Limits {
 
     pub fn close(&mut self) {
         self.state = State::Idle;
+        self.polling = None;
+        self.attempted = None;
+        self.burn = Default::default();
         self.switching = None;
         if let Some(accounts) = &mut self.accounts {
             accounts.cancel();
@@ -109,17 +128,71 @@ impl Limits {
         self.reported = None;
     }
 
-    pub fn refresh(&mut self, ctx: &Context) {
-        if matches!(self.state, State::Reading(_)) || self.switching.is_some() {
+    pub fn configure(&mut self, settings: limit_settings::Saved) {
+        self.settings = settings;
+        if !self.enabled() {
+            self.close();
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        match self.source {
+            Source::Codex => self.settings.codex,
+            Source::Claude => self.settings.claude,
+        }
+    }
+
+    /// Reads the limits again once the refresh interval has passed.
+    pub fn refresh_when_due(&mut self, ctx: &Context) {
+        let Some(attempted) = self.attempted else {
+            return;
+        };
+        if self.polling.is_some()
+            || self.switching.is_some()
+            || matches!(self.state, State::Reading(_))
+        {
             return;
         }
+        let interval = if self.settings.adaptive {
+            self.burn.interval()
+        } else {
+            self.settings.interval()
+        };
+        if let Some(wait) = interval
+            .checked_sub(attempted.elapsed())
+            .filter(|wait| !wait.is_zero())
+        {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        match self.read_current(ctx) {
+            Ok(request) => self.polling = Some(request),
+            Err(error) => self.state = State::Failed(error),
+        }
+    }
+
+    pub fn refresh(&mut self, ctx: &Context) {
+        if !self.enabled() || matches!(self.state, State::Reading(_)) || self.switching.is_some() {
+            return;
+        }
+        let request = match self.polling.take() {
+            Some(request) => Ok(request),
+            None => self.read_current(ctx),
+        };
+        self.state = match request {
+            Ok(request) => State::Reading(request),
+            Err(error) => State::Failed(error),
+        };
+    }
+
+    fn read_current(&mut self, ctx: &Context) -> Result<Request, rpc::Error> {
+        self.attempted = Some(Instant::now());
         if self
             .accounts
             .as_ref()
             .is_some_and(|accounts| !accounts.readable())
         {
-            self.state = State::Failed(rpc::Error::ProfileSettings);
-            return;
+            return Err(rpc::Error::ProfileSettings);
         }
         let (home, expected, local_only) = self.accounts.as_ref().map_or_else(
             || (self.home.clone(), None, false),
@@ -134,10 +207,7 @@ impl Limits {
                 )
             },
         );
-        self.state = match self.start(home, ReadMode::Current(expected), local_only, ctx) {
-            Ok(request) => State::Reading(request),
-            Err(error) => State::Failed(error),
-        };
+        self.start(home, ReadMode::Current(expected), local_only, ctx)
     }
 
     fn start(
@@ -210,17 +280,23 @@ impl Limits {
     }
 
     fn receive(&mut self) -> bool {
-        let State::Reading(request) = &self.state else {
-            return false;
+        let request = match (&self.state, &self.polling) {
+            (State::Reading(request), _) | (_, Some(request)) => request,
+            _ => return false,
         };
         match request.result.try_recv() {
-            Ok(Ok(reading)) => self.state = State::Loaded(reading),
+            Ok(Ok(reading)) => {
+                let snapshot = &reading.snapshot;
+                self.burn.record(snapshot.checked, &snapshot.windows);
+                self.state = State::Loaded(reading);
+            }
             Ok(Err(error)) => self.state = State::Failed(error),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.state = State::Failed(rpc::Error::Unavailable)
             }
             Err(mpsc::TryRecvError::Empty) => return false,
         }
+        self.polling = None;
         true
     }
 
@@ -254,6 +330,7 @@ impl Limits {
             return;
         };
         accounts.message = None;
+        self.polling = None;
         match self.start(home, mode, target != Choice::Default, ctx) {
             Ok(request) => {
                 self.switching = Some(Switch {
@@ -292,6 +369,7 @@ impl Limits {
                     if switching.commit {
                         match accounts.activate(switching.target, account) {
                             Ok(()) => {
+                                self.burn = Default::default();
                                 self.state = State::Loaded(reading);
                                 accounts.message = Some("Switched the Codex limits profile.");
                                 status = "active";
@@ -386,7 +464,7 @@ impl Limits {
         let State::Loaded(reading) = &self.state else {
             return None;
         };
-        if !fresh(reading.snapshot.checked, now) {
+        if !fresh(reading.snapshot.checked, now, self.max_age()) {
             return None;
         }
         reading
@@ -405,7 +483,7 @@ impl Limits {
             return None;
         };
         let snapshot = &reading.snapshot;
-        if !fresh(snapshot.checked, now) {
+        if !fresh(snapshot.checked, now, MAX_AGE) {
             return None;
         }
         let account = snapshot.account.as_ref()?.binding();
@@ -417,6 +495,16 @@ impl Limits {
             reset,
             remaining: 100.0 - session.used,
         })
+    }
+
+    /// A reading stays on screen until the next timed read has had a minute to finish.
+    fn max_age(&self) -> TimeDelta {
+        match self.source {
+            Source::Codex => TimeDelta::from_std(self.settings.interval())
+                .map_or(MAX_AGE, |interval| interval + TimeDelta::minutes(1))
+                .max(MAX_AGE),
+            Source::Claude => MAX_AGE,
+        }
     }
 
     pub(super) fn poll(&mut self, benchmark: bool) -> bool {
@@ -432,18 +520,23 @@ impl Limits {
             Source::Claude => Tool::Claude,
         });
         let now = Utc::now();
+        let max_age = self.max_age();
+        let show_used = self.settings.show_used;
         let mut rows = Vec::new();
         let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {
             let status = match &self.state {
+                State::Idle if !self.enabled() => "disabled",
                 State::Idle | State::Reading(_) => "reading",
                 State::Failed(rpc::Error::SignedOut) => "signed-out",
                 State::Failed(_) => "unavailable",
-                State::Loaded(reading) if !fresh(reading.snapshot.checked, now) => "stale",
+                State::Loaded(reading) if !fresh(reading.snapshot.checked, now, max_age) => "stale",
                 State::Loaded(reading) if reading.snapshot.windows.is_empty() && reading.snapshot.credits.is_none() => "empty",
                 State::Loaded(_) => "current",
             };
             let account_key = self.verified_presentation_key(now);
-            let account_label = account_key.and_then(|key| hub.account_label(key)).map(str::to_owned);
+            let account_label = account_key
+                .and_then(|key| hub.account_label(key))
+                .map(|label| limit_settings::account_label(ui.ctx(), label).into_owned());
             ui.horizontal(|ui| {
                 let label = match self.source {
                     Source::Codex => {
@@ -456,6 +549,7 @@ impl Limits {
                 ui.label(RichText::new(label).strong().monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match status {
+                        "disabled" => "Disabled",
                         "reading" => "Reading…",
                         "signed-out" => "Signed out",
                         "unavailable" => "Unavailable",
@@ -495,12 +589,18 @@ impl Limits {
                     let exact = format!("{time_label} {}", local_time(reading.checked));
                     let age = (now - reading.checked).num_minutes();
                     let stale = status == "stale";
-                    let updated = match (self.source, stale, age) {
+                    let mut updated = match (self.source, stale, age) {
                         (Source::Codex, false, 0) => "Updated just now".to_owned(),
                         (Source::Codex, false, 1) => "Updated 1 minute ago".to_owned(),
                         (Source::Codex, false, 2..=59) => format!("Updated {age} minutes ago"),
                         _ => exact.clone(),
                     };
+                    if self.settings.show_source && !stale {
+                        updated.push_str(match self.source {
+                            Source::Codex => " · RPC",
+                            Source::Claude => " · Local",
+                        });
+                    }
                     ui.small(RichText::new(updated).monospace().color(palette.secondary))
                         .on_hover_text(exact);
                     if stale {
@@ -512,13 +612,13 @@ impl Limits {
                         let expiry = reading.windows.iter()
                             .filter_map(|window| window.reset)
                             .filter(|&reset| reset > now)
-                            .fold(reading.checked + MAX_AGE, |end, reset| end.min(reset));
+                            .fold(reading.checked + max_age, |end, reset| end.min(reset));
                         let next_update = expiry.min(now + TimeDelta::minutes(1));
                         if let Ok(wait) = (next_update - now).to_std() {
                             ui.ctx().request_repaint_after(wait);
                         }
                         ui.add_space(6.0);
-                        show_windows(ui, &reading.windows, now, palette, benchmark.then_some(&mut rows));
+                        show_windows(ui, &reading.windows, now, show_used, palette, benchmark.then_some(&mut rows));
                         if let Some(credits) = reading.credits {
                             let label = match credits {
                                 rpc::Credits::Balance(balance) => format!("{balance} credits"),
@@ -549,7 +649,7 @@ impl Limits {
                     if let Some(key) = account_key {
                         hub.account_label_ui(ui, key);
                     }
-                    show_history(ui, record, account_label.as_deref());
+                    show_history(ui, record, account_label.as_deref(), show_used);
                     if benchmark && let Some(label) = account_label {
                         rows.push(label);
                     }
@@ -594,7 +694,7 @@ impl Limits {
     }
 }
 
-fn show_history(ui: &mut Ui, reading: &Reading, label: Option<&str>) {
+fn show_history(ui: &mut Ui, reading: &Reading, label: Option<&str>, show_used: bool) {
     let Some(account) = &reading.snapshot.account else {
         return;
     };
@@ -605,8 +705,8 @@ fn show_history(ui: &mut Ui, reading: &Reading, label: Option<&str>) {
                 for sample in samples {
                     ui.small(local_time(sample.checked));
                     for window in &sample.windows {
-                        let [range, remaining, _] = window_text(window, sample.checked);
-                        ui.label(format!("{range} · {remaining}"));
+                        let [range, amount, _] = window_text(window, sample.checked, show_used);
+                        ui.label(format!("{range} · {amount}"));
                     }
                     ui.separator();
                 }
@@ -634,18 +734,19 @@ fn show_windows(
     ui: &mut Ui,
     windows: &[rpc::Window],
     now: DateTime<Utc>,
+    show_used: bool,
     palette: Palette,
     mut recorded: Option<&mut Vec<String>>,
 ) {
     let mut show = |ui: &mut Ui, window: &rpc::Window| {
-        let [label, amount, reset] = window_text(window, now);
+        let [label, amount, reset] = window_text(window, now, show_used);
         if let Some(rows) = &mut recorded {
             rows.extend([label.clone(), amount.clone(), reset.clone()]);
         }
         let percent = window
             .reset
             .is_none_or(|reset| reset > now)
-            .then_some((100.0 - window.used) as f32 / 100.0);
+            .then_some(limit_settings::shown(window.used, show_used).0 as f32 / 100.0);
         ui.horizontal_wrapped(|ui| {
             ui.small(RichText::new(label).monospace().color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -687,8 +788,8 @@ fn show_windows(
     }
 }
 
-fn fresh(checked: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    checked <= now && now < checked + MAX_AGE
+fn fresh(checked: DateTime<Utc>, now: DateTime<Utc>, max_age: TimeDelta) -> bool {
+    checked <= now && now < checked + max_age
 }
 
 fn local_time(at: DateTime<Utc>) -> String {
@@ -722,7 +823,7 @@ pub(super) fn meter(ui: &mut Ui, value: f32, palette: Palette) {
     }
 }
 
-fn window_text(window: &rpc::Window, now: DateTime<Utc>) -> [String; 3] {
+fn window_text(window: &rpc::Window, now: DateTime<Utc>, show_used: bool) -> [String; 3] {
     let duration = crate::tray_quota::duration_label(window.minutes);
     let label = match &window.bucket {
         Some(name) => format!("{name} · {duration} window"),
@@ -733,26 +834,70 @@ fn window_text(window: &rpc::Window, now: DateTime<Utc>) -> [String; 3] {
             _ => format!("{duration} window"),
         },
     };
-    let (remaining, reset) = if window.reset.is_some_and(|reset| reset <= now) {
+    let (amount, reset) = if window.reset.is_some_and(|reset| reset <= now) {
         (
             "Awaiting a new reading".to_string(),
             "Reset time passed · Refresh to check again".to_string(),
         )
     } else {
+        let (percent, word) = limit_settings::shown(window.used, show_used);
         (
-            format!("{:.1}% left", 100.0 - window.used).replace(".0%", "%"),
+            format!("{percent:.1}% {word}").replace(".0%", "%"),
             window.reset.map_or_else(
                 || "Reset time unavailable".into(),
                 |reset| format!("Resets {}", local_time(reset)),
             ),
         )
     };
-    [label, remaining, reset]
+    [label, amount, reset]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timed_read_keeps_the_last_reading_and_a_disabled_tool_reads_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = |text: &str| {
+            std::fs::write(root.path().join("limits.json"), text).unwrap();
+            limit_settings::Settings::open(root.path()).saved()
+        };
+        let input =
+            r#"{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":4102444800}}}"#;
+        claude::record(root.path(), None, input.as_bytes(), std::io::sink()).unwrap();
+        let ctx = Context::default();
+        let mut limits = Limits::new(
+            Source::Claude,
+            root.path().into(),
+            root.path().join("history.json"),
+            settings(r#"{"refresh_minutes":1}"#),
+        );
+        let wait = |limits: &mut Limits| {
+            while !limits.poll(false) {
+                thread::yield_now();
+            }
+            assert!(matches!(limits.state, State::Loaded(_)));
+        };
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+        limits.refresh(&ctx);
+        wait(&mut limits);
+
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none());
+        limits.attempted = Instant::now().checked_sub(std::time::Duration::from_secs(61));
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_some());
+        assert!(matches!(limits.state, State::Loaded(_)));
+        wait(&mut limits);
+        assert!(limits.polling.is_none());
+
+        limits.configure(settings(r#"{"claude":false}"#));
+        limits.refresh(&ctx);
+        limits.refresh_when_due(&ctx);
+        assert!(limits.polling.is_none() && matches!(limits.state, State::Idle));
+    }
 
     #[test]
     fn hides_remaining_at_reset_and_expires_reading_at_five_minutes() {
@@ -764,16 +909,20 @@ mod tests {
             used: 0.0,
             reset: Some(reset),
         };
-        assert_eq!(window_text(&window, now)[1], "100% left");
-        assert_eq!(window_text(&window, reset)[1], "Awaiting a new reading");
+        assert_eq!(window_text(&window, now, false)[1], "100% left");
+        assert_eq!(window_text(&window, now, true)[1], "0% used");
+        assert_eq!(
+            window_text(&window, reset, false)[1],
+            "Awaiting a new reading"
+        );
         window.reset = None;
         window.used = 100.0;
         assert_eq!(
-            window_text(&window, now)[1..],
+            window_text(&window, now, false)[1..],
             ["0% left", "Reset time unavailable"]
         );
-        assert!(fresh(now, now + MAX_AGE - TimeDelta::seconds(1)));
-        assert!(!fresh(now, now + MAX_AGE));
-        assert!(!fresh(now, now - TimeDelta::seconds(1)));
+        assert!(fresh(now, now + MAX_AGE - TimeDelta::seconds(1), MAX_AGE));
+        assert!(!fresh(now, now + MAX_AGE, MAX_AGE));
+        assert!(!fresh(now, now - TimeDelta::seconds(1), MAX_AGE));
     }
 }

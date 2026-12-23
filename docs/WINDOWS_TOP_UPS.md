@@ -1,6 +1,6 @@
 # Top-ups and usage value on Windows
 
-Open **Home → Top-ups** or **Settings → Subscriptions → Open top-ups and balances**. Add a dated payment with the tool, account label and billing currency. Use **Record balance** to save an amount you observed, including zero. The ledger groups payments and observations by tool, account label and currency and shows the observation date beside the latest balance.
+Open **Home → Top-ups** or **Settings → Subscriptions → Open top-ups and balances**. Settings also lists each account with top-ups, its total this month, and the last date. **Edit top-ups** opens the ledger. Add a dated payment with the tool, account label and billing currency. Use **Record balance** to save an amount you observed, including zero. The ledger groups payments and observations by tool, account label and currency and shows the observation date beside the latest balance.
 
 Codex’s App Server can also report credits. Open **Codex limits** to see its current number of credits or **Unlimited**. Credits are displayed in provider units. Manually recorded balances appear in their original currency on the ledger.
 

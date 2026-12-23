@@ -6,6 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::io::{self, Read};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -57,6 +59,23 @@ pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, kept)
 }
 
+/// Prepares a path whose first read failed for saving. Returns the saved value when it can be read
+/// now. Moves a damaged file aside. Leaves the file alone after any other error.
+#[cfg(windows)]
+pub(crate) fn recover<T>(
+    path: &Path,
+    load: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match load(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            set_aside(path)?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// How `save` left the file.
 #[cfg(windows)]
 #[derive(Debug, Eq, PartialEq)]
@@ -97,17 +116,11 @@ pub(crate) fn save<T: Serialize>(
 ) -> io::Result<Saved<T>> {
     let mut saved = Saved::Written;
     if *unreadable && path.try_exists()? {
-        match load(path) {
-            Ok(loaded) => {
-                *unreadable = false;
-                return Ok(Saved::Loaded(loaded));
-            }
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                set_aside(path)?;
-                *unreadable = false;
-                saved = Saved::Replaced;
-            }
-            Err(error) => return Err(error),
+        let loaded = recover(path, load)?;
+        *unreadable = false;
+        match loaded {
+            Some(loaded) => return Ok(Saved::Loaded(loaded)),
+            None => saved = Saved::Replaced,
         }
     }
     write(path, value)?;
@@ -135,6 +148,49 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
+    }
+}
+
+/// Settings that are saved as soon as one of them changes.
+#[cfg(windows)]
+pub(crate) struct Stored<T> {
+    pub(crate) path: PathBuf,
+    pub(crate) value: T,
+    pub(crate) message: Option<&'static str>,
+    unreadable: bool,
+}
+
+#[cfg(windows)]
+impl<T: Default + PartialEq + Serialize> Stored<T> {
+    pub(crate) fn open(path: PathBuf, load: impl FnOnce(&Path) -> io::Result<T>) -> Self {
+        let loaded = load(&path);
+        let unreadable = loaded.is_err();
+        Self {
+            path,
+            value: loaded.unwrap_or_default(),
+            message: unreadable.then_some("Could not read the saved settings."),
+            unreadable,
+        }
+    }
+
+    /// Saves an edit and returns whether the value changed. If the first read failed and the
+    /// file opens now, its value replaces the defaults and the edit is dropped.
+    pub(crate) fn save(&mut self, next: T, load: impl FnOnce(&Path) -> io::Result<T>) -> bool {
+        if next == self.value {
+            return false;
+        }
+        let result = save(&self.path, &next, &mut self.unreadable, load);
+        let changed = result.is_ok();
+        self.message = match result {
+            Ok(saved) => {
+                let (loaded, message) = saved.outcome();
+                self.value = loaded.unwrap_or(next);
+                message
+            }
+            Err(_) if self.unreadable => Some("Could not read the saved settings. Try again."),
+            Err(_) => Some("Could not save the settings."),
+        };
+        changed
     }
 }
 

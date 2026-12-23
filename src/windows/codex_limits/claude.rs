@@ -73,7 +73,7 @@ impl DashboardQuota {
         if self.checked > now {
             return ([None; 2], (self.checked - now).to_std().ok());
         }
-        if !super::fresh(self.checked, now) {
+        if !super::fresh(self.checked, now, super::MAX_AGE) {
             return ([None; 2], None);
         }
         let mut expiry = self.checked + super::MAX_AGE;

@@ -35,6 +35,7 @@ mod home;
 mod http;
 mod hub_receiver;
 mod launch;
+mod limit_settings;
 mod model_chart;
 mod model_settings;
 mod ordered_rows;
@@ -76,8 +77,8 @@ use crate::transcripts::{Transcript, Turn, Turns, WSL_STOPPED};
 use crate::tray_quota::Observation;
 use crate::usage::{
     ByTool, ClaudeProcessSession, Collector, Config, DetailReport, DetailSurface, DetailView,
-    HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch, RecentModelReports,
-    Snapshot, Tool, Update, snapshot_totals,
+    FullScan, HOME_DEFAULT_ROWS, HomeSession, ModelReport, ModelTrends, ModelWatch,
+    RecentModelReports, Snapshot, Tool, Update, snapshot_totals,
 };
 use activity::ActivityView;
 use appearance::{Palette, TextSize, ToolRows, muted};
@@ -116,7 +117,10 @@ enum Action {
     SettingsGeneral,
     SettingsTray,
     SettingsWindow(settings::WindowSection),
-    SettingsAppearance(Option<bool>),
+    SettingsSection(settings::Section),
+    /// Opens the color groups, scrolled to Vendor Colors when true.
+    SettingsColors(bool),
+    CollectionChange(collection_settings::Change),
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
@@ -386,6 +390,9 @@ fn options() -> io::Result<Options> {
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Default::default(),
+            trend_interval: std::time::Duration::from_secs(
+                crate::collection::DEFAULT_TREND_MINUTES * 60,
+            ),
             preserve_deleted: true,
         },
         benchmark,
@@ -499,9 +506,18 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
                 "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
-                "settings-appearance" => Action::SettingsAppearance(None),
-                "settings-appearance-colors" => Action::SettingsAppearance(Some(false)),
-                "settings-appearance-vendors" => Action::SettingsAppearance(Some(true)),
+                "settings-appearance" => Action::SettingsSection(settings::Section::Appearance),
+                "settings-appearance-colors" => Action::SettingsColors(false),
+                "settings-appearance-vendors" => Action::SettingsColors(true),
+                "settings-collection" => Action::SettingsSection(settings::Section::Collection),
+                "full-scan" => Action::CollectionChange(collection_settings::Change::FullScan),
+                "clear-archive" => {
+                    Action::CollectionChange(collection_settings::Change::ClearArchive)
+                }
+                "settings-limits" => Action::SettingsSection(settings::Section::Limits),
+                "settings-subscriptions" => {
+                    Action::SettingsSection(settings::Section::Subscriptions)
+                }
                 "support-report" => Action::SupportReport,
                 "sessions" => Action::Sessions,
                 "inspect-session-activity" => Action::InspectSessionActivity,
@@ -900,6 +916,12 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    FullScan {
+        outcome: FullScan,
+    },
+    ArchiveCleared {
+        cleared: bool,
+    },
     SeparateDashboard {
         open: bool,
         minimized: bool,
@@ -2162,6 +2184,7 @@ struct TrayApp {
     startup: startup::Settings,
     quota: Option<Observation>,
     quota_enabled: bool,
+    limit_settings: limit_settings::Settings,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
     tool_limits: tool_limits::Limits,
@@ -2286,11 +2309,15 @@ impl TrayApp {
         let home_settings = home::Settings::open(&state_root);
         let model_settings = model_settings::Settings::open(&state_root, &options.config.cache);
         let currency = currency::Settings::open(&state_root);
-        let export = export::Settings::new(options.config.home.clone(), &state_root);
+        let export = export::Settings::new(&state_root);
+        let limit_settings = limit_settings::Settings::open(&state_root);
+        let limits = limit_settings.saved();
+        limit_settings::share(&ctx, limits);
         let codex_limits = codex_limits::Limits::new(
             codex_limits::Source::Codex,
             options.config.codex_home.clone(),
             options.config.state_root().join("codex-quota-history.json"),
+            limits,
         );
         let claude_limits = codex_limits::Limits::new(
             codex_limits::Source::Claude,
@@ -2299,6 +2326,7 @@ impl TrayApp {
                 .config
                 .state_root()
                 .join("claude-quota-history.json"),
+            limits,
         );
         let claude_home = options.config.claude_home.clone();
         let collection_settings = collection_settings::Settings::open(options.config);
@@ -2314,8 +2342,8 @@ impl TrayApp {
             Collector::start(collection_settings.config(), live_rate_enabled, move || {
                 wake.request_repaint_of(eframe::egui::ViewportId::ROOT)
             });
-        let quota_enabled =
-            home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled();
+        let quota_enabled = limits.codex
+            && (home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled());
         if quota_enabled {
             collector.set_tray_quota(true);
         }
@@ -2330,6 +2358,7 @@ impl TrayApp {
             startup,
             quota: None,
             quota_enabled,
+            limit_settings,
             codex_limits,
             claude_limits,
             tool_limits: tool_limits::Limits::default(),
@@ -2534,7 +2563,10 @@ impl TrayApp {
         if !visible {
             // The tray window closes whenever it loses the focus, so it keeps
             // unfinished subscription and top-up entries.
-            if self.visible && !tray_only {
+            if self.visible
+                && !tray_only
+                && !self.settings.keeps_subscription_form(self.page, self.page)
+            {
                 self.billing
                     .lock()
                     .expect("Billing")
@@ -2687,7 +2719,11 @@ impl TrayApp {
         if self.page == page && page != Page::Settings {
             return;
         }
-        if matches!(self.page, Page::Subscriptions | Page::TopUps) {
+        if matches!(
+            self.page,
+            Page::Subscriptions | Page::TopUps | Page::Settings
+        ) && !self.settings.keeps_subscription_form(self.page, page)
+        {
             self.billing
                 .lock()
                 .expect("Billing")
@@ -4033,11 +4069,21 @@ impl TrayApp {
         self.edge_dock.invalidate();
     }
 
+    fn sync_limit_settings(&mut self, ctx: &Context) {
+        let saved = self.limit_settings.saved();
+        limit_settings::share(ctx, saved);
+        self.codex_limits.configure(saved);
+        self.claude_limits.configure(saved);
+        self.sync_quota_sources();
+        self.dashboard_window.repaint(ctx);
+    }
+
     fn sync_quota_demand(&mut self) {
-        let enabled = self.home_settings.show_limits()
-            || self.tray.shows_quota()
-            || self.edge_dock.enabled()
-            || self.dashboard_window.show_limits();
+        let enabled = self.limit_settings.saved().codex
+            && (self.home_settings.show_limits()
+                || self.tray.shows_quota()
+                || self.edge_dock.enabled()
+                || self.dashboard_window.show_limits());
         if enabled != self.quota_enabled {
             self.quota_enabled = enabled;
             if !enabled {
@@ -4203,6 +4249,18 @@ impl eframe::App for TrayApp {
                     self.history_error = Some(message);
                     publish_hub |= self.hub_session_days.take().is_some();
                 }
+                Update::FullScan(outcome) => {
+                    self.collection_settings.scan_finished(outcome);
+                    if self.benchmark {
+                        emit_benchmark(BenchmarkEvent::FullScan { outcome });
+                    }
+                }
+                Update::ArchiveCleared(cleared) => {
+                    self.collection_settings.archive_cleared(cleared);
+                    if self.benchmark {
+                        emit_benchmark(BenchmarkEvent::ArchiveCleared { cleared });
+                    }
+                }
                 Update::HubSessionDays(day, rows) => {
                     self.hub_session_days = Some((day, rows));
                     publish_hub = true;
@@ -4229,6 +4287,8 @@ impl eframe::App for TrayApp {
                         }
                         match result {
                             Ok(DetailReport::Sessions(index)) => {
+                                let retained = index.rows.iter().filter(|row| row.is_retained());
+                                self.collection_settings.count_retained(retained.count());
                                 self.session_view.update(Ok(index))
                             }
                             Ok(DetailReport::Projects(report)) => {
@@ -4410,6 +4470,10 @@ impl eframe::App for TrayApp {
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
                     if self.visible && !minimized {
                         self.set_visible(ctx, false);
+                    } else if self.settings.keeps_subscription_form(self.page, self.page)
+                        && self.billing.lock().expect("Billing").plan_form_open()
+                    {
+                        self.set_visible(ctx, true);
                     } else {
                         self.open_home(ctx);
                     }
@@ -4418,19 +4482,21 @@ impl eframe::App for TrayApp {
                 Action::MoveBubble(position) => self.bubble.move_to(position),
                 Action::Reveal => self.set_visible(ctx, true),
                 Action::PreviewBubble(bounds) => self.preview_from_bubble(ctx, bounds),
+                Action::CollectionChange(change) => self.change_collection(change, ctx),
                 Action::Settings
                 | Action::SettingsGeneral
                 | Action::SettingsTray
-                | Action::SettingsAppearance(_)
+                | Action::SettingsColors(_)
+                | Action::SettingsSection(_)
                 | Action::SettingsWindow(_) => {
-                    if let Action::SettingsWindow(section) = action {
-                        self.settings.open_window(section);
-                    }
-                    if let Action::SettingsAppearance(colors) = action {
-                        self.settings.open_appearance();
-                        if let Some(vendors) = colors {
+                    match action {
+                        Action::SettingsWindow(section) => self.settings.open_window(section),
+                        Action::SettingsSection(section) => self.settings.open(section),
+                        Action::SettingsColors(vendors) => {
+                            self.settings.open(settings::Section::Appearance);
                             self.appearance.show_colors(vendors);
                         }
+                        _ => {}
                     }
                     if matches!(action, Action::SettingsGeneral) {
                         self.settings.open_general();
@@ -4738,7 +4804,7 @@ impl eframe::App for TrayApp {
                 Action::DashboardLimitsOrder(preferred) => self
                     .dashboard_window
                     .set_limit_provider_order(ctx, preferred),
-                Action::DashboardLimitsRestartCollector => self.restart_collection(ctx),
+                Action::DashboardLimitsRestartCollector => self.restart_collection(ctx, false),
                 Action::DashboardRibbon(grouping) => {
                     self.dashboard_window.set_ribbon_grouping(ctx, grouping);
                 }
@@ -4886,7 +4952,14 @@ impl eframe::App for TrayApp {
             );
         }
         self.sync_detail_visibility(ctx);
-        self.dashboard_window.sync_claude_limits(ctx);
+        self.dashboard_window
+            .sync_claude_limits(ctx, self.limit_settings.saved().claude);
+        if !self.quitting
+            && self.view_visible(ctx)
+            && let Some(limits) = self.limits(self.page)
+        {
+            limits.refresh_when_due(ctx);
+        }
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
                 self.report_hidden = false;

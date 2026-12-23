@@ -1,6 +1,6 @@
 # WSL usage on Windows
 
-Open **Settings → Collection** and turn on **Collect usage from running WSL distributions**. The setting starts off. Collection checks the running distribution list and looks for supported log paths in `/root` and under `/home`. It includes those paths in the same scan as the Windows files. Docker’s internal distributions are excluded. [WSL file access](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop) · [Supported file paths](../src/usage/wsl.rs)
+Open **Settings → Collection → Sources and export** and turn on **Scan tools inside WSL**. The setting starts off. Collection checks the running distribution list and looks for supported log paths in `/root` and under `/home`. It includes those paths in the same scan as the Windows files. Docker’s internal distributions are excluded. [WSL file access](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop) · [Supported file paths](../src/usage/wsl.rs)
 
 ## Hermes SQLite export
 

@@ -5,7 +5,7 @@ mod native;
 use super::{
     Action,
     appearance::{Palette, TextSize},
-    compact_tokens, currency, dispatch, format_tokens, ordered_rows, profile_json,
+    compact_tokens, currency, dispatch, format_tokens, limit_settings, ordered_rows, profile_json,
     settings_rows::{card, choices, hero, menu, surface, switch_row},
     snapshot_totals,
     surface::{Display, Rect, displays},
@@ -443,7 +443,7 @@ impl Dock {
                     ui.label("No recent local quota reading.");
                 }
                 for window in windows {
-                    ui.label(window.remaining_label());
+                    ui.label(window.label(limit_settings::show_used(ui.ctx())));
                 }
             });
         }
@@ -547,14 +547,15 @@ impl Dock {
             cards[0].push("Usage unavailable".into());
             cards[1].push("Sessions unavailable".into());
         }
+        let show_used = limit_settings::show_used(ctx);
         let mut lowest: Option<f64> = None;
         for window in windows.into_iter().flatten() {
             let remaining = 100.0 - window.used_percent;
             lowest = Some(lowest.map_or(remaining, |old| old.min(remaining)));
-            cards[2].push(window.remaining_label());
+            cards[2].push(window.label(show_used));
         }
         if let Some(lowest) = lowest {
-            rail[2] = format!("{lowest:.0}%");
+            rail[2] = format!("{:.0}%", if show_used { 100.0 - lowest } else { lowest });
         } else {
             cards[2].push("No recent local quota reading".into());
         }

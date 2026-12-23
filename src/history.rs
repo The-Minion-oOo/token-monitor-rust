@@ -9,12 +9,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+const ARCHIVE_PREFIX: &str = "history-v1-";
+const LOCK_FILE: &str = "write.lock";
+const TODAY_FILE: &str = "today.json";
+const STAGING_FILE: &str = "pending.tmp";
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RETAIN_DAYS: u64 = 400;
 const RETAINED_SESSIONS_LIMIT: usize = 50_000;
@@ -424,6 +429,81 @@ pub(crate) struct RetainedSessions {
     pub limited: bool,
 }
 
+fn lock(dir: &Path) -> io::Result<File> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_FILE))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(lock)
+}
+
+/// Deletes the saved days of every source set and time zone under `root`. Copies of damaged
+/// days and files this app did not write stay. The caller stops its own writer first.
+/// Returns the first error after trying every file.
+pub fn clear(root: &Path) -> io::Result<()> {
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    for_each_entry(root, |folder| {
+        if !is_archive(&folder.file_name()) || !folder.file_type()?.is_dir() {
+            return Ok(());
+        }
+        let _lock = lock(&folder.path())?;
+        for_each_entry(&folder.path(), |file| {
+            if is_archive_file(&file.file_name()) && file.file_type()?.is_file() {
+                fs::remove_file(file.path())?;
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Visits every entry even after one fails, then returns the first error.
+fn for_each_entry(
+    dir: &Path,
+    mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut result = Ok(());
+    for entry in fs::read_dir(dir)? {
+        match entry {
+            Ok(entry) => result = result.and(visit(entry)),
+            // Listing further would return the same error again.
+            Err(error) => return result.and(Err(error)),
+        }
+    }
+    result
+}
+
+fn is_archive(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(ARCHIVE_PREFIX))
+        .is_some_and(|hash| {
+            u64::from_str_radix(hash, 16).is_ok_and(|value| format!("{value:016x}") == hash)
+        })
+}
+
+fn is_archive_file(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        [TODAY_FILE, STAGING_FILE].contains(&name)
+            || name.strip_suffix(".json").is_some_and(|day| {
+                day.parse::<NaiveDate>()
+                    .is_ok_and(|date| date.to_string() == day)
+            })
+    })
+}
+
 pub struct Store {
     dir: PathBuf,
     scope: Scope,
@@ -446,7 +526,7 @@ impl Store {
                 (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
             });
         Self {
-            dir: root.join(format!("history-v1-{hash:016x}")),
+            dir: root.join(format!("{ARCHIVE_PREFIX}{hash:016x}")),
             scope: Scope {
                 source_key: source_key.into(),
                 timezone: timezone.into(),
@@ -533,23 +613,7 @@ impl Store {
 
     fn lock(&self) -> io::Result<File> {
         fs::create_dir_all(&self.dir)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.dir.join("write.lock"))?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(lock)
+        lock(&self.dir)
     }
 
     // Caller owns the scope lock. A crash can leave a staging file, which the
@@ -584,7 +648,7 @@ impl Store {
         if bytes.len() as u64 > FILE_LIMIT {
             return Err(invalid());
         }
-        let staging = self.dir.join("pending.tmp");
+        let staging = self.dir.join(STAGING_FILE);
         let mut file = File::create(&staging)?;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -596,7 +660,7 @@ impl Store {
         if self.live.is_some() {
             return None;
         }
-        let saved: Today<Snapshot> = self.read(&self.dir.join("today.json")).ok()?;
+        let saved: Today<Snapshot> = self.read(&self.dir.join(TODAY_FILE)).ok()?;
         let snapshot = saved.snapshot;
         if saved.scanner_key != scanner_key || snapshot.day != day {
             return None;
@@ -622,7 +686,7 @@ impl Store {
         }
         let _lock = self.lock()?;
         self.write(
-            &self.dir.join("today.json"),
+            &self.dir.join(TODAY_FILE),
             &self.encode(Today {
                 snapshot,
                 scanner_key: scanner_key.into(),
@@ -1516,6 +1580,91 @@ mod tests {
         assert_eq!(kept("2026-12-10.unreadable-1.json"), b"");
         assert!(!store.day_path(yesterday.day).exists());
         assert!(store.retained_sessions(today.day, &[], || false).limited);
+    }
+
+    #[test]
+    fn clearing_removes_every_archive_and_leaves_other_files() {
+        let temp = Fixture::new();
+        clear(&temp.0.join("missing")).unwrap();
+        let day = "2026-07-04".parse().unwrap();
+        let usage = snapshot("2026-07-04", &[(Tool::Codex, Some("gone"), 7)]);
+        let mut stores = [
+            temp.store(),
+            Store::new(&temp.0, "other roots", "America/Chicago"),
+        ];
+        for store in &mut stores {
+            store.record(&usage).unwrap();
+            store.save_today(&usage, "key").unwrap();
+        }
+        let folder = stores[0].dir.clone();
+        let copy = temp.0.join(format!(
+            "{} - Copy",
+            folder.file_name().unwrap().to_str().unwrap()
+        ));
+        let linked = temp.0.join("elsewhere");
+        for other in [&copy, &linked] {
+            fs::create_dir(other).unwrap();
+        }
+        let link = temp.0.join(format!("{ARCHIVE_PREFIX}{:016x}", 1));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &linked])
+            .output()
+            .unwrap();
+        assert!(made.status.success() && link.is_dir());
+        fs::write(folder.join(STAGING_FILE), "{").unwrap();
+        let kept = [
+            temp.0.join("collection.json"),
+            folder.join("2026-07-03.unreadable-1.json"),
+            folder.join("2026-7-4.json"),
+            folder.join("notes.txt"),
+            copy.join("2026-07-04.json"),
+            linked.join("2026-07-04.json"),
+        ];
+        for path in &kept {
+            fs::write(path, "{}").unwrap();
+        }
+        clear(&temp.0).unwrap();
+        for path in &kept {
+            assert!(path.is_file(), "{}", path.display());
+        }
+        assert!(!folder.join(STAGING_FILE).exists() && !folder.join(TODAY_FILE).exists());
+        for store in &mut stores {
+            assert!(store.history(day).days.is_empty());
+            assert!(store.load_today(day, "key").is_none());
+        }
+        // The next scan starts a new archive in the same place.
+        stores[0].record(&usage).unwrap();
+        assert_eq!(temp.store().history(day).days.len(), 1);
+        fs::remove_dir(link).unwrap();
+    }
+
+    #[test]
+    fn clearing_continues_past_a_locked_file_and_reports_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = Fixture::new();
+        let mut stores = [
+            temp.store(),
+            Store::new(&temp.0, "other roots", "America/Chicago"),
+        ];
+        let days = ["2026-07-03", "2026-07-04", "2026-07-05"];
+        for store in &mut stores {
+            for day in days {
+                let usage = snapshot(day, &[(Tool::Codex, Some("gone"), 7)]);
+                store.record(&usage).unwrap();
+            }
+        }
+        let paths = days.map(|day| stores.each_ref().map(|s| s.day_path(day.parse().unwrap())));
+        let locks = paths[0]
+            .each_ref()
+            .map(|path| File::options().read(true).share_mode(0).open(path).unwrap());
+        assert!(clear(&temp.0).is_err());
+        assert!(paths[0].iter().all(|path| path.exists()));
+        assert!(paths[1..].iter().flatten().all(|path| !path.exists()));
+        drop(locks);
+        clear(&temp.0).unwrap();
+        assert!(!paths[0].iter().any(|path| path.exists()));
     }
 
     #[test]

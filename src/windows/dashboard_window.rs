@@ -789,8 +789,14 @@ impl Window {
         self.preferences.show_limits && self.local_overview_period().is_some()
     }
 
-    pub(super) fn sync_claude_limits(&mut self, ctx: &Context) {
-        let active = self.show_limits();
+    pub(super) fn repaint(&self, ctx: &Context) {
+        if self.reading() {
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    pub(super) fn sync_claude_limits(&mut self, ctx: &Context, enabled: bool) {
+        let active = enabled && self.show_limits();
         let current = self.claude_source.sync(ctx, active);
         let mut content = self.content.lock().expect("Dashboard content");
         if content.claude_quota != current {

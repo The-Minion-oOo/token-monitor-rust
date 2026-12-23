@@ -2,7 +2,7 @@ pub(super) mod claude_source;
 
 use super::appearance::Palette;
 use super::codex_limits::claude::DashboardQuota;
-use super::{BenchmarkEvent, emit_benchmark, home};
+use super::{BenchmarkEvent, emit_benchmark, home, limit_settings};
 use crate::desktop_locale::{self, Text};
 use crate::tray_quota::Observation;
 use crate::usage::Tool;
@@ -182,6 +182,7 @@ impl Panel {
         let visible = preferences.show_limits;
         let claude_rows = claude.filter(|_| visible).map_or([None, None], |quota| {
             let now = Utc::now();
+            let show_used = limit_settings::show_used(ui.ctx());
             let (windows, next) = quota.current(now);
             if let Some(wait) = next {
                 ui.ctx()
@@ -189,7 +190,13 @@ impl Panel {
             }
             windows.map(|window| {
                 window.map(|row| {
-                    home::LimitRow::from_window(row.minutes, row.used, Some(row.reset), now)
+                    home::LimitRow::from_window(
+                        row.minutes,
+                        row.used,
+                        Some(row.reset),
+                        show_used,
+                        now,
+                    )
                 })
             })
         });
@@ -249,7 +256,7 @@ impl Panel {
         let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size);
         let has_limits = self.groups.iter().any(Group::populated);
         let status = if has_limits {
-            Text::DashboardLimitsRemaining
+            home::limits_heading(ui)
         } else {
             Text::DashboardLimitsEmpty
         };

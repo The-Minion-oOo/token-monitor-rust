@@ -1,8 +1,14 @@
 use super::period_key;
-use crate::windows::{Period, appearance::muted, profile_json};
+use crate::windows::collection_settings::note;
+use crate::windows::{
+    Period,
+    appearance::Palette,
+    profile_json::{self, Stored},
+};
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
+use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
@@ -82,39 +88,34 @@ impl Default for Plan {
     }
 }
 
+fn load(path: &Path) -> io::Result<Plan> {
+    let plan: Plan = profile_json::read(path)?;
+    if !plan.folder.as_os_str().is_empty() && !plan.folder.is_absolute() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(plan)
+}
+
 pub(super) struct Schedule {
-    path: PathBuf,
-    saved: Plan,
-    draft: Plan,
-    folder: String,
+    saved: Stored<Plan>,
     next: Option<Instant>,
+    /// An edit made while an export runs is checked as soon as that export ends.
+    edited: bool,
     message: Option<&'static str>,
-    problem: Option<&'static str>,
 }
 
 impl Schedule {
     pub(super) fn open(root: &Path) -> Self {
-        let path = root.join("export-schedule.json");
-        let (saved, problem) = match profile_json::read::<Plan>(&path) {
-            Ok(plan) if !plan.enabled || plan.folder.is_absolute() => (plan, None),
-            Ok(_) | Err(_) => (
-                Plan::default(),
-                Some("Could not load the saved export schedule."),
-            ),
-        };
         Self {
-            path,
-            folder: saved.folder.to_string_lossy().into_owned(),
-            draft: saved.clone(),
-            saved,
+            saved: Stored::open(root.join("export-schedule.json"), load),
             next: None,
+            edited: false,
             message: None,
-            problem,
         }
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.saved.enabled
+        self.saved.value.enabled && !self.saved.value.folder.as_os_str().is_empty()
     }
 
     pub(super) fn due(&self, ctx: &Context) -> Option<(Period, &Path)> {
@@ -129,113 +130,107 @@ impl Schedule {
             ctx.request_repaint_after(delay);
             return None;
         }
-        Some((self.saved.period, &self.saved.folder))
+        Some((self.saved.value.period, &self.saved.value.folder))
     }
 
     pub(super) fn status(&mut self, message: &'static str) {
         self.message = Some(message);
     }
 
+    pub(super) fn started(&mut self) {
+        self.edited = false;
+        self.status("Saving scheduled export…");
+    }
+
     pub(super) fn complete(&mut self, message: &'static str) {
         self.status(message);
-        self.next = Some(Instant::now() + self.saved.interval.duration());
+        self.next = (!self.edited).then(|| Instant::now() + self.saved.value.interval.duration());
     }
 
-    fn save(&mut self) -> Result<(), &'static str> {
-        if self.draft.enabled && (!self.draft.folder.is_absolute() || !self.draft.folder.is_dir()) {
-            return Err("Choose an existing folder for scheduled exports.");
+    /// Saves one edit right away and checks the changed schedule on the next frame.
+    fn save(&mut self, edit: impl FnOnce(&mut Plan)) {
+        let mut next = self.saved.value.clone();
+        edit(&mut next);
+        if self.saved.save(next, load) {
+            self.next = None;
+            self.edited = true;
+            self.message = None;
         }
-        profile_json::write(&self.path, &self.draft)
-            .map_err(|_| "Could not save the export schedule.")?;
-        self.saved = self.draft.clone();
-        self.next = None;
-        self.message = if self.saved.enabled {
-            None
-        } else {
-            Some("Scheduled exports are off.")
-        };
-        Ok(())
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, busy: bool) {
-        ui.separator();
-        ui.heading("Scheduled export");
-        ui.checkbox(&mut self.draft.enabled, "Auto-export CSV and JSON");
-        if self.draft.enabled {
+    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
+        let mut next = self.saved.value.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut next.enabled, "Auto-export to a folder");
+            if self.enabled() {
+                let accent = Palette::workspace(ui).accent;
+                ui.label(RichText::new("● Active").small().color(accent));
+            } else if self.saved.value.enabled {
+                note(ui, "Not set");
+            }
+        });
+        if next.enabled {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("scheduled-export-range")
-                    .selected_text(self.draft.period.label())
-                    .show_ui(ui, |ui| {
-                        for period in Period::HOME {
-                            ui.selectable_value(&mut self.draft.period, period, period.label());
-                        }
-                    });
+                if next.folder.as_os_str().is_empty() {
+                    note(ui, "No folder chosen yet");
+                } else {
+                    let folder = next.folder.display().to_string();
+                    ui.add(egui::Label::new(&folder).truncate())
+                        .on_hover_text(folder);
+                }
+            });
+            if ui.button("Choose folder…").clicked() {
+                match choose_folder(owner) {
+                    Ok(Some(folder)) => next.folder = folder,
+                    Ok(None) => (),
+                    Err(problem) => self.saved.message = Some(problem),
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Auto-export frequency");
                 egui::ComboBox::from_id_salt("scheduled-export-interval")
-                    .selected_text(self.draft.interval.label())
+                    .selected_text(next.interval.label())
                     .show_ui(ui, |ui| {
                         for interval in Interval::ALL {
-                            ui.selectable_value(
-                                &mut self.draft.interval,
-                                interval,
-                                interval.label(),
-                            );
+                            ui.selectable_value(&mut next.interval, interval, interval.label());
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(label.id);
             });
-            let folder_label = ui.label("Scheduled export folder");
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.folder)
-                            .hint_text("Export folder")
-                            .desired_width((ui.available_width() - 85.0).max(100.0)),
-                    )
-                    .labelled_by(folder_label.id)
-                    .changed()
-                {
-                    self.draft.folder = PathBuf::from(self.folder.trim().trim_matches('"'));
-                }
-                if ui.button("Browse…").clicked() {
-                    match choose_folder(owner) {
-                        Ok(Some(folder)) => {
-                            self.folder = folder.to_string_lossy().into_owned();
-                            self.draft.folder = folder;
-                            self.problem = None;
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Auto-export range");
+                egui::ComboBox::from_id_salt("scheduled-export-range")
+                    .selected_text(next.period.label())
+                    .show_ui(ui, |ui| {
+                        for period in Period::HOME {
+                            ui.selectable_value(&mut next.period, period, period.label());
                         }
-                        Ok(None) => (),
-                        Err(problem) => self.problem = Some(problem),
-                    }
-                }
+                    })
+                    .response
+                    .labelled_by(label.id);
             });
-            let key = period_key(self.draft.period);
-            ui.label(
-                RichText::new(format!("Updates token-monitor-{key}.csv and .json."))
-                    .color(muted(ui)),
-            );
+            let key = period_key(next.period);
+            note(ui, format!("Updates token-monitor-{key}.csv and .json."));
         }
-        if ui
-            .add_enabled(
-                !busy && self.draft != self.saved,
-                egui::Button::new("Save schedule"),
-            )
-            .clicked()
+        self.save(|plan| *plan = next);
+        if let Some(message) = self
+            .saved
+            .message
+            .or(self.message.filter(|_| self.saved.value.enabled))
         {
-            self.problem = self.save().err();
-            ui.ctx().request_repaint();
-        }
-        if let Some(message) = self.problem.or(self.message) {
-            ui.label(RichText::new(message).color(muted(ui)));
+            note(ui, message);
         }
     }
 }
 
-fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, &'static str> {
+pub(super) fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, &'static str> {
     let mut display = [0_u16; 260];
     let mut path = vec![0_u16; 32_768];
     let info = BROWSEINFOW {
         hwndOwner: owner,
         pszDisplayName: display.as_mut_ptr(),
-        lpszTitle: w!("Select the folder for scheduled exports."),
+        lpszTitle: w!("Select the export folder."),
         ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS | BIF_EDITBOX,
         ..Default::default()
     };
@@ -243,7 +238,7 @@ fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, &'static str> {
     // until we free it, and the dialog only borrows the buffers during the call.
     unsafe {
         if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return Err("Could not open the folder picker. Paste the folder path instead.");
+            return Err("Could not open the folder picker.");
         }
         let item = SHBrowseForFolderW(&info);
         let decoded = !item.is_null()
@@ -265,4 +260,86 @@ fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, &'static str> {
         .position(|unit| *unit == 0)
         .unwrap_or(path.len());
     Ok(Some(PathBuf::from(OsString::from_wide(&path[..length]))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_waits_for_a_folder_and_each_edit_keeps_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut schedule = Schedule::open(root.path());
+        assert!(
+            !schedule.saved.value.enabled && schedule.saved.value.interval == Interval::OneMinute
+        );
+        schedule.save(|plan| plan.enabled = true);
+        assert!(!schedule.enabled() && schedule.due(&ctx).is_none());
+
+        let mut schedule = Schedule::open(root.path());
+        assert!(schedule.saved.value.enabled && schedule.saved.message.is_none());
+        schedule.save(|plan| plan.folder = root.path().to_owned());
+        assert_eq!(schedule.due(&ctx), Some((Period::Today, root.path())));
+        schedule.save(|plan| plan.interval = Interval::ThirtyMinutes);
+        schedule.save(|plan| plan.enabled = false);
+
+        let mut expected = Plan {
+            folder: root.path().to_owned(),
+            interval: Interval::ThirtyMinutes,
+            ..Plan::default()
+        };
+        assert!(Schedule::open(root.path()).saved.value == expected);
+        schedule.save(|plan| plan.enabled = true);
+        expected.enabled = true;
+        assert!(Schedule::open(root.path()).saved.value == expected);
+    }
+
+    #[test]
+    fn a_schedule_with_a_relative_folder_is_kept_when_an_edit_replaces_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("export-schedule.json");
+        std::fs::write(&path, r#"{"enabled":true,"folder":"exports"}"#).unwrap();
+        let mut schedule = Schedule::open(root.path());
+        assert!(!schedule.enabled() && schedule.saved.message.is_some());
+        schedule.save(|plan| plan.enabled = true);
+        assert!(!schedule.enabled() && schedule.saved.value.enabled);
+        assert!(
+            root.path()
+                .join("export-schedule.unreadable-1.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_export_that_cannot_start_waits_for_the_next_time() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut export = super::super::Settings::new(root.path());
+        export.schedule.save(|plan| {
+            plan.enabled = true;
+            plan.folder = root.path().to_owned();
+        });
+        assert!(export.schedule.due(&ctx).is_some());
+        export.launched(None, true, &ctx);
+        assert!(export.schedule.due(&ctx).is_none() && !export.in_progress());
+    }
+
+    #[test]
+    fn an_edit_during_an_export_is_checked_when_it_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut schedule = Schedule::open(root.path());
+        schedule.save(|plan| {
+            plan.enabled = true;
+            plan.folder = root.path().to_owned();
+        });
+        schedule.started();
+        schedule.complete("done");
+        assert!(schedule.due(&ctx).is_none());
+        schedule.started();
+        schedule.save(|plan| plan.period = Period::Month);
+        schedule.complete("done");
+        assert_eq!(schedule.due(&ctx), Some((Period::Month, root.path())));
+    }
 }

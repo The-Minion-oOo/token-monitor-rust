@@ -2,7 +2,7 @@ use super::appearance::Palette;
 use super::currency::{self, BillingRates};
 use super::subscriptions::Subscriptions;
 use super::top_ups::Ledger;
-use super::{BenchmarkEvent, data_card, emit_benchmark};
+use super::{BenchmarkEvent, data_card, emit_benchmark, limit_settings};
 use crate::desktop_locale;
 use crate::usage::Tool;
 use chrono::{Datelike, Days, Months, NaiveDate};
@@ -320,14 +320,15 @@ fn payment_row(ui: &mut Ui, entry: &Entry<'_>, show_date: bool) -> bool {
     } else {
         currency::recorded_price(entry.currency, entry.amount)
     };
+    let label = limit_settings::account_label(ui.ctx(), entry.label);
     let caption = if show_date {
         format!(
             "{} · {} · {state} {price}",
             desktop_locale::language(ui).short_date(entry.day),
-            entry.label
+            label
         )
     } else {
-        format!("{} · {state} {price}", entry.label)
+        format!("{label} · {state} {price}")
     };
     ui.button(caption.trim_end()).clicked()
 }

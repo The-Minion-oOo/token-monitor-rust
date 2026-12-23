@@ -1,12 +1,12 @@
 # Scheduled usage exports on Windows
 
-Open **Settings → Collection → Sources and export → Scheduled export** and turn on **Auto-export CSV and JSON**. Choose a usage range, an interval, and a folder, then click **Save schedule**. The interval can be 30 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes, or 60 minutes.
+Open **Settings → Collection → Sources and export → Data export** and turn on **Auto-export to a folder**. Click **Choose folder…**, then pick **Auto-export frequency** and **Auto-export range**. Each change saves right away. The label beside the switch reads **Not set** until there is a folder, then **● Active**. The frequency can be 30 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes, or 60 minutes.
 
 ![Current schedule controls in Collection.](assets/windows-settings-scheduled-export.jpg)
 
 [Original test capture](assets/windows-scheduled-exports.jpg)
 
-The schedule runs while Token Monitor is in the tray and resumes when the app starts again. It waits for the current reports for the selected range. The file names stay the same, such as `token-monitor-today.csv` and `token-monitor-today.json`. The files use the same rows and USD costs as a manual export. If they already match the current report, Windows leaves them alone, including after restart. The status under **Save schedule** shows a write failure and the app retries at the next check. [Manual exports](WINDOWS_MANUAL_EXPORTS.md)
+The schedule runs while Token Monitor is in the tray and resumes when the app starts again. It waits for the current reports for the selected range. The file names stay the same, such as `token-monitor-today.csv` and `token-monitor-today.json`. The files use the same rows and USD costs as a manual export. If they already match the current report, Windows leaves them alone, including after restart. The status under the range shows a write failure and the app retries at the next check. [Manual exports](WINDOWS_MANUAL_EXPORTS.md)
 
 ## Compare with Javis
 
