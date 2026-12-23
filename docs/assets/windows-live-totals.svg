@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 345" width="880" height="345" role="img" aria-labelledby="title description">
+  <title id="title">Windows totals on a second Hub during activity</title>
+  <desc id="description">With a new turn every second, the previous build had cost, This Month and All Time in 38 of 142 readings. The updated build had them in all 143 readings.</desc>
+  <rect x="0" y="0" width="880" height="345" fill="#f5f8fa" />
+  <text x="30" y="46" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="600" text-anchor="start" fill="#183147">Cost and wider totals during activity</text>
+  <text x="30" y="77" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#183147">A new Codex and Claude Code turn every second for 22 seconds, read from a second Hub.</text>
+  <rect x="30" y="102" width="820" height="44" fill="#203b50" />
+  <text x="48" y="131" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" text-anchor="start" fill="#ffffff">Readings with cost, This Month and All Time</text>
+  <text x="832" y="131" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="600" text-anchor="end" fill="#ffffff">Present</text>
+  <rect x="30" y="146" width="820" height="75" fill="#ffffff" />
+  <text x="48" y="191" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#183147">Before</text>
+  <rect x="150" y="170" width="520" height="28" rx="4" fill="#d5dfe6" />
+  <rect x="150" y="170" width="139" height="28" rx="4" fill="#c2683a" />
+  <text x="832" y="191" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="end" fill="#183147">38 of 142</text>
+  <rect x="30" y="222" width="820" height="75" fill="#eaf1f5" />
+  <text x="48" y="267" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="start" fill="#183147">After</text>
+  <rect x="150" y="246" width="520" height="28" rx="4" fill="#d5dfe6" />
+  <rect x="150" y="246" width="520" height="28" rx="4" fill="#2f7d5b" />
+  <text x="832" y="267" font-family="Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" text-anchor="end" fill="#183147">143 of 143</text>
+  <text x="30" y="327" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="400" text-anchor="start" fill="#183147">The updated totals and costs match a new profile’s full scan of the same logs.</text>
+</svg>

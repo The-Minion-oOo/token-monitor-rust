@@ -5,7 +5,6 @@ use super::{
     profile_json,
     surface::{Rect, px},
 };
-use crate::usage::ModelWatch;
 use eframe::egui::{ComboBox, Context, Theme, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -308,22 +307,6 @@ impl Bubble {
                 .then_some("Could not read saved floating bubble settings."))
         } {
             ui.label(message);
-        }
-    }
-
-    pub(super) fn shows_month(&self) -> bool {
-        self.saved.enabled
-            && self.saved.content() != Content::Icon
-            && self.saved.period == TokenPeriod::Month
-    }
-
-    pub(super) fn cost_watch(&self) -> ModelWatch {
-        if !self.saved.enabled || !self.saved.content().shows_cost() {
-            return ModelWatch::Off;
-        }
-        match self.saved.period {
-            TokenPeriod::Today | TokenPeriod::Month => ModelWatch::Recent,
-            TokenPeriod::AllTime => ModelWatch::Lifetime,
         }
     }
 

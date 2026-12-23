@@ -4,17 +4,40 @@ I added Yesterday, This Month, and Last 30 Days to the Windows tray app. Each ra
 
 ## All Time and estimated cost
 
-Open **All Time** for lifetime Codex and Claude Code totals and the estimated USD subtotal. The app scans the available local logs without a date limit, including records older than the daily archive. Today refreshes first. Lifetime totals catch up after source activity quiets down.
+Open **All Time** for lifetime Codex and Claude Code totals and the estimated USD subtotal. The app scans the available local logs without a date limit, including records older than the daily archive. Today refreshes first. All Time and its cost then move with Today. [Updates during activity](#updates-during-activity)
 
 Use **Refresh prices** to download current pricing catalogs into the Rust profile. Usage scans stay offline. The report counts rows with missing, uncertain, or unmatched pricing as unpriced and leaves their USD amounts out of the subtotal. The scanner can return a partial estimate without identifying every uncovered token bucket, so the unpriced count covers the gaps the report can detect. [Windows comparison](WINDOWS_ALL_TIME.md)
 
 Scroll to **Usage by model** in Today, This Month, or All Time for each Codex and Claude Code model’s tokens, estimated USD, and unpriced tokens. This Month shows pricing and model rows when the model scan matches the full month’s saved counts. If an old log was removed and its counts only survive in the archive, the month can still show its token totals. Each tool lists its 128 highest-usage named models. Extra rows and identifiers that look like file paths are included in **Other models**, with their usage and cost kept in the total. [Today and month comparison](WINDOWS_PERIOD_MODELS.md) · [All Time model comparison](WINDOWS_MODEL_USAGE.md)
 
+## Updates during activity
+
+Each Today scan includes the scanner's cost for every model. The app uses the change in Today to update This Month, All Time, and the other ranges that include today. The older days are read again on the collection schedule.
+
+```mermaid
+flowchart LR
+    Turn["New turn"] --> Today["Today scan with cost"]
+    Today --> Check{"Verified price for every model?"}
+    Check -->|Yes| Move["Update cost, Month and All Time"]
+    Check -->|No| Full["Mark it unpriced and run a full scan"]
+```
+
+Usage from a model without a verified price stays in the unpriced count until a full scan checks it. If the readings can't be reconciled, the app runs a full scan. Activity can start these scans at most every 30 seconds. Message counts and active time in the Dashboard also come from the full scan.
+
+![Cost, This Month and All Time were present in 38 of 142 readings before this change and in all 143 readings after it.](assets/windows-live-totals.svg)
+
+Run the [live totals check](../benchmarks/windows_live_totals.py) with a release build and the pinned scanner. It writes generated turns every second, reads a second Hub, and compares the result with a new profile's full scan of the same logs.
+
+```powershell
+uv run --with psutil==7.2.2 --with websocket-client==1.9.2 --with jsonpatch==1.33 python -B benchmarks/windows_live_totals.py `
+    --exe target/release/token-monitor-rust.exe --hub target/release/token-monitor-hub.exe --scanner tokscale.exe
+```
+
 ## Saved usage
 
 This Month starts on the first day of the local calendar month. Last 30 Days counts today and the preceding 29 days. The chart keeps a day with zero reported usage distinct from a day whose data is unavailable.
 
-The app can show a saved Today snapshot while checking the current logs when the local date, sources, time zone, and scanner identity match. It updates Today as new turns arrive, then loads earlier dates together in a separate scan. New source activity can interrupt the history scan so Today can update first. Use **Refresh** to check the current logs and earlier dates again.
+The app can show a saved Today snapshot while checking the current logs when the local date, sources, time zone, and scanner identity match. It updates Today as new turns arrive, then loads earlier dates together in a separate scan. New source activity can interrupt that scan so Today can update first. After 10 seconds of waiting, the scan runs even if usage is still being written. Use **Refresh** to check the current logs and earlier dates again.
 
 By default, the last verified daily counts are kept in the local app profile under `%LOCALAPPDATA%\TokenMonitorRust\usage`. A lower count or explicit zero from Tokscale replaces the saved count for that session and day. When an identifiable session disappears from the source, the archive retains its last verified count for that day. Tokscale can also preserve previously observed turns from compacted Claude Code transcripts. The active archive keeps 400 calendar days. History saved for one set of sources and one time zone has its own scope. The archive contains usage metadata and token counts. [Collection and retention settings](WINDOWS_COLLECTION.md)
 
