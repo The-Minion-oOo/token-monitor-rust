@@ -303,7 +303,10 @@ impl TrayApp {
                         language.text(Text::ReportIssue),
                         "https://github.com/The-Minion-oOo/token-monitor-rust/issues/new/choose",
                     );
+                    self.support_report.toggle(ui);
                 });
+                self.support_report
+                    .ui(ui, || self.collection_settings.config());
             }
             Section::Main => {
                 self.workspace_views.ui(ui, &mut self.model_settings);

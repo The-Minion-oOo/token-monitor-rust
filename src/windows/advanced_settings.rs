@@ -108,7 +108,7 @@ impl Settings {
     }
 }
 
-fn version(output: &[u8]) -> Option<Version> {
+pub(super) fn version(output: &[u8]) -> Option<Version> {
     if output.len() > 128 {
         return None;
     }

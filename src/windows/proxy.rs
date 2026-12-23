@@ -176,6 +176,14 @@ impl Settings {
         *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = self.route();
     }
 
+    pub fn source(&self) -> &'static str {
+        match self.route {
+            Ok(Some(_)) => "setting",
+            Ok(None) => "inherited",
+            Err(_) => "invalid",
+        }
+    }
+
     pub fn save(&mut self, candidate: Saved) -> Result<(), &'static str> {
         let entry = candidate.normalized()?;
         let route = entry.route()?;

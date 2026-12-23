@@ -362,6 +362,12 @@ impl Limits {
         self.proxy.as_mut().is_some_and(|settings| settings.ui(ui))
     }
 
+    pub fn proxy_source(&self) -> &'static str {
+        self.proxy
+            .as_ref()
+            .map_or("inherited", proxy::Settings::source)
+    }
+
     pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
         let Some(settings) = &mut self.proxy else {
             return;
