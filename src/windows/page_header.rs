@@ -90,7 +90,7 @@ impl Headline {
         let size = body * ((room + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
         let id = egui::Id::unique("headline-number");
         let [text, shown] = self.tokens.map_or(["—".into(), "—".into()], |tokens| {
-            let shown = motion::count(ui, id, tokens, period, motion::allowed());
+            let shown = motion::count(ui, id, tokens, period, motion::watched(ui));
             [tokens, shown].map(|tokens| language.count(tokens))
         });
         let layout = |ui: &Ui, text: &str, size: f32| {

@@ -14,6 +14,12 @@ pub(super) fn allowed() -> bool {
     surface::client_animations_enabled()
 }
 
+/// Whether new usage may move. In a window behind others the new values show at once, so a
+/// long session doesn't keep it drawing.
+pub(super) fn watched(ui: &Ui) -> bool {
+    allowed() && ui.input(|input| input.focused)
+}
+
 /// The CSS curve `cubic-bezier(x1, y1, x2, y2)`.
 fn bezier([x1, y1, x2, y2]: [f64; 4], at: f64) -> f64 {
     let curve = |a: f64, b: f64, s: f64| {

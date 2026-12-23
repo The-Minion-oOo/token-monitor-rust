@@ -140,7 +140,7 @@ pub(super) fn show(
 
     let spans = share_spans(shares, peak.max(tokens));
     let length = spans.last().map_or(0.0, |(_, span)| span.end);
-    let shown = motion::bar(ui, &project.key, length, motion::allowed());
+    let shown = motion::bar(ui, &project.key, length, motion::watched(ui));
     draw_bar(ui, track, &spans, shown / length.max(f32::EPSILON), palette);
     if !selected {
         draw_rule(ui, track.x_range(), track.bottom() + 8.0);

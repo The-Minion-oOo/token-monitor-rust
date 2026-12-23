@@ -5140,7 +5140,7 @@ fn usage_bar(
     } else {
         0.0
     };
-    let fraction = motion::bar(ui, key, fraction, motion::allowed());
+    let fraction = motion::bar(ui, key, fraction, motion::watched(ui));
     let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * fraction, bar.height()));
     let muted = Palette::workspace(ui).secondary.gamma_multiply(0.20);
     ui.painter().rect_filled(bar, 2.0, muted);
