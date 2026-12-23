@@ -58,7 +58,7 @@ def replay(exe, scanner, root):
         assert first['rows']['cursor']['incidents'] == 0
         assert first['rows']['github']['components'] == ['Copilot']
         assert first['rows']['deepseek']['scheduledMaintenance'] == 1
-        command('dashboard')
+        command('overview' if os.name == 'nt' else 'dashboard')
         observe(wait, active=False, revision=1, pending=False)
         payloads['claude'] = {'status': {'indicator': 'critical'}}
         payloads['devin'] = {'status': {'indicator': 'none'}}
