@@ -1,6 +1,6 @@
 # Windows model trends and weekly ranges
 
-Open **Dashboard → Trends** and choose **By model** to see which Codex and Claude Code models contributed to each daily bar. The chart labels the four models with the most tokens in the selected range and groups the rest under **Other models**. Open **Daily details** to read every available model count. Saved tokens without a reliable model breakdown appear as **Model unavailable**.
+Open **Dashboard → Trends** and choose **By model** to see which Codex and Claude Code models contributed to each daily bar. In the Dashboard window, the legend lists every model with its total and share, largest first. Hover over a day to read its model counts. Saved tokens without a reliable model breakdown appear as **Model unavailable**. When you filter by model, each day adds up the models you chose. The main window's Dashboard page labels the four largest models and groups the rest under **Other models**.
 
 ![Dashboard Trends by model on the current two-session fixture.](assets/windows-final-model-trends.jpg)
 
@@ -8,7 +8,7 @@ Open **Dashboard → Trends** and choose **By model** to see which Codex and Cla
 
 The screenshot uses the 30-day fixture from the [Windows visual pass](WINDOWS_VISUAL_PASS.md). The weekly and rollover checks below use the original model-trend replay.
 
-**This Week** runs from Sunday through today on the local calendar. **Last 7 Days** always includes today and the six preceding dates. Both ranges are available on Home, in the Home default range settings, and in Trends.
+**This Week** runs from Sunday through today on the local calendar. **Last 7 Days** always includes today and the six preceding dates. Both ranges are available on Home and in the Home default range settings. The Dashboard window's Trends has 7 days but no week range.
 
 ## Compare with Javis
 
