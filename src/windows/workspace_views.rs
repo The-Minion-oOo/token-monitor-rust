@@ -181,11 +181,18 @@ impl Settings {
     }
 
     /// `home` draws the settings of the Home view.
+    /// Chooses the view whose settings show beside the list.
+    pub(super) fn select(&mut self, view: Page) {
+        self.selected = view;
+    }
+
+    /// The view list with the selected view's settings. `extra` adds the settings that
+    /// another part of the app owns.
     pub(super) fn ui(
         &mut self,
         ui: &mut Ui,
         models: &mut model_settings::Settings,
-        home: impl FnOnce(&mut Ui),
+        extra: impl FnOnce(&mut Ui, Page),
     ) {
         let shown: Vec<_> = self.saved.shown().collect();
         let columns = ui.available_width() >= 400.0;
@@ -204,7 +211,7 @@ impl Settings {
                 };
                 let moved = ui.vertical(list).inner;
                 let inspector =
-                    |ui: &mut Ui| rows::frame(ui, |ui| self.inspector(ui, &shown, models, home));
+                    |ui: &mut Ui| rows::frame(ui, |ui| self.inspector(ui, &shown, models, extra));
                 let control = ui.vertical(inspector).inner;
                 moved.or(control)
             })
@@ -341,7 +348,7 @@ impl Settings {
         ui: &mut Ui,
         shown: &[Page],
         models: &mut model_settings::Settings,
-        home: impl FnOnce(&mut Ui),
+        extra: impl FnOnce(&mut Ui, Page),
     ) -> Option<Edit> {
         let view = self.selected;
         let mut visible = shown.contains(&view);
@@ -373,8 +380,8 @@ impl Settings {
         if view == Page::Models {
             models.ranking_ui(ui);
         }
-        if view == Page::Usage {
-            home(ui);
+        if matches!(view, Page::Usage | Page::ProviderStatus) {
+            extra(ui, view);
         }
         ui.add_enabled(
             !self.saved.order.iter().copied().eq(default_order()),
@@ -467,7 +474,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| settings.ui(ui, &mut models, |_| {}),
+                |ui| settings.ui(ui, &mut models, |_, _| {}),
             );
             output.textures_delta.clear();
             output
@@ -512,7 +519,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| settings.ui(ui, &mut models, |_| {}),
+                |ui| settings.ui(ui, &mut models, |_, _| {}),
             );
             output.textures_delta.clear();
             output

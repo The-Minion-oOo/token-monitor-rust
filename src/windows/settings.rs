@@ -18,7 +18,6 @@ pub(super) enum Section {
     Appearance,
     Collection,
     Limits,
-    Status,
     Plugins,
     Subscriptions,
     Sync,
@@ -43,7 +42,6 @@ impl Section {
             Self::Appearance => icons::APPEARANCE,
             Self::Collection => icons::COLLECTION,
             Self::Limits => icons::LIMITS,
-            Self::Status => icons::STATUS,
             Self::Plugins => icons::PLUGINS,
             Self::Subscriptions => icons::SUBSCRIPTIONS,
             Self::Sync => icons::SYNC,
@@ -168,11 +166,6 @@ impl TrayApp {
                 self.plugins.summary(),
             ),
             (
-                Section::Status,
-                language.text(Text::Status),
-                "Providers and refresh",
-            ),
-            (
                 Section::Import,
                 "Import",
                 "Token Monitor settings and usage",
@@ -287,7 +280,6 @@ impl TrayApp {
             Section::Import => self.import.ui(ui, |profile| {
                 crate::desktop_import::launch(profile, None, self.import_scanner.as_deref())
             }),
-            Section::Status => self.provider_status.settings(ui),
             Section::Plugins => {
                 if let Some(PluginPageAction::Choose) = self.plugins.windows_settings(ui)
                     && let Some(path) =
@@ -323,8 +315,11 @@ impl TrayApp {
             }
             Section::Main => {
                 let had_limits = self.home_settings.show_limits();
-                self.workspace_views.ui(ui, &mut self.model_settings, |ui| {
-                    if let Some(range) = self.home_settings.ui(ui) {
+                let models = &mut self.model_settings;
+                self.workspace_views.ui(ui, models, |ui, view| {
+                    if view == Page::ProviderStatus {
+                        self.provider_status.settings(ui);
+                    } else if let Some(range) = self.home_settings.ui(ui) {
                         self.period = self.home_settings.visible_range(range);
                     }
                 });

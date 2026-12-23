@@ -120,6 +120,8 @@ enum Action {
     SettingsTray,
     SettingsWindow(settings::WindowSection),
     SettingsSection(settings::Section),
+    /// Opens the Status view's settings under Main.
+    SettingsStatus,
     /// Opens the color groups, scrolled to Vendor Colors when true.
     SettingsColors(bool),
     CollectionChange(collection_settings::Change),
@@ -549,7 +551,7 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
                 "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
                 "settings-main" => Action::SettingsSection(settings::Section::Main),
-                "settings-status" => Action::SettingsSection(settings::Section::Status),
+                "settings-status" => Action::SettingsStatus,
                 "settings-import" => Action::SettingsSection(settings::Section::Import),
                 "settings-appearance" => Action::SettingsSection(settings::Section::Appearance),
                 "settings-appearance-colors" => Action::SettingsColors(false),
@@ -4545,10 +4547,15 @@ impl eframe::App for TrayApp {
                 | Action::SettingsTray
                 | Action::SettingsColors(_)
                 | Action::SettingsSection(_)
+                | Action::SettingsStatus
                 | Action::SettingsWindow(_) => {
                     match action {
                         Action::SettingsWindow(section) => self.settings.open_window(section),
                         Action::SettingsSection(section) => self.settings.open(section),
+                        Action::SettingsStatus => {
+                            self.workspace_views.select(Page::ProviderStatus);
+                            self.settings.open(settings::Section::Main);
+                        }
                         Action::SettingsColors(vendors) => {
                             self.settings.open(settings::Section::Appearance);
                             self.appearance.show_colors(vendors);

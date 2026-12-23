@@ -514,7 +514,7 @@ impl eframe::App for Desktop {
                     });
                     ui.separator();
                     ui.heading(desktop_locale::text(ui, Text::Status));
-                    self.provider_status.settings(ui);
+                    crate::desktop_look::rows::card(ui, "Provider status", |ui| self.provider_status.settings(ui));
                     ui.separator();
                     ui.heading("Discord");
                     self.discord.settings(ui, today);
