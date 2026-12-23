@@ -151,7 +151,7 @@ impl TrayApp {
                                 tokens,
                                 unpriced,
                             );
-                            show_cost_metric(ui, (&price, unpriced, currency));
+                            show_cost_metric(ui, (&price, tool_price.cost_usd, unpriced, currency));
                         }
                         if let Some(models) = report.and_then(|report| report.models.get(&tool)) {
                             for (model, value) in ordered_models(models) {

@@ -158,7 +158,9 @@ impl Display {
     }
 
     pub(super) fn dashboard_cost(self, language: Language, usd: f64) -> String {
-        let amount = usd * self.rate;
+        // Javis settles on six decimals before he picks the precision.
+        let exact = usd * self.rate;
+        let amount = fixed(exact, 6).parse().unwrap_or(exact);
         let minimum = if self.currency.code == "USD" {
             10.0
         } else {
@@ -174,6 +176,18 @@ impl Display {
             self.currency.symbol,
             language.decimal(fixed(amount, digits)),
         )
+    }
+
+    /// The amount behind a price that `dashboard_cost` rounds to zero, to two figures.
+    pub(super) fn hidden_amount(self, language: Language, usd: f64) -> Option<String> {
+        let amount = usd * self.rate;
+        let digits = if self.currency.digits > 0 { 4 } else { 0 };
+        let zero = fixed(amount, digits).parse() == Ok(0.0);
+        (amount > 0.0 && zero).then(|| {
+            let places = (1.0 - amount.log10().floor()).min(20.0) as usize;
+            let amount = language.decimal(format!("{amount:.places$}"));
+            format!("{}{amount}", self.currency.symbol)
+        })
     }
 
     pub(super) fn compact_dashboard_cost(
@@ -539,11 +553,30 @@ mod tests {
             ("EUR", 0.25, 3.0, "€0.7500"),
             ("JPY", 155.5, 3.0, "JP¥467"),
             ("KRW", 1380.0, 0.0005, "₩1"),
+            // Six decimals first, so these round up twice.
+            ("USD", 1.0, 0.0000496, "$0.0001"),
+            ("JPY", 1.0, 0.4999996, "JP¥1"),
+            ("USD", 1.0, 9.9999996, "$10.00"),
+            ("USD", 1.0, 0.0000494, "$0.0000"),
+            ("JPY", 155.5, 0.003, "JP¥0"),
         ] {
             assert_eq!(view(code, rate).cost(usd, 400, 0), expected);
         }
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 400), "No pricing available");
         assert_eq!(view("EUR", 0.9).cost(0.0, 400, 0), "€0.0000");
+        for (code, rate, usd, expected) in [
+            ("USD", 1.0, 0.0000494, Some("$0.000049")),
+            ("USD", 1.0, 0.0000000012, Some("$0.0000000012")),
+            ("JPY", 155.5, 0.003, Some("JP¥0.47")),
+            ("USD", 1.0, 0.00006, None),
+            ("USD", 1.0, 0.0, None),
+            ("JPY", 155.5, 3.0, None),
+        ] {
+            let hidden = view(code, rate).hidden_amount(Language::English, usd);
+            assert_eq!(hidden.as_deref(), expected, "{code} {usd}");
+        }
+        let spanish = view("USD", 1.0).hidden_amount(Language::Spanish, 0.00001);
+        assert_eq!(spanish.unwrap(), "$0,000010");
     }
 
     #[test]

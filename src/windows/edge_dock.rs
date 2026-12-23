@@ -513,7 +513,7 @@ impl Dock {
             cards[0].push(format!("{} tokens", format_tokens(snapshot.total)));
             cards[0].extend(tool_rows(snapshot_totals(snapshot)));
             if let Some(report) = model_report.filter(|report| report.matches_today(snapshot)) {
-                let (label, unpriced) =
+                let (label, _, unpriced) =
                     super::estimated_cost(report, currency, super::Language::English);
                 cards[0].push(if unpriced > 0 && unpriced < u128::from(snapshot.total) {
                     format!("{label} (partial)")

@@ -1834,7 +1834,8 @@ impl ProjectView {
                     )
                 },
             );
-            show_cost_metric(ui, (&cost, headline.unpriced_tokens, currency));
+            let usd = headline.cost_usd.unwrap_or_default();
+            show_cost_metric(ui, (&cost, usd, headline.unpriced_tokens, currency));
         }
         let changed = self.search_controls(ui);
         self.reset_scroll |= changed;
@@ -3651,9 +3652,9 @@ impl TrayApp {
                             let cost = report
                                 .filter(|_| shows_cost)
                                 .map(|report| estimated_cost(report, currency, language));
-                            let cost_metric = cost
-                                .as_ref()
-                                .map(|(label, unpriced)| (label.as_str(), *unpriced, currency));
+                            let cost_metric = cost.as_ref().map(|(label, usd, unpriced)| {
+                                (label.as_str(), *usd, *unpriced, currency)
+                            });
                             if let Some(totals) = totals {
                                 home_summary(ui, totals, &self.appearance, cost_metric);
                                 if self.benchmark && self.period == Period::Today {
@@ -3688,7 +3689,7 @@ impl TrayApp {
                                     if totals.is_none() {
                                         show_cost_metric(ui, metric);
                                     }
-                                    displayed_cost = cost.map(|(label, _)| label);
+                                    displayed_cost = cost.map(|(label, ..)| label);
                                 } else if self.period != Period::AllTime {
                                     let status = recent_model_status(
                                         self.recent_models.as_ref(),
@@ -4019,9 +4020,9 @@ impl TrayApp {
         );
         if let Some(report) = usage.pricing {
             let currency = self.currency.display();
-            let (price, unpriced) = estimated_cost(report, currency, language);
+            let (price, usd, unpriced) = estimated_cost(report, currency, language);
             if include_cost_breakdown {
-                show_cost_metric(ui, (&price, unpriced, currency));
+                show_cost_metric(ui, (&price, usd, unpriced, currency));
             } else {
                 ui.label(
                     RichText::new(price)
@@ -5729,7 +5730,7 @@ fn home_summary(
     ui: &mut Ui,
     totals: ByTool<u128>,
     appearance: &appearance::Settings,
-    cost: Option<(&str, u128, currency::Display)>,
+    cost: Option<CostMetric<'_>>,
 ) {
     let palette = Palette::workspace(ui);
     let total = totals.into_iter().sum();
@@ -5769,11 +5770,12 @@ fn estimated_cost(
     report: &ModelReport,
     currency: currency::Display,
     language: Language,
-) -> (String, u128) {
+) -> (String, f64, u128) {
     let total = report.tool_totals().into_iter().sum();
     let (cost, unpriced) = report.pricing_totals();
     (
         currency.localized_cost(language, cost, total, unpriced),
+        cost,
         unpriced,
     )
 }
@@ -5783,13 +5785,21 @@ fn cost_size(ui: &Ui) -> f32 {
     egui::TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0
 }
 
-fn show_cost_metric(ui: &mut Ui, (label, unpriced, currency): (&str, u128, currency::Display)) {
+/// A shown price, its amount in USD, the tokens without a price and the currency.
+type CostMetric<'a> = (&'a str, f64, u128, currency::Display);
+
+fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_>) {
     let language = desktop_locale::language(ui);
     let muted = Palette::workspace(ui).secondary;
     ui.horizontal_wrapped(|ui| {
         let source = currency.source_label(language);
-        ui.label(RichText::new(label).size(cost_size(ui)).color(muted))
-            .on_hover_text(format!("{} · {source}", language.text(Text::EstimatedCost)));
+        let price = ui.label(RichText::new(label).size(cost_size(ui)).color(muted));
+        let mut name = language.text(Text::EstimatedCost).to_owned();
+        if let Some(amount) = currency.hidden_amount(language, usd) {
+            name = format!("{name} · {amount}");
+            price.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+        }
+        price.on_hover_text(format!("{name} · {source}"));
         if unpriced > 0 {
             ui.small(format!(
                 "{} {}",
@@ -5956,7 +5966,7 @@ fn show_models(
                         usage.tokens,
                         usage.unpriced,
                     );
-                    show_cost_metric(ui, (&cost, usage.unpriced, currency));
+                    show_cost_metric(ui, (&cost, usage.cost_usd, usage.unpriced, currency));
                     usage_bar(ui, rank_value(usage), peak, palette.tool_color(usage.tool));
                 });
             }

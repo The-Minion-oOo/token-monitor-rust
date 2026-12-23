@@ -139,7 +139,6 @@ catalog! {
     MoreDateRanges => ["More date ranges", "更多日期範圍", "更多日期范围", "더 많은 날짜 범위", "その他の日付範囲", "Mais períodos", "Más intervalos de fechas"],
     EstimatedCost => ["Estimated cost", "估計費用", "估算费用", "예상 비용", "推定費用", "Custo estimado", "Coste estimado"],
     NoPricing => ["No pricing available", "無定價資料", "无定价信息", "가격 정보 없음", "価格情報なし", "Preço indisponível", "Precio no disponible"],
-    LessThan => ["Less than {amount}", "少於 {amount}", "少于 {amount}", "{amount} 미만", "{amount} 未満", "Menos de {amount}", "Menos de {amount}"],
     DailyTokens => ["Daily tokens", "每日權杖", "每日令牌", "일별 토큰", "日別トークン", "Tokens por dia", "Tokens por día"],
     UsageUnavailable => ["Usage unavailable", "用量無法取得", "用量不可用", "사용량을 확인할 수 없음", "使用量を取得できません", "Uso indisponível", "Uso no disponible"],
     CostUnavailable => ["Cost unavailable", "費用無法取得", "费用不可用", "비용을 확인할 수 없음", "費用を取得できません", "Custo indisponível", "Coste no disponible"],
