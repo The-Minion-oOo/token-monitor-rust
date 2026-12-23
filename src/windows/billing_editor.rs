@@ -21,6 +21,10 @@ use eframe::egui::{
 };
 use std::time::{Duration, Instant};
 
+/// Closing the editor, as a way out of it. The others are named by the record they open.
+pub(super) const CLOSE: &str = "";
+pub(super) const DISCARD: &str = "Discard changes?";
+
 /// How long a delete button waits for its second press.
 pub(super) const DELETE_CONFIRMATION: Duration = Duration::from_secs(4);
 /// The second press of a double-click comes sooner than this and does not count.
@@ -97,7 +101,7 @@ pub(super) enum Outcome {
 
 /// One plan as it is typed. The last plan renews or stops. An earlier one ends on `date`, or
 /// where the next plan starts.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Plan {
     period: Period,
     price: String,
@@ -347,6 +351,7 @@ fn whole(code: &str) -> Problem {
 }
 
 /// A top-up as it is typed.
+#[derive(Clone, PartialEq)]
 struct Entry {
     date: String,
     paid: String,
@@ -409,6 +414,9 @@ fn unused<'a>(prefix: &str, used: impl Iterator<Item = &'a str> + Clone) -> Stri
         .expect("an unused id")
 }
 
+/// Everything a form holds that saving would keep.
+type Draft = (Record, Vec<Plan>, Entry);
+
 pub(super) struct Editor {
     /// The record as it was opened, or `None` for a new one.
     pub saved: Option<Record>,
@@ -427,6 +435,10 @@ pub(super) struct Editor {
     /// The colour the service had when the record was opened.
     color: String,
     armed: Armed<String>,
+    /// The draft before anything was typed.
+    start: Draft,
+    /// The way out that waits for a second press, as in [`Editor::may_leave`].
+    pub leaving: Armed<String>,
     /// The step it was opened on. Cancelling an edit goes back to a summary.
     opened: Step,
 }
@@ -435,11 +447,11 @@ impl Editor {
     /// Starts a new record. One without a service begins with the picker.
     pub(super) fn add(record: Record, today: NaiveDate) -> Self {
         let picked = record.provider.is_empty();
+        let plan = Plan::new("per_1".into(), record.terms.clone(), today);
         Self {
-            plans: vec![Plan::new("per_1".into(), record.terms.clone(), today)],
             step: if picked { Step::Picker } else { Step::Form },
             picked,
-            ..Self::with(record, None, today)
+            ..Self::with(record, vec![plan], None, today)
         }
     }
 
@@ -450,23 +462,24 @@ impl Editor {
             .map(|index| Plan::open(&periods[index], periods.get(index + 1), today))
             .collect();
         Self {
-            open: plans.len().saturating_sub(1),
-            plans,
             step,
             opened: step,
-            ..Self::with(record.clone(), Some(record.clone()), today)
+            ..Self::with(record.clone(), plans, Some(record.clone()), today)
         }
     }
 
-    fn with(record: Record, saved: Option<Record>, today: NaiveDate) -> Self {
+    fn with(record: Record, plans: Vec<Plan>, saved: Option<Record>, today: NaiveDate) -> Self {
+        let entry = Entry::new(today);
         Self {
             saved,
             error: None,
             color: record.custom_color.clone(),
+            start: (record.clone(), plans.clone(), entry.clone()),
+            leaving: Armed(None),
             record,
-            plans: Vec::new(),
-            open: 0,
-            entry: Entry::new(today),
+            open: plans.len().saturating_sub(1),
+            plans,
+            entry,
             step: Step::Form,
             picked: false,
             search: String::new(),
@@ -478,6 +491,39 @@ impl Editor {
 
     pub(super) fn step(&self) -> Step {
         self.step
+    }
+
+    fn draft(&self) -> Draft {
+        let mut plans = self.plans.clone();
+        for plan in &mut plans {
+            // Only shows an empty field.
+            plan.dated = false;
+        }
+        (self.record.clone(), plans, self.entry.clone())
+    }
+
+    /// Whether closing would lose something.
+    pub(super) fn changed(&self) -> bool {
+        self.draft() != self.start
+    }
+
+    /// Whether the editor may close, or make way for another record. With unsaved changes that
+    /// takes a second press on the same way out, which [`Editor::asks`] names until then.
+    pub(super) fn may_leave(&mut self, ctx: &egui::Context, way: &str) -> bool {
+        if !self.changed() || self.leaving.press(ctx, &way.to_owned()) {
+            return true;
+        }
+        // The picker has no button that could ask.
+        if self.step == Step::Picker {
+            self.step = Step::Form;
+        }
+        ctx.request_repaint();
+        false
+    }
+
+    /// Whether this way out waits for its second press.
+    pub(super) fn asks(&self, way: &str) -> bool {
+        self.leaving.is(&way.to_owned())
     }
 
     /// What the panel around the editor says it holds: a title and a line under it.
@@ -621,11 +667,16 @@ impl Editor {
         if self.record.provider == id {
             return;
         }
+        let changed = self.changed();
         self.record.provider = id.into();
         self.record.binding = Binding::default();
         self.record.binding_mode = Some(BindingMode::None);
         if id == CUSTOM && self.record.custom_color.is_empty() {
             self.record.custom_color = format!("#{:06x}", services::CUSTOM_COLORS[0]);
+        }
+        // A service alone is chosen again in one click.
+        if !changed {
+            self.start = self.draft();
         }
     }
 
@@ -980,13 +1031,20 @@ impl Editor {
                     let holder = taken(data, &choices, choice, self.record.kind, id);
                     let selected = held.as_ref() == Some(choice);
                     let mut name = masked(ui, choice);
-                    if holder.is_some() {
-                        name = format!("{name} · {}", phrase(ui, "Already recorded"));
+                    if let Some(holder) = holder {
+                        let state = if self.asks(&holder.id) {
+                            DISCARD
+                        } else {
+                            "Already recorded"
+                        };
+                        name = format!("{name} · {}", phrase(ui, state));
                     }
                     if ui.selectable_label(selected, name).clicked() {
                         if let Some(holder) = holder {
                             outcome = Some(Outcome::Open(holder.id.clone()));
-                        } else if !selected {
+                            continue;
+                        }
+                        if !selected {
                             self.record.binding = choice.binding.clone();
                             self.record.binding_mode = Some(BindingMode::Account);
                         }
@@ -1207,8 +1265,12 @@ impl Editor {
         let today = data.key.today;
         let mut outcome = None;
         style(ui);
+        let asks = self.asks(CLOSE);
         let cancel = |ui: &mut Ui| {
-            let text = phrase(ui, "Cancel");
+            let mut text = RichText::new(phrase(ui, if asks { DISCARD } else { "Cancel" }));
+            if asks {
+                text = text.color(Palette::workspace(ui).error);
+            }
             ui.add(egui::Button::new(text).frame_when_inactive(false))
                 .clicked()
         };
@@ -1251,7 +1313,7 @@ impl Editor {
                         }
                     }
                 }
-                if cancel(ui) {
+                if cancel(ui) && self.may_leave(ui.ctx(), CLOSE) {
                     outcome = Some(Outcome::Close);
                 }
             });
@@ -1263,8 +1325,10 @@ impl Editor {
             && let Some(saved) = &self.saved
         {
             let now = data.records.iter().find(|record| record.id == saved.id);
-            *self = Self::edit(now?, Step::Summary, today);
-            return None;
+            if let Some(now) = now {
+                *self = Self::edit(now, Step::Summary, today);
+                return None;
+            }
         }
         outcome
     }

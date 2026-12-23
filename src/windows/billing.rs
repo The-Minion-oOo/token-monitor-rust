@@ -3,7 +3,7 @@
 use super::appearance::Palette;
 use super::billing_calendar::Calendar;
 use super::billing_cards::{self as cards, Press};
-use super::billing_editor::{Armed, Editor, Outcome, Step};
+use super::billing_editor::{Armed, CLOSE, DISCARD, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
 use super::dashboard_drawer::{self as drawer, Drawer};
@@ -33,6 +33,8 @@ const UNFIT: &str = "This record can't be saved as it is. Your records are uncha
 const GONE: &str = "This record was deleted elsewhere, so changes can no longer be saved.";
 const CHANGED: &str =
     "This record was changed elsewhere. Close and reopen it to see the latest version.";
+/// Starting a new record, as a way out of an open one.
+const ADD: &str = "add";
 /// The page is laid out in two columns from this width.
 const WIDE: f32 = 857.0;
 /// The width of the calendar beside the figures.
@@ -478,9 +480,15 @@ impl Billing {
         self.editor.is_some() && self.owner == Some(ctx.viewport_id())
     }
 
+    fn may_leave(&mut self, ctx: &Context, way: &str) -> bool {
+        let editor = self.editor.as_mut();
+        editor.is_none_or(|editor| editor.may_leave(ctx, way))
+    }
+
     fn start(&mut self, ctx: &Context, editor: Editor) {
         let viewport = ctx.viewport_id();
-        if self.owner.is_none_or(|owner| owner == viewport) {
+        let way = editor.saved.as_ref().map_or(ADD, |record| &record.id);
+        if self.owner.is_none_or(|owner| owner == viewport) && self.may_leave(ctx, way) {
             self.message = None;
             self.owner = Some(viewport);
             self.editor = Some(editor);
@@ -548,6 +556,19 @@ impl Billing {
             tall: true,
             form: step == Step::Form,
         };
+        // Holding Escape asks and doesn't answer.
+        let held_down = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        repeat: true,
+                        ..
+                    }
+                )
+            })
+        });
         let data = self.data(held);
         let shown = view.drawer.panel(ui, head, |drawer, ui, height| {
             if step == Step::Picker {
@@ -563,8 +584,9 @@ impl Billing {
             let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(inside));
             editor.footer(&mut foot, data).or(outcome)
         });
+        let closed = shown.closed && !held_down && editor.may_leave(ui.ctx(), CLOSE);
         self.editor = Some(editor);
-        shown.contents.or(shown.closed.then_some(Outcome::Close))
+        shown.contents.or(closed.then_some(Outcome::Close))
     }
 
     fn finish(&mut self, ctx: &Context, outcome: Option<Outcome>) {
@@ -577,6 +599,9 @@ impl Billing {
             Outcome::Save { record, restyled } => self.put(shown.as_ref(), *record, restyled),
             Outcome::Delete => shown.as_ref().map_or(Ok(()), |shown| self.delete(shown)),
             Outcome::Open(id) => {
+                if !self.may_leave(ctx, &id) {
+                    return;
+                }
                 let record = self.records().iter().find(|record| record.id == id);
                 if let Some(record) = record {
                     self.editor = Some(Editor::edit(record, Step::Summary, today));
@@ -730,6 +755,7 @@ impl Billing {
         let mut outcome = None;
         let mut open_top_ups = false;
         let mut start = None;
+        let mut close = false;
         let mut delete = None;
         for index in 0..self.records().len() {
             let record = &self.records()[index];
@@ -740,12 +766,19 @@ impl Billing {
                 rows::frame(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let armed = self.armed.is(&id);
+                        let way = if editing { CLOSE } else { &id };
+                        let editor = self.editor.as_ref().filter(|_| shown.is_some());
+                        let asks = editor.is_some_and(|editor| editor.asks(way));
                         let sure = phrase(ui, "Click again to delete");
-                        let buttons = if armed {
-                            rows::text_width(ui, sure) + 60.0
-                        } else {
-                            54.0
+                        let discard = phrase(ui, DISCARD);
+                        let room = |shown, text| {
+                            if shown {
+                                rows::text_width(ui, text) + 33.0
+                            } else {
+                                27.0
+                            }
                         };
+                        let buttons = room(armed, sure) + room(asks, discard);
                         let left = egui::vec2(ui.available_width() - buttons, 0.0);
                         let column = egui::Layout::top_down(egui::Align::Min);
                         let text = ui.allocate_ui_with_layout(left, column, |ui| {
@@ -772,11 +805,18 @@ impl Billing {
                                     (_, true) => (icons::CLOSE, "Cancel"),
                                     _ => (icons::EDIT, "Edit"),
                                 };
-                                if rows::icon_button(ui, icon, label).clicked() {
+                                let button = if asks {
+                                    let error = Palette::workspace(ui).error;
+                                    let side = rows::Side::Left;
+                                    rows::text_button(ui, icon, side, discard, error)
+                                } else {
+                                    rows::icon_button(ui, icon, label)
+                                };
+                                if button.clicked() {
                                     if top_ups {
                                         open_top_ups = true;
                                     } else if editing {
-                                        outcome = Some(Outcome::Close);
+                                        close = true;
                                     } else {
                                         start = Some(index);
                                     }
@@ -796,14 +836,30 @@ impl Billing {
             note(ui, "No subscriptions yet");
         }
         let adding = shown == Some(None);
-        let button = egui::Button::new(phrase(ui, "Add subscription")).selected(adding);
+        let editor = self.editor.as_ref().filter(|_| shown.is_some());
+        let text = if editor.is_some_and(|editor| editor.asks(ADD)) {
+            DISCARD
+        } else {
+            "Add subscription"
+        };
+        let button = egui::Button::new(phrase(ui, text)).selected(adding);
         let can_add = free && self.problem.is_none();
         let pressed = ui.add_enabled(can_add, button).clicked();
-        if let Some(held) = held.as_ref().filter(|_| adding) {
-            let inner = rows::frame(ui, |ui| self.contents(ui, held));
-            outcome = if pressed { Some(Outcome::Close) } else { inner };
+        // A new record has no row yet, and one deleted elsewhere has none any more.
+        let apart = shown.as_ref().is_some_and(|shown| {
+            let mut records = self.records().iter();
+            !records.any(|record| Some(&record.id) == shown.as_ref())
+        });
+        if let Some(held) = held.as_ref().filter(|_| apart) {
+            outcome = rows::frame(ui, |ui| self.contents(ui, held));
+        }
+        if pressed && adding {
+            close = true;
         } else if pressed {
             self.press(&ctx, Some(Press::Add), Kind::Subscription);
+        }
+        if close && self.may_leave(&ctx, CLOSE) {
+            outcome = Some(Outcome::Close);
         }
         if !self.records().is_empty() {
             let total = self.monthly(rates, desktop_locale::language(ui)).1;
@@ -831,9 +887,12 @@ impl Billing {
         self.owner == Some(ViewportId::ROOT) && self.editor.is_some()
     }
 
+    /// Closes what a window or page that goes away had open. A form with unsaved changes waits
+    /// there until it is shown again.
     pub(super) fn close_dialogs(&mut self, ctx: &Context, viewport: ViewportId) {
         self.armed.0 = None;
-        if self.owner == Some(viewport) {
+        let changed = self.editor.as_ref().is_some_and(Editor::changed);
+        if self.owner == Some(viewport) && !changed {
             self.close();
             repaint(ctx);
         }
