@@ -3567,7 +3567,7 @@ mod tests {
                     }
                 };
                 let failed = |update: &Update| match update {
-                    Update::Error(_) => Some(0),
+                    Update::Error(..) => Some(0),
                     Update::HistoryError(_) => Some(1),
                     Update::Lifetime(_, Err(_)) => Some(2),
                     Update::RecentModels(_, Err(_)) => Some(3),
