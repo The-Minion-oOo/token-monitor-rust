@@ -728,7 +728,8 @@ impl TitleCache {
         }
         let deadline = *deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
         if Instant::now() < deadline {
-            let mut last_reply = Vec::new();
+            // The last reply can be cut off, so the one before it is kept as well.
+            let mut replies = [Vec::new(), Vec::new()];
             // A stop is not an error here, so the next call continues at this line.
             let result = source.open().and_then(|file| {
                 for_lines(
@@ -742,8 +743,9 @@ impl TitleCache {
                         // Skip ordinary message records without parsing their content.
                         let kind = claude_line(line);
                         if kind == ClaudeLine::Reply {
-                            last_reply.clear();
-                            last_reply.extend_from_slice(line);
+                            replies.swap(0, 1);
+                            replies[0].clear();
+                            replies[0].extend_from_slice(line);
                         } else if kind == ClaudeLine::Title
                             && let Ok(value) = serde_json::from_slice::<Value>(line)
                         {
@@ -762,7 +764,10 @@ impl TitleCache {
                     },
                 )
             });
-            if let Ok(reply) = serde_json::from_slice(&last_reply) {
+            let mut whole = replies
+                .iter()
+                .filter_map(|line| serde_json::from_slice(line).ok());
+            if let Some(reply) = whole.next() {
                 state.setup = claude_setup(&reply);
             }
             state.done = match result {
@@ -2193,6 +2198,35 @@ mod tests {
         assert_eq!(source.title.as_deref(), Some("Generated name"));
         assert_eq!(source.setup.model.as_deref(), Some("claude-opus-4-7"));
         assert_eq!(source.setup.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn a_reply_that_is_still_being_written_keeps_the_settings_of_the_one_before() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let folder = config.claude_home.join("projects").join("generated");
+        fs::create_dir_all(&folder).unwrap();
+        let id = "990e64b1-34cd-4188-9d9c-c0938e23ef10";
+        let path = folder.join(format!("{id}.jsonl"));
+        let key = (Tool::Claude, id.to_owned());
+        let reply = |model: &str, effort: &str| {
+            let message = json!({"role":"assistant","model":model});
+            json!({"type":"assistant","effort":effort,"message":message}).to_string() + "\n"
+        };
+        let first = reply("claude-opus-4-7", "medium");
+        let second = reply("claude-sonnet-5", "high");
+        let mut cache = TitleCache::default();
+        let mut settings = |text: String| {
+            fs::write(&path, text).unwrap();
+            let catalog = cache.scan_home(&config, [key.clone()].into_iter(), || false);
+            let setup = catalog.sources[&key].setup.clone();
+            (setup.model.unwrap(), setup.effort.unwrap())
+        };
+        let cut = &second[..second.len() - 12];
+        let before = settings(first.clone() + cut);
+        assert_eq!(before, ("claude-opus-4-7".into(), "medium".into()));
+        let after = settings(first + &second);
+        assert_eq!(after, ("claude-sonnet-5".into(), "high".into()));
     }
 
     #[test]

@@ -796,6 +796,10 @@ mod tests {
         assert_eq!(live.setup.effort.as_deref(), Some("high"));
         assert_eq!(live.context, Context::new(100_000, 200_000));
         assert_eq!(live.cache_ends_ms, hour(first));
+        // A row that is still being written changes nothing.
+        let next = reply("m4", "2026-12-20T10:10:00Z", 1, json!({}));
+        rows.push(next[..next.len() - 12].to_owned());
+        assert_eq!(read(&rows), live);
 
         rows.push(reply(
             "m4",
