@@ -703,8 +703,13 @@ impl TitleCache {
             .entry(source.path.clone())
             .or_insert_with(|| (source.clone(), ClaudeTitle::default()));
         if stamp != source {
+            // Claude only appends, so the part already read stays valid.
+            if source.len > stamp.len {
+                state.done = false;
+            } else {
+                *state = ClaudeTitle::default();
+            }
             *stamp = source.clone();
-            *state = ClaudeTitle::default();
         }
         if state.done {
             return state;
@@ -713,38 +718,47 @@ impl TitleCache {
         if Instant::now() < deadline {
             if let Ok(file) = source.open() {
                 let mut last_reply = Vec::new();
-                let result = for_lines(file, state.next, &cancelled, |line| {
-                    if Instant::now() >= deadline {
-                        return false;
-                    }
-                    // Skip ordinary message records without parsing their content.
-                    let kind = claude_line(line);
-                    if kind == ClaudeLine::Reply {
-                        last_reply.clear();
-                        last_reply.extend_from_slice(line);
-                    } else if kind == ClaudeLine::Title
-                        && let Ok(value) = serde_json::from_slice::<Value>(line)
-                    {
-                        let slot = match value["type"].as_str() {
-                            Some("custom-title") => Some((&mut state.custom, "customTitle")),
-                            Some("ai-title") => Some((&mut state.generated, "aiTitle")),
-                            _ => None,
-                        };
-                        if let Some((slot, key)) = slot
-                            && let Some(title) = value[key].as_str().and_then(clean_title)
-                        {
-                            *slot = Some(title);
+                // A stop is not an error here, so the next call continues at this line.
+                let result = for_lines(
+                    file,
+                    state.next,
+                    || false,
+                    |line| {
+                        if Instant::now() >= deadline || cancelled() {
+                            return false;
                         }
-                    }
-                    true
-                });
-                if let Ok(scan) = result {
-                    state.next = scan.next;
-                    state.done = scan.done;
-                    if let Ok(reply) = serde_json::from_slice(&last_reply) {
-                        state.setup = claude_setup(&reply);
-                    }
+                        // Skip ordinary message records without parsing their content.
+                        let kind = claude_line(line);
+                        if kind == ClaudeLine::Reply {
+                            last_reply.clear();
+                            last_reply.extend_from_slice(line);
+                        } else if kind == ClaudeLine::Title
+                            && let Ok(value) = serde_json::from_slice::<Value>(line)
+                        {
+                            let slot = match value["type"].as_str() {
+                                Some("custom-title") => Some((&mut state.custom, "customTitle")),
+                                Some("ai-title") => Some((&mut state.generated, "aiTitle")),
+                                _ => None,
+                            };
+                            if let Some((slot, key)) = slot
+                                && let Some(title) = value[key].as_str().and_then(clean_title)
+                            {
+                                *slot = Some(title);
+                            }
+                        }
+                        true
+                    },
+                );
+                if let Ok(reply) = serde_json::from_slice(&last_reply) {
+                    state.setup = claude_setup(&reply);
                 }
+                state.done = match result {
+                    Ok(scan) => {
+                        state.next = scan.next;
+                        scan.done
+                    }
+                    Err(_) => true,
+                };
             } else {
                 state.done = true;
             }
@@ -849,22 +863,30 @@ impl CodexTitles {
             }
             if !self.done {
                 let deadline = Instant::now() + Duration::from_secs(2);
-                let scan = for_lines(file, self.next, &cancelled, |line| {
-                    if Instant::now() >= deadline {
-                        return false;
+                let scan = for_lines(
+                    file,
+                    self.next,
+                    || false,
+                    |line| {
+                        if Instant::now() >= deadline || cancelled() {
+                            return false;
+                        }
+                        if let Ok(value) = serde_json::from_slice::<Value>(line)
+                            && let Some(id) = value["id"].as_str()
+                            && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
+                        {
+                            self.names.insert(id.to_owned(), title);
+                        }
+                        true
+                    },
+                );
+                self.done = match scan {
+                    Ok(scan) => {
+                        self.next = scan.next;
+                        scan.done
                     }
-                    if let Ok(value) = serde_json::from_slice::<Value>(line)
-                        && let Some(id) = value["id"].as_str()
-                        && let Some(title) = value["thread_name"].as_str().and_then(clean_title)
-                    {
-                        self.names.insert(id.to_owned(), title);
-                    }
-                    true
-                });
-                if let Ok(scan) = scan {
-                    self.next = scan.next;
-                    self.done = scan.done;
-                }
+                    Err(_) => true,
+                };
             }
         } else {
             *self = Self {
@@ -1941,6 +1963,48 @@ mod tests {
             let source = &catalog.sources[&(Tool::Claude, ids[index].clone())];
             assert_eq!(source.title, Some(format!("Title {index}")));
         }
+    }
+
+    #[test]
+    fn a_home_lookup_gets_through_long_files_that_keep_growing() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let ids: Vec<_> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let write = |path: PathBuf, title: Value| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let lines = "{\"type\":\"generated\"}\n".repeat(200);
+            fs::write(path, format!("{lines}{title}\n")).unwrap();
+        };
+        let claude = config.claude_home.join("projects/generated");
+        for id in &ids[..2] {
+            let title = json!({"type":"ai-title","aiTitle":format!("Title {id}")});
+            write(claude.join(format!("{id}.jsonl")), title);
+        }
+        write(
+            config.codex_home.join("session_index.jsonl"),
+            json!({"id":ids[2],"thread_name":format!("Title {}", ids[2])}),
+        );
+        let keys = [Tool::Claude, Tool::Claude, Tool::Codex];
+        let keys: Vec<_> = keys.into_iter().zip(ids.iter().cloned()).collect();
+        let mut titles = TitleCache::default();
+        let mut named = 0;
+        // Each pass stops within one file, and one session is written to in between.
+        for _ in 0..20 {
+            let checks = std::cell::Cell::new(0);
+            let catalog = titles.scan_home(&config, keys.iter().cloned(), || {
+                checks.set(checks.get() + 1);
+                checks.get() > 60
+            });
+            named = keys
+                .iter()
+                .filter(|key| catalog.sources[key].title == Some(format!("Title {}", key.1)))
+                .count();
+            let path = claude.join(format!("{}.jsonl", ids[0]));
+            let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+            log.write_all(b"{\"type\":\"generated\"}\n").unwrap();
+        }
+        assert_eq!(named, 3);
     }
 
     #[test]
