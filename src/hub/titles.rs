@@ -333,7 +333,7 @@ pub(super) async fn put(
     };
     tokio::task::spawn_blocking(move || {
         let mut response = unauthorized();
-        state.latest.send_if_modified(|latest| {
+        state.change(|latest, uploads| {
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
@@ -351,12 +351,8 @@ pub(super) async fn put(
             }
             response = reply(StatusCode::OK, value);
             if changed {
-                let mut uploads = state
-                    .uploads
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
                 uploads.invalidate_titles(&device);
-                latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+                latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
             }
             changed
         });

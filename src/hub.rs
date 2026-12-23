@@ -169,22 +169,20 @@ impl LatestSnapshot {
         self.frame = None;
     }
 
-    fn tick(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
-        if let Some(frame) = &self.frame
-            && let Some(checked_at) = self.checked_at
-            && frame.day == day
-            && !self
+    /// Whether the time alone changed what this Hub serves.
+    fn outdated(&self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
+        let Some((frame, checked_at)) = self.frame.as_ref().zip(self.checked_at) else {
+            return true;
+        };
+        frame.day != day
+            || self
                 .local
                 .as_ref()
                 .is_some_and(|(_, local)| !local.stale && local.expired(now))
-            && !uploads
+            || uploads
                 .devices()
                 .iter()
                 .any(|device| device.clock_changed(checked_at, now))
-        {
-            return false;
-        }
-        self.refresh(day, now, uploads)
     }
 
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
@@ -294,17 +292,42 @@ impl LatestSnapshot {
     }
 }
 
-async fn update_staleness(
-    latest: watch::Sender<LatestSnapshot>,
-    uploads: Arc<Mutex<uploads::Uploads>>,
+/// Applies a change and rebuilds what it affects while readers keep the previous state.
+///
+/// The uploads lock puts the changes in order, so take it before reading `latest`,
+/// never the other way round.
+fn change(
+    latest: &watch::Sender<LatestSnapshot>,
+    uploads: &Mutex<uploads::Uploads>,
+    apply: impl FnOnce(&mut LatestSnapshot, &mut uploads::Uploads) -> bool,
 ) {
+    let mut uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut next = latest.borrow().clone();
+    let notify = apply(&mut next, &mut uploads);
+    latest.send_if_modified(|current| {
+        std::mem::swap(current, &mut next);
+        notify
+    });
+}
+
+async fn update_staleness(state: ServerState) {
     let mut timer = tokio::time::interval(HEARTBEAT);
     loop {
         timer.tick().await;
-        latest.send_if_modified(|state| {
-            let uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
-            state.tick(Local::now().date_naive(), Utc::now(), &uploads)
+        let outdated = state.uploads.try_lock().map_or(true, |uploads| {
+            let latest = state.latest.borrow();
+            latest.outdated(Local::now().date_naive(), Utc::now(), &uploads)
         });
+        if outdated {
+            let state = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                state.change(|latest, uploads| {
+                    let (day, now) = (Local::now().date_naive(), Utc::now());
+                    latest.outdated(day, now, uploads) && latest.refresh(day, now, uploads)
+                });
+            })
+            .await;
+        }
     }
 }
 
@@ -314,6 +337,33 @@ struct ServerState {
     subscribers: Arc<Semaphore>,
     uploads: Arc<Mutex<uploads::Uploads>>,
     upload_slots: Arc<Semaphore>,
+}
+
+impl ServerState {
+    /// Call this from a blocking thread.
+    fn change(&self, apply: impl FnOnce(&mut LatestSnapshot, &mut uploads::Uploads) -> bool) {
+        change(&self.latest, &self.uploads, apply);
+    }
+
+    /// Answers from the uploads on a blocking thread, because a change can hold them.
+    async fn read_uploads(
+        self,
+        headers: HeaderMap,
+        read: impl FnOnce(&uploads::Uploads) -> Response + Send + 'static,
+    ) -> Response {
+        tokio::task::spawn_blocking(move || {
+            let uploads = self
+                .uploads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if !authorized(&headers, &self.latest.borrow().secret) {
+                return unauthorized();
+            }
+            read(&uploads)
+        })
+        .await
+        .unwrap_or_else(|_| unavailable())
+    }
 }
 
 pub(crate) struct Server {
@@ -364,12 +414,11 @@ impl Server {
         self,
         stopping: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
-        let aging = self.state.latest.clone();
-        let uploads = Arc::clone(&self.state.uploads);
+        let aging = self.state.clone();
         tokio::select! {
             result = axum::serve(self.listener, routes(self.state)) => result,
             result = stopping => result,
-            _ = update_staleness(aging, uploads) => Ok(()),
+            _ = update_staleness(aging) => Ok(()),
         }
     }
 }
@@ -447,51 +496,37 @@ impl Hub {
         };
         let now = Utc::now();
         observation.mark_stale(stale || observation.expired(now));
-        self.latest.send_if_modified(|latest| {
+        change(&self.latest, &self.uploads, |latest, uploads| {
             latest.local = Some((snapshot.day, observation));
-            let uploads = self
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            latest.refresh(snapshot.day, now, &uploads)
+            latest.refresh(snapshot.day, now, uploads)
         });
     }
 
     pub fn reset(&self) {
-        self.latest.send_modify(|latest| {
+        change(&self.latest, &self.uploads, |latest, uploads| {
             latest.reset_local();
-            let uploads = self
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+            true
         });
     }
 
     pub fn replace_secret(&self, secret: &str) {
-        self.latest.send_modify(|latest| {
+        change(&self.latest, &self.uploads, |latest, uploads| {
             latest.secret = secret.as_bytes().into();
             latest.generation = latest.generation.wrapping_add(1);
-            let mut uploads = self
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
             uploads.clear();
-            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+            true
         });
     }
 
     /// Turning this off also removes the titles this Hub already holds.
     pub(crate) fn accept_session_titles(&self, enabled: bool) {
-        self.latest.send_modify(|latest| {
+        change(&self.latest, &self.uploads, |latest, uploads| {
             latest.titles.accept(enabled);
             if enabled {
-                return;
+                return true;
             }
-            let mut uploads = self
-                .uploads
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
             let devices: Vec<_> = uploads
                 .devices()
                 .iter()
@@ -500,7 +535,8 @@ impl Hub {
             for device in devices {
                 uploads.invalidate_titles(&device);
             }
-            latest.refresh(Local::now().date_naive(), Utc::now(), &uploads);
+            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+            true
         });
     }
 
@@ -523,16 +559,11 @@ impl Hub {
 
     pub(crate) fn remove_device(&self, id: &str) {
         if id != LOCAL_DEVICE_ID {
-            self.latest.send_if_modified(|latest| {
+            change(&self.latest, &self.uploads, |latest, uploads| {
                 if latest.titles.retire(id).is_err() {
                     return false;
                 }
-                let mut uploads = self
-                    .uploads
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
-                uploads.remove(id)
-                    && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
+                uploads.remove(id) && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
             });
         }
     }
@@ -701,34 +732,38 @@ async fn remove_device(
     Path(device): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut result = StatusCode::OK;
-    state.latest.send_if_modified(|latest| {
-        if !authorized(&headers, &latest.secret) {
-            result = StatusCode::UNAUTHORIZED;
-            return false;
-        }
-        if device == LOCAL_DEVICE_ID {
-            result = StatusCode::BAD_REQUEST;
-            return false;
-        }
-        if latest.titles.retire(&device).is_err() {
-            result = StatusCode::SERVICE_UNAVAILABLE;
-            return false;
-        }
-        let mut uploads = state
-            .uploads
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        uploads.remove(&device) && latest.refresh(Local::now().date_naive(), Utc::now(), &uploads)
-    });
-    match result {
-        StatusCode::UNAUTHORIZED => unauthorized(),
-        StatusCode::BAD_REQUEST => reply(result, json!({"error":"local_device"})),
-        StatusCode::SERVICE_UNAVAILABLE => {
-            reply(result, json!({"error":"title_policy_unavailable"}))
-        }
-        _ => reply(result, json!({"ok":true,"deviceId":device})),
+    if !authorized(&headers, &state.latest.borrow().secret) {
+        return unauthorized();
     }
+    tokio::task::spawn_blocking(move || {
+        let mut result = StatusCode::OK;
+        state.change(|latest, uploads| {
+            if !authorized(&headers, &latest.secret) {
+                result = StatusCode::UNAUTHORIZED;
+                return false;
+            }
+            if device == LOCAL_DEVICE_ID {
+                result = StatusCode::BAD_REQUEST;
+                return false;
+            }
+            if latest.titles.retire(&device).is_err() {
+                result = StatusCode::SERVICE_UNAVAILABLE;
+                return false;
+            }
+            uploads.remove(&device)
+                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+        });
+        match result {
+            StatusCode::UNAUTHORIZED => unauthorized(),
+            StatusCode::BAD_REQUEST => reply(result, json!({"error":"local_device"})),
+            StatusCode::SERVICE_UNAVAILABLE => {
+                reply(result, json!({"error":"title_policy_unavailable"}))
+            }
+            _ => reply(result, json!({"ok":true,"deviceId":device})),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| unavailable())
 }
 
 #[cfg(test)]
@@ -750,7 +785,9 @@ mod standalone_tests {
             latest.frame.as_ref().unwrap().published.stats["devices"],
             json!([])
         );
-        assert!(latest.tick(next, at, &uploads));
+        assert!(!latest.outdated(first, at, &uploads));
+        assert!(latest.outdated(next, at, &uploads));
+        assert!(latest.refresh(next, at, &uploads));
         let frame = latest.frame.unwrap();
         assert_eq!(frame.day, next);
         assert_eq!(frame.published.stats["devices"], json!([]));
@@ -1004,6 +1041,45 @@ mod tests {
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
+    }
+
+    #[test]
+    fn requests_are_answered_while_a_change_rebuilds_the_snapshot() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let snapshot = Snapshot {
+            day: Local::now().date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![],
+        };
+        hub.publish(&snapshot, Utc::now(), None, None, None, false);
+        let (started, running) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel();
+        let (latest, uploads) = (hub.latest.clone(), Arc::clone(&hub.uploads));
+        let rebuild = thread::spawn(move || {
+            change(&latest, &uploads, |_, _| {
+                started.send(()).unwrap();
+                finished.recv_timeout(Duration::from_secs(10)).is_ok()
+            });
+        });
+        running.recv().unwrap();
+        // These two need the uploads, so they wait. The others must not wait with them.
+        let waiting = [
+            ("GET", "/api/all-time-projects?deviceId=peer"),
+            ("DELETE", "/api/devices/peer"),
+        ]
+        .map(|(method, path)| request(&hub, method, path, &auth));
+        for path in ["/api/health", "/api/stats"] {
+            assert!(response(&hub, "GET", path, &auth).starts_with("HTTP/1.1 200"));
+        }
+        finish.send(()).unwrap();
+        rebuild.join().unwrap();
+        for mut socket in waiting {
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 "));
+        }
     }
 
     #[test]
