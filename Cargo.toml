@@ -32,13 +32,13 @@ uuid = { version = "1", features = ["serde", "v4"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
 raw-window-handle = "0.6"
 tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 ksni = { version = "0.3.9", optional = true }
 quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
@@ -99,3 +99,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 zstd = { version = "0.13.3", default-features = false }
 zeroize = "1.9"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+egui-winit = { version = "0.38", default-features = false }

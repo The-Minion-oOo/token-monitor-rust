@@ -52,7 +52,9 @@ jobs:
           test "$(uname -m)" = "${{ matrix.arch }}"
           rustup default stable
       - name: Test desktop
-        run: cargo test --locked --all-targets
+        run: |
+          cargo test --locked --all-targets
+          cargo test --locked --test system_clipboard -- --ignored
       - name: Build macOS app
         run: bash scripts/packaging/macos-app.sh "$RUNNER_TEMP/macos"
       - name: Verify bundle and scanner

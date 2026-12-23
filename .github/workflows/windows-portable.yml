@@ -27,6 +27,8 @@ jobs:
           rustup toolchain install 1.98.0-x86_64-pc-windows-msvc --profile minimal --component rust-docs
       - name: Test desktop
         run: cargo test --locked
+      - name: Test the system clipboard
+        run: cargo test --locked --test system_clipboard -- --ignored
       - name: Build portable ZIP
         run: ./scripts/packaging/windows-portable.ps1
       - name: Verify archive and scanner
