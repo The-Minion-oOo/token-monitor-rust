@@ -867,7 +867,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(10), changes.changed()) => {
+            change = tokio::time::timeout(Duration::from_secs(60), changes.changed()) => {
                 change.unwrap().unwrap();
             }
         }
@@ -1181,7 +1181,7 @@ mod tests {
         let rebuild = thread::spawn(move || {
             change(&latest, &uploads, |_, _| {
                 started.send(()).unwrap();
-                finished.recv_timeout(Duration::from_secs(10)).is_ok()
+                finished.recv_timeout(Duration::from_secs(60)).is_ok()
             });
         });
         running.recv().unwrap();

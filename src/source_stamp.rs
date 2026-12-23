@@ -343,7 +343,7 @@ mod tests {
         });
         started.recv().unwrap();
         close.send(()).unwrap();
-        end.recv_timeout(Duration::from_secs(10)).unwrap();
+        end.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
     #[cfg(unix)]

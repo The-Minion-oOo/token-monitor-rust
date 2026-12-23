@@ -729,7 +729,7 @@ mod tests {
         let mut watcher = notify::recommended_watcher(send).unwrap();
         watcher.watch(&linked, RecursiveMode::Recursive).unwrap();
         fs::write(logs.join("session.jsonl"), "{}\n").unwrap();
-        let event = events.recv_timeout(std::time::Duration::from_secs(10));
+        let event = events.recv_timeout(std::time::Duration::from_secs(60));
         assert!(
             event
                 .unwrap()

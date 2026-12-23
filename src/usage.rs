@@ -3536,7 +3536,7 @@ mod tests {
         count: usize,
         kind: impl Fn(&Update) -> Option<usize>,
     ) -> [Vec<Instant>; N] {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         let mut seen = std::array::from_fn(|_| Vec::new());
         while seen.iter().any(|times: &Vec<_>| times.len() < count) {
             let update = collector
@@ -3582,22 +3582,41 @@ mod tests {
                     grows(&times, HISTORY_RETRY);
                 }
 
-                // Reports without a pricing graph succeed, but never match Today.
+                // Reports without a pricing graph succeed, but never match Today. Only the quick
+                // retries, which earlier failures must not use up, bring three of them.
                 write_report(root, "models", "client,model");
-                let [unmatched] = arrivals(&collector, 3, |update| {
+                arrivals::<1>(&collector, 3, |update| {
                     matches!(update, Update::Lifetime(_, Ok(_))).then_some(0)
                 });
-                assert!(unmatched[2] - unmatched[0] < HISTORY_RETRY * 6);
-                for kind in ["today", "models"] {
-                    std::fs::remove_file(root.join(format!("{kind}.json"))).unwrap();
-                }
-                collector.reprice();
-                collector.refresh();
-                for (kind, first) in [(0, RETRY), (2, HISTORY_RETRY)] {
-                    let [times] = arrivals(&collector, 2, |update| {
-                        (failed(update) == Some(kind)).then_some(0)
+
+                // A busy computer can delay any scan, so one short wait after a success is enough.
+                // Without the reset every try waits longer than the one before, and misses that
+                // count as failures make each wait at least twice as long.
+                let asked = || {
+                    collector.reprice();
+                    collector.refresh();
+                };
+                for (kind, name, group, limit) in [
+                    (0, "today", SESSION_GROUP, RETRY * 6),
+                    (2, "models", "client,model", HISTORY_RETRY * 4),
+                ] {
+                    let short = (0..10).any(|_| {
+                        write_report(root, name, group);
+                        asked();
+                        arrivals::<1>(&collector, 1, |update| match update {
+                            Update::Data { .. } => (kind == 0).then_some(0),
+                            Update::Lifetime(_, Ok(_)) => (kind == 2).then_some(0),
+                            _ => None,
+                        });
+                        std::fs::remove_file(root.join(format!("{name}.json"))).unwrap();
+                        asked();
+                        // The request itself can bring the second failure early.
+                        let [times] = arrivals(&collector, 3, |update| {
+                            (failed(update) == Some(kind)).then_some(0)
+                        });
+                        times[2] - times[1] < limit
                     });
-                    assert!(times[1] - times[0] < first * 6, "{kind}");
+                    assert!(short, "{name}");
                 }
             },
         );

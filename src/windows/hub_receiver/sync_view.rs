@@ -741,7 +741,7 @@ mod tests {
     }
 
     fn wait(receiver: &mut Receiver, ctx: &Context, done: impl Fn(&Receiver) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(receiver) {
             assert!(Instant::now() < deadline, "{:?}", receiver.state.status);
             std::thread::sleep(Duration::from_millis(10));

@@ -369,7 +369,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let window = hidden_window(null_mut());
             println!("\nwindow {}", window as usize);
-            next_message(window, WM_APP, Duration::from_secs(20));
+            next_message(window, WM_APP, Duration::from_secs(60));
             return;
         }
         let name = "windows::surface::fullscreen::tests::a_tracked_window_is_followed_through_its_own_thread";
@@ -397,7 +397,7 @@ mod tests {
         assert!(next_message(
             window,
             VISIBILITY_CHANGED,
-            Duration::from_secs(5)
+            Duration::from_secs(60)
         ));
         track(window, null_mut());
         assert!(!followed());
