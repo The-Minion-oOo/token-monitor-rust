@@ -821,8 +821,6 @@ These parts of the drawer are still different:
 
 - The drawer has a plain background with a fainter outline. Javis blurs the page behind it.
 - Rust has no icons beside **Tokens** and **Cost**, and the tool’s mark sits in a small tile.
-- The close button is a plain ×. Javis draws a frame around it.
-- The outer ends of the token bar are square. Javis rounds them.
 - Rust writes **This device** where Javis writes the computer’s name.
 
 The page behind the drawer still differs too. Rust shows the total in a lighter weight with its short form below, has no icons for messages, active time, and cache hits, and puts the history figures under their labels. In Live Flow, the cards of recent sessions show the price where Javis shows the context window, leave out the reasoning effort, and mark active sessions with a dot. The device card and the last workspace card are cut off at the bottom, and Rust counts 12 sessions where Javis counts 10.
