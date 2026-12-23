@@ -4,12 +4,15 @@ use super::super::appearance::Palette;
 use super::super::{format_tokens, model_settings};
 use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
-use crate::desktop_look::rows::{card, menu, note, switch_row};
+use crate::desktop_look::rows::{
+    self, Side, card, field, fold_row, menu, note, rule, switch_row, text_edit,
+};
+use crate::desktop_look::{Look, icons};
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{Connection, Status, UploadStatus};
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
-    Align, Button, CollapsingHeader, Color32, Layout, Sense, TextEdit, Ui, ViewportCommand, vec2,
+    Align, Button, Color32, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -58,30 +61,63 @@ impl Receiver {
         }
     }
 
-    pub(in crate::windows) fn connection_ui(&mut self, ui: &mut Ui) {
+    /// Returns where a line to the device list starts, unless a form is in between.
+    pub(in crate::windows) fn connection_ui(&mut self, ui: &mut Ui) -> Option<f32> {
         let empty = self.profiles.hubs().is_empty();
         let editing = empty || self.adding || self.editing.is_some();
-        card(ui, "", |ui| {
-            if !editing {
-                self.picker_ui(ui);
-            }
-            self.status_ui(ui);
+        let (status, detail) = self.status();
+        let palette = Palette::workspace(ui);
+        let error = ui.visuals().error_fg_color;
+        let (icon, color) = match self.state.status {
+            Status::Connected => (icons::LINKED, palette.success()),
+            Status::Connecting => (icons::WAITING, palette.secondary),
+            Status::Disconnected => (icons::UNLINKED, palette.secondary),
+            _ => (icons::UNLINKED, error),
+        };
+        let bottom = rows::node(ui, icon, Some(color), |ui| {
             if editing {
-                self.connection_form(ui);
-                return;
+                ui.label(rows::heading(ui, status));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if rows::icon_button(ui, icons::EDIT, "Change connection").clicked() {
+                            self.edit(self.managed);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            self.picker_ui(ui);
+                        });
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    rows::pill(ui, status, color, Look::of(ui).text);
+                    if self.connection.is_none()
+                        && let Some(id) = self.managed
+                        && ui.button("Connect").clicked()
+                    {
+                        self.select(id, ui.ctx());
+                    }
+                    if self.local_device().is_some() {
+                        note(ui, self.upload_text(Utc::now()));
+                    }
+                });
             }
-            ui.horizontal(|ui| {
-                if ui.button("Change connection").clicked() {
-                    self.edit(self.managed);
-                }
-                if self.connection.is_none()
-                    && let Some(id) = self.managed
-                    && ui.button("Connect").clicked()
-                {
-                    self.select(id, ui.ctx());
-                }
-            });
+            if let Some(detail) = detail {
+                ui.label(RichText::new(detail).small().color(error));
+            }
+            let status = self
+                .connection
+                .as_ref()
+                .map_or(UploadStatus::Idle, Connection::upload_status);
+            if let Some(problem) = upload_problem(&status) {
+                note(ui, problem);
+            }
+            self.error_ui(ui);
         });
+        if editing {
+            rule(ui);
+            self.connection_form(ui);
+        }
+        (!editing).then_some(bottom)
     }
 
     fn picker_ui(&mut self, ui: &mut Ui) {
@@ -95,12 +131,33 @@ impl Receiver {
                 hub.name.clone()
             })
         };
-        let options = hubs
-            .iter()
-            .filter_map(|hub| name(Some(hub.id)))
-            .chain(std::iter::once("Add Hub…".to_owned()));
         let selected = name(self.managed).unwrap_or_else(|| "Choose a Hub".to_owned());
-        let Some(index) = menu(ui, "Hub", &selected, options) else {
+        let mut chosen = None;
+        let list = |ui: &mut Ui| {
+            let options = hubs
+                .iter()
+                .filter_map(|hub| name(Some(hub.id)))
+                .chain(std::iter::once("Add Hub…".to_owned()));
+            for (index, name) in options.enumerate() {
+                if ui.selectable_label(name == selected, &name).clicked() {
+                    chosen = Some(index);
+                }
+            }
+        };
+        // The name reads as a title until the pointer or the keyboard reaches it.
+        let title = rows::heading(ui, selected.as_str());
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = vec2(0.0, 1.0);
+            ui.spacing_mut().interact_size.y = 20.0;
+            let button = &mut ui.visuals_mut().widgets.inactive;
+            button.weak_bg_fill = Color32::TRANSPARENT;
+            button.bg_stroke = Stroke::NONE;
+            let menu = rows::combo("Hub", title).width(0.0).truncate();
+            let response = menu.show_ui(ui, list).response;
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label("Hub"));
+        });
+        let Some(index) = chosen else {
             return;
         };
         match hubs.get(index).map(|hub| hub.id) {
@@ -129,33 +186,6 @@ impl Receiver {
                 )),
             ),
         }
-    }
-
-    fn status_ui(&self, ui: &mut Ui) {
-        let (status, detail) = self.status();
-        ui.horizontal(|ui| {
-            let color = match self.state.status {
-                Status::Connected => Palette::workspace(ui).accent,
-                Status::Disconnected | Status::Connecting => Palette::workspace(ui).secondary,
-                _ => ui.visuals().error_fg_color,
-            };
-            dot(ui, color);
-            ui.strong(status);
-        });
-        if let Some(detail) = detail {
-            note(ui, &detail);
-        }
-        if self.local_device().is_some() {
-            note(ui, &self.upload_text(Utc::now()));
-        }
-        let status = self
-            .connection
-            .as_ref()
-            .map_or(UploadStatus::Idle, Connection::upload_status);
-        if let Some(problem) = upload_problem(&status) {
-            ui.label(problem);
-        }
-        self.error_ui(ui);
     }
 
     fn upload_text(&self, now: DateTime<Utc>) -> String {
@@ -197,33 +227,20 @@ impl Receiver {
     }
 
     fn connection_form(&mut self, ui: &mut Ui) {
-        let name = ui.label("Hub name");
-        ui.add(
-            TextEdit::singleline(&mut self.name)
-                .char_limit(120)
-                .hint_text("Home / Worker"),
-        )
-        .labelled_by(name.id);
-        let address = ui.label("Hub URL");
-        if ui
-            .add(
-                TextEdit::singleline(&mut self.address)
-                    .char_limit(2048)
-                    .hint_text("http://hub-host:17321"),
-            )
-            .labelled_by(address.id)
-            .changed()
-        {
+        let name = text_edit(&mut self.name).char_limit(120);
+        field(ui, "Hub name", name.hint_text("Home / Worker"));
+        let address = text_edit(&mut self.address).char_limit(2048);
+        if field(ui, "Hub URL", address.hint_text("http://hub-host:17321")).changed() {
             // A typed secret belongs to the address it was entered for.
             self.secret.zeroize();
         }
         let secret = ui.label("Secret");
         ui.horizontal(|ui| {
-            let mut field = TextEdit::singleline(&mut *self.secret)
+            let mut field = text_edit(&mut self.secret)
                 .id_salt("desktop-hub-secret")
                 .password(true)
                 .char_limit(512)
-                .desired_width((ui.available_width() - 100.0).max(100.0))
+                .desired_width((ui.available_width() - 34.0).max(100.0))
                 .hint_text(if self.editing.is_some() {
                     "Leave blank to keep the saved secret"
                 } else {
@@ -234,14 +251,16 @@ impl Receiver {
             field.state.store(ui.ctx(), field.response.id);
             let id = field.response.id;
             field.response.response.labelled_by(secret.id);
-            if ui.button("Paste secret").clicked() {
+            let paste = rows::field_button(ui, icons::PASTE, "Paste secret");
+            if paste.on_hover_text("Paste secret").clicked() {
                 self.secret.zeroize();
                 ui.memory_mut(|memory| memory.request_focus(id));
                 ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
             }
         });
+        ui.add_space(3.0);
         let removable = self.editing.filter(|_| self.profiles.hubs().len() > 1);
-        ui.horizontal_wrapped(|ui| {
+        rows::actions(ui, |ui| {
             let save = Button::new("Save");
             let ready = self.profiles.available() && self.drafted();
             if ui.add_enabled(ready, save).clicked() {
@@ -251,8 +270,9 @@ impl Receiver {
                 self.clear_form();
                 self.error = None;
             }
+            let remove = RichText::new("Remove Hub").color(ui.visuals().error_fg_color);
             if let Some(id) = removable
-                && ui.button("Remove Hub").clicked()
+                && ui.button(remove).clicked()
             {
                 self.remove(id);
                 // The method stays Connect to a hub, so the next Hub takes over.
@@ -265,7 +285,13 @@ impl Receiver {
         });
     }
 
-    pub(in crate::windows) fn devices_ui(&mut self, ui: &mut Ui, source: Devices) {
+    /// `rail` is where a line from the connection starts.
+    pub(in crate::windows) fn devices_ui(
+        &mut self,
+        ui: &mut Ui,
+        source: Devices,
+        rail: Option<f32>,
+    ) {
         let hosted;
         let (devices, local, syncing) = match source {
             Devices::Hosted(hub) => {
@@ -288,8 +314,24 @@ impl Receiver {
                 && devices.iter().any(|row| row.id == *id && row.stale)
         });
         let mut confirmed = None;
-        card(ui, "Devices", |ui| {
-            if devices.is_empty() {
+        if rail.is_none() {
+            rule(ui);
+        }
+        let look = Look::of(ui);
+        let rail_x = ui.max_rect().left() + 15.0;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.horizontal(|ui| {
+                ui.add_space(rows::NODE);
+                note(ui, "Devices");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    note(ui, online(devices));
+                });
+            });
+        });
+        if devices.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(rows::NODE);
                 note(
                     ui,
                     if syncing {
@@ -298,18 +340,28 @@ impl Receiver {
                         "Devices appear here once syncing starts"
                     },
                 );
-                return;
+            });
+        }
+        let mut from = rail.map(|bottom| bottom + 4.0);
+        for device in sorted(devices, local) {
+            let is_local = Some(device.id.as_str()) == local;
+            ui.add_space(5.0);
+            // One line joins the devices, with a gap around each mark.
+            let mark = pos2(rail_x, ui.cursor().top() + 9.0);
+            if let Some(from) = from {
+                let line = Stroke::new(1.0, look.line(0.18));
+                ui.painter().vline(rail_x, from..=mark.y - 10.0, line);
             }
-            note(ui, &online(devices));
-            for device in sorted(devices, local) {
-                let is_local = Some(device.id.as_str()) == local;
-                ui.push_id(&device.id, |ui| {
-                    if device_row(ui, device, is_local, syncing, &mut pending) {
-                        confirmed = pending.take().map(|(id, _)| id);
-                    }
-                });
-            }
-        });
+            from = Some(mark.y + 10.0);
+            let strength = if device.stale { 0.4 } else { 0.85 };
+            ui.painter()
+                .circle_filled(mark, 3.5, look.tint(look.accent, strength));
+            ui.push_id(&device.id, |ui| {
+                if device_row(ui, device, is_local, syncing, &mut pending) {
+                    confirmed = pending.take().map(|(id, _)| id);
+                }
+            });
+        }
         if let Some((_, until)) = &pending {
             let left = until.saturating_duration_since(Instant::now());
             ui.ctx().request_repaint_after(left);
@@ -338,28 +390,26 @@ impl Receiver {
         };
         let mut share = self.profiles.usage_device(id).is_some();
         let same_hub = self.sending_to_own_hub();
-        card(ui, "This device", |ui| {
-            ui.add_enabled_ui(share || !same_hub, |ui| {
-                if switch_row(ui, "Share local usage with this Hub", &mut share) {
-                    self.share_usage(share);
-                }
-            });
-            note(
-                ui,
-                if same_hub {
-                    "This app already publishes local usage to its own Hub."
-                } else {
-                    "Turning this off stops uploads. Usage already on the Hub stays there."
-                },
-            );
-            ui.add_enabled_ui(share, |ui| {
-                let labels = UPLOAD_LABELS.iter();
-                let label = "Sync upload frequency";
-                if let Some(index) = menu(ui, label, self.upload_label(), labels) {
-                    self.set_upload_minutes(UPLOAD_MINUTES[index]);
-                }
-            });
+        ui.add_enabled_ui(share, |ui| {
+            let labels = UPLOAD_LABELS.iter();
+            let label = "Sync upload frequency";
+            if let Some(index) = menu(ui, label, self.upload_label(), labels) {
+                self.set_upload_minutes(UPLOAD_MINUTES[index]);
+            }
         });
+        ui.add_enabled_ui(share || !same_hub, |ui| {
+            if switch_row(ui, "Share local usage with this Hub", &mut share) {
+                self.share_usage(share);
+            }
+        });
+        note(
+            ui,
+            if same_hub {
+                "This app already publishes local usage to its own Hub."
+            } else {
+                "Turning this off stops uploads. Usage already on the Hub stays there."
+            },
+        );
     }
 
     /// Optional content. `host` draws the switch of a Hub on this computer.
@@ -381,46 +431,44 @@ impl Receiver {
             switches.extend([sessions, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
-        let title = if switches.is_empty() {
-            "Additional sync".to_owned()
+        let detail = if switches.is_empty() {
+            String::new()
         } else {
-            format!("Additional sync · {on}/{} on", switches.len())
+            format!("{on}/{} on", switches.len())
         };
-        CollapsingHeader::new(title)
-            .id_salt("additional-sync")
-            .show(ui, |ui| {
-                if switches.is_empty() {
-                    note(
-                        ui,
-                        "Optional content sync is available when connected to or hosting a hub.",
-                    );
+        fold_row(ui, "Additional sync", &detail, None, |ui| {
+            if switches.is_empty() {
+                note(
+                    ui,
+                    "Optional content sync is available when connected to or hosting a hub.",
+                );
+            }
+            if host.is_some() {
+                host_ui(ui);
+            }
+            if self.active.is_none() {
+                self.shared_titles_ui(ui);
+            } else {
+                self.content_ui(ui, shares.is_some(), sessions, titles);
+                if on == 0 {
+                    note(ui, "Additional sync is off for this Hub on this device.");
                 }
-                if host.is_some() {
-                    host_ui(ui);
+            }
+            if self.profiles.cleanup_owners().next().is_some() {
+                ui.label("Removal of previously shared titles is pending. Try again.");
+                if ui.button("Retry title removal").clicked() {
+                    self.title_sharing.retry();
                 }
-                if self.active.is_none() {
-                    self.shared_titles_ui(ui);
-                } else {
-                    self.content_ui(ui, shares.is_some(), sessions, titles);
-                    if on == 0 {
-                        note(ui, "Additional sync is off for this Hub on this device.");
-                    }
-                }
-                if self.profiles.cleanup_owners().next().is_some() {
-                    ui.label("Removal of previously shared titles is pending. Try again.");
-                    if ui.button("Retry title removal").clicked() {
-                        self.title_sharing.retry();
-                    }
-                }
-                if let Some(error) = self.title_sharing.error() {
-                    ui.label(error);
-                }
-                if self.state.status == Status::Connected
-                    && let Some(connection) = &self.connection
-                {
-                    change = self.shared.ui(ui, connection, models);
-                }
-            });
+            }
+            if let Some(error) = self.title_sharing.error() {
+                ui.label(error);
+            }
+            if self.state.status == Status::Connected
+                && let Some(connection) = &self.connection
+            {
+                change = self.shared.ui(ui, connection, models);
+            }
+        });
         change
     }
 
@@ -555,11 +603,6 @@ fn presence(device: &DeviceSummary, local: bool, now: DateTime<Utc>) -> String {
     }
 }
 
-fn dot(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.0, color);
-}
-
 /// Returns true when the removal is confirmed.
 fn device_row(
     ui: &mut Ui,
@@ -568,48 +611,65 @@ fn device_row(
     can_remove: bool,
     pending: &mut Option<(String, Instant)>,
 ) -> bool {
+    let look = Look::of(ui);
     let mut confirmed = false;
     ui.horizontal(|ui| {
-        dot(
-            ui,
-            if device.stale {
-                Palette::workspace(ui).secondary
-            } else {
-                Palette::workspace(ui).accent
-            },
-        );
-        let today = device.today.map_or_else(
-            || "Today usage unavailable".to_owned(),
-            |total| format!("Today · {} tokens", format_tokens(total)),
-        );
-        ui.strong(&device.name)
-            .on_hover_text(format!("{}\n{today}", device.id));
-        if local {
-            ui.small("This device");
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if can_remove && device.stale && !local {
-                let armed = pending.as_ref().is_some_and(|(id, _)| *id == device.id);
-                let label = if armed { "Confirm removal" } else { "Remove" };
-                let button = ui.button(label);
-                if button.clicked() && armed {
-                    confirmed = true;
-                } else if button.clicked() {
-                    *pending = Some((device.id.clone(), Instant::now() + CONFIRM_FOR));
-                } else if armed && button.clicked_elsewhere() {
-                    *pending = None;
+        ui.add_space(rows::NODE);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().interact_size.y = 15.0;
+            let today = device.today.map_or_else(
+                || "Today usage unavailable".to_owned(),
+                |total| format!("Today · {} tokens", format_tokens(total)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let color = if device.stale { look.muted } else { look.text };
+                ui.label(RichText::new(&device.name).color(color))
+                    .on_hover_text(format!("{}\n{today}", device.id));
+                if local {
+                    rows::pill(ui, "This device", look.accent, look.accent);
                 }
+            });
+            if !device.system.is_empty() {
+                note(ui, &device.system);
             }
-            let shown = ui.small(presence(device, local, Utc::now()));
-            if let Some(at) = device.received_at {
-                let at = at.with_timezone(&Local).format("%b %e, %H:%M");
-                shown.on_hover_text(at.to_string());
-            }
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                if device.stale {
+                    let ring = Stroke::new(1.0, look.muted);
+                    ui.painter().circle_stroke(rect.center(), 2.5, ring);
+                } else {
+                    let online = Palette::workspace(ui).success();
+                    ui.painter().circle_filled(rect.center(), 3.0, online);
+                }
+                let shown = RichText::new(presence(device, local, Utc::now()));
+                let shown = ui.label(shown.small().color(look.muted));
+                if let Some(at) = device.received_at {
+                    let at = at.with_timezone(&Local).format("%b %e, %H:%M");
+                    shown.on_hover_text(at.to_string());
+                }
+                if !can_remove || !device.stale || local {
+                    return;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let armed = pending.as_ref().is_some_and(|(id, _)| *id == device.id);
+                    let (label, color) = if armed {
+                        ("Confirm removal", ui.visuals().error_fg_color)
+                    } else {
+                        ("Remove", look.muted)
+                    };
+                    let button = rows::text_button(ui, icons::REMOVE, Side::Left, label, color);
+                    if button.clicked() && armed {
+                        confirmed = true;
+                    } else if button.clicked() {
+                        *pending = Some((device.id.clone(), Instant::now() + CONFIRM_FOR));
+                    } else if armed && button.clicked_elsewhere() {
+                        *pending = None;
+                    }
+                });
+            });
         });
     });
-    if !device.system.is_empty() {
-        note(ui, &device.system);
-    }
     confirmed
 }
 
@@ -710,7 +770,7 @@ mod tests {
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         let labels = drawn(|ui| {
             receiver.connection_ui(ui);
-            receiver.devices_ui(ui, Devices::Connected);
+            receiver.devices_ui(ui, Devices::Connected, None);
             receiver.this_device_ui(ui);
         });
         for label in ["Connected", "Change connection", "1/1 online"] {

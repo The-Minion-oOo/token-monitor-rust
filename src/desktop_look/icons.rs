@@ -101,6 +101,40 @@ pub(crate) const COPY: Icon = line(
 pub(crate) const PASTE: Icon = line(
     "M11 14h10M16 4h2a2 2 0 0 1 2 2v1.344M17 18l4-4-4-4M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z",
 );
+pub(crate) const EDIT: Icon = line(
+    "M13 21h8M15 5l4 4M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+);
+pub(crate) const REMOVE: Icon = line(
+    "M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+);
+pub(crate) const SHOW: Icon = line(
+    "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
+);
+pub(crate) const HIDE: Icon = line(
+    "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
+);
+pub(crate) const MORE: Icon = Icon(2.0, 20.0, 4.4, "M5 12h.01M12 12h.01M19 12h.01");
+pub(crate) const CHEVRON_LEFT: Icon = line("m15 6-6 6 6 6");
+pub(crate) const CHEVRON_RIGHT: Icon = line("m9 6 6 6-6 6");
+/// The bell of the Quota alerts plugin.
+pub(crate) const BELL: Icon = Icon(
+    0.0,
+    64.0,
+    3.0,
+    "M18 43C22 39 22 34 22 29C22 23 26 19 32 19C38 19 42 23 42 29C42 34 42 39 46 43ZM28 48C30.7 51.3 33.3 51.3 36 48M32 16V19",
+);
+const fn thin(path: &'static str) -> Icon {
+    Icon(0.0, 24.0, 1.6, path)
+}
+pub(crate) const DEVICE: Icon = thin("M5 4h14v12H5zM2 20h20l-3-4H5z");
+pub(crate) const LINK: Icon = thin(
+    "M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2",
+);
+pub(crate) const HOST: Icon =
+    thin("M4 3h16v7H4zM4 14h16v7H4zM7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6");
+pub(crate) const LINKED: Icon = thin("M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12l3 3 5-6");
+pub(crate) const UNLINKED: Icon = thin("M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M6 6l12 12");
+pub(crate) const WAITING: Icon = thin("M12 3a9 9 0 0 1 9 9");
 pub(crate) const INFO: Icon = line("M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 16v-4M12 8h.01");
 pub(crate) const GLOBE: Icon = line(
     "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20",
@@ -276,6 +310,20 @@ mod tests {
             IMPORT,
             COPY,
             PASTE,
+            EDIT,
+            REMOVE,
+            SHOW,
+            HIDE,
+            MORE,
+            BELL,
+            CHEVRON_LEFT,
+            CHEVRON_RIGHT,
+            DEVICE,
+            LINK,
+            HOST,
+            LINKED,
+            UNLINKED,
+            WAITING,
             INFO,
             GLOBE,
             BUG,

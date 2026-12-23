@@ -1,10 +1,15 @@
 The interface icons in src/desktop_look/icons.rs are drawn from these projects' SVG paths.
 
 Lucide: https://github.com/lucide-icons/lucide
-Every icon except the window icon, the plain circle and the two window mode arrows.
+Every icon except the window icon, the plain circle, the two window mode arrows and
+those from Token Monitor.
 
 Tabler Icons: https://github.com/tabler/tabler-icons
 app-window, for the window icon.
+
+Token Monitor: https://github.com/Javis603/token-monitor
+The sync method and connection icons, and the bell of the Quota alerts plugin.
+Copyright (c) 2026 Javis, under the MIT License with the same terms as Tabler Icons below.
 
 Lucide Icons license:
 

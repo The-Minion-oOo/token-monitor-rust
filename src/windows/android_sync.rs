@@ -1,5 +1,7 @@
+use super::appearance::Palette;
 use super::secret_clipboard;
-use crate::desktop_look::rows::{card, menu, note, switch_row};
+use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
+use crate::desktop_look::{Look, icons};
 use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::profile_json;
@@ -506,13 +508,21 @@ impl AndroidSync {
     /// Returns true when the Hub starts.
     pub fn ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
         let mut started = false;
-        card(ui, "", |ui| {
+        let palette = Palette::workspace(ui);
+        let failed = matches!(self.message, Some((true, _)));
+        let color = match hub {
+            Some(_) => palette.success(),
+            None if failed => ui.visuals().error_fg_color,
+            None => palette.secondary,
+        };
+        rows::node(ui, icons::HOST, Some(color), |ui| {
             match hub.as_ref() {
                 Some(hub) => {
-                    ui.strong(format!("Listening on port {}", hub.address.port()));
+                    let port = hub.address.port();
+                    ui.label(rows::heading(ui, format!("Listening on port {port}")));
                 }
                 None if self.message.is_none() => {
-                    ui.strong("Hub stopped");
+                    ui.label(rows::heading(ui, "Hub stopped"));
                 }
                 None => {}
             }
@@ -521,45 +531,44 @@ impl AndroidSync {
                 ui,
                 "Quitting Token Monitor stops the Hub for every connected device.",
             );
-            if let Some(hub) = hub.as_ref() {
-                address_ui(ui, hub);
-            }
-            self.secret_ui(ui, hub.as_ref());
-            let addresses = self.addresses.iter().copied().map(address_label);
-            let selected = self.address.map(address_label).unwrap_or_default();
-            if let Some(index) = menu(ui, "Address", &selected, addresses) {
-                self.address = self.addresses.get(index).copied();
-            }
-            if self.addresses_unavailable {
-                note(
-                    ui,
-                    "Windows could not list network addresses. Try refreshing.",
-                );
-            }
-            ui.horizontal(|ui| {
-                let label = ui.label("Port");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.port)
-                        .desired_width(80.0)
-                        .char_limit(5),
-                )
-                .labelled_by(label.id);
-                let save = egui::Button::new("Save");
-                if ui
-                    .add_enabled(hub.is_none() || self.changed(), save)
-                    .clicked()
-                {
-                    self.save(hub);
-                    started = hub.is_some();
-                }
-                if ui.button("Refresh addresses").clicked() {
-                    self.refresh_addresses();
-                }
-            });
+        });
+        rule(ui);
+        if let Some(hub) = hub.as_ref() {
+            address_ui(ui, hub);
+        }
+        self.secret_ui(ui, hub.as_ref());
+        let addresses = self.addresses.iter().copied().map(address_label);
+        let selected = self.address.map(address_label).unwrap_or_default();
+        if let Some(index) = menu(ui, "Address", &selected, addresses) {
+            self.address = self.addresses.get(index).copied();
+        }
+        if self.addresses_unavailable {
             note(
                 ui,
-                "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+                "Windows could not list network addresses. Try refreshing.",
             );
+        }
+        rows::row(ui, "Port", None, 84.0, |ui, title| {
+            let port = rows::text_edit(&mut self.port)
+                .desired_width(68.0)
+                .align(egui::Align2::RIGHT_CENTER)
+                .char_limit(5);
+            ui.add(port).labelled_by(title);
+        });
+        note(
+            ui,
+            "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
+        );
+        ui.add_space(3.0);
+        rows::actions(ui, |ui| {
+            let ready = hub.is_none() || self.changed();
+            if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
+                self.save(hub);
+                started = hub.is_some();
+            }
+            if ui.button("Refresh addresses").clicked() {
+                self.refresh_addresses();
+            }
         });
         started
     }
@@ -583,15 +592,24 @@ impl AndroidSync {
         let Some(saved) = &self.saved else {
             return;
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Shared Secret");
-            // Text selected in the window would be copied like any other text.
+        note(ui, "Shared Secret");
+        ui.horizontal(|ui| {
             let secret = self.revealed_secret.as_ref();
             let secret = secret.map_or("••••••••", |secret| secret.as_str());
-            ui.add(egui::Label::new(RichText::new(secret).monospace()).selectable(false));
+            let buttons = 3.0 * (28.0 + ui.spacing().item_spacing.x);
+            rows::value(ui, secret, (ui.available_width() - buttons).max(60.0));
+            let mut button = |icon, label| {
+                let button = rows::field_button(ui, icon, label);
+                button.on_hover_text(label).clicked()
+            };
             let shown = self.revealed_secret.is_some();
-            let toggle = ui.button(if shown { "Hide" } else { "Show" }).clicked();
-            let copy = ui.button("Copy secret").clicked();
+            let toggle = if shown {
+                button(icons::HIDE, "Hide")
+            } else {
+                button(icons::SHOW, "Show")
+            };
+            let copy = button(icons::COPY, "Copy secret");
+            let regenerate = button(icons::RESET, "Regenerate");
             if toggle && shown {
                 self.revealed_secret = None;
             } else if toggle || copy {
@@ -612,7 +630,7 @@ impl AndroidSync {
                     }
                 }
             }
-            if ui.button("Regenerate").clicked() {
+            if regenerate {
                 self.revealed_secret = None;
                 self.confirm_reset = true;
             }
@@ -643,18 +661,29 @@ fn address_ui(ui: &mut Ui, hub: &Hub) {
             "Only apps on this PC can connect. Choose a LAN or Tailscale address below for other devices.",
         );
     } else {
-        ui.label("Other devices connect with:");
+        note(ui, "Other devices connect with:");
     }
+    let look = Look::of(ui);
     let mut row = |url: String| {
-        ui.horizontal_wrapped(|ui| {
-            ui.monospace(&url);
-            if ui
-                .button("Copy")
-                .on_hover_text(format!("Copy {url}"))
-                .clicked()
-            {
-                ui.ctx().copy_text(url);
-            }
+        let frame = egui::Frame::new()
+            .fill(look.overlay(0.05))
+            .stroke(egui::Stroke::new(1.0, look.line(0.18)))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(7, 4));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copy = rows::named_icon_button(ui, icons::COPY, "Copy");
+                    let copy = copy.on_hover_text(format!("Copy {url}")).clicked();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(&url).truncate());
+                    });
+                    if copy {
+                        ui.ctx().copy_text(url);
+                    }
+                });
+            });
         });
     };
     row(format!("http://{}", hub.address));

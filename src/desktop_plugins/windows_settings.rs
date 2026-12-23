@@ -1,8 +1,12 @@
 //! Settings → Plugins on Windows.
 
 use super::{PageAction, Plugins, Preferences};
-use crate::desktop_look::rows::{card, menu, note, switch_row};
-use eframe::egui::{Align, Button, Key, Layout, TextEdit, Ui};
+use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
+use crate::desktop_look::{Look, icons, paint};
+use eframe::egui::{
+    self, Align, Button, Color32, Key, Layout, Rect, RichText, Role, Sense, Stroke, TextStyle, Ui,
+    WidgetInfo, vec2,
+};
 
 const NAME: &str = "Quota alerts";
 const GUIDE: &str =
@@ -26,13 +30,13 @@ pub(super) struct View {
 }
 
 impl Plugins {
-    /// The section summary. The badge says the plugin API may change.
+    /// The section summary. A badge beside the title says the plugin API may change.
     pub(crate) fn summary(&self) -> &'static str {
         match (self.installed(), self.saved.plugins_enabled, self.running()) {
-            (false, ..) => "Experimental",
-            (_, false, _) => "Experimental · off",
-            (_, _, true) => "Experimental · 1 of 1 on",
-            (_, _, false) => "Experimental · 0 of 1 on",
+            (false, ..) => "",
+            (_, false, _) => "Off",
+            (_, _, true) => "1 of 1 on",
+            (_, _, false) => "0 of 1 on",
         }
     }
 
@@ -54,37 +58,28 @@ impl Plugins {
 
     fn list_ui(&mut self, ui: &mut Ui) -> Option<PageAction> {
         let mut action = None;
-        ui.strong("Customize Token Monitor to suit your needs.");
-        note(
-            ui,
-            "The plugin API is experimental and may change. Token Monitor Rust runs its own version of each supported plugin, so code inside a package never runs.",
-        );
-        ui.hyperlink_to("User guide", GUIDE);
-        ui.separator();
+        let look = Look::of(ui);
+        egui::Frame::new()
+            .fill(look.overlay(0.035))
+            .corner_radius(8)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label("Customize Token Monitor to suit your needs.");
+                ui.add_space(6.0);
+                note(
+                    ui,
+                    "The plugin API is experimental and may change. Token Monitor Rust runs its own version of each supported plugin, so code inside a package never runs.",
+                );
+                ui.add_space(9.0);
+                let guide = RichText::new("User guide ↗").small();
+                let guide = ui.hyperlink_to(guide, GUIDE);
+                ui.ctx()
+                    .accesskit_node_builder(guide.id, |node| node.set_label("User guide"));
+            });
+        ui.add_space(6.0);
         let installed = self.installed();
-        ui.strong(format!("Installed ({})", u8::from(installed)));
-        ui.horizontal_wrapped(|ui| {
-            let count = if installed { "1 plugin" } else { "0 plugins" };
-            ui.label(if self.saved.plugins_enabled {
-                count.to_owned()
-            } else {
-                format!("{count} · Paused")
-            });
-            let import = Button::new("Install from file");
-            if ui.add_enabled(self.pending.is_none(), import).clicked() {
-                action = Some(PageAction::Choose);
-            }
-            ui.menu_button("More plugin actions", |ui| {
-                let mut enabled = self.saved.plugins_enabled;
-                if switch_row(ui, "Enable plugins", &mut enabled) {
-                    self.enable_all(enabled);
-                }
-                if ui.button("Reload").clicked() {
-                    self.reload();
-                    ui.close();
-                }
-            });
-        });
+        self.navigation_ui(ui, &mut action);
         self.package_ui(ui);
         if !installed {
             if self.valid_settings {
@@ -95,39 +90,129 @@ impl Plugins {
             }
             return action;
         }
-        if let Some(kind) = menu(ui, "Plugin type", TYPES[self.view.kind], TYPES.iter()) {
-            self.view.kind = kind;
-        }
+        let menu = rows::combo("Plugin type", TYPES[self.view.kind]);
+        let menu = menu.width(ui.available_width()).show_ui(ui, |ui| {
+            for (kind, name) in TYPES.into_iter().enumerate() {
+                ui.selectable_value(&mut self.view.kind, kind, name);
+            }
+        });
+        ui.ctx()
+            .accesskit_node_builder(menu.response.id, |node| node.set_label("Plugin type"));
+        ui.add_space(14.0);
         if ![0, AUTOMATION].contains(&self.view.kind) {
             note(ui, "No matching plugins.");
             return action;
         }
-        card(ui, "", |ui| {
-            self.identity_ui(ui);
-            ui.horizontal(|ui| {
-                ui.small("v0.1.0 · Automation");
-                ui.small("1 location").on_hover_text("Settings");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let open = ui.button("Settings");
-                    if open.on_hover_text(format!("Settings for {NAME}")).clicked() {
-                        self.view.detail = true;
-                    }
-                });
+        self.identity_ui(ui);
+        ui.horizontal(|ui| {
+            let location = RichText::new("1 location").small().color(look.muted);
+            ui.label(location).on_hover_text("Settings");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (icon, side) = (icons::CHEVRON_RIGHT, Side::Right);
+                let open = rows::text_button(ui, icon, side, "Settings", look.muted);
+                if open.on_hover_text(format!("Settings for {NAME}")).clicked() {
+                    self.view.detail = true;
+                }
             });
         });
+        ui.add_space(7.0);
         action
     }
 
-    fn identity_ui(&mut self, ui: &mut Ui) {
-        ui.strong(NAME);
-        note(ui, "Javis603 · Local");
-        ui.add_enabled_ui(self.saved.plugins_enabled, |ui| {
-            let mut enabled = self.enabled();
-            if switch_row(ui, "Enable Quota alerts", &mut enabled) {
-                self.enable(enabled);
+    /// The Installed tab, and the actions for every plugin at its right.
+    fn navigation_ui(&mut self, ui: &mut Ui, action: &mut Option<PageAction>) {
+        let look = Look::of(ui);
+        let installed = u8::from(self.installed());
+        let row = ui.horizontal_wrapped(|ui| {
+            let label = format!("Installed ({installed})");
+            let tab = ui
+                .horizontal(|ui| {
+                    ui.label("Installed");
+                    note(ui, installed.to_string());
+                })
+                .response
+                .rect;
+            let (_, name) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
+            name.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+            let count = if installed == 1 {
+                "1 plugin"
+            } else {
+                "0 plugins"
+            };
+            if self.saved.plugins_enabled {
+                let (_, status) = ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
+                status.widget_info(|| WidgetInfo::labeled(Role::Label, true, count));
+            } else {
+                note(ui, format!("{count} · Paused"));
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                rows::more_menu(ui, "More plugin actions", |ui| {
+                    let mut enabled = self.saved.plugins_enabled;
+                    if switch_row(ui, "Enable plugins", &mut enabled) {
+                        self.enable_all(enabled);
+                    }
+                    if ui.button("Reload").clicked() {
+                        self.reload();
+                        ui.close();
+                    }
+                });
+                let import = RichText::new("Install from file").color(look.muted);
+                let import = Button::new(import).frame_when_inactive(false);
+                if ui.add_enabled(self.pending.is_none(), import).clicked() {
+                    *action = Some(PageAction::Choose);
+                }
+            });
+            tab
         });
-        ui.label("Desktop alerts when session quota runs low, recovers or becomes full.");
+        let bottom = row.response.rect.bottom() + 5.0;
+        let width = row.response.rect.left()..=ui.max_rect().right();
+        let painter = ui.painter();
+        painter.hline(width, bottom, Stroke::new(1.0, look.line(0.14)));
+        painter.hline(row.inner.x_range(), bottom, Stroke::new(2.0, look.text));
+        ui.add_space(13.0);
+    }
+
+    fn identity_ui(&mut self, ui: &mut Ui) {
+        let look = Look::of(ui);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 34.0;
+            ui.horizontal(|ui| {
+                let (art, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                paint_icon(ui, art);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    let size = TextStyle::Body.resolve(ui.style()).size * 1.18;
+                    ui.label(rows::heading(ui, NAME).size(size));
+                    ui.horizontal(|ui| {
+                        note(ui, "Javis603");
+                        let line = look.line(0.18);
+                        rows::tag(ui, "Local", 3, Color32::TRANSPARENT, line, look.muted);
+                    });
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(self.saved.plugins_enabled, |ui| {
+                        let mut enabled = self.enabled();
+                        if rows::switch(ui, "Enable Quota alerts", &mut enabled) {
+                            self.enable(enabled);
+                        }
+                    });
+                });
+            });
+        });
+        ui.add_space(5.0);
+        let about = "Desktop alerts when session quota runs low, recovers or becomes full.";
+        ui.label(RichText::new(about).color(look.muted));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            note(ui, "v0.1.0");
+            let kind = if ui.visuals().dark_mode {
+                Color32::from_rgb(139, 202, 185)
+            } else {
+                Color32::from_rgb(34, 107, 92)
+            };
+            ui.label(RichText::new("Automation").small().color(kind));
+        });
     }
 
     /// The review of a chosen package file.
@@ -176,13 +261,14 @@ impl Plugins {
     }
 
     fn detail_ui(&mut self, ui: &mut Ui) {
-        let back = ui.button("⬅ Installed plugins").clicked();
-        card(ui, "", |ui| {
-            self.identity_ui(ui);
-            ui.small("v0.1.0 · Automation");
-        });
+        let text = Look::of(ui).text;
+        let (icon, side) = (icons::CHEVRON_LEFT, Side::Left);
+        let back = rows::text_button(ui, icon, side, "Installed plugins", text).clicked();
+        rule(ui);
+        self.identity_ui(ui);
+        ui.add_space(6.0);
         card(ui, "Plugin settings", |ui| self.preferences_ui(ui));
-        card(ui, "", |ui| self.uninstall_ui(ui));
+        self.uninstall_ui(ui);
         if back {
             self.leave_settings();
         }
@@ -209,12 +295,11 @@ impl Plugins {
         }
         let mut next = self.saved.preferences;
         let mut changed = switch_row(ui, "Low-quota alerts", &mut next.low_quota);
-        ui.horizontal(|ui| {
-            let label = ui.label("Alert below remaining (%)");
-            let field = TextEdit::singleline(&mut self.threshold_draft)
-                .desired_width(55.0)
+        rows::row(ui, "Alert below remaining (%)", None, 60.0, |ui, title| {
+            let field = rows::text_edit(&mut self.threshold_draft)
+                .desired_width(44.0)
                 .char_limit(8);
-            let field = ui.add(field).labelled_by(label.id);
+            let field = ui.add(field).labelled_by(title);
             let done = field.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter));
             if done && self.threshold_draft != self.saved.preferences.threshold.to_string() {
                 self.threshold(self.threshold_draft.trim().parse().ok());
@@ -274,6 +359,22 @@ impl Plugins {
     }
 }
 
+/// The plugin's own icon on the plate every plugin icon gets.
+fn paint_icon(ui: &Ui, plate: Rect) {
+    let painter = ui.painter();
+    painter.rect_filled(plate, 8, Look::of(ui).overlay(0.06));
+    let art = Rect::from_center_size(plate.center(), vec2(26.0, 26.0));
+    let unit = art.width() / 64.0;
+    let at = |x: f32, y: f32| art.min + vec2(x, y) * unit;
+    let dark = Color32::from_rgb(32, 40, 50);
+    let tile = Rect::from_min_max(at(2.0, 2.0), at(62.0, 62.0));
+    painter.rect_filled(tile, 14.0 * unit, dark);
+    paint(painter, icons::BELL, art, Color32::from_rgb(237, 241, 245));
+    painter.circle_filled(at(46.0, 18.0), 9.0 * unit, dark);
+    let mark = Color32::from_rgb(245, 183, 90);
+    painter.circle_filled(at(46.0, 18.0), 7.0 * unit, mark);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,7 +392,7 @@ mod tests {
     fn an_empty_section_offers_a_local_package_and_no_plugin_controls() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(), "Experimental");
+        assert_eq!(plugins.summary(), "");
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
         });
@@ -307,9 +408,9 @@ mod tests {
     fn switches_survive_reopening_and_a_paused_section_locks_the_plugin() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = installed(profile.path());
-        assert_eq!(plugins.summary(), "Experimental · 1 of 1 on");
+        assert_eq!(plugins.summary(), "1 of 1 on");
         plugins.enable(false);
-        assert_eq!(plugins.summary(), "Experimental · 0 of 1 on");
+        assert_eq!(plugins.summary(), "0 of 1 on");
 
         let mut plugins = Plugins::open(profile.path(), false);
         assert!(plugins.installed() && !plugins.running());
@@ -325,7 +426,7 @@ mod tests {
         plugins.enable(true);
         plugins.enable_all(false);
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(), "Experimental · off");
+        assert_eq!(plugins.summary(), "Off");
         assert!(plugins.enabled() && !plugins.running());
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);

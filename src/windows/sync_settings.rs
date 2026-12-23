@@ -3,9 +3,12 @@
 use super::hub_receiver::{Devices, online};
 use super::model_settings::Change;
 use super::{TrayApp, hub_receiver};
-use crate::desktop_look::rows::{card, note};
+use crate::desktop_look::{
+    icons,
+    rows::{heading, node, note, rule, value, wide_frame, wide_menu},
+};
 use crate::hub::Hub;
-use eframe::egui::{Button, ComboBox, Context, Ui};
+use eframe::egui::{Button, Context, Ui};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Method {
@@ -41,33 +44,43 @@ impl Method {
     }
 }
 
+impl Method {
+    fn icon(self) -> icons::Icon {
+        match self {
+            Self::Local => icons::DEVICE,
+            Self::Client => icons::LINK,
+            Self::Host => icons::HOST,
+        }
+    }
+}
+
 fn method_ui(ui: &mut Ui, method: Method, can_host: bool) -> Option<Method> {
     let mut chosen = None;
-    let label = ui.label("Sync method");
-    ComboBox::from_id_salt("sync-method")
-        .selected_text(method.text()[0])
-        .show_ui(ui, |ui| {
-            for option in Method::ALL {
-                let [name, detail] = option.text();
-                let row = Button::selectable(option == method, name);
-                let row = ui.add_enabled(can_host || option != Method::Host, row);
-                // Choosing the current method again changes nothing.
-                if row.on_hover_text(detail).clicked() && option != method {
-                    chosen = Some(option);
-                }
+    let [name, _] = method.text();
+    wide_menu(ui, "Sync method", Some(method.icon()), name, |ui| {
+        for option in Method::ALL {
+            let [name, detail] = option.text();
+            let row = Button::selectable(option == method, name);
+            let row = ui.add_enabled(can_host || option != Method::Host, row);
+            // Choosing the current method again changes nothing.
+            if row.clicked() && option != method {
+                chosen = Some(option);
             }
-            ui.add_enabled(false, Button::selectable(false, "iCloud Drive"))
-                .on_disabled_hover_text("iCloud Drive sync is available on macOS only");
-        })
-        .response
-        .labelled_by(label.id);
-    note(ui, method.text()[1]);
+            note(ui, detail);
+        }
+        ui.add_enabled(false, Button::selectable(false, "iCloud Drive"));
+        note(ui, "iCloud Drive sync is available on macOS only");
+    });
+    rule(ui);
     if method == Method::Local {
-        ui.strong("No Hub yet");
-        note(
-            ui,
-            "Connect to or host a Hub to combine usage from your other devices.",
-        );
+        node(ui, icons::LINK, None, |ui| {
+            ui.label(heading(ui, "No Hub yet"));
+            note(
+                ui,
+                "Connect to or host a Hub to combine usage from your other devices.",
+            );
+        });
+        ui.add_space(4.0);
     }
     chosen
 }
@@ -125,14 +138,45 @@ impl TrayApp {
 
     pub(super) fn sync_ui(&mut self, ui: &mut Ui) {
         let method = self.sync_method();
+        let client = self.hub_receiver.is_client();
         let mut chosen = None;
-        card(ui, "", |ui| {
+        let mut started = false;
+        wide_frame(ui, |ui| {
             chosen = method_ui(ui, method, self.android_sync.is_some());
+            if chosen.is_some() {
+                return;
+            }
             if method == Method::Local {
                 self.hub_receiver.error_ui(ui);
                 if let Some(sync) = &self.android_sync {
                     sync.message_ui(ui);
                 }
+            }
+            let rail = client
+                .then(|| self.hub_receiver.connection_ui(ui))
+                .flatten();
+            if let Some(sync) = &mut self.android_sync {
+                if method == Method::Host {
+                    if client {
+                        rule(ui);
+                    }
+                    started = sync.ui(ui, &mut self.hub);
+                }
+            } else if let Some(hub) = &self.hub {
+                rule(ui);
+                ui.label("This Hub was started from the command line.");
+                let address = format!("http://{}", hub.address);
+                value(ui, &address, ui.available_width());
+            }
+            if let Some(hub) = &self.hub {
+                ui.push_id("hosted-hub", |ui| {
+                    self.hub_receiver.devices_ui(ui, Devices::Hosted(hub), None);
+                });
+            }
+            if client {
+                ui.push_id("connected-hub", |ui| {
+                    self.hub_receiver.devices_ui(ui, Devices::Connected, rail);
+                });
             }
         });
         if let Some(method) = chosen {
@@ -140,44 +184,27 @@ impl TrayApp {
             ui.ctx().request_repaint();
             return;
         }
-
-        let client = self.hub_receiver.is_client();
-        if client {
-            self.hub_receiver.connection_ui(ui);
-        }
-        if let Some(sync) = &mut self.android_sync {
-            if method == Method::Host && sync.ui(ui, &mut self.hub) {
-                self.publish_hub();
-            }
-        } else if let Some(hub) = &self.hub {
-            card(ui, "", |ui| {
-                ui.label("This Hub was started from the command line.");
-                ui.monospace(format!("http://{}", hub.address));
-            });
-        }
-        if let Some(hub) = &self.hub {
-            ui.push_id("hosted-hub", |ui| {
-                self.hub_receiver.devices_ui(ui, Devices::Hosted(hub));
-            });
-        }
-        if client {
-            ui.push_id("connected-hub", |ui| {
-                self.hub_receiver.devices_ui(ui, Devices::Connected);
-            });
-            self.hub_receiver.this_device_ui(ui);
+        if started {
+            self.publish_hub();
         }
         let mut host = self
             .android_sync
             .as_mut()
             .filter(|_| method == Method::Host);
         let accepts = host.as_ref().map(|sync| sync.accepts_titles());
-        let change = self
-            .hub_receiver
-            .additional_ui(ui, &mut self.model_settings, accepts, |ui| {
-                if let Some(sync) = &mut host {
-                    sync.titles_ui(ui, self.hub.as_ref());
-                }
-            });
+        let mut change = Change::None;
+        wide_frame(ui, |ui| {
+            if client {
+                self.hub_receiver.this_device_ui(ui);
+            }
+            change = self
+                .hub_receiver
+                .additional_ui(ui, &mut self.model_settings, accepts, |ui| {
+                    if let Some(sync) = &mut host {
+                        sync.titles_ui(ui, self.hub.as_ref());
+                    }
+                });
+        });
         if client {
             self.hub_receiver.remote_usage_ui(ui);
         }
@@ -254,13 +281,13 @@ mod tests {
         let labels = drawn(|ui| {
             method_ui(ui, Method::Local, true);
         });
-        for label in ["Sync method", "This device only.", "No Hub yet"] {
+        for label in ["Sync method", "Local only", "No Hub yet"] {
             assert!(labels.contains_key(label), "{label}: {labels:?}");
         }
         let labels = drawn(|ui| {
             method_ui(ui, Method::Host, true);
         });
-        assert!(labels.contains_key("Open a hub here so other devices can connect."));
+        assert!(labels.contains_key("Host hub on this device"));
         assert!(!labels.contains_key("No Hub yet"));
 
         let root = tempfile::tempdir().unwrap();

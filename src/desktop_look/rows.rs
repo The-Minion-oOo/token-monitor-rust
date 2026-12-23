@@ -48,6 +48,94 @@ fn divider(ui: &mut Ui) {
     }
 }
 
+/// A hairline between two parts of a card.
+pub(crate) fn rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+    let line = Stroke::new(1.0, Look::of(ui).line(0.08));
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
+    ui.data_mut(|data| data.insert_temp(divider_id(), false));
+}
+
+/// How far the text beside a [`node`] is indented.
+pub(crate) const NODE: f32 = 40.0;
+
+/// A round icon with text beside it. The color shows a state. Without one the ring is
+/// dashed. Returns the bottom of the icon.
+pub(crate) fn node(
+    ui: &mut Ui,
+    icon: Icon,
+    color: Option<Color32>,
+    add: impl FnOnce(&mut Ui),
+) -> f32 {
+    let look = Look::of(ui);
+    ui.horizontal_top(|ui| {
+        let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, NODE - 30.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+        let painter = ui.painter();
+        let ring = rect.shrink(0.5);
+        if let Some(color) = color {
+            let line = Stroke::new(1.0, look.tint(color, 0.3));
+            painter.circle(ring.center(), 14.5, look.tint(color, 0.12), line);
+        } else {
+            let points: Vec<_> = (0..=48)
+                .map(|step| step as f32 * std::f32::consts::TAU / 48.0)
+                .map(|angle| ring.center() + 14.5 * egui::Vec2::angled(angle))
+                .collect();
+            let line = Stroke::new(1.0, look.line(0.4));
+            painter.extend(egui::Shape::dashed_line(&points, line, 3.0, 2.5));
+        }
+        let mark = Rect::from_center_size(rect.center(), vec2(15.0, 15.0));
+        paint(painter, icon, mark, color.unwrap_or(look.muted));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.spacing_mut().interact_size.y = 18.0;
+            add(ui);
+        });
+        rect.bottom()
+    })
+    .inner
+}
+
+/// The title of a [`node`] or of a plugin.
+pub(crate) fn heading(ui: &Ui, text: impl Into<String>) -> RichText {
+    bold(ui, text).size(TextStyle::Body.resolve(ui.style()).size * 1.09)
+}
+
+/// A small rounded label.
+pub(crate) fn pill(ui: &mut Ui, text: &str, tint: Color32, color: Color32) {
+    let look = Look::of(ui);
+    let line = look.tint(tint, 0.35);
+    tag(ui, text, 255, look.tint(tint, 0.14), line, color);
+}
+
+/// Small text in a box that is no taller than the line around it.
+pub(crate) fn tag(
+    ui: &mut Ui,
+    text: &str,
+    radius: u8,
+    fill: Color32,
+    line: Color32,
+    color: Color32,
+) {
+    let mut font = TextStyle::Small.resolve(ui.style());
+    font.size *= 0.93;
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size() + vec2(12.0, 3.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
+    let line = Stroke::new(1.0, line);
+    let painter = ui.painter();
+    painter.rect(rect, radius, fill, line, StrokeKind::Inside);
+    painter.galley(rect.min + vec2(6.0, 1.5), galley, color);
+}
+
+/// A row of buttons at the right. The first one is the rightmost.
+pub(crate) fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let layout = Layout::right_to_left(Align::Center).with_main_wrap(true);
+    ui.allocate_ui_with_layout(size, layout, add).inner
+}
+
 pub(crate) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     card_with(ui, title, "", add);
 }
@@ -100,18 +188,31 @@ fn caption(ui: &Ui, title: &str, color: Color32) -> RichText {
 
 /// The rounded frame of a card without a title.
 pub(crate) fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, 8, add)
+    frame_with(ui, [10, 8, 12], add)
 }
 
-fn frame_with<R>(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// A card with more room around it.
+pub(crate) fn wide_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    frame_with(ui, [12, 10, 14], add)
+}
+
+/// `margins` are the sides, the top and the bottom.
+fn frame_with<R>(ui: &mut Ui, margins: [i8; 3], add: impl FnOnce(&mut Ui) -> R) -> R {
     let look = Look::of(ui);
+    let [side, top, bottom] = margins;
+    let margin = Margin {
+        left: side,
+        right: side,
+        top,
+        bottom,
+    };
     let outer = ui.data(|data| data.get_temp::<bool>(divider_id()));
     ui.data_mut(|data| data.insert_temp(divider_id(), false));
     let result = egui::Frame::new()
         .fill(look.surface(0.22))
         .stroke(Stroke::new(1.0, look.line(0.14)))
         .corner_radius(12)
-        .inner_margin(Margin::symmetric(10, margin))
+        .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -299,6 +400,69 @@ pub(crate) fn named_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Respons
     response
 }
 
+/// An icon button with a border, for the end of a text field. `label` is its accessible name.
+pub(crate) fn field_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ROW, ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let visuals = ui.style().interact(&response);
+    let border = if response.has_focus() {
+        Stroke::new(2.0, Look::of(ui).accent)
+    } else {
+        visuals.bg_stroke
+    };
+    let painter = ui.painter();
+    painter.rect(rect, 7, visuals.weak_bg_fill, border, StrokeKind::Inside);
+    paint(painter, icon, rect.shrink(8.0), Look::of(ui).text);
+    response
+}
+
+/// Which end of a [`text_button`] has the icon.
+#[derive(Clone, Copy)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+/// A borderless button with an icon and text.
+pub(crate) fn text_button(
+    ui: &mut Ui,
+    icon: Icon,
+    side: Side,
+    label: &str,
+    color: Color32,
+) -> Response {
+    let font = TextStyle::Body.resolve(ui.style());
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let size = vec2(text.size().x + 28.0, ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    let look = Look::of(ui);
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 6, look.overlay(0.07));
+    }
+    if response.has_focus() {
+        let focus = Stroke::new(2.0, look.accent);
+        painter.rect_stroke(rect, 6, focus, StrokeKind::Inside);
+    }
+    let color = if response.hovered() { look.text } else { color };
+    let (mark, start) = match side {
+        Side::Left => (rect.left() + 11.0, rect.left() + 22.0),
+        Side::Right => (rect.right() - 11.0, rect.left() + 6.0),
+    };
+    let mark = Rect::from_center_size(egui::pos2(mark, rect.center().y), vec2(12.0, 12.0));
+    paint(painter, icon, mark, color);
+    let at = egui::pos2(start, rect.center().y - text.size().y / 2.0);
+    painter.galley_with_override_text_color(at, text, color);
+    response
+}
+
+/// Three dots that open a menu.
+pub(crate) fn more_menu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    let button = named_icon_button(ui, icons::MORE, label).on_hover_text(label);
+    egui::Popup::menu(&button).show(add);
+}
+
 /// One option from a short list, as a row of pills. The options move below the label when
 /// they don't fit beside it. Returns whether one was chosen, even the current one.
 pub(crate) fn choices<T: Copy + PartialEq>(
@@ -417,6 +581,33 @@ pub(crate) fn menu_with(
     response.expect("Menu")
 }
 
+/// A menu across the whole card, below its muted label.
+pub(crate) fn wide_menu(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<Icon>,
+    selected: &str,
+    list: impl FnOnce(&mut Ui),
+) -> Response {
+    let look = Look::of(ui);
+    ui.add_space(3.0);
+    let title = ui.label(RichText::new(label).color(look.muted)).id;
+    ui.add_space(3.0);
+    let font = TextStyle::Body.resolve(ui.style());
+    let mut text = egui::text::LayoutJob::default();
+    let indent = if icon.is_some() { 20.0 } else { 0.0 };
+    text.append(selected, indent, egui::TextFormat::simple(font, look.text));
+    let menu = combo(label, text).width(ui.available_width()).truncate();
+    let response = menu.show_ui(ui, list).response.labelled_by(title);
+    if let Some(icon) = icon {
+        let left = response.rect.left() + ui.spacing().button_padding.x + 6.5;
+        let mark = egui::pos2(left, response.rect.center().y);
+        let mark = Rect::from_center_size(mark, vec2(13.0, 13.0));
+        paint(ui.painter(), icon, mark, look.muted);
+    }
+    response
+}
+
 pub(crate) fn menu_width(ui: &Ui, selected: &str) -> f32 {
     let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_spacing;
     (text_width(ui, selected) + padding + 16.0).min(200.0)
@@ -434,6 +625,20 @@ pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Respo
     let title = ui.label(label);
     ui.add(text.desired_width(f32::INFINITY))
         .labelled_by(title.id)
+}
+
+/// A read-only value in the shape of a text field.
+pub(crate) fn value(ui: &mut Ui, text: &str, width: f32) {
+    let line = ui.visuals().widgets.inactive.bg_stroke;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+    let fill = ui.visuals().extreme_bg_color;
+    ui.painter().rect(rect, 7, fill, line, StrokeKind::Inside);
+    let inside = egui::UiBuilder::new()
+        .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+        .layout(Layout::left_to_right(Align::Center));
+    // Text selected in the window would be copied like any other text.
+    let text = egui::Label::new(text).truncate().selectable(false);
+    ui.new_child(inside).add(text);
 }
 
 /// A text link with an icon.
@@ -558,11 +763,9 @@ pub(crate) fn disclosure(
     if response.clicked() {
         response.mark_changed();
     }
-    let name = if detail.is_empty() {
-        title.text().to_owned()
-    } else {
-        format!("{} · {detail}", title.text())
-    };
+    let name = [title.text(), badge, detail];
+    let name = name.into_iter().filter(|part| !part.is_empty());
+    let name = name.collect::<Vec<_>>().join(" · ");
     response.widget_info(|| WidgetInfo::labeled(Role::DisclosureTriangle, ui.is_enabled(), &name));
     ui.ctx()
         .accesskit_node_builder(id, |node| node.set_expanded(expanded));
@@ -687,7 +890,7 @@ pub(crate) fn fold_card(
     open: Option<bool>,
     add: impl FnOnce(&mut Ui),
 ) -> Fold {
-    frame_with(ui, 3, |ui| {
+    frame_with(ui, [10, 3, 3], |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let text = caption(ui, title, Look::of(ui).muted);
         fold(ui, title, text, detail, open, 24.0, |ui| {
@@ -710,7 +913,7 @@ pub(crate) fn fold_row(
     fold(
         ui,
         title,
-        RichText::new(title),
+        RichText::new(title).color(Look::of(ui).muted),
         detail,
         open,
         ROW - 2.0,
@@ -720,7 +923,9 @@ pub(crate) fn fold_row(
 
 /// The labels drawn by a settings panel and whether each one is enabled.
 #[cfg(all(test, windows))]
-pub(crate) fn drawn(mut panel: impl FnMut(&mut Ui)) -> std::collections::BTreeMap<String, bool> {
+pub(crate) fn drawn<R>(
+    mut panel: impl FnMut(&mut Ui) -> R,
+) -> std::collections::BTreeMap<String, bool> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let input = egui::RawInput {
@@ -731,7 +936,9 @@ pub(crate) fn drawn(mut panel: impl FnMut(&mut Ui)) -> std::collections::BTreeMa
         focused: true,
         ..Default::default()
     };
-    let mut output = ctx.run_ui(input, |ui| panel(ui));
+    let mut output = ctx.run_ui(input, |ui| {
+        panel(ui);
+    });
     output.textures_delta.clear();
     let tree = output.platform_output.accesskit_update.unwrap();
     let mut labels = std::collections::BTreeMap::new();
