@@ -59,6 +59,7 @@ fn local(count: u64, query: Query) -> Frame {
                     (Tool::Claude, [(SONNET.to_owned(), claude_usage)].into()),
                 ]
                 .into(),
+                timing: None,
             },
         );
     }
@@ -175,6 +176,13 @@ fn query(extended: Option<ExtendedRange>, breakdown: TrendBreakdown, pricing: bo
         breakdown,
         pricing,
         ..Query::default()
+    }
+}
+
+fn draw_twice(ctx: &Context, view: &mut View, input: Input<'_>, query: Query) {
+    view.set_query(query);
+    for _ in 0..2 {
+        draw(ctx, view, Some(input), Vec::new());
     }
 }
 
@@ -311,6 +319,61 @@ fn a_filter_sums_what_is_known_and_unattributed_usage_stays_visible() {
 }
 
 #[test]
+fn usage_without_a_price_or_a_name_is_a_gap_and_not_zero() {
+    let ctx = Context::default();
+    let costs = query(None, TrendBreakdown::Tool, true);
+    let mut frame = local(4, costs);
+    let trends = Arc::get_mut(frame.model_report.as_mut().unwrap()).unwrap();
+    let prices = trends.pricing.as_mut().unwrap();
+    // One day has no prices, and today's are older than its tokens.
+    prices.remove(&(today() - Days::new(1)));
+    let report = prices.get_mut(&today()).unwrap();
+    report.tools.get_mut(&Tool::Codex).unwrap().tokens.input -= 300;
+    let mut view = View::default();
+    view.controls.graph = Graph::Candles;
+    draw_twice(&ctx, &mut view, Input::Local(&frame), costs);
+    let panel = view.panel.as_ref().unwrap();
+    // Each candle covers three days, so the four days fill two.
+    let lows: Vec<_> = panel.candles().map(|candle| candle.low).collect();
+    assert_eq!(lows, [1.75; 2]);
+    let output = draw(&ctx, &mut view, Some(Input::Local(&frame)), Vec::new());
+    assert!(find(&output, "≈$1.7500").is_some());
+    assert!(find(&output, "—").is_some());
+
+    // A model filter can't say that an unnamed day had none of the model.
+    let named = query(None, TrendBreakdown::Model, false);
+    let mut frame = local(2, named);
+    let trends = Arc::get_mut(frame.model_report.as_mut().unwrap()).unwrap();
+    trends.days.remove(&today());
+    let mut view = View::default();
+    view.controls.models.insert(GPT.into());
+    draw_twice(&ctx, &mut view, Input::Local(&frame), named);
+    let output = draw(&ctx, &mut view, Some(Input::Local(&frame)), Vec::new());
+    let note = "Model names are missing for part of this usage.";
+    assert!(find(&output, note).is_some());
+    assert!(find(&output, "-100%").is_none());
+    let panel = view.panel.as_ref().unwrap();
+    assert!(!panel.ledger_presentation().rows.contains_key(&today()));
+}
+
+#[test]
+fn a_ledger_row_explains_its_cost() {
+    let ctx = Context::default();
+    let frame = local(1, Query::default());
+    let input = Some(Input::Local(&frame));
+    let mut view = View::default();
+    draw(&ctx, &mut view, input, Vec::new());
+    let output = draw(&ctx, &mut view, input, Vec::new());
+    let at = find(&output, "12/20").unwrap();
+    draw(&ctx, &mut view, input, vec![Event::PointerMoved(at)]);
+    let shown = (0..90).any(|_| {
+        let output = draw(&ctx, &mut view, input, Vec::new());
+        find(&output, "400 unpriced tokens").is_some() && find(&output, "4,000").is_some()
+    });
+    assert!(shown);
+}
+
+#[test]
 fn legend_rows_isolate_one_series_by_pointer_and_keyboard() {
     let ctx = Context::default();
     ctx.enable_accesskit();
@@ -359,7 +422,7 @@ fn the_filter_clears_and_closes() {
     let input = Some(Input::Local(&frame));
     let mut view = View::default();
     let output = draw(&ctx, &mut view, input, Vec::new());
-    let trigger = find(&output, "All tools ⌄").unwrap();
+    let trigger = find(&output, "All tools").unwrap();
     draw(&ctx, &mut view, input, click(trigger));
     let output = draw(&ctx, &mut view, input, Vec::new());
     assert!(find(&output, "Search options").is_some());
@@ -409,6 +472,62 @@ fn the_ledger_pages_and_starts_again_when_the_range_changes() {
     let output = draw(&ctx, &mut view, input, Vec::new());
     assert!(find(&output, "30d").is_some());
     assert!(find(&output, "Next page").is_none());
+}
+
+#[test]
+fn a_ledger_row_opens_its_day_and_gets_the_focus_back() {
+    let ctx = Context::default();
+    let frame = devices(many_days(30));
+    let input = Some(Input::Devices(&frame));
+    let mut view = View::default();
+    draw(&ctx, &mut view, input, Vec::new());
+    let output = draw(&ctx, &mut view, input, Vec::new());
+    draw(
+        &ctx,
+        &mut view,
+        input,
+        click(find(&output, "12/20").unwrap()),
+    );
+    let day = view.day.clone().unwrap();
+    let title = history_date(crate::desktop_locale::Language::English, day.date);
+    assert!(day.series.len() > 1);
+    let output = draw(&ctx, &mut view, input, Vec::new());
+    assert!(find(&output, &title).is_some());
+    // The open drawer comes to rest.
+    let mut output = output;
+    for _ in 0..60 {
+        output = draw(&ctx, &mut view, input, Vec::new());
+    }
+    let root = &output.viewport_output[&egui::ViewportId::ROOT];
+    assert_eq!(root.repaint_delay, std::time::Duration::MAX);
+
+    // New usage of the same day reaches the open drawer.
+    let mut days = many_days(30);
+    let count = &mut days.get_mut(&day.date).unwrap().total.tokens;
+    *count += 1;
+    let fresh = devices(days);
+    draw(&ctx, &mut view, Some(Input::Devices(&fresh)), Vec::new());
+    assert_eq!(
+        view.day.as_ref().unwrap().usage.tokens,
+        day.usage.tokens + 1
+    );
+
+    let escape = Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    draw(&ctx, &mut view, input, vec![escape]);
+    assert!(view.day.is_none());
+    for _ in 0..2 {
+        draw(&ctx, &mut view, input, Vec::new());
+    }
+    let focused = ctx.memory(|memory| memory.focused()).unwrap();
+    let row = ctx.read_response(focused).unwrap().rect;
+    let output = draw(&ctx, &mut view, input, Vec::new());
+    assert!(row.contains(find(&output, "12/20").unwrap()));
 }
 
 #[test]

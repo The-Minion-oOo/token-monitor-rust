@@ -661,6 +661,16 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     value: &mut T,
     options: &[(T, &str)],
 ) -> bool {
+    placed_segments(ui, size, value, options).0
+}
+
+/// Like [`segments`], and also returns where the strip is.
+pub(crate) fn placed_segments<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    size: f32,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> (bool, Rect) {
     let width = segments_width(ui, size, options.iter().map(|(_, name)| *name));
     let (_, strip) = ui.allocate_space(vec2(width, segment(size).1 + 6.0));
     segment_strip(ui, strip);
@@ -675,12 +685,15 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             *value = *option;
         }
     }
-    chosen
+    (chosen, strip)
 }
 
-/// Moves what follows in a row to the right, so that `width` is just enough for it.
+/// Moves what follows in a wrapped row to the right, so that `width` is just enough for it.
 pub(crate) fn push_right(ui: &mut Ui, width: f32) {
-    let space = ui.available_size_before_wrap().x - width - ui.spacing().item_spacing.x;
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+    let space = ui.available_size_before_wrap().x - width - 0.5;
     if space > 0.0 {
         ui.add_space(space);
     }

@@ -51,6 +51,8 @@ pub(super) struct Head<'a> {
     pub(super) title: &'a str,
     /// Left out when empty.
     pub(super) subtitle: &'a str,
+    /// Reaches the bottom of the window, however short its contents are.
+    pub tall: bool,
 }
 
 pub(super) struct Shown<T> {
@@ -115,6 +117,9 @@ impl Drawer {
                 ui.set_width(width);
                 // The area offers only its last height, which would keep longer contents cut off.
                 ui.set_max_height(view.height() - 62.0);
+                if head.tall {
+                    ui.set_min_height(view.height() - 62.0);
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
                 egui::Frame::new()
@@ -555,9 +560,40 @@ pub(super) fn summary(
             });
         });
     if partial {
-        ui.add_space(8.0);
-        ui.small(language.text(Text::DashboardActivityPartial));
+        partly_priced(ui);
     }
+}
+
+/// Tokens and cost in two small cards. `partial` says that some of the tokens have no price.
+pub(super) fn totals(ui: &mut Ui, tokens: &str, cost: &str, partial: bool) {
+    let look = Look::of(ui);
+    let language = desktop_locale::language(ui);
+    let area = ui.allocate_space(vec2(ui.available_width(), 55.0)).1;
+    let size = vec2((area.width() - 10.0) / 2.0, area.height());
+    for (left, label, value) in [
+        (area.left(), Text::DashboardActivityTokens, tokens),
+        (area.right() - size.x, Text::DashboardActivityCost, cost),
+    ] {
+        let card = Rect::from_min_size(pos2(left, area.top()), size);
+        let (fill, line) = (look.overlay(0.035), (1.0, line(ui)));
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect(card, 9, fill, line, inside);
+        let inner = egui::UiBuilder::new().max_rect(card.shrink2(vec2(11.0, 9.0)));
+        let mut ui = ui.new_child(inner);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let label = RichText::new(language.text(label).to_uppercase()).size(10.0);
+        ui.label(label.color(look.muted));
+        ui.add(egui::Label::new(bold(&ui, value).size(15.0)).truncate());
+    }
+    if partial {
+        partly_priced(ui);
+    }
+}
+
+fn partly_priced(ui: &mut Ui) {
+    ui.add_space(8.0);
+    let note = RichText::new(desktop_locale::text(ui, Text::DashboardActivityPartial));
+    ui.label(note.size(11.0).color(Palette::workspace(ui).secondary));
 }
 
 /// Starts a part of the drawer below a line.
@@ -602,6 +638,7 @@ mod tests {
                     mark: None,
                     title: "Example plan",
                     subtitle: "",
+                    tall: false,
                 };
                 let result = drawer.show(ui, head, |ui| {
                     let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));

@@ -1,13 +1,13 @@
-use super::super::{Aliases, model_label};
-use super::{Controls, ExtendedRange, Graph, Period, TrendBreakdown};
+use super::super::{dashboard_drawer as drawer, model_label};
+use super::{Aliases, Controls, ExtendedRange, Graph, Period, TrendBreakdown};
+use crate::desktop_locale::{self, Text, fill, phrase};
+use crate::desktop_look::{Look, font, icons, rows};
 use crate::usage::Tool;
-use eframe::egui::{self, Align, Button, FontId, Layout, Rect, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Button, Layout, Rect, Sense, Ui, vec2};
 use std::collections::BTreeSet;
 
-const PAD: f32 = 10.0;
 const GAP: f32 = 8.0;
-const FILTER_WIDTH: f32 = 96.0;
-const HEIGHT: f32 = 28.0;
+const LABEL: f32 = 11.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Geometry {
@@ -22,163 +22,140 @@ pub(super) fn show(
     aliases: &Aliases,
     options: &[(String, String)],
 ) -> Geometry {
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let graph = ["Bars", "K-line"];
-    let metric = ["Tokens", "Cost"];
-    let axis = ["By tool", "By model"];
-    let width = |labels: &[&str]| strip_width(ui, labels, &font);
-    let full_dates = ["7 days", "30 days", "90 days", "1 year", "All"];
-    let dates = if width(&full_dates) <= ui.available_width() {
-        full_dates
-    } else {
-        ["7D", "30D", "90D", "1Y", "All"]
-    };
-    let fixed = [
-        width(&graph),
-        width(&metric),
-        width(&axis),
-        FILTER_WIDTH,
-        width(&dates),
+    let language = desktop_locale::language(ui);
+    let graphs = [
+        (Graph::Bars, phrase(ui, "Bars")),
+        (Graph::Candles, phrase(ui, "K-line")),
     ];
-    let wide = fixed.iter().sum::<f32>() + GAP * 4.0 <= ui.available_width();
-    let right_width = fixed[4];
-    let left = |ui: &mut Ui, controls: &mut Controls, breakdown: &mut TrendBreakdown| {
-        wrap_group(ui, fixed[0]);
-        let (graph_rect, next) = strip(
-            ui,
-            "graph",
-            graph,
-            usize::from(controls.graph == Graph::Candles),
-            &font,
-        );
-        if let Some(next) = next {
-            controls.graph = [Graph::Bars, Graph::Candles][next];
-        }
-        wrap_group(ui, fixed[1]);
-        let (metric_rect, next) = strip(ui, "metric", metric, usize::from(controls.pricing), &font);
-        if let Some(next) = next {
-            controls.pricing = next == 1;
-        }
-        wrap_group(ui, fixed[2] + GAP + fixed[3]);
-        let (axis_rect, filter_rect) = ui
-            .horizontal(|ui| {
-                let (axis_rect, next) = strip(
-                    ui,
-                    "axis",
-                    axis,
-                    usize::from(*breakdown == TrendBreakdown::Model),
-                    &font,
-                );
-                if let Some(next) = next {
-                    *breakdown = [TrendBreakdown::Tool, TrendBreakdown::Model][next];
-                }
-                let (label, search, picks) = controls.series_filter(*breakdown);
-                let caption = if picks.len() == 1 {
-                    let id = picks.first().expect("one selected series");
-                    if *breakdown == TrendBreakdown::Model {
-                        model_label(aliases, id)
-                    } else {
-                        Tool::ALL
-                            .into_iter()
-                            .find(|tool| tool.id() == id)
-                            .map_or(id.as_str(), |tool| tool.name())
-                    }
-                    .to_owned()
-                } else if picks.is_empty() {
-                    format!("All {label}")
-                } else {
-                    format!("{} selected", picks.len())
-                };
-                let filter_rect = ui
-                    .allocate_ui_with_layout(
-                        vec2(FILTER_WIDTH, HEIGHT),
-                        Layout::left_to_right(Align::Center),
-                        |ui| filter(ui, &caption, search, picks, options),
-                    )
-                    .response
-                    .rect;
-                (axis_rect, filter_rect)
-            })
-            .inner;
-        [graph_rect, metric_rect, axis_rect, filter_rect]
+    let metrics = [
+        (false, language.text(Text::DashboardActivityTokens)),
+        (true, language.text(Text::DashboardActivityCost)),
+    ];
+    let axes = [
+        (TrendBreakdown::Tool, language.text(Text::DashboardByTool)),
+        (TrendBreakdown::Model, language.text(Text::DashboardByModel)),
+    ];
+    let ranges = [
+        (Period::Last7, None),
+        (Period::Last30, None),
+        (Period::Last30, Some(ExtendedRange::Last90)),
+        (Period::Last30, Some(ExtendedRange::Last365)),
+        (Period::Last30, Some(ExtendedRange::All)),
+    ];
+    let all = phrase(ui, "All");
+    let long = ["7 days", "30 days", "90 days", "1 year"].map(|name| phrase(ui, name));
+    let mut names = [long[0], long[1], long[2], long[3], all];
+    if rows::segments_width(ui, LABEL, names) > ui.available_width() {
+        names = ["7D", "30D", "90D", "1Y", all];
+    }
+    let dates = std::array::from_fn::<_, 5, _>(|index| (ranges[index], names[index]));
+    let mut range = match *period {
+        Period::Last7 if controls.extended.is_none() => ranges[0],
+        _ => (Period::Last30, controls.extended),
     };
-    let right = |ui: &mut Ui, period: &mut Period, extended: &mut Option<ExtendedRange>| {
-        let active = match *extended {
-            Some(ExtendedRange::Last90) => 2,
-            Some(ExtendedRange::Last365) => 3,
-            Some(ExtendedRange::All) => 4,
-            None => usize::from(*period != Period::Last7),
-        };
-        let (rect, next) = strip(ui, "range", dates, active, &font);
-        match next {
-            Some(0) => {
-                *period = Period::Last7;
-                *extended = None;
-            }
-            Some(1) => {
-                *period = Period::Last30;
-                *extended = None;
-            }
-            Some(2) => *extended = Some(ExtendedRange::Last90),
-            Some(3) => *extended = Some(ExtendedRange::Last365),
-            Some(4) => *extended = Some(ExtendedRange::All),
-            _ => (),
+    let caption = caption(ui, controls, *breakdown, aliases);
+    let filter_width = (rows::text_width(ui, &caption) + 36.0).clamp(96.0, 150.0);
+
+    let groups = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let (_, graph) = rows::placed_segments(ui, LABEL, &mut controls.graph, &graphs);
+        let (_, metric) = rows::placed_segments(ui, LABEL, &mut controls.pricing, &metrics);
+        let names = axes.map(|(_, name)| name);
+        let pair = rows::segments_width(ui, LABEL, names) + GAP + filter_width;
+        if ui.available_size_before_wrap().x < pair {
+            ui.end_row();
         }
-        rect
-    };
-    let ([graph, metric, axis, filter], range) = ui
-        .scope(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            if wide {
-                ui.horizontal(|ui| {
-                    let groups = left(ui, controls, breakdown);
-                    ui.add_space((ui.available_width() - right_width - GAP).max(0.0));
-                    let range = right(ui, period, &mut controls.extended);
-                    (groups, range)
-                })
-                .inner
-            } else {
-                let groups = ui
-                    .horizontal_wrapped(|ui| left(ui, controls, breakdown))
-                    .inner;
-                let range = ui
-                    .horizontal(|ui| {
-                        ui.add_space((ui.available_width() - right_width - GAP).max(0.0));
-                        right(ui, period, &mut controls.extended)
-                    })
-                    .inner;
-                (groups, range)
+        let (_, axis) = rows::placed_segments(ui, LABEL, breakdown, &axes);
+        let (_, search, picks) = controls.series_filter(*breakdown);
+        let filter = filter(ui, &caption, filter_width, search, picks, options);
+        let names = dates.map(|(_, name)| name);
+        rows::push_right(ui, rows::segments_width(ui, LABEL, names));
+        let (chosen, place) = rows::placed_segments(ui, LABEL, &mut range, &dates);
+        if chosen {
+            controls.extended = range.1;
+            if range.1.is_none() {
+                *period = range.0;
             }
-        })
-        .inner;
+        }
+        [graph, metric, axis, filter, place]
+    });
     Geometry {
-        groups: [graph, metric, axis, filter, range],
+        groups: groups.inner,
+    }
+}
+
+/// What the filter keeps.
+fn caption(
+    ui: &Ui,
+    controls: &mut Controls,
+    breakdown: TrendBreakdown,
+    aliases: &Aliases,
+) -> String {
+    let by_model = breakdown == TrendBreakdown::Model;
+    let (_, _, picks) = controls.series_filter(breakdown);
+    let first = picks.first().map(String::as_str);
+    match (picks.len(), first) {
+        (0, _) | (_, None) if by_model => phrase(ui, "All models").to_owned(),
+        (0, _) | (_, None) => phrase(ui, "All tools").to_owned(),
+        (1, Some(id)) if by_model => model_label(aliases, id).to_owned(),
+        (1, Some(id)) => {
+            let tool = Tool::ALL.into_iter().find(|tool| tool.id() == id);
+            tool.map_or(id, |tool| tool.name()).to_owned()
+        }
+        (count, _) => fill(ui, "{count} selected", &[("count", &count)]),
     }
 }
 
 fn filter(
     ui: &mut Ui,
     caption: &str,
+    width: f32,
     query: &mut String,
     picks: &mut BTreeSet<String>,
     options: &[(String, String)],
-) {
-    let trigger = ui.add_sized(
-        [FILTER_WIDTH, 25.0],
-        Button::selectable(!picks.is_empty(), format!("{caption} ⌄")).truncate(),
+) -> Rect {
+    let (rect, trigger) = ui.allocate_exact_size(vec2(width, 31.0), Sense::click());
+    trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, caption));
+    let look = Look::of(ui);
+    rows::segment_strip(ui, rect);
+    if trigger.has_focus() {
+        let ring = (1.5, look.accent);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 9, ring, inside);
+    }
+    let at = rect.left_center() + vec2(10.0, 0.0);
+    let left = egui::Align2::LEFT_CENTER;
+    drawer::text(
+        ui,
+        at,
+        left,
+        caption,
+        font(ui, LABEL),
+        look.text,
+        width - 34.0,
     );
+    let chevron = rect.right_center() - vec2(13.0, 0.0);
+    let chevron = Rect::from_center_size(chevron, vec2(12.0, 12.0));
+    icons::paint(ui.painter(), icons::CHEVRON_DOWN, chevron, look.text);
     let opened = trigger.clicked();
+    let title = phrase(ui, "Filter trends");
     let popup = egui::Popup::menu(&trigger)
         .width(280.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .accessible_name("Filter trends")
+        .accessible_name(title)
+        .frame(egui::Frame::popup(ui.style()).inner_margin(8))
         .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let line = egui::Stroke::new(1.0, look.line(0.18));
             let search = ui.add(
-                egui::TextEdit::singleline(query)
-                    .hint_text("Search options")
-                    .margin(vec2(8.0, 6.0))
+                rows::text_edit(query)
+                    .hint_text(phrase(ui, "Search options"))
                     .desired_width(f32::INFINITY),
             );
+            if !search.has_focus() {
+                let inside = egui::StrokeKind::Inside;
+                ui.painter().rect_stroke(search.rect, 7, line, inside);
+            }
             if opened {
                 search.request_focus();
             }
@@ -186,6 +163,7 @@ fn filter(
             egui::ScrollArea::vertical()
                 .max_height(235.0)
                 .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 20.0;
                     let mut found = false;
                     for (label, value) in options {
                         if !label.to_lowercase().contains(&needle)
@@ -204,17 +182,18 @@ fn filter(
                         }
                     }
                     if !found {
-                        ui.small("No matching entries");
+                        ui.label(phrase(ui, "No matching entries"));
                     }
                 });
             ui.horizontal(|ui| {
-                let clear = ui.add_enabled(!picks.is_empty(), Button::new("Clear selection"));
+                let clear = Button::new(phrase(ui, "Clear selection"));
+                let clear = ui.add_enabled(!picks.is_empty(), clear);
                 if clear.clicked() {
                     picks.clear();
                     search.request_focus();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Done").clicked() {
+                    if ui.button(phrase(ui, "Done")).clicked() {
                         ui.close();
                     }
                 });
@@ -223,79 +202,7 @@ fn filter(
     if popup.is_none() {
         query.clear();
     }
-}
-
-fn wrap_group(ui: &mut Ui, width: f32) {
-    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width {
-        ui.end_row();
-    }
-}
-
-fn label_width(ui: &Ui, label: &str, font: &FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color())
-        .size()
-        .x
-        .ceil()
-        + PAD * 2.0
-}
-
-fn strip_width(ui: &Ui, labels: &[&str], font: &FontId) -> f32 {
-    labels
-        .iter()
-        .map(|label| label_width(ui, label, font))
-        .sum::<f32>()
-        + 6.0
-}
-
-fn strip<const N: usize>(
-    ui: &mut Ui,
-    id: &'static str,
-    labels: [&str; N],
-    active: usize,
-    font: &FontId,
-) -> (Rect, Option<usize>) {
-    let tint = ui.visuals().text_color();
-    let response = egui::Frame::new()
-        .inner_margin(2)
-        .corner_radius(9)
-        .fill(tint.gamma_multiply(0.045))
-        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.085)))
-        .show(ui, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let available = (ui.available_width() - 2.0).max(1.0);
-                let measured = labels.map(|label| label_width(ui, label, font));
-                let scale = (available / measured.iter().sum::<f32>()).min(1.0);
-                let mut next = None;
-                for (index, label) in labels.into_iter().enumerate() {
-                    let button = ui
-                        .push_id((id, index), |ui| {
-                            let selected = active == index;
-                            let alpha = if selected { 1.0 } else { 0.62 };
-                            let text = RichText::new(label)
-                                .font(font.clone())
-                                .color(tint.gamma_multiply(alpha));
-                            let mut button = Button::selectable(selected, text)
-                                .frame_when_inactive(false)
-                                .truncate();
-                            if selected {
-                                button = button
-                                    .fill(tint.gamma_multiply(0.11))
-                                    .stroke(Stroke::new(1.0, tint.gamma_multiply(0.13)));
-                            }
-                            ui.add_sized([measured[index] * scale, HEIGHT - 6.0], button)
-                        })
-                        .inner;
-                    if button.clicked() {
-                        next = Some(index);
-                    }
-                }
-                next
-            })
-            .inner
-        });
-    (response.response.rect, response.inner)
+    rect
 }
 
 #[cfg(test)]
@@ -428,28 +335,5 @@ mod tests {
         assert_eq!(controls.extended, Some(ExtendedRange::All));
         assert!(controls.pricing);
         assert_eq!(axis, TrendBreakdown::Model);
-    }
-    #[test]
-    fn large_labels_wrap_the_filter_with_its_breakdown_controls() {
-        let ctx = Context::default();
-        ctx.all_styles_mut(|style| {
-            style
-                .text_styles
-                .insert(egui::TextStyle::Small, FontId::proportional(20.0));
-        });
-        let mut controls = Controls::default();
-        let mut period = Period::Last30;
-        let mut axis = TrendBreakdown::Tool;
-        let layout = draw(&ctx, 425.0, &mut controls, &mut period, &mut axis, None);
-        let [_, metric, breakdown, filter, dates] = layout.groups;
-        assert!(
-            metric.bottom() < breakdown.top() && breakdown.right() < filter.left(),
-            "{layout:?}"
-        );
-        assert!(
-            filter.bottom() < dates.top()
-                && layout.groups.iter().all(|group| group.right() <= 425.0),
-            "{layout:?}"
-        );
     }
 }

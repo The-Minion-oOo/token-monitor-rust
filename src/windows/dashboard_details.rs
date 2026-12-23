@@ -191,6 +191,7 @@ impl View {
             mark: Some(mark),
             title,
             subtitle: &subtitle,
+            tall: false,
         };
         let back = self
             .back

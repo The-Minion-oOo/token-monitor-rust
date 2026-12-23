@@ -1,4 +1,6 @@
 use super::appearance::Palette;
+use super::dashboard_day::DayDetail;
+use super::dashboard_drawer::Drawer;
 use super::{
     Aliases, BarMode, BenchmarkEvent, ChartDay, ModelChart, Period, TrayApp, TrendBreakdown,
     activity::ActivityView, appearance::ToolRows, chart_days, currency, daily_bars,
@@ -693,6 +695,9 @@ pub(super) struct View {
     /// The series picked in the legend.
     solo: Option<String>,
     page: usize,
+    /// The ledger day in the drawer.
+    day: Option<DayDetail>,
+    drawer: Drawer,
 }
 
 impl Default for View {
@@ -709,6 +714,8 @@ impl Default for View {
             panel: None,
             solo: None,
             page: 0,
+            day: None,
+            drawer: Drawer::default(),
         }
     }
 }
@@ -745,6 +752,11 @@ impl View {
         self.reported_presentation = None;
         self.reported_scoped = None;
         self.page = 0;
+        self.close_day();
+    }
+
+    pub(super) fn close_day(&mut self) {
+        self.day = None;
     }
 
     pub(super) fn query(&self) -> Query {

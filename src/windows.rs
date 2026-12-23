@@ -20,6 +20,7 @@ mod dashboard;
 mod dashboard_attribution;
 mod dashboard_backdrop;
 mod dashboard_dates;
+mod dashboard_day;
 mod dashboard_details;
 mod dashboard_display_mode;
 mod dashboard_drawer;

@@ -2,7 +2,10 @@
 
 use super::scoped::{self, TrendAmount, TrendDays};
 use super::*;
-use crate::desktop_locale::Language;
+use crate::desktop_locale::{Language, Text, fill, phrase};
+use crate::desktop_look::{bold, bold_font, font, rows};
+use crate::windows::dashboard_day::{self, DayDetail, cost, priced};
+use crate::windows::dashboard_drawer::{self as drawer, Head};
 use crate::windows::detail_tokens;
 use crate::windows::model_chart::UNAVAILABLE;
 use chrono::Days;
@@ -12,10 +15,12 @@ use eframe::egui::{
 use std::borrow::Cow;
 
 const CHART_HEIGHT: f32 = 290.0;
-const LEDGER_HEIGHT: f32 = 230.0;
+const LEDGER_HEIGHT: f32 = 232.0;
+const ROW_HEIGHT: f32 = 28.0;
 const PAGE: usize = 60;
 const NO_MATCH: &str = "No usage for this selection";
 const NO_RECORD: &str = "No usage recorded";
+const UNNAMED: &str = "Model names are missing for part of this usage.";
 const COLUMNS: [f32; 5] = [92.0, 110.0, 90.0, 84.0, 70.0];
 
 #[derive(Clone, Copy)]
@@ -118,6 +123,7 @@ struct Series {
     name: String,
     label: String,
     color: Color32,
+    usage: TrendAmount,
     value: f64,
     text: String,
     share: String,
@@ -139,16 +145,6 @@ struct Row {
     cost: String,
     change: Option<i64>,
     rising: Option<bool>,
-}
-
-/// Everything the day drawer shows for one ledger row.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::windows) struct DayDetail {
-    pub date: NaiveDate,
-    pub by_model: bool,
-    pub usage: TrendAmount,
-    /// Label, color and usage, with the most tokens first.
-    pub series: Vec<(String, Color32, TrendAmount)>,
 }
 
 struct Geometry {
@@ -200,14 +196,6 @@ impl Look {
     }
 }
 
-fn cost(currency: currency::Display, language: Language, amount: &TrendAmount) -> String {
-    if amount.unpriced > 0 && amount.usd <= 0.0 {
-        "—".into()
-    } else {
-        currency.dashboard_cost(language, amount.usd)
-    }
-}
-
 impl Panel {
     fn new(ui: &Ui, input: Input<'_>, query: Query, picks: &BTreeSet<String>, look: Look) -> Self {
         let mode = detail_tokens::Mode::read(ui);
@@ -219,10 +207,11 @@ impl Panel {
         let source = input.days();
         let (mut notes, chart_ready, ledger_ready) = input.status(query);
         let label = |name: &str| {
-            if by_model {
-                super::super::model_label(input.aliases(), name)
-            } else {
-                scoped::series_label(name, false)
+            match name {
+                UNAVAILABLE => language.text(Text::DashboardFlowModelUnavailable),
+                scoped::TOOL_UNAVAILABLE | crate::usage::OTHER_MODELS => language.phrase(name),
+                _ if by_model => super::super::model_label(input.aliases(), name),
+                _ => scoped::series_label(name, false),
             }
             .to_owned()
         };
@@ -251,6 +240,8 @@ impl Panel {
                 }
                 _ => None,
             };
+        } else if by_model && points.iter().any(|point| point.unnamed) {
+            notes[2] = notes[2].or(Some(UNNAMED));
         }
         let value = |amount: &TrendAmount| {
             if query.pricing {
@@ -259,20 +250,13 @@ impl Panel {
                 amount.tokens as f64
             }
         };
-        let show = |value: f64| {
-            if query.pricing {
-                currency.dashboard_cost(language, value)
-            } else {
-                mode.compact_count(value as u128, language)
-            }
-        };
-        let mut totals = BTreeMap::<&str, f64>::new();
+        let mut totals = BTreeMap::<&str, TrendAmount>::new();
         for (&name, amount) in points.iter().flat_map(|point| &point.series) {
-            *totals.entry(name).or_default() += value(amount);
+            totals.entry(name).or_default().add(*amount);
         }
-        let grand: f64 = totals.values().sum();
+        let grand: f64 = totals.values().map(value).sum();
         let mut ranked: Vec<_> = totals.into_iter().collect();
-        ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
+        ranked.sort_by(|left, right| value(&right.1).total_cmp(&value(&left.1)));
         let index: BTreeMap<_, _> = ranked
             .iter()
             .enumerate()
@@ -280,7 +264,7 @@ impl Panel {
             .collect();
         let series = ranked
             .iter()
-            .map(|&(name, total)| Series {
+            .map(|&(name, usage)| Series {
                 name: name.to_owned(),
                 label: label(name),
                 color: match name {
@@ -289,9 +273,14 @@ impl Panel {
                     _ if by_model => palette.model_color(name),
                     _ => palette.named_tool_color(name),
                 },
-                value: total,
-                text: show(total),
-                share: language.decimal(format!("{:.1}%", total / grand * 100.0)),
+                usage,
+                value: value(&usage),
+                text: if query.pricing {
+                    cost(currency, language, &usage)
+                } else {
+                    mode.compact_count(usage.tokens, language)
+                },
+                share: language.decimal(format!("{:.1}%", value(&usage) / grand * 100.0)),
             })
             .collect();
         let days: Vec<_> = points
@@ -388,7 +377,7 @@ impl Panel {
         }
     }
 
-    /// The day behind a ledger row. The shared day drawer takes this.
+    /// The day behind a ledger row.
     pub(super) fn day(&self, index: usize) -> Option<DayDetail> {
         let day = &self.days[index];
         let mut series: Vec<_> = day
@@ -417,11 +406,21 @@ impl Panel {
         }
     }
 
-    fn text(&self, ui: &Ui, amount: &TrendAmount) -> String {
+    fn exact(&self, amount: &TrendAmount) -> String {
         if self.query.pricing {
             cost(self.currency, self.look.language, amount)
         } else {
-            detail_tokens::Mode::read(ui).compact_count(amount.tokens, self.look.language)
+            self.look.language.count(amount.tokens)
+        }
+    }
+
+    /// How much usage a shown cost leaves out.
+    fn unpriced(&self, ui: &mut Ui, usage: &TrendAmount) {
+        if usage.unpriced > 0 && (self.query.pricing || usage.usd > 0.0) {
+            let language = self.look.language;
+            let count = language.count(usage.unpriced);
+            let name = language.text(Text::UnpricedTokens);
+            ui.label(RichText::new(format!("{count} {name}")).weak());
         }
     }
 
@@ -441,7 +440,15 @@ impl Panel {
             let values: Vec<_> = self
                 .days
                 .iter()
-                .map(|day| day.usage.as_ref().map(|amount| self.value(amount)))
+                .map(|day| {
+                    let usage = day.usage.as_ref()?;
+                    // Usage without a price is a gap, as in the ledger.
+                    if self.query.pricing {
+                        priced(usage)
+                    } else {
+                        Some(usage.tokens as f64)
+                    }
+                })
                 .collect();
             slots = slots.div_ceil(stride);
             candles.resize(slots, None);
@@ -548,7 +555,7 @@ impl Panel {
         let Some(geometry) = &self.geometry else {
             return;
         };
-        let font = FontId::proportional(10.0);
+        let small = font(ui, 10.0);
         let ink = ui.visuals().text_color();
         let painter = ui.painter();
         for (tick, text) in self.ticks.iter().enumerate() {
@@ -558,7 +565,7 @@ impl Panel {
                 pos2(plot.left() - 8.0, y),
                 Align2::RIGHT_CENTER,
                 text,
-                font.clone(),
+                small.clone(),
                 ink.gamma_multiply(0.55),
             );
         }
@@ -607,20 +614,17 @@ impl Panel {
     fn bar_tip(&self, ui: &mut Ui, day: &Day) {
         let date = self.look.language.short_date(day.date);
         let Some(usage) = &day.usage else {
-            ui.strong(format!("{date} · {NO_RECORD}"));
+            ui.label(bold(ui, format!("{date} · {}", phrase(ui, NO_RECORD))));
             return;
         };
-        ui.strong(format!("{date} · {}", self.text(ui, usage)));
+        ui.label(bold(ui, format!("{date} · {}", self.exact(usage))));
         let rows = day.series.iter().rev().map(|(index, amount)| {
             let series = &self.series[*index];
-            (
-                Some(series.color),
-                series.label.as_str(),
-                self.text(ui, amount),
-            )
+            let value = self.exact(amount);
+            (Some(series.color), series.label.as_str(), value)
         });
-        let rows = rows.collect::<Vec<_>>();
-        tip_rows(ui, rows);
+        tip_rows(ui, rows.collect());
+        self.unpriced(ui, usage);
     }
 
     fn candle_tip(&self, ui: &mut Ui, days: &[Day], candle: Option<&Candle<f64>>) {
@@ -629,12 +633,17 @@ impl Panel {
         if let [_, .., last] = days {
             head = format!("{head} – {}", history_date(language, last.date));
         }
-        ui.strong(head);
+        ui.label(bold(ui, head));
+        let mut usage = TrendAmount::default();
+        let recorded = days.iter().filter_map(|day| day.usage);
+        recorded.for_each(|day| usage.add(day));
         let Some(candle) = candle else {
-            ui.label(NO_RECORD);
+            if usage.tokens == 0 {
+                ui.label(phrase(ui, NO_RECORD));
+            }
+            self.unpriced(ui, &usage);
             return;
         };
-        let mode = detail_tokens::Mode::read(ui);
         let rows = [
             ("O", candle.open),
             ("H", candle.high),
@@ -645,11 +654,12 @@ impl Panel {
             let text = if self.query.pricing {
                 self.currency.dashboard_cost(language, value)
             } else {
-                mode.compact_count(value as u128, language)
+                language.count(value as u128)
             };
             (None, name, text)
         });
         tip_rows(ui, rows.into());
+        self.unpriced(ui, &usage);
     }
 
     /// Returns the series whose row was pressed.
@@ -658,7 +668,8 @@ impl Panel {
         if shown == 0 {
             return None;
         }
-        let font = egui::TextStyle::Small.resolve(ui.style());
+        ui.add_space(8.0);
+        let font = font(ui, 12.0);
         let text = ui.visuals().text_color();
         let columns = ((ui.available_width() + 12.0) / 222.0).floor().max(1.0) as usize;
         let mut pressed = None;
@@ -672,10 +683,8 @@ impl Panel {
                     ui.horizontal(|ui| {
                         for index in start..(start + columns).min(shown) {
                             let row = &self.series[index];
-                            let (rect, response) = ui.allocate_exact_size(
-                                vec2(width, font.size * 1.3 + 10.0),
-                                Sense::click(),
-                            );
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
                             let selected = solo == Some(index);
                             response.widget_info(|| {
                                 egui::WidgetInfo::selected(
@@ -685,20 +694,20 @@ impl Panel {
                                     format!("{}, {}, {}", row.label, row.text, row.share),
                                 )
                             });
-                            row_background(ui, &response, rect, if selected { 0.1 } else { 0.05 });
+                            drawer::row_background(ui, &response, 7.0);
                             if selected {
                                 ui.painter().rect_filled(rect, 7, text.gamma_multiply(0.1));
                             }
                             let dim = if solo.is_none() || selected { 1.0 } else { 0.4 };
                             let inner = rect.shrink2(vec2(8.0, 0.0));
-                            let share = 44.0_f32.max(font.size * 3.6);
-                            let value = font.size * 5.5;
-                            swatch(ui, inner, row.color.gamma_multiply(dim));
+                            let share = 44.0;
+                            let value = rows::text_width(ui, &row.text) * 1.1 + 10.0;
+                            swatch(ui, inner, 10.0, row.color.gamma_multiply(dim));
                             cell(
                                 ui,
                                 inner
                                     .with_min_x(inner.left() + 18.0)
-                                    .with_max_x(inner.right() - share - value - 10.0),
+                                    .with_max_x(inner.right() - share - value - 8.0),
                                 &row.label,
                                 &font,
                                 text.gamma_multiply(0.92 * dim),
@@ -722,7 +731,14 @@ impl Panel {
                                 text.gamma_multiply(0.56 * dim),
                                 Align::Max,
                             );
-                            if response.on_hover_text(&row.label).clicked() {
+                            let tip = |ui: &mut Ui| {
+                                ui.label(bold(
+                                    ui,
+                                    format!("{} · {}", row.label, self.exact(&row.usage)),
+                                ));
+                                self.unpriced(ui, &row.usage);
+                            };
+                            if response.on_hover_ui(tip).clicked() {
                                 pressed = Some(index);
                             }
                         }
@@ -732,11 +748,9 @@ impl Panel {
         pressed
     }
 
-    fn row(&self, ui: &mut Ui, row: &Row, font: &FontId) {
+    fn row(&self, ui: &mut Ui, row: &Row, font: &FontId) -> Response {
         let language = self.look.language;
         let palette = self.look.palette;
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), row_height(font)), Sense::hover());
         let lead = row.lead.map(|index| &self.series[index]);
         let name = lead.map_or("—", |lead| lead.label.as_str());
         let change = row.change.map_or_else(
@@ -746,26 +760,22 @@ impl Panel {
                 format!("{sign}{change}%")
             },
         );
-        response.widget_info(|| {
-            let tokens = self.days[row.day].usage.map_or(0, |usage| usage.tokens);
-            egui::WidgetInfo::labeled(
-                egui::Role::Label,
-                true,
-                format!(
-                    "{}, {name}, {} tokens, {}, {change}",
-                    history_date(language, self.days[row.day].date),
-                    language.count(tokens),
-                    row.cost,
-                ),
-            )
-        });
-        row_background(ui, &response, rect, 0.045);
+        let day = &self.days[row.day];
+        let tokens = day.usage.map_or(0, |usage| usage.tokens);
+        let label = format!(
+            "{} · {name} · {} · {} · {change}",
+            history_date(language, day.date),
+            language.count(tokens),
+            row.cost,
+        );
+        let response = drawer::click_row(ui, ("ledger-day", day.date), ROW_HEIGHT, &label);
+        let rect = response.rect.shrink2(drawer::INSET);
         let text = ui.visuals().text_color();
         let [date, tool, tokens, cost, delta] = ledger_columns(rect);
         cell(ui, date, &row.date, font, text, Align::Min);
         if let Some(lead) = lead {
-            swatch(ui, tool, lead.color);
-            let tool = tool.with_min_x(tool.left() + 16.0);
+            swatch(ui, tool, 8.0, lead.color);
+            let tool = tool.with_min_x(tool.left() + 14.0);
             cell(ui, tool, name, font, text, Align::Min);
         } else {
             cell(ui, tool, name, font, text, Align::Min);
@@ -779,36 +789,13 @@ impl Panel {
             None => palette.secondary,
         };
         cell(ui, delta, &change, font, color, Align::Max);
-        response.on_hover_ui_at_pointer(|ui| {
-            if let Some(day) = self.day(row.day) {
-                self.day_tip(ui, &day);
-            }
-        });
+        response.on_hover_ui(|ui| self.bar_tip(ui, day))
     }
 
-    /// Exact counts for a ledger row.
-    fn day_tip(&self, ui: &mut Ui, day: &DayDetail) {
-        let language = self.look.language;
-        ui.strong(format!(
-            "{} · {} tokens",
-            history_date(language, day.date),
-            language.count(day.usage.tokens)
-        ));
-        let rows = day.series.iter().map(|(label, color, amount)| {
-            (Some(*color), label.as_str(), language.count(amount.tokens))
-        });
-        tip_rows(ui, rows.collect());
-        if day.usage.unpriced > 0 {
-            ui.small(format!(
-                "{} · {} unpriced tokens",
-                cost(self.currency, language, &day.usage),
-                language.count(day.usage.unpriced)
-            ));
-        }
-    }
-
-    fn ledger(&self, ui: &mut Ui, page: &mut usize) {
-        let font = egui::TextStyle::Small.resolve(ui.style());
+    /// Returns the day that was pressed and its row.
+    fn ledger(&self, ui: &mut Ui, page: &mut usize) -> Option<(usize, egui::Id)> {
+        let font = font(ui, 12.0);
+        let mut pressed = None;
         let last = (self.rows.len() - 1) / PAGE;
         *page = (*page).min(last);
         let start = *page * PAGE;
@@ -817,39 +804,42 @@ impl Panel {
         egui::ScrollArea::vertical()
             .id_salt(("daily-ledger", *page))
             .max_height(LEDGER_HEIGHT)
-            .show_rows(ui, row_height(&font), rows.len(), |ui, visible| {
+            .show_rows(ui, ROW_HEIGHT, rows.len(), |ui, visible| {
                 for row in &rows[visible] {
-                    self.row(ui, row, &font);
+                    let click = self.row(ui, row, &font);
+                    if click.clicked() {
+                        pressed = Some((row.day, click.id));
+                    }
                 }
             });
         if last == 0 {
-            return;
+            return pressed;
         }
         ui.add_space(4.0);
         ui.columns(3, |columns| {
-            let button = |enabled, text| (enabled, egui::Button::new(RichText::new(text).small()));
-            let (enabled, previous) = button(*page > 0, "Previous page");
-            let back = columns[0].add_enabled(enabled, previous).clicked();
+            let button = |ui: &mut Ui, enabled, text| {
+                let text = RichText::new(phrase(ui, text)).size(11.0);
+                ui.add_enabled(enabled, egui::Button::new(text)).clicked()
+            };
+            let back = button(&mut columns[0], *page > 0, "Previous page");
             columns[1].vertical_centered(|ui| {
-                ui.small(format!(
-                    "{}–{} of {}",
-                    start + 1,
-                    start + rows.len(),
-                    self.rows.len()
-                ));
+                let gaps: [(&str, &dyn std::fmt::Display); 3] = [
+                    ("start", &(start + 1)),
+                    ("end", &(start + rows.len())),
+                    ("total", &self.rows.len()),
+                ];
+                let range = fill(ui, "{start}–{end} of {total}", &gaps);
+                ui.label(RichText::new(range).size(11.0));
             });
-            let (enabled, next) = button(*page < last, "Next page");
-            let forward = columns[2]
-                .with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                    ui.add_enabled(enabled, next).clicked()
-                })
-                .inner;
+            let right = egui::Layout::right_to_left(Align::Min);
+            let next = columns[2].with_layout(right, |ui| button(ui, *page < last, "Next page"));
             if back {
                 *page -= 1;
-            } else if forward {
+            } else if next.inner {
                 *page += 1;
             }
         });
+        pressed
     }
 
     fn chart_tokens(&self) -> BTreeMap<NaiveDate, Option<u128>> {
@@ -911,6 +901,10 @@ impl Panel {
         [self.days.as_ptr().cast(), shapes.as_ptr().cast()]
     }
 
+    pub(super) fn candles(&self) -> impl Iterator<Item = &Candle<f64>> {
+        self.geometry.as_ref().unwrap().candles.iter().flatten()
+    }
+
     pub(super) fn candle_slots(&self) -> Vec<bool> {
         let candles = &self.geometry.as_ref().unwrap().candles;
         candles.iter().map(Option::is_some).collect()
@@ -956,13 +950,9 @@ fn date_label(ui: &Ui, rect: Rect, x: f32, text: &str, alpha: f32) {
         pos2(x, rect.bottom() - 3.0),
         Align2::CENTER_BOTTOM,
         text,
-        FontId::proportional(10.0),
+        font(ui, 10.0),
         ui.visuals().text_color().gamma_multiply(alpha),
     );
-}
-
-fn row_height(font: &FontId) -> f32 {
-    (font.size * 1.4 + 12.0).max(29.0)
 }
 
 /// Date, tool, tokens, cost and change. They shrink together in a narrow window.
@@ -983,31 +973,15 @@ fn ledger_columns(rect: Rect) -> [Rect; 5] {
 }
 
 fn cell(ui: &Ui, rect: Rect, text: &str, font: &FontId, color: Color32, align: Align) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
-    let galley = ui.painter().layout_job(job);
-    let at = Align2([align, Align::Center]).align_size_within_rect(galley.size(), rect);
-    ui.painter().galley(at.min, galley, color);
+    let anchor = Align2([align, Align::Center]);
+    let at = anchor.pos_in_rect(&rect);
+    drawer::text(ui, at, anchor, text, font.clone(), color, rect.width());
 }
 
-fn swatch(ui: &Ui, rect: Rect, color: Color32) {
-    let square = Rect::from_center_size(
-        pos2(rect.left() + 5.0, rect.center().y),
-        egui::Vec2::splat(10.0),
-    );
-    ui.painter().rect_filled(square, 3, color);
-}
-
-fn row_background(ui: &Ui, response: &Response, rect: Rect, alpha: f32) {
-    if response.hovered() {
-        let fill = ui.visuals().text_color().gamma_multiply(alpha);
-        ui.painter().rect_filled(rect, 7, fill);
-    }
-    if response.has_focus() {
-        let ring = Stroke::new(1.5, Palette::workspace(ui).accent.gamma_multiply(0.78));
-        ui.painter()
-            .rect_stroke(rect, 7, ring, egui::StrokeKind::Inside);
-    }
+fn swatch(ui: &Ui, rect: Rect, size: f32, color: Color32) {
+    let center = pos2(rect.left() + size / 2.0, rect.center().y);
+    let square = Rect::from_center_size(center, egui::Vec2::splat(size));
+    ui.painter().rect_filled(square, size * 0.28, color);
 }
 
 fn tip_rows(ui: &mut Ui, rows: Vec<(Option<Color32>, &str, String)>) {
@@ -1034,11 +1008,8 @@ fn no_match(ui: &mut Ui, height: f32) {
         size,
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
         |ui| {
-            ui.label(
-                RichText::new(NO_MATCH)
-                    .small()
-                    .color(super::super::muted(ui)),
-            )
+            let text = RichText::new(phrase(ui, NO_MATCH)).size(11.5);
+            ui.label(text.color(super::super::muted(ui)))
         },
     );
 }
@@ -1103,23 +1074,19 @@ fn ghost_chart(ui: &mut Ui, query: Query, graph: Graph, today: NaiveDate) {
 }
 
 fn ledger_head(ui: &mut Ui, by_model: bool) {
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let font = FontId::new(font.size * 0.85, font.family);
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), row_height(&font) - 3.0),
-        Sense::hover(),
-    );
+    let font = bold_font(ui, 10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let color = super::super::muted(ui);
     let names = [
-        "DATE",
-        if by_model { "TOP MODEL" } else { "TOP TOOL" },
-        "TOKENS",
-        "COST",
-        "DELTA",
+        phrase(ui, "Date"),
+        phrase(ui, if by_model { "Top model" } else { "Top tool" }),
+        desktop_locale::text(ui, Text::DashboardActivityTokens),
+        desktop_locale::text(ui, Text::DashboardActivityCost),
+        phrase(ui, "Delta"),
     ];
     for (index, (column, name)) in ledger_columns(rect).into_iter().zip(names).enumerate() {
         let align = if index < 2 { Align::Min } else { Align::Max };
-        cell(ui, column, name, &font, color, align);
+        cell(ui, column, &name.to_uppercase(), &font, color, align);
     }
     ui.painter().hline(
         rect.x_range(),
@@ -1132,16 +1099,17 @@ fn ghost_ledger(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
     let ink = ui.visuals().text_color();
     for index in 0..5 {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::hover());
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // The rows fade out towards the last one.
         let fill = ink.gamma_multiply(0.09 * [1.0, 1.0, 0.85, 0.62, 0.4][index]);
         let [date, tool, tokens, cost, delta] = ledger_columns(rect);
-        swatch(ui, tool, fill);
+        swatch(ui, tool, 8.0, fill);
         let name = if index % 2 == 0 { 92.0 } else { 68.0 };
         let bars = [
             (date, Align::Min, vec2(48.0, 6.0)),
             (
-                tool.with_min_x(tool.left() + 16.0),
+                tool.with_min_x(tool.left() + 14.0),
                 Align::Min,
                 vec2(name, 7.0),
             ),
@@ -1163,6 +1131,24 @@ impl View {
             .id_salt("dashboard-trends")
             .auto_shrink([false, false])
             .show(ui, |ui| self.draw_cards(ui, input, benchmark));
+        let Some((day, panel)) = self.day.as_ref().zip(self.panel.as_ref()) else {
+            self.drawer.rest(ui);
+            return;
+        };
+        let title = history_date(desktop_locale::language(ui), day.date);
+        let head = Head {
+            mark: None,
+            title: &title,
+            subtitle: &day.date.to_string(),
+            tall: true,
+        };
+        let days = std::slice::from_ref(day);
+        let shown = self.drawer.show(ui, head, |ui| {
+            dashboard_day::contents(ui, days, panel.currency);
+        });
+        if shown.closed {
+            self.day = None;
+        }
     }
 
     fn draw_cards(&mut self, ui: &mut Ui, input: Option<Input<'_>>, benchmark: bool) {
@@ -1180,13 +1166,13 @@ impl View {
             });
             let graph = self.controls.graph;
             let Some(ready) = input else {
-                ui.small("Reading daily usage…");
+                ui.label(phrase(ui, "Reading daily usage…"));
                 ghost_chart(ui, query, graph, Local::now().date_naive());
                 return None;
             };
             let panel = self.prepare(ui, &mut panel, ready);
             for note in panel.notes.into_iter().flatten() {
-                ui.small(note);
+                ui.label(phrase(ui, note));
             }
             if panel.no_match {
                 no_match(ui, CHART_HEIGHT);
@@ -1207,17 +1193,18 @@ impl View {
             }
             input
         });
-        ui.add_space(8.0);
+        ui.add_space(14.0 - ui.spacing().item_spacing.y);
         let shown = panel.as_ref().filter(|_| input.is_some());
         data_card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Daily Breakdown");
+                ui.label(bold(ui, phrase(ui, "Daily Breakdown")).size(12.0));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if let Some(panel) = shown {
                         if !panel.rows.is_empty() {
-                            ui.small(format!("{}d", panel.rows.len()));
+                            let days = RichText::new(format!("{}d", panel.rows.len()));
+                            ui.label(days.size(11.0).color(super::super::muted(ui)));
                         } else if panel.confirmed_empty {
-                            ui.small("No usage history yet");
+                            ui.label(desktop_locale::text(ui, Text::DashboardNoUsage));
                         }
                     }
                 });
@@ -1226,11 +1213,15 @@ impl View {
                 no_match(ui, 60.0);
                 return;
             }
+            ui.add_space(16.0);
             ledger_head(ui, self.breakdown == TrendBreakdown::Model);
             match shown.filter(|panel| !panel.rows.is_empty()) {
                 Some(panel) => {
                     let page = self.page;
-                    panel.ledger(ui, &mut self.page);
+                    if let Some((day, row)) = panel.ledger(ui, &mut self.page) {
+                        self.day = panel.day(day);
+                        self.drawer.open(row);
+                    }
                     if page != self.page {
                         ui.ctx().request_repaint();
                     }
@@ -1269,7 +1260,15 @@ impl View {
                 *panel = None;
             }
         }
-        panel.get_or_insert_with(|| Panel::new(ui, input, query, picks, look))
+        panel.get_or_insert_with(|| {
+            let panel = Panel::new(ui, input, query, picks, look);
+            // The open drawer follows new usage of its day.
+            self.day = self.day.take().and_then(|open| {
+                let day = panel.days.iter().position(|day| day.date == open.date)?;
+                panel.day(day)
+            });
+            panel
+        })
     }
 
     fn report(&mut self, input: Input<'_>, panel: &Panel) {

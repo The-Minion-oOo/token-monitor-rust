@@ -639,6 +639,7 @@ impl Window {
                     billing.lock().expect("Billing").close_dialogs(&ctx, id());
                 }
                 content.overview.close_activity();
+                content.trends.close_day();
                 content.overview.close_drawer();
                 content.overview.close_flow();
                 content.pane = pane;

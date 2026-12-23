@@ -57,9 +57,11 @@ impl LocalDays {
     }
 }
 
+/// Prices can be older than the tokens. What was used since has no price yet.
 fn amount(tokens: u64, price: Option<&ModelUsage>) -> TrendAmount {
-    let (usd, unpriced) = price.map_or((0.0, tokens), |price| {
-        (price.cost_usd, price.unpriced_tokens)
+    let known = price.and_then(|price| Some((price, tokens.checked_sub(price.tokens.total())?)));
+    let (usd, unpriced) = known.map_or((0.0, tokens), |(price, later)| {
+        (price.cost_usd, price.unpriced_tokens + later)
     });
     TrendAmount {
         tokens: tokens.into(),
@@ -85,8 +87,7 @@ fn local_day(day: &DailyTotal, models: Option<&ModelTrends>) -> TrendDay {
     let model_counts = models.and_then(|report| report.days.get(&day.day));
     let prices = models
         .and_then(|report| report.pricing.as_ref())
-        .and_then(|reports| reports.get(&day.day))
-        .filter(|report| report.tool_totals() == day.tokens.map(u128::from));
+        .and_then(|reports| reports.get(&day.day));
     let mut total = TrendDay::default();
     for (tool, tokens) in Tool::ALL.into_iter().zip(day.tokens) {
         if tokens == 0 {
@@ -102,8 +103,7 @@ fn local_day(day: &DailyTotal, models: Option<&ModelTrends>) -> TrendDay {
         for (name, &tokens) in matching.into_iter().flatten() {
             let price = prices
                 .and_then(|report| report.models.get(&tool))
-                .and_then(|prices| prices.get(name))
-                .filter(|row| row.tokens.total() == tokens);
+                .and_then(|prices| prices.get(name));
             total
                 .models
                 .entry(name.clone())
@@ -120,6 +120,8 @@ pub(super) struct Point<'a> {
     /// `None` when nothing was recorded.
     pub amount: Option<TrendAmount>,
     pub series: BTreeMap<&'a str, TrendAmount>,
+    /// Part of the usage has no name, so the filter can't tell whether it matches.
+    pub unnamed: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -169,6 +171,7 @@ pub(super) fn project<'a>(
             date,
             amount: None,
             series: BTreeMap::new(),
+            unnamed: false,
         };
         let Some(day) = days.get(&date) else {
             return point;
@@ -201,8 +204,11 @@ pub(super) fn project<'a>(
                 });
             }
             sum = day.total;
+        } else {
+            let named: u128 = series(day, by_model).values().map(|row| row.tokens).sum();
+            point.unnamed = day.total.tokens > named;
         }
-        point.amount = Some(sum);
+        point.amount = (!point.unnamed || !point.series.is_empty()).then_some(sum);
         point
     };
     let before = start.pred_opt().and_then(|date| point(date).amount);
