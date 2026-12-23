@@ -280,6 +280,7 @@ pub(crate) fn append_sessions(
                 },
                 native_total: total,
                 recorded_calls: None,
+                metadata: Default::default(),
             };
             if latest
                 .get(&id)

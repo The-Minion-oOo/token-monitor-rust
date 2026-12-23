@@ -2,7 +2,7 @@ use crate::history::RetainedSessions;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,10 +57,9 @@ pub struct IndexedSession {
 }
 
 impl IndexedSession {
-    fn new(session: Session, source: SessionSource) -> Self {
+    fn new(mut session: Session, source: SessionSource) -> Self {
         let timestamp = session
-            .last_active_ms
-            .filter(|&ms| ms > 0)
+            .seen_ms()
             .and_then(|ms| Local.timestamp_millis_opt(ms).single());
         let day = timestamp.as_ref().map(|time| time.date_naive());
         let activity = timestamp
@@ -77,7 +76,10 @@ impl IndexedSession {
         for label in session.projects.iter().chain(session.models.keys()) {
             let _ = writeln!(metadata, "{label}");
         }
-        let title = source.title.unwrap_or_else(|| default_title(&session));
+        let title = source
+            .title
+            .or_else(|| session.metadata.title.take())
+            .unwrap_or_else(|| default_title(&session));
         let _ = writeln!(metadata, "{title}");
         Self {
             session,
@@ -171,7 +173,7 @@ pub struct SessionPeriod {
 
 impl SessionIndex {
     pub fn new(sessions: Vec<Session>, mut sources: Sources) -> Self {
-        Self {
+        let mut index = Self {
             more_titles: false,
             retained_limited: false,
             rows: sessions
@@ -183,6 +185,37 @@ impl SessionIndex {
                     IndexedSession::new(session, source)
                 })
                 .collect(),
+        };
+        index.find_subagents_under_parents();
+        index
+    }
+
+    fn find_subagents_under_parents(&mut self) {
+        let positions: BTreeMap<_, _> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(position, row)| ((row.session.tool, row.session.id.as_str()), position))
+            .collect();
+        let parents: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let parent = row.session.metadata.parent.as_deref()?;
+                positions.get(&(row.session.tool, parent)).copied()
+            })
+            .collect();
+        let mut found = Vec::new();
+        for (child, row) in self.rows.iter().enumerate() {
+            let mut seen = BTreeSet::from([child]);
+            let mut next = parents[child];
+            while let Some(parent) = next.filter(|&parent| seen.insert(parent)) {
+                found.push((parent, row.haystack.clone()));
+                next = parents[parent];
+            }
+        }
+        for (parent, haystack) in found {
+            self.rows[parent].haystack.push_str(&haystack);
         }
     }
 
@@ -224,6 +257,7 @@ impl SessionIndex {
                     local_cost: Default::default(),
                     native_total: Some(total),
                     recorded_calls: None,
+                    metadata: Default::default(),
                 },
                 title,
                 activity: day.to_string(),
@@ -305,6 +339,7 @@ impl SessionIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::SessionMetadata;
 
     #[test]
     fn combines_search_terms_with_tool_and_local_activity_filters() {
@@ -326,6 +361,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let mut unknown_time = make(Tool::Codex, "undated", "Other", "gpt-5.4", None);
         unknown_time.last_active_ms = Some(0);
@@ -394,5 +430,55 @@ mod tests {
         assert!(period.tools[Tool::Claude.index()].is_some());
         assert_eq!(find("", None, SessionRange::AllDates), [0, 1, 2, 3]);
         assert_eq!(index.rows[3].activity, "No activity date");
+    }
+
+    #[test]
+    fn scanner_details_fill_gaps_and_subagents_are_found_under_their_parent() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let started = Local
+            .from_local_datetime(&today.and_hms_opt(9, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        let make = |id: &str, title: Option<&str>, parent: Option<&str>| Session {
+            tool: Tool::Codex,
+            id: id.into(),
+            last_active_ms: None,
+            tokens: Default::default(),
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+            metadata: SessionMetadata {
+                title: title.map(str::to_owned),
+                started_ms: Some(started),
+                parent: parent.map(str::to_owned),
+            },
+        };
+        let source = SessionSource {
+            title: Some("Native title".into()),
+            transcript: None,
+        };
+        let index = SessionIndex::new(
+            vec![
+                make("root", Some("Scanner title"), None),
+                make("child", Some("Explore parser"), Some("root")),
+                make("grandchild", Some("Check fixtures"), Some("child")),
+                make("orphan", None, Some("missing")),
+                make("loop-a", Some("First loop"), Some("loop-b")),
+                make("loop-b", Some("Second loop"), Some("loop-a")),
+            ],
+            [((Tool::Codex, "root".into()), source)].into(),
+        );
+        assert_eq!(index.rows[0].title, "Native title");
+        assert_eq!(index.rows[1].title, "Explore parser");
+        assert_eq!(index.rows[3].title, "Codex · orphan");
+        let find = |query| index.search(query, None, SessionRange::Today, today, &BTreeMap::new());
+        assert_eq!(find("PARSER explore"), [0, 1]);
+        assert_eq!(find("fixtures native"), [0]);
+        assert_eq!(find("fixtures"), [0, 1, 2]);
+        assert_eq!(find("first loop"), [4, 5]);
+        assert_eq!(find("orphan"), [3]);
     }
 }

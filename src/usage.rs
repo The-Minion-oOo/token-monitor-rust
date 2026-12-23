@@ -118,11 +118,29 @@ pub struct Session {
     pub native_total: Option<u64>,
     #[serde(skip)]
     pub recorded_calls: Option<u64>,
+    #[serde(skip)]
+    pub metadata: SessionMetadata,
+}
+
+/// What the scanner reports about a session beside its usage.
+#[derive(Debug, Default)]
+pub struct SessionMetadata {
+    pub title: Option<String>,
+    pub started_ms: Option<i64>,
+    /// The session that started this one, such as for a subagent.
+    pub parent: Option<String>,
 }
 
 impl Session {
     pub fn total(&self) -> u64 {
         self.native_total.unwrap_or_else(|| self.tokens.total())
+    }
+
+    /// The last activity, or the start when that is all the source recorded.
+    pub fn seen_ms(&self) -> Option<i64> {
+        self.last_active_ms
+            .filter(|&ms| ms > 0)
+            .or(self.metadata.started_ms)
     }
 
     pub fn usage_available(&self) -> bool {
@@ -221,8 +239,26 @@ struct SessionTime {
     #[serde(deserialize_with = "scanner_tool")]
     client: Tool,
     session_id: String,
+    first_active_ms: Option<i64>,
     last_active_ms: Option<i64>,
     title: Option<String>,
+    parent_session_id: Option<String>,
+}
+
+impl SessionTime {
+    fn metadata(self) -> SessionMetadata {
+        let text = |value: Option<String>| {
+            value
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        SessionMetadata {
+            title: text(self.title).map(|title| title.chars().take(160).collect()),
+            // Zero means the source recorded no time.
+            started_ms: self.first_active_ms.filter(|&ms| ms > 0),
+            parent: text(self.parent_session_id).filter(|id| *id != self.session_id),
+        }
+    }
 }
 
 impl ReportEntry {
@@ -274,10 +310,10 @@ fn read_usage(
     if report.group_by != expected {
         return Err("The scanner did not return session usage.");
     }
-    let times: BTreeMap<_, _> = report
+    let mut times: BTreeMap<_, _> = report
         .sessions
         .into_iter()
-        .map(|time| ((time.client, time.session_id), time.last_active_ms))
+        .map(|time| ((time.client, time.session_id.clone()), time))
         .collect();
     let mut by_session = BTreeMap::new();
     let mut tools: BTreeMap<Tool, Tokens> = BTreeMap::new();
@@ -301,16 +337,20 @@ fn read_usage(
             .filter(|id| !id.is_empty() && row.client != Tool::Reasonix)
         {
             let key = (row.client, id);
-            let session = by_session.entry(key.clone()).or_insert_with(|| Session {
-                tool: row.client,
-                id: key.1.clone(),
-                last_active_ms: times.get(&key).copied().flatten(),
-                tokens: Tokens::default(),
-                models: BTreeMap::new(),
-                projects: BTreeSet::new(),
-                local_cost: SessionCost::default(),
-                native_total: None,
-                recorded_calls: (projects.is_some() && row.client.is_core()).then_some(0),
+            let session = by_session.entry(key.clone()).or_insert_with(|| {
+                let time = times.remove(&key);
+                Session {
+                    tool: row.client,
+                    id: key.1,
+                    last_active_ms: time.as_ref().and_then(|time| time.last_active_ms),
+                    tokens: Tokens::default(),
+                    models: BTreeMap::new(),
+                    projects: BTreeSet::new(),
+                    local_cost: SessionCost::default(),
+                    native_total: None,
+                    recorded_calls: (projects.is_some() && row.client.is_core()).then_some(0),
+                    metadata: time.map(SessionTime::metadata).unwrap_or_default(),
+                }
             });
             session.tokens.add(tokens)?;
             if let Some(projects) = projects {
@@ -962,19 +1002,6 @@ fn scan_sessions(
     )?;
     let report: Report = serde_json::from_slice(&bytes)
         .map_err(|_| "The scanner returned unreadable session history.")?;
-    let reported_titles: Vec<_> = report
-        .sessions
-        .iter()
-        .filter_map(|time| {
-            let title = time.title.as_deref()?.trim();
-            (!time.client.is_core() && !title.is_empty()).then(|| {
-                (
-                    (time.client, time.session_id.clone()),
-                    title.chars().take(160).collect(),
-                )
-            })
-        })
-        .collect();
     let projects = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
     let mut snapshot = read_usage(report, calendar.day, Some(&projects), None)?;
     let mut catalog = titles.scan(
@@ -989,11 +1016,6 @@ fn scan_sessions(
         &mut catalog.sources,
         &cancelled,
     );
-    for (key, title) in reported_titles {
-        if let Some(source) = catalog.sources.get_mut(&key) {
-            source.title.get_or_insert(title);
-        }
-    }
     let retained = store.retained_sessions(calendar.day, &snapshot.sessions, &cancelled);
     let retained_titles = titles.scan_detail_titles(
         config,
@@ -3937,6 +3959,37 @@ mod tests {
         assert_eq!(usage.sessions[0].tool, Tool::Codex);
         assert_eq!(usage.sessions[0].models.len(), 2);
         assert_eq!(usage.sessions[0].tokens.total(), 146);
+    }
+
+    #[test]
+    fn keeps_what_the_scanner_says_about_each_session() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let row = |id: &str| json!({"client":"codex","sessionId":id,"model":"a","input":1,"output":0,"cacheRead":0,"cacheWrite":0});
+        let data = json!({
+            "groupBy": SESSION_GROUP,
+            "entries": [row("child"), row("own-parent")],
+            "sessions": [
+                {"client":"codex","sessionId":"child","firstActiveMs":40,"lastActiveMs":42,
+                 "title":"  Explore parser ","parentSessionId":"root"},
+                {"client":"codex","sessionId":"own-parent","firstActiveMs":7,"lastActiveMs":0,
+                 "title":"  ","parentSessionId":"own-parent"},
+            ],
+        });
+        let usage = parse_report(data.to_string().as_bytes(), day, false)
+            .unwrap()
+            .snapshot;
+        let session = |id: &str| usage.sessions.iter().find(|row| row.id == id).unwrap();
+        let child = session("child");
+        assert_eq!(child.seen_ms(), Some(42));
+        assert_eq!(child.metadata.started_ms, Some(40));
+        assert_eq!(child.metadata.title.as_deref(), Some("Explore parser"));
+        assert_eq!(child.metadata.parent.as_deref(), Some("root"));
+        assert_eq!(HomeSession::new(child).title, child.metadata.title);
+        let own_parent = session("own-parent");
+        assert_eq!(own_parent.seen_ms(), Some(7));
+        assert_eq!(own_parent.metadata.title, None);
+        assert_eq!(own_parent.metadata.parent, None);
+        assert!(!serde_json::to_string(&usage).unwrap().contains("parser"));
     }
 
     fn report_folders(report: &Report) -> Projects {

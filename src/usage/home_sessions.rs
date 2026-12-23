@@ -81,7 +81,7 @@ impl HomeSession {
             last_active_ms: session.last_active_ms,
             model,
             model_count,
-            title: None,
+            title: session.metadata.title.clone(),
             state: State::Idle,
             lease: None,
         }
@@ -267,7 +267,7 @@ impl HomeSessions {
         let activity_deadline = Instant::now() + ACTIVITY_BUDGET;
         for row in &mut rows {
             if let Some(source) = self.sources.get(&row.key) {
-                row.title = source.title.clone();
+                row.title = source.title.clone().or(row.title.take());
                 if !cancelled()
                     && Instant::now() < activity_deadline
                     && today_keys.contains(&row.key)
@@ -492,6 +492,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let day = |year, month, number, sessions| Snapshot {
             day: NaiveDate::from_ymd_opt(year, month, number).unwrap(),

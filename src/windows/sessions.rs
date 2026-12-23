@@ -334,7 +334,7 @@ impl SessionView {
                 let (right_day, right_tokens) =
                     right.coverage(scope.0, scope.1).unwrap_or_default();
                 let tokens = right_tokens.cmp(&left_tokens);
-                let recent = |row: &IndexedSession| row.session.last_active_ms.filter(|ms| *ms > 0);
+                let recent = |row: &IndexedSession| row.session.seen_ms();
                 let time = (right_day, recent(right)).cmp(&(left_day, recent(left)));
                 (if self.by_tokens {
                     tokens.then(time)
@@ -423,8 +423,7 @@ impl SessionView {
                     self.matches.partition_point(|&i| {
                         let row = &index.rows[i];
                         let day = row.coverage(scope.0, scope.1).and_then(|(day, _)| day);
-                        (day, row.session.last_active_ms.filter(|ms| *ms > 0))
-                            >= (Some(scope.1), Some(since))
+                        (day, row.session.seen_ms()) >= (Some(scope.1), Some(since))
                     })
                 };
                 (position + offset, id, title, state)
@@ -1107,9 +1106,7 @@ impl SessionRowLayout {
 }
 
 fn compact_activity(session: &Session, today: NaiveDate) -> Option<String> {
-    let timestamp = Local
-        .timestamp_millis_opt(session.last_active_ms.filter(|ms| *ms > 0)?)
-        .single()?;
+    let timestamp = Local.timestamp_millis_opt(session.seen_ms()?).single()?;
     let format = if timestamp.date_naive() == today {
         "%H:%M"
     } else {
@@ -2067,6 +2064,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let index = SessionIndex::new(vec![session], sources.clone());
         let models = ModelSettings::open(root.path(), root.path());
@@ -2190,6 +2188,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let mut turns = Turns {
             canonical_session_id: None,
@@ -2296,6 +2295,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: Some(290),
             recorded_calls: None,
+            metadata: Default::default(),
         };
         assert_eq!(session_cache_label(&session), None);
         session.tool = Tool::Codex;
@@ -2328,6 +2328,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: Some(2),
+            metadata: Default::default(),
         };
         let mut index = SessionIndex::new(vec![session], Default::default());
         index.add_retained(
@@ -2492,6 +2493,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         assert_eq!(compact_activity(&session, day).as_deref(), Some("13:45"));
         assert_eq!(
@@ -2523,6 +2525,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: Some(u64::MAX),
+            metadata: Default::default(),
         };
         let index = crate::session_history::SessionIndex::new(vec![session], Default::default());
         let mut output = ctx.run_ui(
@@ -2596,6 +2599,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: Some(1),
+            metadata: Default::default(),
         };
         let mut sessions = vec![
             fixture(Tool::Codex, "shared-id", 340),
@@ -2875,6 +2879,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: Some(1),
+            metadata: Default::default(),
         }])));
         let (count, recorded) = draw(&mut view);
         assert_eq!(count, Some(1));
@@ -3055,6 +3060,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let mut groups = PromptRows::default();
         groups.prepare(&turns, (SessionRange::AllDates, day), false);

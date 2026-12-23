@@ -42,19 +42,6 @@ pub(super) fn scan(
     let report = project_entries(config, calendar, range, &cancelled)?;
     let folders = Projects::read(&report, config, agents, titles, project_roots, &cancelled);
     let projects = read_projects(&report, &folders, calendar.day, range)?;
-    let scanner_titles: BTreeMap<_, _> = report
-        .sessions
-        .iter()
-        .filter_map(|entry| {
-            let title = entry.title.as_deref()?.trim();
-            (!entry.client.is_core() && !title.is_empty()).then(|| {
-                (
-                    (entry.client, entry.session_id.clone()),
-                    title.chars().take(160).collect::<String>(),
-                )
-            })
-        })
-        .collect();
     let usage = read_usage(report, calendar.day, Some(&folders), None)?;
     let candidates = &usage.sessions[..usage.sessions.len().min(TITLE_CANDIDATES)];
     let mut catalog = titles.scan(
@@ -70,13 +57,13 @@ pub(super) fn scan(
     let sessions: Vec<_> = usage
         .sessions
         .into_iter()
-        .map(|session| {
+        .map(|mut session| {
             let key = (session.tool, session.id.clone());
             let title = catalog
                 .sources
                 .remove(&key)
                 .and_then(|source| source.title)
-                .or_else(|| scanner_titles.get(&key).cloned())
+                .or_else(|| session.metadata.title.take())
                 .unwrap_or_else(|| default_title(&session));
             Row { session, title }
         })

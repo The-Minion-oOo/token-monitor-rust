@@ -471,6 +471,7 @@ mod tests {
                 },
                 native_total: None,
                 recorded_calls: None,
+                metadata: Default::default(),
             },
         };
         let graph = Graph::sessions(

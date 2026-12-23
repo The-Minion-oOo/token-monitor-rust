@@ -5670,6 +5670,7 @@ mod tests {
             local_cost: crate::usage::SessionCost::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let mut view = SessionView {
             tool: Some(Tool::Claude),
@@ -5714,6 +5715,7 @@ mod tests {
             local_cost: Default::default(),
             native_total: None,
             recorded_calls: None,
+            metadata: Default::default(),
         };
         let mut view = SessionView::default();
         view.update(Ok(SessionIndex::new(
