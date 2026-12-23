@@ -7,8 +7,8 @@ use super::{
     scroll_offset_for_row,
 };
 use crate::desktop_locale::{self, Text, fill, phrase};
-use crate::desktop_look::icons;
 use crate::desktop_look::rows::{self, Side};
+use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
@@ -1303,12 +1303,16 @@ fn session_cost(currency: currency::Display, session: &Session) -> Option<String
     )
 }
 
+/// The part of a usage bar that is not filled.
+fn track(ui: &Ui) -> egui::Color32 {
+    let look = Look::of(ui);
+    look.tint(look.sunken, 0.46)
+}
+
 fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
     let height = 4.0;
     let bar = egui::Rect::from_min_size(area.left_top(), egui::vec2(area.width(), height));
-    let palette = Palette::workspace(ui);
-    ui.painter()
-        .rect_filled(bar, 2, palette.secondary.gamma_multiply(0.20));
+    ui.painter().rect_filled(bar, 2, track(ui));
     if ratio > 0.0 {
         ui.painter().rect_filled(
             egui::Rect::from_min_size(bar.left_top(), egui::vec2(bar.width() * ratio, height)),
@@ -1473,7 +1477,7 @@ fn claude_process_row(
     ui.painter().hline(
         area.left()..=right,
         area.bottom() - 1.0,
-        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.16)),
+        egui::Stroke::new(1.0, Look::of(ui).line(0.06)),
     );
     response.on_hover_text(name)
 }
@@ -2183,8 +2187,7 @@ fn session_row(
         ),
         egui::vec2((right - area.left()).max(0.0), SessionRowLayout::BAR_HEIGHT),
     );
-    ui.painter()
-        .rect_filled(bar, 2, palette.secondary.gamma_multiply(0.20));
+    ui.painter().rect_filled(bar, 2, track(ui));
     if has_usage && tokens > 0 {
         let fraction = (tokens as f32 / max.max(1) as f32).clamp(0.02, 1.0);
         let fraction = motion::bar(ui, id, fraction, motion::watched(ui));
@@ -2195,7 +2198,7 @@ fn session_row(
     ui.painter().hline(
         bar.x_range(),
         area.bottom() - 1.0,
-        egui::Stroke::new(1.0, palette.secondary.gamma_multiply(0.16)),
+        egui::Stroke::new(1.0, Look::of(ui).line(0.06)),
     );
 
     let setup = live.setup.unwrap_or(&row.setup);
@@ -3095,6 +3098,7 @@ mod tests {
             (9, 0, 1, Some("0%")),
             (200, 0, 0, None),
             (0, 90, 0, Some("100%")),
+            (25_500, 34_500, 0, Some("57%")),
         ] {
             let tokens = Tokens {
                 input,
