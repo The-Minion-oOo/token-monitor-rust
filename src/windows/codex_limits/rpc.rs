@@ -1,5 +1,5 @@
 use super::history::Account;
-use crate::windows::proxy;
+use crate::windows::{child_job::ChildJob, proxy};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU64;
-use std::os::windows::process::CommandExt;
+use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -336,6 +336,7 @@ pub(super) fn read(
         route.apply(&mut command);
     }
     let mut child = command.spawn().map_err(|_| Error::Start)?;
+    let job = ChildJob::attach(child.as_raw_handle());
     let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -356,6 +357,8 @@ pub(super) fn read(
             Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
     };
+    // The app server can start helpers of its own. They end with it.
+    drop(job);
     let _ = child.kill();
     let _ = child.wait();
     result

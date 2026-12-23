@@ -12,6 +12,7 @@ use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::{BailianSite, Error, Source};
+use crate::windows::child_job::ChildJob;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -208,6 +209,7 @@ pub(super) fn run_command(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| Error::Unavailable)?;
+    let job = ChildJob::attach(child.as_raw_handle());
     let mut stdout = child.stdout.take().expect("piped stdout");
     let result = (|| {
         let start = Instant::now();
@@ -258,6 +260,11 @@ pub(super) fn run_command(
             Error::Timeout
         })
     })();
+    // A timeout or cancel also ends whatever a launcher started.
+    match job {
+        Some(job) if result.is_ok() => job.release(),
+        job => drop(job),
+    }
     let _ = child.kill();
     let _ = child.wait();
     result
@@ -265,7 +272,80 @@ pub(super) fn run_command(
 
 #[cfg(test)]
 mod tests {
-    use super::{BailianSite, Source, bailian_config_dir, bailian_usage_args, version};
+    use super::*;
+
+    const CHILD_ROLE: &str = "TOKEN_MONITOR_CLI_FIXTURE_ROLE";
+    const CHILD_FILE: &str = "TOKEN_MONITOR_CLI_FIXTURE_FILE";
+    const CHILD_TEST: &str = "windows::tool_limits::cli::tests::child_process_fixture";
+
+    fn fixture(role: &str, file: &Path) -> Command {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args(["--exact", CHILD_TEST, "--nocapture"])
+            .env(CHILD_ROLE, role)
+            .env(CHILD_FILE, file);
+        command
+    }
+
+    #[test]
+    #[allow(clippy::zombie_processes)] // One role leaves its child running on purpose.
+    fn child_process_fixture() {
+        let Ok(role) = env::var(CHILD_ROLE) else {
+            return;
+        };
+        let file = PathBuf::from(env::var_os(CHILD_FILE).unwrap());
+        if role == "sleeper" {
+            thread::sleep(Duration::from_secs(20));
+            return;
+        }
+        let mut child = fixture("sleeper", &file).spawn().unwrap();
+        std::fs::write(&file, child.id().to_string()).unwrap();
+        if role == "waits" {
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        for (role, ended) in [("waits", true), ("leaves", false)] {
+            let file = root.path().join(role);
+            let watched = file.clone();
+            // Open the grandchild while it is alive, so a reused ID cannot match.
+            let watcher = thread::spawn(move || {
+                let start = Instant::now();
+                loop {
+                    assert!(start.elapsed() < Duration::from_secs(20));
+                    let id = std::fs::read_to_string(&watched).unwrap_or_default();
+                    if let Ok(id) = id.parse() {
+                        let access = PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+                        let process = unsafe { OpenProcess(access, 0, id) };
+                        assert!(!process.is_null());
+                        break unsafe { OwnedHandle::from_raw_handle(process) };
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let limit = Duration::from_secs(if ended { 3 } else { 10 });
+            let result = run_command(fixture(role, &file), limit, &AtomicBool::new(false));
+            assert_eq!(result.is_err(), ended);
+            let process = watcher.join().unwrap();
+            let state = unsafe {
+                let state =
+                    WaitForSingleObject(process.as_raw_handle(), if ended { 2_000 } else { 100 });
+                TerminateProcess(process.as_raw_handle(), 0);
+                state
+            };
+            assert_eq!(state, if ended { WAIT_OBJECT_0 } else { WAIT_TIMEOUT });
+        }
+    }
 
     #[test]
     fn bailian_resolves_the_parent_profiles_directory_before_changing_the_child_directory() {

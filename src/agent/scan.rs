@@ -302,6 +302,11 @@ async fn read<T: DeserializeOwned>(mut command: Command) -> io::Result<T> {
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
+    // Dropping the job also ends anything a scanner wrapper started.
+    #[cfg(windows)]
+    let _job = child
+        .raw_handle()
+        .and_then(crate::windows::child_job::ChildJob::attach);
     let mut stdout = child
         .stdout
         .take()
