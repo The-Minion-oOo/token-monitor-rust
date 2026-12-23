@@ -42,7 +42,7 @@ fn scope(id: u64, check: &str, host: &str) -> String {
     format!("token-monitor-rust/limit/{check}/{id}/{host}")
 }
 
-fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
+pub(super) fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
     struct Length(usize);
     impl Write for Length {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -62,7 +62,7 @@ fn seal(scope: &str, value: &impl Serialize) -> io::Result<String> {
     Ok(STANDARD.encode(protected))
 }
 
-fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> Option<T> {
+pub(super) fn unseal<T: DeserializeOwned>(scope: &str, protected: &str) -> Option<T> {
     let protected = STANDARD.decode(protected).ok()?;
     let text = dpapi::unprotect(&protected, Some(scope.as_bytes())).ok()?;
     serde_json::from_slice(&Zeroizing::new(text)).ok()
@@ -153,6 +153,12 @@ impl Credentials {
 
     pub(super) fn name(&self, id: u64) -> Option<&str> {
         self.names.get(&id).map(String::as_str)
+    }
+
+    /// The saved accounts there are. `None` when the file couldn't be read.
+    pub(super) fn ids(&self) -> Option<Vec<u64>> {
+        let accounts = self.saved.value.accounts.iter();
+        (!self.saved.unreadable).then(|| accounts.map(|account| account.id).collect())
     }
 
     /// An empty name takes the current one away.

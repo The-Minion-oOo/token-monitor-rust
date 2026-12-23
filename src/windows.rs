@@ -111,6 +111,7 @@ use appearance::{Palette, TextSize, muted};
 #[cfg(test)]
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
@@ -121,7 +122,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     mpsc::{self, Receiver, Sender},
 };
 use std::time::Instant;
@@ -2200,6 +2201,7 @@ struct TrayApp {
     limit_settings: limit_settings::Settings,
     limit_providers: limit_providers::Providers,
     limit_credentials: limit_credentials::Credentials,
+    limit_history: Arc<Archive>,
     limit_checks: limit_checks::Checks,
     codex_limits: codex_limits::Limits,
     claude_limits: codex_limits::Limits,
@@ -2362,10 +2364,14 @@ impl TrayApp {
         limit_settings::share(&ctx, limits);
         let limit_credentials = limit_credentials::Credentials::open(&state_root);
         let limit_wake = ctx.clone();
-        let limit_history = Mutex::new(state_root.join("limit-history.json"));
+        let limit_history = Archive::open(
+            state_root.join("limit-history.json"),
+            limit_credentials.ids(),
+        );
+        let history = Arc::clone(&limit_history);
         let check = move |job: &limit_checks::Job| {
             let mut quota = tool_limits::check_in_background(job)?;
-            codex_limits::history::keep(&limit_history, job, &mut quota);
+            history.keep(job, &mut quota);
             Ok(quota)
         };
         let limit_checks = limit_checks::Checks::new(check, move || {
@@ -2423,6 +2429,7 @@ impl TrayApp {
             limit_settings,
             limit_providers,
             limit_credentials,
+            limit_history,
             limit_checks,
             codex_limits,
             claude_limits,
@@ -3701,6 +3708,7 @@ impl TrayApp {
 
     /// Benchmarks and a closing app check nothing in the background.
     fn configure_limits(&mut self) {
+        self.limit_history.follow(self.limit_credentials.ids());
         self.limit_providers.configure(
             !self.benchmark && !self.quitting,
             self.limit_settings.saved(),

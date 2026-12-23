@@ -1,0 +1,209 @@
+//! The history of the background checks. Its keys can't be guessed without a secret that
+//! only this Windows user can open.
+
+use super::{Accounts, FILE_LIMIT, Sample, add, drop_oldest, expire, hash};
+use crate::dpapi;
+use crate::windows::codex_limits::rpc;
+use crate::windows::limit_checks::{Job, Origin};
+use crate::windows::limit_credentials::{seal, unseal};
+use crate::windows::limit_readings::Quota;
+use crate::windows::{atomic_file, profile_json};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+const SCOPE: &str = "token-monitor-rust/limit-history";
+/// The owner of the readings of a sign-in on this computer.
+const LOCAL: &str = "local";
+
+#[derive(Deserialize, Serialize)]
+struct File {
+    /// Sealed for the current Windows user.
+    secret: String,
+    accounts: Accounts,
+}
+
+pub(in crate::windows) struct Archive {
+    path: PathBuf,
+    /// Held while the file is read and written.
+    file: Mutex<()>,
+    /// The saved accounts there are, or `None` when their file couldn't be read.
+    saved: Mutex<Option<Vec<u64>>>,
+}
+
+impl Archive {
+    /// Drops old readings and those of accounts that are gone, away from the UI thread.
+    pub(in crate::windows) fn open(path: PathBuf, saved: Option<Vec<u64>>) -> Arc<Self> {
+        let archive = Arc::new(Self {
+            path,
+            file: Mutex::default(),
+            saved: Mutex::new(saved),
+        });
+        archive.prune_later();
+        archive
+    }
+
+    /// Forgets the accounts that aren't in `saved` any more.
+    pub(in crate::windows) fn follow(self: &Arc<Self>, saved: Option<Vec<u64>>) {
+        let mut current = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        let gone = match (current.as_ref(), saved.as_ref()) {
+            (Some(before), Some(saved)) => before.iter().any(|id| !saved.contains(id)),
+            _ => false,
+        };
+        *current = saved;
+        drop(current);
+        if gone {
+            self.prune_later();
+        }
+    }
+
+    fn prune_later(self: &Arc<Self>) {
+        let archive = Arc::clone(self);
+        // What this leaves behind goes at the next start.
+        let _ = thread::Builder::new()
+            .name("limit-history".into())
+            .spawn(move || archive.prune(Utc::now()));
+    }
+
+    fn prune(&self, now: DateTime<Utc>) -> io::Result<()> {
+        let _file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.path.try_exists()? {
+            return Ok(());
+        }
+        let (secret, mut file) = self.read()?;
+        let before = file.accounts.len();
+        let mut changed = expire(&mut file.accounts, now);
+        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(saved) = saved.as_ref() {
+            let owners = saved.iter().filter_map(|id| owner(&secret, *id));
+            let owners: Vec<_> = owners.chain([LOCAL.into()]).collect();
+            file.accounts.retain(|key, _| {
+                let owner = key.split_once('/').map(|(owner, _)| owner);
+                owner.is_some_and(|owner| owners.iter().any(|known| known == owner))
+            });
+        }
+        drop(saved);
+        changed |= file.accounts.len() != before;
+        // This also takes away a file from before it had a secret.
+        if file.accounts.is_empty() {
+            return std::fs::remove_file(&self.path);
+        }
+        if changed { self.write(file) } else { Ok(()) }
+    }
+
+    /// The file and its opened secret. One that can't be used starts over.
+    fn read(&self) -> io::Result<([u8; 32], File)> {
+        match profile_json::read_limited::<File>(&self.path, FILE_LIMIT) {
+            Ok(file) => {
+                if let Some(secret) = unseal(SCOPE, &file.secret) {
+                    return Ok((secret, file));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        let mut secret = [0; 32];
+        dpapi::random(&mut secret)?;
+        let file = File {
+            secret: seal(SCOPE, &secret)?,
+            accounts: Accounts::new(),
+        };
+        Ok((secret, file))
+    }
+
+    fn write(&self, mut file: File) -> io::Result<()> {
+        let mut data = serde_json::to_vec(&file)?;
+        while data.len() as u64 > FILE_LIMIT && file.accounts.len() > 1 {
+            drop_oldest(&mut file.accounts);
+            data = serde_json::to_vec(&file)?;
+        }
+        atomic_file::write(&self.path, &data)
+    }
+
+    /// Adds a background reading to the history of its account and keeps that beside the
+    /// reading. The file has percentages and reset times, and no names. A sign-in on this
+    /// computer can change without notice, so it has a history only when the provider says
+    /// whose it is.
+    pub(in crate::windows) fn keep(&self, job: &Job, quota: &mut Quota) {
+        if let Ok(Some(samples)) = self.record(job, quota, Utc::now()) {
+            quota.history = Arc::from(samples);
+        }
+    }
+
+    fn record(
+        &self,
+        job: &Job,
+        quota: &Quota,
+        now: DateTime<Utc>,
+    ) -> io::Result<Option<Vec<Sample>>> {
+        let account = quota.accounts.first().and_then(|own| own.key.as_ref());
+        let saved = match &job.wanted.origin {
+            Origin::Saved(record) => Some(record.id),
+            _ => None,
+        };
+        if quota.accounts.len() > 1 || (saved.is_none() && account.is_none()) {
+            return Ok(None);
+        }
+        let _file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = known.as_ref();
+        // Its account can be removed while the check still runs.
+        let gone = saved.is_some_and(|id| known.is_some_and(|known| !known.contains(&id)));
+        if gone || job.cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let (secret, mut file) = self.read()?;
+        let account = account.map_or("", |key| key.key.as_str());
+        let fields = [job.wanted.check.as_bytes(), account.as_bytes()];
+        let owner = saved.map_or(Some(LOCAL.into()), |id| owner(&secret, id));
+        let Some((owner, account)) = owner.zip(hash(Some(&secret), b"account", &fields)) else {
+            return Ok(None);
+        };
+        // A provider can name a window after a workspace, so its label isn't in the file.
+        let label = |label: &str| {
+            let mut key = hash(Some(&secret), b"window", &[label.as_bytes()])?;
+            key.truncate(16);
+            Some(key)
+        };
+        let mut labels = BTreeMap::new();
+        let windows = quota.windows.iter().filter_map(|window| {
+            let used = window.used?;
+            let bucket = label(&window.label)?;
+            labels.insert(bucket.clone(), window.label.as_str());
+            Some(rpc::Window {
+                bucket: Some(bucket),
+                minutes: 0,
+                used,
+                reset: window.reset,
+            })
+        });
+        let windows: Vec<_> = windows.collect();
+        let account = format!("{owner}/{account}");
+        let (changed, mut samples) =
+            add(&mut file.accounts, &account, quota.checked, &windows, now);
+        if changed {
+            self.write(file)?;
+        }
+        for window in samples.iter_mut().flat_map(|sample| &mut sample.windows) {
+            let label = window.bucket.as_ref().and_then(|key| labels.get(key));
+            window.bucket = label.map(|label| (*label).into());
+        }
+        Ok(Some(samples))
+    }
+}
+
+fn owner(secret: &[u8], id: u64) -> Option<String> {
+    hash(Some(secret), b"saved", &[&id.to_le_bytes()])
+}
+
+#[cfg(test)]
+mod tests;

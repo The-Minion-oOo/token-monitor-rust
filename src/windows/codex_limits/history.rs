@@ -1,18 +1,19 @@
 use super::rpc::Window;
-use crate::windows::limit_checks::{Job, Origin};
 use crate::windows::limit_history::same_cycle;
-use crate::windows::limit_readings::{self, Quota};
+use crate::windows::limit_readings;
 use crate::windows::{atomic_file, profile_json};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows_sys::Win32::Security::Cryptography::{
+    BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptHash,
+};
+
+pub(in crate::windows) mod archive;
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 const MAX_ACCOUNTS: usize = 64;
@@ -39,7 +40,7 @@ impl Account {
         if !valid_id(user, 128) || !valid_id(workspace, 128) {
             return None;
         }
-        let key = hash(b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
+        let key = hash(None, b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
         let label = format!("Codex account {}", &key[..8]);
         Some(Self {
             key,
@@ -54,6 +55,7 @@ impl Account {
             return None;
         }
         let key = hash(
+            None,
             b"claude",
             &[home.as_os_str().as_encoded_bytes(), slot.as_bytes()],
         )?;
@@ -78,7 +80,8 @@ pub(in crate::windows) fn valid_slot(slot: &str) -> bool {
     valid_id(slot, 32)
 }
 
-fn hash(domain: &[u8], fields: &[&[u8]]) -> Option<String> {
+/// Without a secret, whoever knows the fields can find them in a file.
+fn hash(secret: Option<&[u8]>, domain: &[u8], fields: &[&[u8]]) -> Option<String> {
     let mut input = b"Token Monitor Rust quota history v1".to_vec();
     input.extend(domain);
     for field in fields {
@@ -86,12 +89,16 @@ fn hash(domain: &[u8], fields: &[&[u8]]) -> Option<String> {
         input.extend(*field);
     }
     let mut output = [0_u8; 32];
-    // The SHA-256 pseudo-handle owns no resources. Input and output are live byte buffers.
+    let algorithm = match secret {
+        Some(_) => BCRYPT_HMAC_SHA256_ALG_HANDLE,
+        None => BCRYPT_SHA256_ALG_HANDLE,
+    };
+    // The pseudo-handles own no resources. Secret, input and output are live byte buffers.
     let status = unsafe {
         BCryptHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            ptr::null(),
-            0,
+            algorithm,
+            secret.map_or(ptr::null(), <[u8]>::as_ptr),
+            u32::try_from(secret.map_or(0, <[u8]>::len)).ok()?,
             input.as_ptr(),
             u32::try_from(input.len()).ok()?,
             output.as_mut_ptr(),
@@ -114,20 +121,14 @@ pub(in crate::windows) struct Sample {
     pub(super) windows: Vec<Window>,
 }
 
-/// A provider can name a window after a workspace, so its label isn't readable in the file.
-fn label_key(label: &str) -> Option<String> {
-    hash(b"window", &[label.as_bytes()])
-}
-
 /// When each sample read this window, how much was used and when it resets.
 pub(in crate::windows) fn readings(
     samples: &[Sample],
     window: &limit_readings::Window,
 ) -> Vec<(DateTime<Utc>, f64, Option<DateTime<Utc>>)> {
-    let key = label_key(&window.label);
     let same = |saved: &&Window| {
         if saved.minutes == 0 {
-            return saved.bucket == key;
+            return saved.bucket.as_ref() == Some(&window.label);
         }
         let name = saved.bucket.as_deref();
         saved.minutes == window.minutes
@@ -141,40 +142,6 @@ pub(in crate::windows) fn readings(
         Some((sample.checked, saved.used, saved.reset))
     });
     found.collect()
-}
-
-/// Adds a background reading to the history of its account and keeps that beside the
-/// reading. The file has percentages and reset times under a hash of the account. A sign-in
-/// on this computer can change without notice, so it has a history only when the provider
-/// says whose it is.
-pub(in crate::windows) fn keep(path: &Mutex<PathBuf>, job: &Job, quota: &mut Quota) {
-    if quota.accounts.len() > 1 {
-        return;
-    }
-    let account = quota.accounts.first().and_then(|own| own.key.as_ref());
-    let saved = match &job.wanted.origin {
-        Origin::Saved(record) => record.id,
-        _ if account.is_none() => return,
-        _ => 0,
-    };
-    let account = account.map_or("", |key| key.key.as_str());
-    let fields: [&[u8]; 2] = [&saved.to_le_bytes(), account.as_bytes()];
-    let windows = quota.windows.iter().filter_map(|window| {
-        Some(Window {
-            bucket: Some(label_key(&window.label)?),
-            minutes: 0,
-            used: window.used?,
-            reset: window.reset,
-        })
-    });
-    let windows: Vec<_> = windows.collect();
-    if let Some(key) = hash(job.wanted.check.as_bytes(), &fields)
-        && let Ok(path) = path.lock()
-        && !job.cancelled.load(Ordering::Relaxed)
-        && let Ok(samples) = record(&path, &key, quota.checked, &windows, Utc::now())
-    {
-        quota.history = Arc::from(samples);
-    }
 }
 
 fn read_accounts(path: &Path) -> io::Result<Accounts> {
@@ -322,6 +289,7 @@ pub(super) fn record(
 pub(in crate::windows) mod tests {
     use super::*;
     use std::fs;
+    use std::sync::Arc;
 
     pub(in crate::windows) fn sample(
         checked: DateTime<Utc>,
@@ -337,74 +305,6 @@ pub(in crate::windows) mod tests {
             reset,
         }];
         Sample { checked, windows }
-    }
-
-    #[test]
-    fn a_background_reading_is_saved_without_names_and_only_for_its_account() {
-        use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
-        use crate::windows::limit_checks::Wanted;
-        use crate::windows::limit_credentials::{Credentials, Record};
-        use crate::windows::limit_readings::{Account, Provider, Window};
-        use crate::windows::tool_limits::Credential;
-
-        let root = tempfile::tempdir().unwrap();
-        let path = Mutex::new(root.path().join("history.json"));
-        let now = Utc::now();
-        let mut credentials = Credentials::open(root.path());
-        let mut save = |replace, text: &str| -> Record {
-            let key = Credential::new(text.into(), String::new());
-            let id = credentials.save(replace, "kimi", &key).unwrap();
-            let mut accounts = credentials.accounts("kimi");
-            accounts.find(|record| record.id == id).unwrap().clone()
-        };
-        let first = save(None, "fixture-one");
-        let other = save(None, "fixture-two");
-        let replaced = save(Some(first.id), "fixture-three");
-        let job = |origin| Job {
-            wanted: Wanted {
-                tool: "kimi",
-                check: "kimi",
-                origin,
-            },
-            max_age: TimeDelta::minutes(5),
-            cancelled: Default::default(),
-            refused: None,
-        };
-        let kept_for = |job: &Job, person: Option<&str>, ago, used| {
-            let windows = ["Orchard team", "Other"]
-                .map(|label| Window::named(label.into(), None, Some(used), None, None));
-            let checked = now - TimeDelta::seconds(ago);
-            let kimi = Provider::find("kimi").unwrap();
-            let mut quota = Quota::read(kimi, checked, job.max_age, windows.to_vec());
-            let key = |id| AccountIdentity::from_verified_parts(AccountProvider::Factory, &[id]);
-            quota.accounts = vec![Account {
-                key: person.map(key),
-                ..Default::default()
-            }];
-            keep(&path, job, &mut quota);
-            let used = readings(&quota.history, &quota.windows[0]);
-            used.into_iter()
-                .map(|reading| reading.1)
-                .collect::<Vec<_>>()
-        };
-        let kept = |job: &Job, ago, used| kept_for(job, None, ago, used);
-        assert_eq!(kept(&job(Origin::Saved(first)), 20, 10.0), [10.0]);
-        assert_eq!(kept(&job(Origin::Saved(other)), 15, 70.0), [70.0]);
-        // Another credential for the same account goes on with its history.
-        let replaced = job(Origin::Saved(replaced));
-        assert_eq!(kept(&replaced, 10, 25.0), [25.0, 10.0]);
-        // Nobody knows whose sign-in this is, unless the provider names the account.
-        let local = job(Origin::SignIn);
-        assert!(kept(&local, 9, 80.0).is_empty() && kept(&local, 8, 81.0).is_empty());
-        assert_eq!(kept_for(&local, Some("ada"), 7, 30.0), [30.0]);
-        assert_eq!(kept_for(&local, Some("grace"), 6, 40.0), [40.0]);
-        assert_eq!(kept_for(&local, Some("ada"), 5, 31.0), [31.0, 30.0]);
-        let cancelled = replaced;
-        cancelled.cancelled.store(true, Ordering::Relaxed);
-        assert!(kept(&cancelled, 1, 90.0).is_empty());
-        let path = path.lock().unwrap();
-        let saved = fs::read_to_string(&*path).unwrap();
-        assert!(!saved.contains("Orchard") && !saved.contains("kimi") && !saved.contains("90.0"));
     }
 
     #[test]
