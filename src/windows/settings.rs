@@ -229,14 +229,11 @@ impl TrayApp {
                     };
                     let line = egui::Stroke::new(1.0, Look::of(ui).line(0.14));
                     let fill = palette.surface_fill(if expanded { 140 } else { 89 });
-                    // Neighbors share one hairline.
-                    let mut outline = bounds;
-                    outline.max.y += f32::from(u8::from(index != last));
                     let painter = ui.painter();
                     painter.set(
                         background,
                         egui::epaint::RectShape::new(
-                            outline,
+                            bounds,
                             corners,
                             fill,
                             line,
@@ -375,8 +372,9 @@ impl TrayApp {
                 }
             }
             Section::Appearance => {
+                let owner = super::frame_window(frame).unwrap_or_default();
                 self.appearance
-                    .ui(ui, super::frame_window(frame).unwrap_or_default());
+                    .ui(ui, owner, |ui| self.home_settings.live_rate_setting(ui));
             }
             Section::Collection => {
                 self.collection_ui(ui, frame);

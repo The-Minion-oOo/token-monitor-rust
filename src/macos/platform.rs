@@ -163,7 +163,7 @@ impl LoginItem {
 
     pub(super) fn set(&self, enabled: bool) -> Result<(), String> {
         let Some(service) = self.service.as_ref().filter(|_| self.can_change()) else {
-            return Err("Start at Login is unavailable for this profile.".into());
+            return Err("Start at login is unavailable for this profile.".into());
         };
         let Some(change) = self.status().change(enabled) else {
             return Ok(());

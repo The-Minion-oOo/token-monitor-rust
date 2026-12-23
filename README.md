@@ -32,7 +32,7 @@ On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.s
 
 The macOS build reads local Codex and Claude Code usage for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](docs/PARITY_CHECKLIST.md#14-macos-desktop)
 
-In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at Login shows the status reported by macOS.
+In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at login shows the status reported by macOS.
 
 The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
 
@@ -56,7 +56,7 @@ On Linux x64, build the desktop app with `cargo build --release --locked --featu
 
 The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from local Codex and Claude Code logs. The scanner cache lives under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](docs/PARITY_CHECKLIST.md#15-linux-desktop)
 
-Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at Login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at Login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
+Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
 
 In **Settings**, choose the theme and zoom, or save a Hub address and token. The token is stored in the desktop keyring. **Test connection** checks the saved token without sharing usage. Unlock the desktop keyring before saving or testing a token. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
 

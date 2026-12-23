@@ -502,9 +502,9 @@ impl eframe::App for Desktop {
                 if state == launch::State::OtherEntry {
                     ui.label("A different sign-in entry already exists.");
                 } else if state == launch::State::EarlierEntry {
-                    ui.label("Sign-in uses an earlier launch path. Turn Start at Login off and back on to update it.");
+                    ui.label("Sign-in uses an earlier launch path. Turn Start at login off and back on to update it.");
                 } else if self.launch_error {
-                    ui.label("Could not update Start at Login.");
+                    ui.label("Could not update Start at login.");
                 }
                 ui.separator();
                 let today = self.discord_today();

@@ -203,7 +203,7 @@ impl Settings {
             Ok(Some(_)) => "Using this proxy",
             Ok(None) if policy().follows_system() => "Using system proxy",
             Ok(None) => "Using HTTP(S)_PROXY",
-            Err(_) => "Invalid. Requests are blocked",
+            Err(_) => "Invalid — requests blocked",
         };
         note(ui, status);
         let address = text_edit(&mut self.draft.address)

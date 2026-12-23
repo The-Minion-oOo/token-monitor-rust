@@ -597,7 +597,8 @@ impl Settings {
         self.settle(ctx);
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
+    /// `usage` adds the usage display settings that another part of the app saves.
+    pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND, usage: impl FnOnce(&mut Ui)) {
         let previous = self.draft;
         let language = desktop_locale::language(ui);
         self.theme_ui(ui, language);
@@ -624,6 +625,7 @@ impl Settings {
         });
         card(ui, language.text(Text::AppearanceUsage), |ui| {
             self.usage_ui(ui, language);
+            usage(ui);
         });
         card(ui, "Tool rows", |ui| {
             note(
@@ -1255,7 +1257,7 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            settings.ui(ui, std::ptr::null_mut());
+            settings.ui(ui, std::ptr::null_mut(), |_| {});
         });
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 123);
@@ -1618,7 +1620,7 @@ mod tests {
                             |ui| {
                                 let mono = egui::FontId::monospace(14.0);
                                 assert!(ui.fonts_mut(|fonts| fonts.has_glyph(&mono, '↺')));
-                                settings.ui(ui, std::ptr::null_mut());
+                                settings.ui(ui, std::ptr::null_mut(), |_| {});
                                 width = ui.min_rect().right();
                             },
                         );
@@ -1829,7 +1831,7 @@ mod tests {
         let mut frame = |system, events| {
             draw(&ctx, Some(system), events, |ui| {
                 settings.poll(ui.ctx());
-                settings.ui(ui, std::ptr::null_mut());
+                settings.ui(ui, std::ptr::null_mut(), |_| {});
             })
         };
         frame(Theme::Dark, Vec::new());
@@ -1866,7 +1868,7 @@ mod tests {
             draw(&ctx, None, Vec::new(), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(height)
-                    .show(ui, |ui| settings.ui(ui, std::ptr::null_mut()));
+                    .show(ui, |ui| settings.ui(ui, std::ptr::null_mut(), |_| {}));
             })
         };
         for _ in 0..90 {

@@ -1,7 +1,11 @@
-use super::{ChartDay, appearance::Palette, home::ActiveDaysRange};
+use super::{
+    ChartDay,
+    appearance::Palette,
+    home::{ActiveDaysRange, jump_mark},
+};
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::bold;
+use crate::desktop_look::{Look, bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
@@ -76,6 +80,7 @@ impl HomeActivity {
         ui.horizontal(|ui| {
             section_label(ui, "ACTIVITY", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                jump_mark(ui, icons::TRENDS, palette.secondary);
                 let label = match self.count(days, range) {
                     Some((ActiveDaysRange::AllTime, count)) => format!("{count} active days"),
                     Some((ActiveDaysRange::Last12Months, count)) => {
@@ -131,11 +136,8 @@ impl HomeActivity {
         ui.horizontal(|ui| {
             section_label(ui, "TREND", palette.text);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                section_label(
-                    ui,
-                    &format!("Peak {}", compact_tokens(self.peak)),
-                    palette.secondary,
-                );
+                let peak = format!("Peak {}", compact_tokens(self.peak));
+                ui.label(RichText::new(peak).small().color(palette.secondary));
             });
         });
         let points = trend_points(&self.days);
@@ -202,7 +204,7 @@ fn draw_grid(
     let language = desktop_locale::language(ui);
     let lead = first.date.weekday().num_days_from_sunday() as usize;
     let width = (days.len() + lead).div_ceil(7) as f32 * PITCH - (PITCH - TILE);
-    let height = GRID_HEIGHT + 16.0;
+    let height = GRID_HEIGHT + 20.0;
     let view = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let visible = ui.is_rect_visible(view);
     let mut selected = None;
@@ -240,6 +242,7 @@ fn draw_grid(
                     ui.scroll_with_delta(egui::vec2(delta, 0.0));
                 }
             }
+            let empty = Look::of(ui).overlay(0.075);
             let paint = ui.painter();
             let pointer = ui.input(|input| input.pointer.hover_pos());
             let clicked_at = layout
@@ -254,7 +257,7 @@ fn draw_grid(
                 }
                 if day.date.day() == 1 {
                     paint.text(
-                        egui::pos2(left, rect.top() + GRID_HEIGHT + 12.0),
+                        egui::pos2(left, rect.top() + GRID_HEIGHT + 16.0),
                         egui::Align2::LEFT_BOTTOM,
                         language.short_month(day.date),
                         egui::FontId::proportional(9.0),
@@ -270,7 +273,10 @@ fn draw_grid(
                     CalendarMetric::Tokens => tile_level(total, peak_tokens),
                     CalendarMetric::Cost(_) => cost_tile_level(metric.cost(day), peak_cost),
                 };
-                let color = palette.activity(level);
+                let color = match level {
+                    0 => empty,
+                    _ => palette.activity(level),
+                };
                 paint.rect_filled(cell, 2.0, color);
                 if clicked_at.is_some_and(|pos| cell.contains(pos)) {
                     selected = Some(day.date);
@@ -506,7 +512,7 @@ fn paint_line(painter: &egui::Painter, points: &[Pos2], baseline: f32, color: Co
         let y = point.y.min(baseline);
         fill.colored_vertex(
             egui::pos2(point.x, y),
-            color.gamma_multiply(0.22 * (baseline - y) / height),
+            color.gamma_multiply(0.44 * (baseline - y) / height),
         );
         fill.colored_vertex(egui::pos2(point.x, baseline), Color32::TRANSPARENT);
         if index != 0 {

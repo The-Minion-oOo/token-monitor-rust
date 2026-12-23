@@ -3640,7 +3640,7 @@ impl TrayApp {
                             &self.model_settings.aliases,
                             session_limit,
                         );
-                        ui.separator();
+                        home::rule(ui);
                     }
                     match section {
                         home::Section::Summary => {
@@ -3748,7 +3748,7 @@ impl TrayApp {
                     if !(section == home::Section::Activity
                         && sections.peek() == Some(&home::Section::Trends))
                     {
-                        ui.separator();
+                        home::rule(ui);
                     }
                 }
                 if show_sessions {

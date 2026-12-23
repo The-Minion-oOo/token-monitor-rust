@@ -1,3 +1,4 @@
+use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{note, switch_row};
 use eframe::egui::{Button, Ui};
 use std::io;
@@ -148,8 +149,6 @@ impl Entry {
     }
 }
 
-const LABEL: &str = "Register launch at sign-in";
-
 pub(super) struct Settings {
     benchmark: bool,
     isolated_profile: bool,
@@ -188,8 +187,9 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
+        let label = desktop_locale::text(ui, Text::StartAtLogin);
         let Some(entry) = &self.entry else {
-            ui.add_enabled_ui(false, |ui| switch_row(ui, LABEL, &mut false));
+            ui.add_enabled_ui(false, |ui| switch_row(ui, label, &mut false));
             note(
                 ui,
                 self.message.unwrap_or(if self.benchmark {
@@ -204,7 +204,7 @@ impl Settings {
         };
         let status = entry.status();
         let mut enabled = status == Status::On;
-        let toggled = switch_row(ui, LABEL, &mut enabled);
+        let toggled = switch_row(ui, label, &mut enabled);
         note(
             ui,
             "Starts in the tray when enabled in Windows Startup apps.",

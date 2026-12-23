@@ -7,7 +7,7 @@ use super::{
     profile_json,
 };
 use crate::desktop_look::rows::{choices, menu_with, note, row, switch_row};
-use crate::desktop_look::{bold, icons, paint};
+use crate::desktop_look::{Look, bold, icons, paint};
 use crate::{
     desktop_locale::{self, Text},
     tray_quota::{Observation, Window, duration_label},
@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FILE_LIMIT: u64 = 8 * 1024;
-const LIMITS_RIGHT_PADDING: f32 = 8.0;
 
 pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisplay) -> bool {
     let palette = Palette::workspace(ui);
@@ -30,11 +29,10 @@ pub(super) fn limits(ui: &mut Ui, quota: Option<Observation>, display: LimitDisp
     let small = egui::TextStyle::Small.resolve(ui.style()).size;
     let font = egui::FontId::monospace(small);
     let panel = ui.vertical(|ui| {
-        ui.add_space(7.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(bold(ui, "LIMITS").color(palette.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(LIMITS_RIGHT_PADDING);
                 jump_mark(ui, icons::LIMITS, palette.secondary);
                 let status = if populated {
                     desktop_locale::Language::English.text(limits_heading(ui))
@@ -145,7 +143,7 @@ pub(super) fn section_open(
 }
 
 /// The view a heading opens.
-fn jump_mark(ui: &mut Ui, icon: icons::Icon, color: egui::Color32) {
+pub(super) fn jump_mark(ui: &mut Ui, icon: icons::Icon, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
     paint(ui.painter(), icon, rect, color);
 }
@@ -316,8 +314,8 @@ impl LimitRow {
             ui.put(rect, label);
         };
         let left = row.left() + INDENT;
-        let reading = reading.min((row.width() - LIMITS_RIGHT_PADDING).max(0.0));
-        let reading_left = row.right() - reading - LIMITS_RIGHT_PADDING;
+        let reading = reading.min(row.width());
+        let reading_left = row.right() - reading;
         let available = reading_left - GAP - left;
         let name = name.min(available.max(0.0));
         let reset = reset.min((available - name - GAP).max(0.0));
@@ -339,11 +337,7 @@ impl LimitRow {
             egui::Align::Max,
         );
         let (track_left, track_right, track_top) = if stacked {
-            (
-                left,
-                row.right() - LIMITS_RIGHT_PADDING,
-                row.top() + height + 1.0,
-            )
+            (left, row.right(), row.top() + height + 1.0)
         } else {
             (meter_left, reading_left - GAP, row.center().y - 2.0)
         };
@@ -402,28 +396,64 @@ fn limit_countdown(remaining: TimeDelta) -> String {
 }
 
 pub(super) fn quota_placeholders(ui: &mut Ui, small: f32, palette: Palette) {
-    for (name_width, opacity) in [(92.0, 0.10), (68.0, 0.05)] {
+    for (last, name_width, strength) in [(false, 92.0, 1.0), (true, 68.0, 0.43)] {
+        let height = if last { 34.0 } else { (small + 40.0).max(53.0) };
         let (row, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), (small + 40.0).max(52.0)),
+            egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
-        let shade = palette.text.gamma_multiply(opacity);
         let paint = ui.painter();
-        let right = row.width() - LIMITS_RIGHT_PADDING;
-        for (x, width, height, y) in [
-            (1.0, 6.0, 6.0, 10.0),
-            (17.0, name_width, 7.0, 10.0),
-            (17.0, 48.0, 6.0, 32.0),
-            (81.0, (right - 123.0).max(0.0), 4.0, 33.0),
-            (right - 34.0, 34.0, 6.0, 32.0),
+        let right = row.width();
+        for (x, width, height, y, opacity) in [
+            (2.0, 6.0, 6.0, 7.0, 0.28),
+            (18.0, name_width, 7.0, 8.0, 0.19),
+            (18.0, 48.0, 6.0, 30.0, 0.19),
+            (82.0, (right - 124.0).max(0.0), 4.0, 30.0, 0.16),
+            (right - 34.0, 34.0, 7.0, 30.0, 0.19),
         ] {
             paint.rect_filled(
                 egui::Rect::from_min_size(row.min + egui::vec2(x, y), egui::vec2(width, height)),
-                2.0,
-                shade,
+                3.0,
+                palette.text.gamma_multiply(opacity * strength),
             );
         }
+        if !last {
+            fading_line(ui, row.x_range(), row.top() + 48.0);
+        }
     }
+}
+
+/// The hairline between two sections.
+pub(super) fn rule(ui: &mut Ui) {
+    let size = egui::vec2(ui.available_width(), 13.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let line = egui::Stroke::new(1.0, Look::of(ui).line(0.13));
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
+}
+
+/// A hairline inside a section, which fades out at both ends.
+fn fading_line(ui: &Ui, x: egui::Rangef, y: f32) {
+    let line = Look::of(ui).line(0.13);
+    let mut mesh = egui::Mesh::default();
+    for (index, (at, color)) in [
+        (0.0, egui::Color32::TRANSPARENT),
+        (0.15, line),
+        (0.85, line),
+        (1.0, egui::Color32::TRANSPARENT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = x.min + x.span() * at;
+        mesh.colored_vertex(egui::pos2(x, y), color);
+        mesh.colored_vertex(egui::pos2(x, y + 1.0), color);
+        if index > 0 {
+            let next = index as u32 * 2;
+            mesh.add_triangle(next - 2, next - 1, next);
+            mesh.add_triangle(next, next - 1, next + 1);
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -582,6 +612,7 @@ pub(super) struct Settings {
     unreadable: bool,
     message: Option<&'static str>,
     date_tabs_save_failed: bool,
+    live_rate_save_failed: bool,
 }
 
 impl Settings {
@@ -598,6 +629,7 @@ impl Settings {
             unreadable,
             message: None,
             date_tabs_save_failed: false,
+            live_rate_save_failed: false,
         }
     }
 
@@ -759,6 +791,25 @@ impl Settings {
         self.saved.session_rows
     }
 
+    /// The live rate switch, which Appearance shows with the other usage settings.
+    pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
+        let mut show_live_rate = self.saved.show_live_rate;
+        if switch_row(ui, "Show live token rate", &mut show_live_rate) {
+            let layout = Layout {
+                show_live_rate,
+                ..self.saved.clone()
+            };
+            self.live_rate_save_failed = self.unreadable || layout.save(&self.path).is_err();
+            if !self.live_rate_save_failed {
+                self.draft.show_live_rate = show_live_rate;
+                self.saved = layout;
+            }
+        }
+        if self.live_rate_save_failed {
+            note(ui, "Could not save the live token rate setting. Try again.");
+        }
+    }
+
     // Returns the new range only when the saved startup choice changed.
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Option<Period> {
         let previous = self.draft.clone();
@@ -779,22 +830,21 @@ impl Settings {
                 (LimitDisplay::Text, "Text"),
                 (LimitDisplay::Bars, "Progress bars"),
             ];
-            choices(ui, "Limits display", &mut self.draft.limit_display, &modes);
+            choices(ui, "Limit display", &mut self.draft.limit_display, &modes);
         });
-        switch_row(ui, "Show live token rate", &mut self.draft.show_live_rate);
         choices(
             ui,
-            "Trend point values",
+            "Trend tooltip tokens",
             &mut self.draft.show_exact_trend_tokens,
             &[(false, "Compact"), (true, "Exact")],
         );
         let ranges = [
-            (ActiveDaysRange::AllTime, "All Time"),
-            (ActiveDaysRange::Last12Months, "Last 12 Months"),
+            (ActiveDaysRange::AllTime, "All time"),
+            (ActiveDaysRange::Last12Months, "Last 12 months"),
         ];
         choices(
             ui,
-            "Active days",
+            "Active days range",
             &mut self.draft.active_days_range,
             &ranges,
         );
@@ -849,6 +899,7 @@ impl Settings {
                 self.draft = Layout {
                     middle_range: self.saved.middle_range,
                     date_tabs: self.saved.date_tabs.clone(),
+                    show_live_rate: self.saved.show_live_rate,
                     ..Layout::default()
                 };
                 self.message = None;

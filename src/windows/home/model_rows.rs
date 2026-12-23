@@ -88,7 +88,6 @@ pub(in crate::windows) fn show(
         ui.horizontal(|ui| {
             ui.label(bold(ui, "MODELS").color(ui.visuals().strong_text_color()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
                 jump_mark(ui, icons::MODELS, palette.secondary);
             });
         });
@@ -112,7 +111,7 @@ pub(in crate::windows) fn show(
                 row.tool,
                 palette.text,
             );
-            let right = rect.right() - 8.0;
+            let right = rect.right();
             let share_left = right - font.size * 3.1;
             let count_left = share_left - font.size * 5.7;
             text_column(

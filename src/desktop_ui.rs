@@ -64,7 +64,10 @@ pub(crate) fn token_total_with_caption(
     let size = body * ((ui.available_width() + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
     ui.label(RichText::new(language.text(Text::TotalTokens)).color(secondary));
     let exact = total.map_or_else(|| "—".to_owned(), |tokens| language.count(tokens));
-    let exact = display(ui, exact).size(size).color(text);
+    let exact = display(ui, exact)
+        .size(size)
+        .line_height(Some(size * 1.1))
+        .color(text);
     let Some(compact) = compact else {
         ui.label(exact);
         return;
