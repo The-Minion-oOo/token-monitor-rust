@@ -1422,6 +1422,28 @@ fn copied_reports_are_added_to_matching_rows_and_dates() {
     assert_eq!(main["timeMetrics"]["totalActiveTimeMs"], 5);
 }
 
+#[test]
+fn copied_sessions_and_workspaces_are_added_even_when_the_main_report_leaves_them_out() {
+    let workspace = |key: &str, path: &str| json!({"workspaceKey": key, "path": path});
+    let copied = json!({
+        "sessions": [{"client": "opencode", "sessionId": "linux"}],
+        "workspaces": [workspace("shared", "/home/me/other"), workspace("app", "/home/me/app")],
+    });
+    let mut main = json!({"entries": []});
+    merge::merge(&mut main, copied.clone());
+    assert_eq!(main["sessions"], copied["sessions"]);
+    assert_eq!(main["workspaces"], copied["workspaces"]);
+
+    // The main report's own folder wins.
+    let host = workspace("shared", "C:/work/shared");
+    let mut main = json!({"entries": [], "workspaces": [host]});
+    merge::merge(&mut main, copied);
+    assert_eq!(
+        main["workspaces"],
+        json!([host, workspace("app", "/home/me/app")])
+    );
+}
+
 fn tree(folder: &Path) -> BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_owned()];
