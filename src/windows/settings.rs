@@ -522,7 +522,7 @@ impl TrayApp {
         self.reset_collection();
         self.collection_settings.restarted(clear_archive);
         self.collector.restart(
-            self.collection_settings.config(),
+            self.collection_settings.collector_config(),
             self.live_rate_enabled,
             clear_archive,
             move || wake.request_repaint_of(egui::ViewportId::ROOT),

@@ -50,7 +50,7 @@ An export published under `~/.local/share/token-monitor-rust/sqlite-export/herme
 
 ### Detected distributions and tools
 
-The data for Javis's **WSL detection** panel is ready, but the settings page doesn't show it yet. It lists every distribution, marks stopped ones with **The WSL distribution is stopped.**, and reports each tool found in the running ones with or without usage. Stopped distributions are listed by name and never opened. It uses the copies that collection already made, so it has nothing to show before the first scan. The panel must pass the collector's own configuration, because a new one from the settings has no copies. [Detection](../src/usage/wsl/detection.rs)
+**WSL detection** under **Settings → Collection** shows whether WSL is scanned, installed and running, as in Javis. Below that, each tool found in the running distributions has **has data** or **no data**. Rust also lists stopped distributions by name and never opens them. The check uses the copies that collection already made, so it says **Scanning…** until the first scan. It runs again every minute while the section is open. [Detection](../src/usage/wsl/detection.rs)
 
 ### Comparison with the pinned scanner
 

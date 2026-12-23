@@ -78,6 +78,7 @@ mod top_ups;
 mod tray;
 mod trends;
 mod workspace_views;
+mod wsl_panel;
 
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
@@ -2338,7 +2339,7 @@ impl TrayApp {
             limits,
         );
         let claude_home = options.config.claude_home.clone();
-        let collection_settings = collection_settings::Settings::open(options.config);
+        let mut collection_settings = collection_settings::Settings::open(options.config);
         let default_range = home_settings.default_range();
         let (android_sync, hub) = if let Some(settings) = options.hub {
             (None, Some(Hub::start(settings.in_profile(&state_root))?))
@@ -2347,10 +2348,11 @@ impl TrayApp {
             (Some(settings), hub)
         };
         let live_rate_enabled = home_settings.show_live_rate();
-        let collector =
-            Collector::start(collection_settings.config(), live_rate_enabled, move || {
-                wake.request_repaint_of(eframe::egui::ViewportId::ROOT)
-            });
+        let collector = Collector::start(
+            collection_settings.collector_config(),
+            live_rate_enabled,
+            move || wake.request_repaint_of(eframe::egui::ViewportId::ROOT),
+        );
         let quota_enabled = limits.codex
             && (home_settings.show_limits() || tray.shows_quota() || edge_dock.enabled());
         if quota_enabled {

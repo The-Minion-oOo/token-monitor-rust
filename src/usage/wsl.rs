@@ -20,8 +20,6 @@ use crate::history::Claim;
 use crate::transcripts::ordinary;
 
 use snapshots::{Guard, Halted, Home, LIMITS};
-// The Collection settings panel will call this.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod detection;
 mod merge;
 mod minimax;

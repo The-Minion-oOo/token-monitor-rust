@@ -5,10 +5,11 @@ use std::path::Path;
 use std::process::Command;
 
 use super::{NoAnswer, Roots, installed, list, safe_folder, sources};
-use crate::transcripts::WSL_STOPPED;
 use crate::usage::{Config, REPORT_LIMIT, Tool, run_scanner};
 
 const NO_ANSWER: &str = "WSL didn't answer.";
+/// The collector hasn't made its first copies.
+pub(crate) const NOT_READ: &str = "WSL usage hasn't been read yet.";
 
 /// Folders that show a tool is installed before it has saved any usage.
 const MARKERS: &[(Tool, &str)] = &[
@@ -45,7 +46,7 @@ impl State {
             Self::NotInstalled => "Not installed",
             Self::NotRunning => "WSL not running",
             Self::NoData => "No data detected",
-            Self::Active => "Active",
+            Self::Active => "Detecting",
         }
     }
 }
@@ -54,13 +55,6 @@ impl State {
 pub struct Distribution {
     pub name: String,
     pub running: bool,
-}
-
-impl Distribution {
-    /// Why this distribution isn't being read, if it isn't.
-    pub fn message(&self) -> Option<&'static str> {
-        (!self.running).then_some(WSL_STOPPED)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,7 +125,7 @@ pub(super) fn describe(
         .wsl_sources
         .current()
         .filter(|(read, ..)| *read == mounts)
-        .ok_or("WSL usage hasn't been read yet.")?;
+        .ok_or(NOT_READ)?;
     let with_data = tools_with_data(config, &roots, cancelled)?;
     let mut found: BTreeSet<_> = roots.scan_paths().map(|(tool, _)| tool).collect();
     found.extend(roots.copies.iter().flat_map(|copy| &copy.snapshot.tools));

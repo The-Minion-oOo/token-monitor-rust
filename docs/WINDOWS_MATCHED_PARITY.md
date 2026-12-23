@@ -1553,7 +1553,7 @@ Rust keeps its extra source folders and a range for each export. These parts of 
 - Rust tracks every tool except CatPaw until you change it. Javis starts with the tools it finds.
 - A tool shows a green dot once it has usage, and **Waiting for data** until then. Javis can also open a tool to show its sources and last output.
 - **Collect trend data** has no switch in Rust. This Month, the fixed ranges, exports, and Hub sync use the same daily history, so turning it off would leave them empty.
-- Javis lists the tools it found in WSL. Rust shows only the switch.
+- **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
 - Javis exports Today, This Month, All Time, and daily tables together. Rust exports one range at a time. [Export format](WINDOWS_MANUAL_EXPORTS.md)
 
 I ran a full scan, deleted the generated Codex log, scanned again, and cleared the archive in the built app. The Codex session stayed until the clear and was gone after the next scan. Claude Code usage came back from its log, and the settings file did not change. To repeat it:

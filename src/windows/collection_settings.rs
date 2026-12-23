@@ -1,5 +1,6 @@
 use super::profile_json::{self, Stored};
 use super::tool_list;
+use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, fill, phrase};
 use crate::desktop_look::rows::{
@@ -155,6 +156,7 @@ pub(super) struct Settings {
     clear: Clear,
     /// Sessions kept only by the archive, once a session list has counted them.
     retained: Option<usize>,
+    wsl: Panel,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -193,7 +195,15 @@ impl Settings {
             scan: Scan::default(),
             clear: Clear::default(),
             retained: None,
+            wsl: Panel::default(),
         }
+    }
+
+    /// The settings for a collector that starts now. The WSL rows show what it reads.
+    pub(super) fn collector_config(&mut self) -> Config {
+        let config = self.config();
+        self.wsl.follow(config.clone());
+        config
     }
 
     pub(super) fn config(&self) -> Config {
@@ -336,6 +346,7 @@ impl Settings {
                 ui,
                 "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
             );
+            self.wsl.ui(ui);
         });
         card(ui, "Data retention", |ui| {
             switch_row(

@@ -1473,13 +1473,12 @@ fn detection_lists_distributions_and_the_tools_in_running_ones() {
     fixture.read();
     let found = look(&fixture);
     assert_eq!(found.state.label(), "No data detected");
-    let messages: Vec<_> = found
+    let listed: Vec<_> = found
         .distributions
         .iter()
-        .map(|distribution| (distribution.name.as_str(), distribution.message()))
+        .map(|distribution| (distribution.name.as_str(), distribution.running))
         .collect();
-    let stopped = Some("The WSL distribution is stopped.");
-    assert_eq!(messages, [("Sample", None), ("Stopped", stopped)]);
+    assert_eq!(listed, [("Sample", true), ("Stopped", false)]);
 
     fixture.scanner(&models(&[]), &models(&[row("kilo", "", 40)]));
     fixture.write(".local/share/kilo/kilo.db", &database(b"more rows"));
