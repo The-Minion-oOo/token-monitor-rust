@@ -5389,7 +5389,10 @@ fn date_bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             ui.spacing_mut().item_spacing.x = 2.0;
             let visuals = ui.visuals_mut();
             visuals.selection.bg_fill = look.overlay(0.09);
-            visuals.selection.stroke.color = look.text;
+            visuals.selection.stroke.color = look.accent;
+            // The theme's own text color would win over the muted tabs.
+            visuals.override_text_color = None;
+            visuals.widgets.inactive.fg_stroke.color = look.muted;
             content(ui)
         })
         .inner
@@ -5617,7 +5620,9 @@ fn home_dates(ui: &mut Ui, selected: &mut Period) {
 fn view_switcher(ui: &mut Ui, icon: icons::Icon, name: &str) -> egui::Response {
     const CHEVRON: f32 = 24.0;
     let look = Look::of(ui);
-    let text = egui::WidgetText::from(name).into_galley(
+    // A placeholder color lets the text follow the button state.
+    let text = RichText::new(name).color(egui::Color32::PLACEHOLDER);
+    let text = egui::WidgetText::from(text).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         (ui.available_width() * 0.52).clamp(100.0, 150.0) - CHEVRON - 38.0,

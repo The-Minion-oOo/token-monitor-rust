@@ -217,8 +217,8 @@ impl TrayApp {
                         let margin = egui::Margin {
                             left: 11,
                             right: 11,
-                            top: 10,
-                            bottom: 5,
+                            top: 16,
+                            bottom: 6,
                         };
                         let body = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                             rows::style(ui);
@@ -526,7 +526,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
     let spacing = 5.0;
     ui.spacing_mut().item_spacing.x = spacing;
     let available = ui.available_width();
-    let width = ((available - 3.0 * spacing) / 4.0).floor().max(1.0);
+    let width = ((available - 3.0 * spacing) / 4.0).max(1.0);
     let base = ui.make_persistent_id("window-surface");
     let tab_id = |section| base.with(section);
     let mut focus = None;
@@ -654,7 +654,7 @@ fn paint_window_tab(
     let mark_rect = Rect::from_center_size(display.min + center.into(), size.into());
     painter.rect_filled(mark_rect, 2, mark);
     let size = egui::TextStyle::Small.resolve(ui.style()).size + 0.25;
-    let text = egui::WidgetText::from(RichText::new(label).size(size));
+    let text = egui::WidgetText::from(RichText::new(label).size(size).color(color));
     let text = text.into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),

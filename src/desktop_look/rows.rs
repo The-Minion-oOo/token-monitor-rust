@@ -118,7 +118,7 @@ fn frame_with<R>(ui: &mut Ui, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
         })
         .inner;
     ui.data_mut(|data| data.insert_temp(divider_id(), outer.unwrap_or(false)));
-    ui.add_space(5.0);
+    ui.add_space(6.0);
     result
 }
 
