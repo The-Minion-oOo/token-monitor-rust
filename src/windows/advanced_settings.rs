@@ -1,4 +1,5 @@
 use super::tool_limits::read_cli_version;
+use crate::desktop_look::rows::{button_row, fold_card, note};
 use eframe::egui::{self, Context, Ui, ViewportId};
 use semver::Version;
 use std::os::windows::ffi::OsStrExt;
@@ -54,56 +55,43 @@ impl Settings {
 
     pub(super) fn ui(&mut self, ui: &mut Ui, proxy: impl FnOnce(&mut Ui) -> bool) -> bool {
         let mut proxy_saved = false;
-        egui::CollapsingHeader::new("Advanced")
-            .id_salt("general-advanced")
-            .show(ui, |ui| {
-                proxy_saved = proxy(ui);
-                ui.separator();
-                if matches!(self.version, VersionCheck::Unchecked) {
-                    self.check_version(ui.ctx());
+        fold_card(ui, "Advanced", "Proxy & config", None, |ui| {
+            proxy_saved = proxy(ui);
+            ui.add_space(6.0);
+            if matches!(self.version, VersionCheck::Unchecked) {
+                self.check_version(ui.ctx());
+            }
+            if let VersionCheck::Checking(result) = &self.version {
+                match result.try_recv() {
+                    Ok(version) => self.version = VersionCheck::Checked(version),
+                    Err(TryRecvError::Disconnected) => self.version = VersionCheck::Checked(None),
+                    Err(TryRecvError::Empty) => {}
                 }
-                if let VersionCheck::Checking(result) = &self.version {
-                    match result.try_recv() {
-                        Ok(version) => self.version = VersionCheck::Checked(version),
-                        Err(TryRecvError::Disconnected) => {
-                            self.version = VersionCheck::Checked(None)
-                        }
-                        Err(TryRecvError::Empty) => {}
-                    }
+            }
+            let (message, ready) = match &self.version {
+                VersionCheck::Unchecked | VersionCheck::Checking(_) => {
+                    ("Checking the installed version…".to_owned(), false)
                 }
-                ui.strong("Tokscale");
-                ui.horizontal_wrapped(|ui| {
-                    match &self.version {
-                        VersionCheck::Unchecked | VersionCheck::Checking(_) => {
-                            ui.label("Checking the installed version…");
-                        }
-                        VersionCheck::Checked(Some(version)) => {
-                            ui.label(format!("Installed version {version}"));
-                        }
-                        VersionCheck::Checked(None) => {
-                            ui.label("Installed version unavailable");
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            matches!(self.version, VersionCheck::Checked(_)),
-                            egui::Button::new("Check again"),
-                        )
-                        .clicked()
-                    {
-                        self.check_version(ui.ctx());
-                    }
-                });
-                ui.hyperlink_to("Tokscale project", "https://github.com/junhoyeo/tokscale");
-                ui.separator();
-                ui.strong("Profile");
-                if ui.button("Open profile folder").clicked() {
-                    self.open_failed = !open_profile(&self.profile);
+                VersionCheck::Checked(Some(version)) => {
+                    (format!("Installed version {version}"), true)
                 }
-                if self.open_failed {
-                    ui.label("Could not open the profile folder.");
-                }
-            });
+                VersionCheck::Checked(None) => ("Installed version unavailable".to_owned(), true),
+            };
+            if button_row(ui, "Tokscale", "Check again", ready).clicked() {
+                self.check_version(ui.ctx());
+            }
+            note(ui, &message);
+            ui.hyperlink_to(
+                egui::RichText::new("Tokscale project").small(),
+                "https://github.com/junhoyeo/tokscale",
+            );
+            if button_row(ui, "Profile", "Open profile folder", true).clicked() {
+                self.open_failed = !open_profile(&self.profile);
+            }
+            if self.open_failed {
+                note(ui, "Could not open the profile folder.");
+            }
+        });
         proxy_saved
     }
 }

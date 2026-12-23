@@ -1,3 +1,4 @@
+use crate::desktop_look::{icons, rows};
 use eframe::egui::{self, Response, Sense, Ui};
 
 pub(super) fn grip(ui: &mut Ui, description: &str) -> Response {
@@ -30,31 +31,31 @@ pub(super) fn edit<const N: usize>(
     let mut movement = None;
     for (index, label) in labels.into_iter().enumerate() {
         ui.push_id(label, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(hidden) = &mut hidden {
-                    let mut shown = !hidden[index];
-                    ui.checkbox(&mut shown, label);
-                    hidden[index] = !shown;
-                } else {
-                    ui.label(label);
+            let mut buttons = |ui: &mut Ui| {
+                for (icon, name, enabled, target) in [
+                    (icons::CHEVRON_DOWN, "Down", index + 1 < N, index + 1),
+                    (icons::CHEVRON_UP, "Up", index > 0, index.wrapping_sub(1)),
+                ] {
+                    let button = ui
+                        .add_enabled_ui(enabled, |ui| rows::named_icon_button(ui, icon, name))
+                        .inner
+                        .on_hover_text(format!("Move {label} {}", name.to_lowercase()));
+                    if button.clicked() {
+                        movement = Some((index, target));
+                    }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(index + 1 < N, egui::Button::new("Down"))
-                        .on_hover_text(format!("Move {label} down"))
-                        .clicked()
-                    {
-                        movement = Some((index, index + 1));
-                    }
-                    if ui
-                        .add_enabled(index > 0, egui::Button::new("Up"))
-                        .on_hover_text(format!("Move {label} up"))
-                        .clicked()
-                    {
-                        movement = Some((index, index - 1));
-                    }
+            };
+            let width = 80.0;
+            if let Some(hidden) = &mut hidden {
+                let mut shown = !hidden[index];
+                rows::row(ui, label, None, width, |ui, _| {
+                    rows::switch(ui, label, &mut shown);
+                    buttons(ui);
                 });
-            });
+                hidden[index] = !shown;
+            } else {
+                rows::row(ui, label, None, width, |ui, _| buttons(ui));
+            }
         });
     }
     movement

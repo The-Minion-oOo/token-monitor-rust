@@ -1,16 +1,16 @@
 mod catalog;
 mod system;
 
+use crate::desktop_look::rows;
 use crate::profile_json;
 pub(crate) use catalog::Text;
 use chrono::{Datelike, NaiveDate};
-use eframe::egui::{self, Context, FontData, FontDefinitions, FontFamily, Ui};
+use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum Language {
@@ -272,6 +272,7 @@ pub(crate) struct Settings {
     path: PathBuf,
     choice: Language,
     active: Language,
+    fonts: bool,
     unavailable: bool,
     save_error: bool,
     benchmark: bool,
@@ -291,6 +292,7 @@ impl Settings {
             path,
             choice: Language::default(),
             active: Language::default(),
+            fonts: false,
             unavailable,
             save_error: false,
             benchmark,
@@ -306,22 +308,11 @@ impl Settings {
         } else {
             choice
         };
-        if next != self.active && (next.font().is_some() || self.active.font().is_some()) {
-            let mut definitions = FontDefinitions::default();
-            if let Some(font) = next.font() {
-                let id = "desktop-translations".to_owned();
-                definitions
-                    .font_data
-                    .insert(id.clone(), Arc::new(FontData::from_static(font)));
-                for family in [FontFamily::Proportional, FontFamily::Monospace] {
-                    definitions
-                        .families
-                        .entry(family)
-                        .or_default()
-                        .push(id.clone());
-                }
-            }
-            ctx.set_fonts(definitions);
+        if !self.fonts
+            || next != self.active && (next.font().is_some() || self.active.font().is_some())
+        {
+            ctx.set_fonts(crate::desktop_look::definitions(next.font()));
+            self.fonts = true;
         }
         self.choice = choice;
         self.active = next;
@@ -345,26 +336,22 @@ impl Settings {
 
     pub(crate) fn ui(&mut self, ui: &mut Ui) -> bool {
         let right_edge = ui.clip_rect().right();
-        let row = ui.horizontal_wrapped(|ui| {
-            ui.label(self.active.text(Text::Language));
-            let mut choice = self.choice;
-            ui.add_enabled_ui(!self.unavailable, |ui| {
-                egui::ComboBox::from_id_salt("desktop-language-choice")
-                    .selected_text(choice.label(self.active))
-                    .show_ui(ui, |ui| {
-                        for option in Language::CHOICES {
-                            ui.selectable_value(&mut choice, option, option.label(self.active));
-                        }
-                    });
+        let mut choice = self.choice;
+        let row = ui.add_enabled_ui(!self.unavailable, |ui| {
+            let selected = choice.label(self.active);
+            rows::menu_with(ui, self.active.text(Text::Language), selected, |ui| {
+                for option in Language::CHOICES {
+                    ui.selectable_value(&mut choice, option, option.label(self.active));
+                }
             });
-            if choice != self.choice {
-                self.choose(choice, ui.ctx());
-            }
         });
+        if choice != self.choice {
+            self.choose(choice, ui.ctx());
+        }
         if self.unavailable {
-            ui.small("Could not read the desktop language setting.");
+            rows::note(ui, "Could not read the desktop language setting.");
         } else if self.save_error {
-            ui.small("Could not save the desktop language.");
+            rows::note(ui, "Could not save the desktop language.");
         }
         if !self.benchmark {
             return false;

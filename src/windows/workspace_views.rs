@@ -1,5 +1,6 @@
 use super::{Page, model_settings};
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::{Look, bold, icons, paint, rows};
 use crate::profile_json;
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,21 @@ fn label(page: Page) -> Text {
     MENU.iter()
         .find_map(|&(view, label)| (view == page).then_some(label))
         .unwrap_or(Text::Settings)
+}
+
+pub(super) fn icon(page: Page) -> icons::Icon {
+    match page {
+        Page::Tools => icons::TOOLS,
+        Page::Models => icons::MODELS,
+        Page::Dashboard => icons::TRENDS,
+        Page::Projects => icons::PROJECTS,
+        Page::Sessions => icons::SESSIONS,
+        Page::CodexLimits | Page::ClaudeLimits | Page::ToolLimits => icons::LIMITS,
+        Page::ProviderStatus => icons::STATUS,
+        Page::Plugins => icons::PLUGINS,
+        Page::Subscriptions | Page::TopUps => icons::SUBSCRIPTIONS,
+        _ => icons::HOME,
+    }
 }
 
 fn default_order() -> impl Iterator<Item = Page> {
@@ -160,18 +176,36 @@ impl Settings {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, models: &mut model_settings::Settings) {
-        ui.heading("View switcher");
+    pub(super) fn summary(&self) -> String {
+        format!("{}/{} views", self.visible().count(), MENU.len())
+    }
+
+    /// `home` draws the settings of the Home view.
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        models: &mut model_settings::Settings,
+        home: impl FnOnce(&mut Ui),
+    ) {
         let shown: Vec<_> = self.saved.shown().collect();
-        let layout = if ui.available_width() >= 460.0 {
+        let columns = ui.available_width() >= 400.0;
+        let layout = if columns {
             egui::Layout::left_to_right(egui::Align::TOP)
         } else {
             egui::Layout::top_down(egui::Align::Min)
         };
         let edit = ui
             .with_layout(layout, |ui| {
-                let moved = ui.vertical(|ui| self.list(ui, &shown)).inner;
-                let control = ui.vertical(|ui| self.inspector(ui, &shown, models)).inner;
+                let list = |ui: &mut Ui| {
+                    if columns {
+                        ui.set_width(138.0);
+                    }
+                    self.list(ui, &shown)
+                };
+                let moved = ui.vertical(list).inner;
+                let inspector =
+                    |ui: &mut Ui| rows::frame(ui, |ui| self.inspector(ui, &shown, models, home));
+                let control = ui.vertical(inspector).inner;
                 moved.or(control)
             })
             .inner;
@@ -180,13 +214,12 @@ impl Settings {
             ui.ctx().request_repaint();
         }
         if let Some(error) = self.error {
-            ui.label(error);
+            rows::note(ui, error);
         }
     }
 
     fn list(&mut self, ui: &mut Ui, shown: &[Page]) -> Option<Edit> {
-        ui.set_min_width(180.0);
-        ui.label("Shown");
+        rows::note(ui, "Shown");
         let mut moved = None;
         for (index, &view) in shown.iter().enumerate() {
             let row_id = ui.make_persistent_id(("shown-view", view));
@@ -231,7 +264,7 @@ impl Settings {
                                 moved = Some(Edit::Move(view, target));
                             }
                         }
-                        ui.selectable_value(&mut self.selected, view, name);
+                        self.view_button(ui, view);
                     })
                 })
                 .inner
@@ -259,17 +292,48 @@ impl Settings {
             }
         }
         if !self.saved.hidden.is_empty() {
-            ui.label("Hidden");
-            for &view in &self.saved.order {
-                if self.saved.hidden.contains(&view) {
-                    let name = desktop_locale::text(ui, label(view));
-                    ui.push_id(view, |ui| {
-                        ui.selectable_value(&mut self.selected, view, name)
-                    });
-                }
+            rows::note(ui, "Hidden");
+            for view in self.saved.hidden.clone() {
+                ui.push_id(view, |ui| self.view_button(ui, view));
             }
         }
         moved
+    }
+
+    fn view_button(&mut self, ui: &mut Ui, view: Page) {
+        let name = desktop_locale::text(ui, label(view));
+        let selected = self.selected == view;
+        let size = egui::vec2(ui.available_width(), 28.0);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name)
+        });
+        if response.clicked() {
+            self.selected = view;
+        }
+        let look = Look::of(ui);
+        let painter = ui.painter();
+        if selected || response.hovered() || response.has_focus() {
+            let strength = if selected { 0.14 } else { 0.06 };
+            painter.rect_filled(rect, 7, look.overlay(strength));
+        }
+        if response.has_focus() {
+            let line = egui::Stroke::new(1.5, look.accent);
+            painter.rect_stroke(rect, 7, line, egui::StrokeKind::Inside);
+        }
+        let color = if selected { look.text } else { look.muted };
+        let center = rect.left_center() + egui::vec2(13.0, 0.0);
+        let icon_rect = egui::Rect::from_center_size(center, egui::vec2(14.0, 14.0));
+        paint(painter, icon(view), icon_rect, color);
+        let text = egui::WidgetText::from(name).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width() - 30.0,
+            egui::TextStyle::Body,
+        );
+        let place = egui::pos2(rect.left() + 26.0, rect.center().y - text.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(place, text, color);
     }
 
     fn inspector(
@@ -277,26 +341,40 @@ impl Settings {
         ui: &mut Ui,
         shown: &[Page],
         models: &mut model_settings::Settings,
+        home: impl FnOnce(&mut Ui),
     ) -> Option<Edit> {
         let view = self.selected;
         let mut visible = shown.contains(&view);
-        ui.label(egui::RichText::new(desktop_locale::text(ui, label(view))).strong());
-        if ui
-            .add_enabled(
-                !visible || shown.len() > 1,
-                egui::Checkbox::new(&mut visible, "Show in switcher"),
-            )
-            .changed()
-        {
+        let title = desktop_locale::text(ui, label(view));
+        let changed = ui
+            .horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                let look = Look::of(ui);
+                ui.painter().rect_filled(rect, 7, look.overlay(0.09));
+                paint(ui.painter(), icon(view), rect.shrink(6.0), look.text);
+                ui.label(bold(ui, title).size(12.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let enabled = !visible || shown.len() > 1;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        rows::switch(ui, "Show in switcher", &mut visible)
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if changed {
             return Some(Edit::Show(view, visible));
         }
         if visible && shown.len() == 1 {
-            ui.small("Keep one view in the switcher.");
+            rows::note(ui, "Keep one view in the switcher.");
         }
         if view == Page::Models {
-            ui.separator();
             models.ranking_ui(ui);
-            ui.separator();
+        }
+        if view == Page::Usage {
+            home(ui);
         }
         ui.add_enabled(
             !self.saved.order.iter().copied().eq(default_order()),
@@ -389,7 +467,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| settings.ui(ui, &mut models),
+                |ui| settings.ui(ui, &mut models, |_| {}),
             );
             output.textures_delta.clear();
             output
@@ -434,7 +512,7 @@ mod tests {
                     )),
                     ..Default::default()
                 },
-                |ui| settings.ui(ui, &mut models),
+                |ui| settings.ui(ui, &mut models, |_| {}),
             );
             output.textures_delta.clear();
             output

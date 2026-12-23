@@ -1,11 +1,12 @@
 mod ipc;
 mod worker;
 
+use crate::desktop_look::rows;
 use crate::desktop_ui::compact_tokens;
 use crate::profile_json;
 use crate::scanner_report::Tool;
 use chrono::{Local, NaiveDate};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{Context, Ui};
 use ipc::Endpoint;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -257,39 +258,44 @@ impl Presence {
     }
 
     pub(crate) fn settings(&mut self, ui: &mut Ui, today: Option<Today>) {
-        ui.small("Share Today’s local usage in your Discord activity.");
         let mut next = self.saved;
-        ui.add_enabled_ui(!next.enabled, |ui| {
-            ui.label("Discord application ID");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.application_input).hint_text("Application ID"),
-            )
-            .accessible_name("Discord application ID");
-        });
         let application = application_id(&self.application_input);
-        ui.add_enabled(
-            next.enabled || application.is_some(),
-            egui::Checkbox::new(&mut next.enabled, "Share usage with Discord"),
+        ui.add_enabled_ui(next.enabled || application.is_some(), |ui| {
+            let label = "Discord Rich Presence";
+            rows::switch_row_named(ui, label, "Share usage with Discord", &mut next.enabled);
+        });
+        rows::note(
+            ui,
+            if application.is_some() {
+                "Show today's tokens, cost, and most-used AI tool in your Discord activity."
+            } else {
+                "Show today's tokens, cost, and most-used AI tool in your Discord activity. Add an application ID below to turn this on."
+            },
         );
         if !self.saved.enabled {
             next.application = application;
         }
-        ui.checkbox(&mut next.include_tool, "Include most-used tool");
-        ui.checkbox(&mut next.include_estimate, "Include estimated cost");
-        if let Some(today) = &today {
-            let preview = today.activity(next.include_tool, next.include_estimate);
-            ui.group(|ui| {
-                ui.small("Activity preview");
+        rows::fold_row(ui, "Application ID and details", "", None, |ui| {
+            ui.add_enabled_ui(!next.enabled, |ui| {
+                let label = "Discord application ID";
+                let id = rows::text_edit(&mut self.application_input).hint_text("Application ID");
+                rows::field(ui, label, id);
+            });
+            rows::switch_row(ui, "Include most-used tool", &mut next.include_tool);
+            rows::switch_row(ui, "Include estimated cost", &mut next.include_estimate);
+            if let Some(today) = &today {
+                let preview = today.activity(next.include_tool, next.include_estimate);
+                rows::note(ui, "Activity preview");
                 ui.label(preview.details);
                 if let Some(state) = preview.state {
                     ui.label(state);
                 } else if next.include_estimate {
-                    ui.small("A complete estimate is unavailable.");
+                    rows::note(ui, "A complete estimate is unavailable.");
                 }
-            });
-        } else {
-            ui.small("Today’s usage is unavailable.");
-        }
+            } else {
+                rows::note(ui, "Today’s usage is unavailable.");
+            }
+        });
         // Save on a consent or field choice, not on each edit of the application ID.
         if (next.enabled, next.include_tool, next.include_estimate)
             != (
@@ -302,25 +308,29 @@ impl Presence {
             ui.ctx().request_repaint();
         }
         if self.unsaved_opt_out {
-            ui.label("Sharing stopped for this session. The change could not be saved.");
+            rows::note(
+                ui,
+                "Sharing stopped for this session. The change could not be saved.",
+            );
             if ui.button("Retry saving").clicked() {
                 self.unsaved_opt_out = profile_json::write(&self.path, &self.saved).is_err();
                 self.preferences_error = self.unsaved_opt_out;
             }
         } else if self.preferences_error || self.worker_failed {
-            ui.label("Discord sharing is unavailable.");
+            rows::note(ui, "Discord sharing is unavailable.");
             if ui.button("Retry access").clicked() {
                 self.preferences_error = false;
                 self.worker_failed = false;
                 ui.ctx().request_repaint();
             }
         } else if self.saved.enabled {
-            ui.small(match self.state {
+            let state = match self.state {
                 State::Idle => "Waiting for Today’s usage",
                 State::Connecting => "Connecting to Discord…",
                 State::Sharing => "Sharing activity",
                 State::Waiting => "Waiting for Discord",
-            });
+            };
+            rows::note(ui, state);
         }
     }
 

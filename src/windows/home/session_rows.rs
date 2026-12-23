@@ -1,4 +1,5 @@
 use super::{jump_mark, section_open, text_column, tool_mark};
+use crate::desktop_look::{bold, icons};
 use crate::desktop_ui::compact_tokens;
 use crate::session_activity::State;
 use crate::transcripts::is_conversation_uuid;
@@ -102,10 +103,10 @@ pub(in crate::windows) fn show(
         .filter(|(_, state)| *state == State::Running)
         .count();
     let heading = ui.horizontal(|ui| {
-        ui.small(RichText::new("SESSIONS").strong().monospace());
+        ui.label(bold(ui, "SESSIONS").color(ui.visuals().strong_text_color()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            jump_mark(ui, palette.secondary);
+            jump_mark(ui, icons::SESSIONS, palette.secondary);
             if running != 0 {
                 ui.small(
                     RichText::new(format!("{running} running"))

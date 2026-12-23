@@ -1,10 +1,10 @@
 //! The connection, device and content cards of Multi-device Sync.
 
 use super::super::appearance::Palette;
-use super::super::settings_rows::{card, menu, note, switch_row};
 use super::super::{format_tokens, model_settings};
 use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
+use crate::desktop_look::rows::{card, menu, note, switch_row};
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_client::{Connection, Status, UploadStatus};
 use chrono::{DateTime, Local, Utc};
@@ -616,10 +616,10 @@ fn device_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_look::rows::drawn;
     use crate::hub::HubSettings;
     use crate::hub_client::{SessionPages, Upload};
     use crate::usage::Snapshot;
-    use crate::windows::settings_rows::drawn;
     use chrono::TimeDelta;
     use eframe::egui::Context;
     use serde_json::json;

@@ -1,3 +1,4 @@
+use crate::desktop_look::rows::{note, switch_row};
 use eframe::egui::{Button, Ui};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -147,6 +148,8 @@ impl Entry {
     }
 }
 
+const LABEL: &str = "Register launch at sign-in";
+
 pub(super) struct Settings {
     benchmark: bool,
     isolated_profile: bool,
@@ -185,26 +188,33 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        ui.heading("Windows sign-in");
         let Some(entry) = &self.entry else {
-            ui.label(self.message.unwrap_or(if self.benchmark {
-                "Sign-in changes are unavailable during a benchmark."
-            } else if self.isolated_profile {
-                "Manage sign-in from your main Token Monitor Rust profile."
-            } else {
-                "Windows could not use this executable path for sign-in."
-            }));
+            ui.add_enabled_ui(false, |ui| switch_row(ui, LABEL, &mut false));
+            note(
+                ui,
+                self.message.unwrap_or(if self.benchmark {
+                    "Sign-in changes are unavailable during a benchmark."
+                } else if self.isolated_profile {
+                    "Manage sign-in from your main Token Monitor Rust profile."
+                } else {
+                    "Windows could not use this executable path for sign-in."
+                }),
+            );
             return;
         };
         let status = entry.status();
         let mut enabled = status == Status::On;
-        let toggled = ui
-            .checkbox(&mut enabled, "Register launch at sign-in")
-            .changed();
-        ui.label("Starts in the tray when enabled in Windows Startup apps.");
+        let toggled = switch_row(ui, LABEL, &mut enabled);
+        note(
+            ui,
+            "Starts in the tray when enabled in Windows Startup apps.",
+        );
         let mut remove_old = false;
         if status == Status::AnotherCopy {
-            ui.label("Another copy is registered. Enable this copy to update the entry.");
+            note(
+                ui,
+                "Another copy is registered. Enable this copy to update the entry.",
+            );
             remove_old = ui.add(Button::new("Remove old entry")).clicked();
         }
         if toggled || remove_old {
@@ -217,7 +227,7 @@ impl Settings {
             };
         }
         if let Some(message) = self.message {
-            ui.label(message);
+            note(ui, message);
         }
     }
 }

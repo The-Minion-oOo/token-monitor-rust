@@ -1,7 +1,7 @@
 //! Settings → Plugins on Windows.
 
 use super::{PageAction, Plugins, Preferences};
-use crate::windows::settings_rows::{card, menu, note, switch_row};
+use crate::desktop_look::rows::{card, menu, note, switch_row};
 use eframe::egui::{Align, Button, Key, Layout, TextEdit, Ui};
 
 const NAME: &str = "Quota alerts";
@@ -277,8 +277,8 @@ impl Plugins {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_look::rows::drawn;
     use crate::desktop_plugins::load;
-    use crate::windows::settings_rows::drawn;
     use std::path::Path;
 
     fn installed(profile: &Path) -> Plugins {

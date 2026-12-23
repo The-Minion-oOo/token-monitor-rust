@@ -1,6 +1,7 @@
 mod data;
 mod worker;
 
+use crate::desktop_look::{icons, rows};
 use chrono::Local;
 use data::PROVIDERS;
 use eframe::egui::{self, Context, RichText, Ui};
@@ -248,58 +249,74 @@ impl Status {
 
     pub(crate) fn settings(&mut self, ui: &mut Ui) {
         let mut next = self.saved.clone();
-        ui.checkbox(&mut next.enabled, "Enable provider status");
-        ui.small("Checks use the selected providers’ public status pages.");
-        ui.add_enabled_ui(next.enabled, |ui| {
-            egui::ComboBox::from_label("Refresh status")
-                .selected_text(next.refresh.label())
-                .show_ui(ui, |ui| {
+        rows::card(ui, "Provider status", |ui| {
+            rows::switch_row(ui, "Enable provider status", &mut next.enabled);
+            rows::note(
+                ui,
+                "Checks use the selected providers’ public status pages.",
+            );
+            ui.add_enabled_ui(next.enabled, |ui| {
+                rows::menu_with(ui, "Refresh status", &next.refresh.label(), |ui| {
                     for choice in Refresh::ALL {
                         ui.selectable_value(&mut next.refresh, choice, choice.label());
                     }
                 });
-            let mut ordered = next.ordered();
-            let mut move_to = None;
-            for (position, &index) in ordered.iter().enumerate() {
-                let provider = &PROVIDERS[index];
-                ui.push_id(provider.id, |ui| {
-                    ui.horizontal(|ui| {
+            });
+        });
+        rows::surface(ui, next.enabled, |ui| {
+            if !next.enabled {
+                ui.disable();
+            }
+            rows::card(ui, "Providers", |ui| {
+                let mut ordered = next.ordered();
+                let mut move_to = None;
+                for (position, &index) in ordered.iter().enumerate() {
+                    let provider = &PROVIDERS[index];
+                    ui.push_id(provider.id, |ui| {
                         let mut shown = !next.hidden.iter().any(|id| id == provider.id);
-                        if ui.checkbox(&mut shown, provider.label).changed() {
-                            next.hidden.retain(|id| id != provider.id);
-                            if !shown {
-                                next.hidden.push(provider.id.into());
+                        rows::row(ui, provider.label, None, 80.0, |ui, _| {
+                            if rows::switch(ui, provider.label, &mut shown) {
+                                next.hidden.retain(|id| id != provider.id);
+                                if !shown {
+                                    next.hidden.push(provider.id.into());
+                                }
                             }
-                        }
-                        if ui
-                            .add_enabled(position > 0, egui::Button::new("↑"))
-                            .accessible_name(format!("Move {} up", provider.label))
-                            .on_hover_text(format!("Move {} up", provider.label))
-                            .clicked()
-                        {
-                            move_to = Some((position, position - 1));
-                        }
-                        if ui
-                            .add_enabled(position + 1 < ordered.len(), egui::Button::new("↓"))
-                            .accessible_name(format!("Move {} down", provider.label))
-                            .on_hover_text(format!("Move {} down", provider.label))
-                            .clicked()
-                        {
-                            move_to = Some((position, position + 1));
-                        }
-                    })
-                });
-            }
-            if let Some((from, to)) = move_to {
-                ordered.swap(from, to);
-                next.order = ordered
-                    .iter()
-                    .map(|&index| PROVIDERS[index].id.into())
-                    .collect();
-            }
-            if !next.order.is_empty() && ui.button("Reset provider order").clicked() {
-                next.order.clear();
-            }
+                            for (icon, way, enabled, target) in [
+                                (
+                                    icons::CHEVRON_DOWN,
+                                    "down",
+                                    position + 1 < ordered.len(),
+                                    position + 1,
+                                ),
+                                (
+                                    icons::CHEVRON_UP,
+                                    "up",
+                                    position > 0,
+                                    position.wrapping_sub(1),
+                                ),
+                            ] {
+                                let name = format!("Move {} {way}", provider.label);
+                                let button = ui.add_enabled_ui(enabled, |ui| {
+                                    rows::icon_button(ui, icon, &name)
+                                });
+                                if button.inner.clicked() {
+                                    move_to = Some((position, target));
+                                }
+                            }
+                        });
+                    });
+                }
+                if let Some((from, to)) = move_to {
+                    ordered.swap(from, to);
+                    next.order = ordered
+                        .iter()
+                        .map(|&index| PROVIDERS[index].id.into())
+                        .collect();
+                }
+                if !next.order.is_empty() && ui.button("Reset provider order").clicked() {
+                    next.order.clear();
+                }
+            });
         });
         self.save(next);
         if self.settings_error {

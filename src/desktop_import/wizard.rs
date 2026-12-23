@@ -1,4 +1,5 @@
 use super::{History, PROFILE_HISTORY, Preview, Sources};
+use crate::desktop_look::rows;
 use crate::{desktop_locale, profile_json};
 use chrono::{Local, NaiveDate};
 use eframe::egui::{self, Ui};
@@ -30,9 +31,9 @@ impl Wizard {
 
     pub(crate) fn ui(&mut self, ui: &mut Ui, launch: impl FnOnce(&Path) -> io::Result<()>) {
         if !self.history.is_empty() {
-            egui::CollapsingHeader::new("Imported daily usage").show(ui, |ui| {
-                ui.label("Daily tokens from the Token Monitor archive.");
-                ui.label("Live usage and Hub totals are collected separately.");
+            rows::fold_card(ui, "Imported daily usage", "", None, |ui| {
+                rows::note(ui, "Daily tokens from the Token Monitor archive.");
+                rows::note(ui, "Live usage and Hub totals are collected separately.");
                 let language = desktop_locale::language(ui);
                 let row_height = ui.text_style_height(&egui::TextStyle::Body);
                 egui::ScrollArea::vertical()
@@ -48,7 +49,7 @@ impl Wizard {
         } else if self.history_error {
             ui.label("Could not read the imported daily usage.");
         }
-        egui::CollapsingHeader::new("Import from Token Monitor").show(ui, |ui| {
+        rows::card(ui, "Import from Token Monitor", |ui| {
             let form = self.form.get_or_insert_with(|| Form::new(&self.root));
             form.ui(ui, launch);
         });
@@ -120,12 +121,15 @@ impl Form {
 
     fn ui(&mut self, ui: &mut Ui, launch: impl FnOnce(&Path) -> io::Result<()>) {
         self.poll();
-        ui.label("Copy display preferences and archived usage into a new Rust profile.");
+        rows::note(
+            ui,
+            "Copy display preferences and archived usage into a new Rust profile.",
+        );
         ui.add_enabled_ui(self.task.is_none(), |ui| self.controls(ui, launch));
         if self.task.is_some() {
-            ui.label("Working on the import…");
+            rows::note(ui, "Working on the import…");
         } else if let Some(message) = self.message {
-            ui.label(message);
+            rows::note(ui, message);
         }
     }
 
@@ -139,8 +143,7 @@ impl Form {
             ),
             ("New Rust profile folder", &mut self.destination),
         ] {
-            ui.label(label);
-            changed |= ui.text_edit_singleline(value).changed();
+            changed |= rows::field(ui, label, rows::text_edit(value)).changed();
         }
         if changed {
             self.preview = None;
@@ -183,7 +186,10 @@ impl Form {
                     ));
                 }
             }
-            ui.small("Account credentials and connected services stay in the original profile.");
+            rows::note(
+                ui,
+                "Account credentials and connected services stay in the original profile.",
+            );
             if self.result.is_none() && ui.button("Create imported profile").clicked() {
                 let destination = PathBuf::from(&self.destination);
                 self.start(ui, move || Done::Import(preview.import(&destination)));

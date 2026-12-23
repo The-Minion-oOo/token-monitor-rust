@@ -1,9 +1,10 @@
 mod feed;
 
-use super::{appearance::muted, profile_json};
+use super::profile_json;
 use crate::desktop_locale::{Language, Text};
+use crate::desktop_look::rows::{menu_with, note, text_edit};
 use chrono::{DateTime, NaiveDate, Utc};
-use eframe::egui::{self, Context, RichText, Ui};
+use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -481,22 +482,16 @@ impl Settings {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) {
-        ui.heading("Display currency");
         let previous = self.draft.code;
-        ui.horizontal(|ui| {
-            ui.label("Currency");
-            egui::ComboBox::from_id_salt("currency")
-                .selected_text(self.draft.code)
-                .show_ui(ui, |ui| {
-                    for currency in CURRENCIES {
-                        if ui
-                            .selectable_label(self.draft.code == currency.code, currency.code)
-                            .clicked()
-                        {
-                            self.draft = currency;
-                        }
-                    }
-                });
+        menu_with(ui, "Currency", previous, |ui| {
+            for currency in CURRENCIES {
+                if ui
+                    .selectable_label(previous == currency.code, currency.code)
+                    .clicked()
+                {
+                    self.draft = currency;
+                }
+            }
         });
         if self.draft.code != previous {
             self.input = self
@@ -506,12 +501,11 @@ impl Settings {
                 .map_or_else(String::new, ToString::to_string);
         }
         if self.draft.code != "USD" {
-            ui.add_space(8.0);
             let rate_label = ui.label(format!("Manual exchange rate to {}", self.draft.code));
             ui.horizontal(|ui| {
                 ui.label("1 USD =");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
+                    text_edit(&mut self.input)
                         .hint_text("Automatic")
                         .desired_width(115.0)
                         .char_limit(32),
@@ -520,7 +514,6 @@ impl Settings {
                 ui.label(self.draft.code);
             });
         }
-        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Save currency").clicked() {
                 self.message = Some(self.save().unwrap_or_else(|error| error));
@@ -535,10 +528,9 @@ impl Settings {
                 self.refresh(ui.ctx());
             }
         });
-        ui.add_space(10.0);
-        ui.label(RichText::new(self.display().source_label()).color(muted(ui)));
+        note(ui, &self.display().source_label());
         if let Some(message) = self.message {
-            ui.label(RichText::new(message).color(muted(ui)));
+            note(ui, message);
         }
     }
 }

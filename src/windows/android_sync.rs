@@ -1,5 +1,5 @@
 use super::secret_clipboard;
-use super::settings_rows::{card, menu, note, switch_row};
+use crate::desktop_look::rows::{card, menu, note, switch_row};
 use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::profile_json;
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn hosting_starts_on_this_pc_and_reports_a_port_in_use() {
-        use crate::windows::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let profile = profile();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);

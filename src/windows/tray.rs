@@ -2,9 +2,9 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
     chrome::{Chrome, WindowMode},
     currency, dispatch, edge_dock, format_tokens, icon_pixels, limit_settings, profile_json,
-    settings_rows::{card, choices, hero, menu, note, surface, switch_row},
     surface::Rect,
 };
+use crate::desktop_look::rows::{card, choices, hero, menu, note, surface, switch_row};
 use crate::edge_geometry::Edge;
 use crate::tray_quota::{Observation, Window};
 use crate::usage::Tool;
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[test]
     fn window_settings_follow_the_tray_icon() {
-        use super::super::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let root = tempfile::tempdir().unwrap();
         let mut chrome = Chrome::open(root.path(), &Context::default());

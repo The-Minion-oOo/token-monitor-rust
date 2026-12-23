@@ -1,7 +1,8 @@
 use super::{
-    BenchmarkEvent, billing_calendar, collection_settings::note, currency, emit_benchmark,
-    limit_settings::account_label, profile_json, subscriptions,
+    BenchmarkEvent, billing_calendar, currency, emit_benchmark, limit_settings::account_label,
+    profile_json, subscriptions,
 };
+use crate::desktop_look::rows::{frame, note};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::{self, Ui};
@@ -310,16 +311,17 @@ impl Ledger {
         let mut open = false;
         for (index, row) in rows.iter().enumerate() {
             ui.push_id(("top-up", index), |ui| {
-                ui.label(row.title(ui.ctx()));
-                let month = currency::recorded_price(&row.currency, row.summary.month);
-                let last = row
-                    .summary
-                    .last
-                    .map_or_else(String::new, |day| format!(" · last {day}"));
-                note(ui, format!("{month} this month{last}"));
-                open |= ui.button("Edit top-ups").clicked();
+                frame(ui, |ui| {
+                    ui.label(row.title(ui.ctx()));
+                    let month = currency::recorded_price(&row.currency, row.summary.month);
+                    let last = row
+                        .summary
+                        .last
+                        .map_or_else(String::new, |day| format!(" · last {day}"));
+                    note(ui, format!("{month} this month{last}"));
+                    open |= ui.button("Edit top-ups").clicked();
+                })
             });
-            ui.separator();
         }
         open
     }

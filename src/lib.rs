@@ -22,6 +22,13 @@ mod desktop_import;
     all(target_os = "linux", feature = "linux-desktop")
 ))]
 mod desktop_locale;
+
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "linux-desktop")
+))]
+mod desktop_look;
 #[cfg(any(
     windows,
     target_os = "macos",

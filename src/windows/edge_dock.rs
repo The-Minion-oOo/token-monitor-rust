@@ -6,15 +6,15 @@ use super::{
     Action,
     appearance::{Palette, TextSize},
     compact_tokens, currency, dispatch, format_tokens, limit_settings, ordered_rows, profile_json,
-    settings_rows::{card, choices, hero, menu, surface, switch_row},
     snapshot_totals,
     surface::{Display, Rect, displays},
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows::{card, choices, hero, menu, slider, surface, switch_row};
 use crate::tray_quota::Observation;
 use crate::usage::{ByTool, ModelReport, Snapshot, Tool};
 use chrono::{Local, Utc};
-use eframe::egui::{self, Context, Ui};
+use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, RAIL_HEIGHT, Scales};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -104,17 +104,8 @@ impl Size {
 
 /// Returns whether the pointer still holds the slider.
 fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8) -> bool {
-    ui.horizontal(|ui| {
-        let title = ui.label(label);
-        ui.add(
-            egui::Slider::new(percent, Size::CUSTOM)
-                .step_by(5.0)
-                .suffix("%"),
-        )
-        .labelled_by(title.id)
-        .dragged()
-    })
-    .inner
+    let (_, response) = slider(ui, label, None, percent, Size::CUSTOM, 5.0);
+    response.is_some_and(|response| response.dragged())
 }
 
 #[derive(Clone, Copy)]
@@ -591,6 +582,7 @@ impl Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui;
     use serde_json::json;
 
     #[test]
@@ -690,7 +682,7 @@ mod tests {
 
     #[test]
     fn dependent_rows_appear_only_with_the_choice_that_uses_them() {
-        use super::super::settings_rows::drawn;
+        use crate::desktop_look::rows::drawn;
 
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();

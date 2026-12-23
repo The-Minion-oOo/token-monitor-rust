@@ -1,8 +1,8 @@
-use super::appearance::muted;
 use super::profile_json;
+use crate::desktop_look::rows::{field, note, text_edit};
 use crate::outbound::{Policy, unquote};
 use axum::http::{Uri, uri::Authority};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
@@ -198,28 +198,22 @@ impl Settings {
     /// Returns true after a save, when open connections need the new route.
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         let mut saved = false;
-        ui.strong("Network proxy");
+        ui.label("Network proxy");
         let status = match &self.route {
             Ok(Some(_)) => "Using this proxy",
             Ok(None) if policy().follows_system() => "Using system proxy",
             Ok(None) => "Using HTTP(S)_PROXY",
             Err(_) => "Invalid. Requests are blocked",
         };
-        ui.small(RichText::new(status).color(muted(ui)));
-        let label = ui.label("Proxy URL");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.draft.address)
-                .hint_text("http://127.0.0.1:7890")
-                .char_limit(LIMIT + 1),
-        )
-        .labelled_by(label.id);
-        let label = ui.label("Bypass proxy for");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.draft.bypass)
-                .hint_text("example.com, .internal.net, 10.0.0.1:8080")
-                .char_limit(LIMIT + 1),
-        )
-        .labelled_by(label.id);
+        note(ui, status);
+        let address = text_edit(&mut self.draft.address)
+            .hint_text("http://127.0.0.1:7890")
+            .char_limit(LIMIT + 1);
+        field(ui, "Proxy URL", address);
+        let bypass = text_edit(&mut self.draft.bypass)
+            .hint_text("example.com, .internal.net, 10.0.0.1:8080")
+            .char_limit(LIMIT + 1);
+        field(ui, "Bypass proxy for", bypass);
         ui.horizontal_wrapped(|ui| {
             let candidate = if ui.button("Save proxy").clicked() {
                 Some(self.draft.clone())
@@ -239,9 +233,10 @@ impl Settings {
             }
         });
         if let Some(message) = self.message {
-            ui.small(message);
+            note(ui, message);
         }
-        ui.small(
+        note(
+            ui,
             "Used for AI tool limits, Provider status and Hub sync. While set, it replaces \
              HTTP(S)_PROXY and NO_PROXY for these requests, so list any hosts to bypass here. \
              Local addresses and a Hub on your own network stay direct. Leave empty to use the \

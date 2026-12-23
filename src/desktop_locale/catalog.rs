@@ -57,6 +57,10 @@ catalog! {
     EdgeDock => ["Edge Dock", "側邊列", "侧边栏", "가장자리 독", "エッジドック", "Dock lateral", "Dock lateral"],
     FloatingBubble => ["Floating bubble", "浮動氣泡", "悬浮气泡", "플로팅 버블", "フローティングバブル", "Bolha flutuante", "Burbuja flotante"],
     Tray => ["Tray", "系統匣", "系统托盘", "시스템 트레이", "トレイ", "Bandeja", "Bandeja"],
+    // Short names for the Window tabs.
+    EdgeShort => ["Edge", "側邊", "侧边", "가장자리", "エッジ", "Lateral", "Lateral"],
+    BubbleShort => ["Bubble", "氣泡", "气泡", "버블", "バブル", "Bolha", "Burbuja"],
+    TrayShort => ["Tray", "系統匣", "托盘", "트레이", "トレイ", "Bandeja", "Bandeja"],
     Main => ["Main", "主要", "主要", "메인", "メイン", "Principal", "Principal"],
     Collection => ["Collection", "收集", "采集", "수집", "収集", "Coleta", "Recopilación"],
     Sync => ["Multi-device Sync", "多裝置同步", "多设备同步", "기기 간 동기화", "デバイス間の同期", "Sincronização entre dispositivos", "Sincronización entre dispositivos"],

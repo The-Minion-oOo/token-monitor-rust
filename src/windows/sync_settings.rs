@@ -2,8 +2,8 @@
 
 use super::hub_receiver::{Devices, online};
 use super::model_settings::Change;
-use super::settings_rows::{card, note};
 use super::{TrayApp, hub_receiver};
+use crate::desktop_look::rows::{card, note};
 use crate::hub::Hub;
 use eframe::egui::{Button, ComboBox, Context, Ui};
 
@@ -192,7 +192,7 @@ impl TrayApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::settings_rows::drawn;
+    use crate::desktop_look::rows::drawn;
 
     #[test]
     fn choosing_the_current_method_again_does_nothing() {

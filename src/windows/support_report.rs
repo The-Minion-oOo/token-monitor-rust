@@ -9,6 +9,7 @@ use super::tool_limits::read_cli_version;
 use super::{BenchmarkEvent, TrayApp, emit_benchmark};
 use crate::collection::Cadence;
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::{bold, icons, rows};
 use crate::hub::Hub;
 use crate::hub_client::{State, Status as HubStatus};
 use crate::hub_endpoint::network;
@@ -564,8 +565,11 @@ impl Panel {
     }
 
     pub(super) fn toggle(&mut self, ui: &mut Ui) {
-        let link = egui::Link::new(desktop_locale::text(ui, Text::SupportToggle));
-        if ui.add_enabled(self.pending.is_none(), link).clicked() {
+        let text = desktop_locale::text(ui, Text::SupportToggle);
+        let link = ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            rows::link(ui, icons::DIAGNOSTICS, text)
+        });
+        if link.inner.clicked() {
             self.open = !self.open;
             self.preview &= self.open;
         }
@@ -580,8 +584,8 @@ impl Panel {
         let muted = muted(ui);
         let small = |key| RichText::new(language.text(key)).small();
         let busy = self.pending.is_some();
-        ui.separator();
-        ui.strong(language.text(Text::SupportTitle));
+        ui.add_space(4.0);
+        ui.label(bold(ui, language.text(Text::SupportTitle)));
         ui.label(small(Text::SupportDescription).color(muted));
         let mut generate = false;
         ui.add_enabled_ui(!busy, |ui| {

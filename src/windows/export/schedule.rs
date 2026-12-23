@@ -1,5 +1,5 @@
 use super::period_key;
-use crate::windows::collection_settings::note;
+use crate::desktop_look::rows::{menu_with, note, switch_row};
 use crate::windows::{
     Period,
     appearance::Palette,
@@ -160,15 +160,13 @@ impl Schedule {
 
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
         let mut next = self.saved.value.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut next.enabled, "Auto-export to a folder");
-            if self.enabled() {
-                let accent = Palette::workspace(ui).accent;
-                ui.label(RichText::new("● Active").small().color(accent));
-            } else if self.saved.value.enabled {
-                note(ui, "Not set");
-            }
-        });
+        switch_row(ui, "Auto-export to a folder", &mut next.enabled);
+        if self.enabled() {
+            let accent = Palette::workspace(ui).accent;
+            ui.label(RichText::new("● Active").small().color(accent));
+        } else if self.saved.value.enabled {
+            note(ui, "Not set");
+        }
         if next.enabled {
             ui.horizontal_wrapped(|ui| {
                 if next.folder.as_os_str().is_empty() {
@@ -186,32 +184,19 @@ impl Schedule {
                     Err(problem) => self.saved.message = Some(problem),
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Auto-export frequency");
-                egui::ComboBox::from_id_salt("scheduled-export-interval")
-                    .selected_text(next.interval.label())
-                    .show_ui(ui, |ui| {
-                        for interval in Interval::ALL {
-                            ui.selectable_value(&mut next.interval, interval, interval.label());
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
+            let interval = next.interval.label();
+            menu_with(ui, "Auto-export frequency", interval, |ui| {
+                for interval in Interval::ALL {
+                    ui.selectable_value(&mut next.interval, interval, interval.label());
+                }
             });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Auto-export range");
-                egui::ComboBox::from_id_salt("scheduled-export-range")
-                    .selected_text(next.period.label())
-                    .show_ui(ui, |ui| {
-                        for period in Period::HOME {
-                            ui.selectable_value(&mut next.period, period, period.label());
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
+            menu_with(ui, "Auto-export range", next.period.label(), |ui| {
+                for period in Period::HOME {
+                    ui.selectable_value(&mut next.period, period, period.label());
+                }
             });
             let key = period_key(next.period);
-            note(ui, format!("Updates token-monitor-{key}.csv and .json."));
+            note(ui, &format!("Updates token-monitor-{key}.csv and .json."));
         }
         self.save(|plan| *plan = next);
         if let Some(message) = self

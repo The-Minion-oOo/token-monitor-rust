@@ -1,9 +1,9 @@
 use super::{
     Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
-    settings_rows::note,
     surface::{Popup, popup_message},
 };
-use eframe::egui::{Align, Button, Context, Event, Key, Layout, Modifiers, Ui};
+use crate::desktop_look::rows::{note, row};
+use eframe::egui::{Button, Context, Event, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt::{self, Display};
@@ -349,30 +349,30 @@ impl Settings {
         if changed {
             self.save_draft();
         }
-        ui.horizontal(|ui| {
-            ui.label("Shortcut");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let clear = ui.add_enabled(self.can_clear(), Button::new("Clear"));
-                if clear.clicked() {
-                    self.stop_recording();
-                    self.draft.clear();
-                    self.save_draft();
-                }
-                let value = if self.recording {
-                    "Recording..."
-                } else if self.saved.is_empty() {
-                    "Record"
-                } else {
-                    &self.saved
-                };
-                if ui.selectable_label(self.recording, value).clicked() {
-                    self.recording = !self.recording;
-                    self.message = None;
-                }
-            });
+        row(ui, "Shortcut", None, 130.0, |ui, _| {
+            let clear = ui.add_enabled(self.can_clear(), Button::new("Clear"));
+            if clear.clicked() {
+                self.stop_recording();
+                self.draft.clear();
+                self.save_draft();
+            }
+            let value = if self.recording {
+                "Recording..."
+            } else if self.saved.is_empty() {
+                "Record"
+            } else {
+                &self.saved
+            };
+            if ui
+                .add(Button::new(value).selected(self.recording))
+                .clicked()
+            {
+                self.recording = !self.recording;
+                self.message = None;
+            }
         });
         let status = self.message.clone().unwrap_or_else(|| self.status());
-        note(ui, &status);
+        note(ui, status);
     }
 
     fn status(&self) -> Cow<'static, str> {

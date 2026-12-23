@@ -1,4 +1,5 @@
 use super::{appearance::Palette, file_picker};
+use crate::desktop_look::rows::{note, row, text_width};
 use crate::{atomic_file, desktop_import};
 use eframe::egui::{self, Color32, ColorImage, Context, Painter, Rect, TextureHandle, Ui};
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits};
@@ -95,41 +96,49 @@ impl BackgroundImage {
         let language = crate::desktop_locale::language(ui);
         use crate::desktop_locale::Text;
 
-        ui.label(language.text(Text::BackgroundImage));
-        ui.horizontal_wrapped(|ui| {
-            let available = self.pending.is_none();
-            if ui
-                .add_enabled(
-                    available,
-                    egui::Button::new(language.text(Text::ChooseBackgroundImage)),
-                )
-                .clicked()
-                && let Some(source) = file_picker::choose(
-                    owner,
-                    language.text(Text::ChooseBackgroundImage),
-                    language.text(Text::BackgroundImage),
-                    "*.png;*.jpg;*.jpeg",
-                )
-            {
-                self.start(ui.ctx(), move |destination| {
-                    import(&source, destination).map(Some)
-                });
-            }
-            if (self.active() || self.failed)
-                && ui
-                    .add_enabled(
-                        available,
-                        egui::Button::new(language.text(Text::RemoveBackgroundImage)),
-                    )
+        let (choose, remove_label) = (
+            language.text(Text::ChooseBackgroundImage),
+            language.text(Text::RemoveBackgroundImage),
+        );
+        let removable = self.active() || self.failed;
+        let mut width = text_width(ui, choose) + 20.0;
+        if removable {
+            width += text_width(ui, remove_label) + 26.0;
+        }
+        row(
+            ui,
+            language.text(Text::BackgroundImage),
+            None,
+            width,
+            |ui, _| {
+                let available = self.pending.is_none();
+                if ui
+                    .add_enabled(available, egui::Button::new(choose))
                     .clicked()
-            {
-                self.failed = remove(&self.path).is_err();
-                if !self.failed {
-                    self.texture = None;
+                    && let Some(source) = file_picker::choose(
+                        owner,
+                        choose,
+                        language.text(Text::BackgroundImage),
+                        "*.png;*.jpg;*.jpeg",
+                    )
+                {
+                    self.start(ui.ctx(), move |destination| {
+                        import(&source, destination).map(Some)
+                    });
                 }
-            }
-        });
-        ui.small(language.text(if self.pending.is_some() {
+                if removable
+                    && ui
+                        .add_enabled(available, egui::Button::new(remove_label))
+                        .clicked()
+                {
+                    self.failed = remove(&self.path).is_err();
+                    if !self.failed {
+                        self.texture = None;
+                    }
+                }
+            },
+        );
+        let status = language.text(if self.pending.is_some() {
             Text::LoadingBackgroundImage
         } else if self.failed {
             Text::BackgroundImageUnavailable
@@ -137,7 +146,8 @@ impl BackgroundImage {
             Text::BackgroundImageReady
         } else {
             Text::NoBackgroundImage
-        }));
+        });
+        note(ui, status);
     }
 
     pub(super) fn paint(&self, painter: &Painter, rect: Rect, palette: Palette, opacity: u8) {

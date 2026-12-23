@@ -1,4 +1,5 @@
 use crate::desktop_locale::{self, Language, Text, group_digits};
+use crate::desktop_look::display;
 use eframe::egui::ThemePreference;
 use eframe::egui::{self, Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -59,15 +60,11 @@ pub(crate) fn token_total_with_caption(
     compact: Option<&str>,
 ) {
     let language = desktop_locale::language(ui);
-    let size = ui.text_style_height(&egui::TextStyle::Body) * 3.2;
-    ui.label(
-        RichText::new(language.text(Text::TotalTokens))
-            .small()
-            .monospace()
-            .color(secondary),
-    );
+    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    let size = body * ((ui.available_width() + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
+    ui.label(RichText::new(language.text(Text::TotalTokens)).color(secondary));
     let exact = total.map_or_else(|| "—".to_owned(), |tokens| language.count(tokens));
-    let exact = RichText::new(exact).size(size).strong().color(text);
+    let exact = display(ui, exact).size(size).color(text);
     let Some(compact) = compact else {
         ui.label(exact);
         return;

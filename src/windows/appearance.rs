@@ -4,6 +4,8 @@ use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
 use super::{color_picker, detail_tokens, ordered_rows};
 use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_look::rows::{self, card, note, row};
+use crate::desktop_look::{Look, icons};
 use crate::usage::Tool;
 use eframe::egui::{self, Color32, Context, RichText, Theme, ThemePreference, Ui};
 use serde::{Deserialize, Serialize};
@@ -78,6 +80,11 @@ impl Palette {
             models: theme::FALLBACK_MODELS.map(|rgb| theme::readable(theme::hex(rgb), colors)),
             gemini_cli: theme::readable(theme::hex(0x1e1e2e), colors),
         }
+    }
+
+    /// The color of a surface that is on. It does not follow a custom accent.
+    pub(super) fn success(self) -> Color32 {
+        theme::hex(if self.dark { 0xb7ead4 } else { 0x0c7a50 })
     }
 
     pub(super) fn panel_fill(self, alpha: u8) -> Color32 {
@@ -167,6 +174,19 @@ impl Palette {
         visuals.widgets.hovered.weak_bg_fill = self.selection;
     }
 
+    fn look(self) -> Look {
+        Look {
+            accent: self.accent,
+            text: self.text,
+            muted: self.secondary,
+            panel: self.panel,
+            sunken: self.sunken,
+            surface: self.surface,
+            overlay: self.overlay,
+            line: self.line,
+        }
+    }
+
     fn visuals(self) -> egui::Visuals {
         let mut visuals = if self.dark {
             egui::Visuals::dark()
@@ -177,6 +197,7 @@ impl Palette {
         visuals.window_fill = self.panel;
         visuals.extreme_bg_color = self.sunken;
         visuals.override_text_color = Some(self.text);
+        visuals.weak_text_color = Some(self.secondary);
         visuals.selection.bg_fill = self.selection;
         visuals.selection.stroke.color = self.accent;
         // egui takes strong text from here.
@@ -218,15 +239,16 @@ impl TextSize {
     }
 
     fn apply(self, ctx: &Context) {
-        let defaults = egui::Style::default().text_styles;
-        for theme in [Theme::Dark, Theme::Light] {
-            ctx.style_mut_of(theme, |style| {
-                style.text_styles.clone_from(&defaults);
-                for font in style.text_styles.values_mut() {
-                    font.size *= self.factor();
-                }
-            });
-        }
+        ctx.all_styles_mut(|style| {
+            for (kind, font) in &mut style.text_styles {
+                let size = match kind {
+                    egui::TextStyle::Small => 9.75,
+                    egui::TextStyle::Heading => 14.0,
+                    _ => 11.0,
+                };
+                font.size = size * self.factor();
+            }
+        });
     }
 }
 
@@ -350,6 +372,7 @@ impl Profile {
             let palette = Palette::new(colors, vendors);
             ctx.set_visuals_of(theme, palette.visuals());
             ctx.data_mut(|data| data.insert_temp(palette_id(theme), palette));
+            palette.look().save(ctx, theme);
         }
         ctx.set_theme(if self.theme.theme == Choice::System {
             ThemePreference::System
@@ -577,16 +600,15 @@ impl Settings {
     pub(super) fn ui(&mut self, ui: &mut Ui, owner: HWND) {
         let previous = self.draft;
         let language = desktop_locale::language(ui);
-        let palette = Palette::workspace(ui);
-        card(ui, palette, |ui| self.theme_ui(ui, language));
-        card(ui, palette, |ui| self.glass_ui(ui, language, owner));
-        card(ui, palette, |ui| {
-            ui.strong(language.text(Text::AppearanceType));
+        self.theme_ui(ui, language);
+        card(ui, language.text(Text::AppearanceMaterial), |ui| {
+            self.glass_ui(ui, language, owner);
+        });
+        card(ui, language.text(Text::AppearanceType), |ui| {
             let draft = &mut self.draft;
-            let title = language.text(Text::FontSize);
             choice(
                 ui,
-                title,
+                language.text(Text::FontSize),
                 &mut draft.text_size,
                 TextSize::CHOICES.map(|size| (size, language.text(size.label()))),
             );
@@ -600,18 +622,19 @@ impl Settings {
                 Zoom::default().0,
             );
         });
-        card(ui, palette, |ui| self.usage_ui(ui, language));
-        card(ui, palette, |ui| {
-            ui.strong("Tool rows");
+        card(ui, language.text(Text::AppearanceUsage), |ui| {
+            self.usage_ui(ui, language);
+        });
+        card(ui, "Tool rows", |ui| {
             note(
                 ui,
                 "Choose which tools appear in Home and Dashboard summaries.",
             );
             self.draft.tool_rows.ui(ui);
         });
-        card(ui, palette, |ui| self.vendor_ui(ui, language));
+        self.vendor_ui(ui, language);
         if let Some(message) = self.message.or(self.unreadable.then_some(READ_FAILED)) {
-            ui.colored_label(palette.secondary, message);
+            note(ui, message);
         }
         if previous != self.draft {
             self.message = None;
@@ -624,29 +647,27 @@ impl Settings {
         let system = self.system;
         let colors = self.draft.theme.colors(system);
         let base = self.draft.theme.base(system);
-        ui.horizontal(|ui| {
-            ui.strong(language.text(Text::InterfaceTheme));
-            if colors != base && reset(ui, language.text(Text::ResetAll)) {
-                self.draft.theme.set_colors(system, base);
-            }
-        });
-        let active = if self.draft.theme.theme == Choice::System {
-            Some(Choice::System)
-        } else {
-            Choice::matching(colors)
-        };
-        ui.horizontal_wrapped(|ui| {
-            for preset in Choice::ALL {
-                if chip(ui, preset, language, active == Some(preset)) {
-                    self.draft.theme.choose(preset);
-                }
-            }
-        });
+        let undo = (colors != base).then(|| language.text(Text::ResetAll));
+        let title = language.text(Text::InterfaceTheme);
         let mut applied = false;
-        egui::CollapsingHeader::new(group_title(ui, language.text(Text::CustomizeTheme)))
-            .id_salt("custom-colors")
-            .open(self.show_colors.map(|_| true))
-            .show_unindented(ui, |ui| {
+        let reset = rows::card_with_reset(ui, title, undo, |ui| {
+            let active = if self.draft.theme.theme == Choice::System {
+                Some(Choice::System)
+            } else {
+                Choice::matching(colors)
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+                for preset in Choice::ALL {
+                    if chip(ui, preset, language, active == Some(preset)) {
+                        self.draft.theme.choose(preset);
+                    }
+                }
+            });
+            let open = self.show_colors.map(|_| true);
+            let title = language.text(Text::CustomizeTheme);
+            rows::fold_row(ui, title, "", open, |ui| {
                 for (index, label) in [
                     (theme::BACKGROUND, Text::ColorBackground),
                     (theme::TEXT, Text::ColorForeground),
@@ -666,6 +687,10 @@ impl Settings {
                 }
                 applied = self.code_ui(ui, language, colors);
             });
+        });
+        if reset {
+            self.draft.theme.set_colors(system, base);
+        }
         // Any other color change replaces the code, so its last message no longer applies.
         if !applied && self.draft.theme.colors(system) != colors {
             self.code = ThemeCode::default();
@@ -686,27 +711,20 @@ impl Settings {
             let copy = language.text(Text::ThemeCodeCopy);
             let paste = language.text(Text::ThemeCodeApply);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pasted = icon_button(ui, paste, |painter, center, color| {
-                    paint_sheet(painter, center + egui::vec2(-1.0, 1.0), color);
-                    let line = egui::vec2(6.0, 0.0);
-                    painter.arrow(center + egui::vec2(-2.0, 1.0), line, (1.2, color));
-                });
+                let pasted = rows::icon_button(ui, icons::PASTE, paste).clicked();
                 if pasted {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     self.code.pasting = 3;
                 }
-                let copied = icon_button(ui, copy, |painter, center, color| {
-                    paint_sheet(painter, center + egui::vec2(1.5, -1.5), color);
-                    paint_sheet(painter, center + egui::vec2(-1.5, 1.5), color);
-                });
+                let copied = rows::icon_button(ui, icons::COPY, copy).clicked();
                 if copied {
                     ui.ctx().copy_text(code.clone());
                     self.code.status = Some((Text::ThemeCodeCopied, true));
                 }
                 let field = ui
                     .add(
-                        egui::TextEdit::singleline(&mut code)
+                        rows::text_edit(&mut code)
                             .char_limit(64)
                             .font(egui::TextStyle::Monospace)
                             .hint_text(language.text(Text::ThemeCodePlaceholder))
@@ -779,18 +797,21 @@ impl Settings {
 
     fn glass_ui(&mut self, ui: &mut Ui, language: Language, owner: HWND) {
         let draft = &mut self.draft;
-        ui.strong(language.text(Text::AppearanceMaterial));
         let title = language.text(Text::GlassBackdrop);
         let undo = reset_label(language, title, !draft.system_glass);
-        if item(ui, title, undo.as_deref(), 170.0, |ui| {
-            // The row runs right to left.
-            for (value, label) in [
-                (false, Text::GlassBackdropTransparent),
-                (true, Text::GlassBackdropSystem),
-            ] {
-                ui.radio_value(&mut draft.system_glass, value, language.text(label));
-            }
-        }) {
+        let backdrops = [
+            (true, language.text(Text::GlassBackdropSystem)),
+            (false, language.text(Text::GlassBackdropTransparent)),
+        ];
+        if rows::choices_with_reset(
+            ui,
+            title,
+            undo.as_deref(),
+            &mut draft.system_glass,
+            &backdrops,
+        )
+        .1
+        {
             draft.system_glass = true;
         }
         if draft.system_glass {
@@ -836,7 +857,6 @@ impl Settings {
 
     fn usage_ui(&mut self, ui: &mut Ui, language: Language) {
         let draft = &mut self.draft;
-        ui.strong(language.text(Text::AppearanceUsage));
         for (value, label) in [
             (
                 &mut draft.show_compact_token_total,
@@ -848,13 +868,7 @@ impl Settings {
             ),
         ] {
             let title = language.text(label);
-            let undo = reset_label(language, title, *value);
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(value, title);
-                if undo.is_some_and(|label| reset(ui, &label)) {
-                    *value = false;
-                }
-            });
+            rows::switch_row(ui, title, value);
         }
         note(ui, language.text(Text::DetailCompactTokensNote));
         if detail_tokens::Units::localized_suffixes(language).is_some() {
@@ -879,47 +893,43 @@ impl Settings {
     fn vendor_ui(&mut self, ui: &mut Ui, language: Language) {
         let overrides = &mut self.draft.theme.vendor_colors;
         let shown = self.show_colors.take();
-        let group = egui::CollapsingHeader::new(group_title(ui, language.text(Text::VendorColors)))
-            .id_salt("vendor-colors")
-            .open(shown.map(|_| true))
-            .show_unindented(ui, |ui| {
-                note(ui, language.text(Text::VendorColorsNote));
-                let label = language.text(Text::ResetBrand);
-                if overrides.iter().any(Option::is_some) && reset(ui, label) {
-                    *overrides = [None; theme::VENDOR_COUNT];
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("vendor-color-list")
-                    .max_height(196.0)
-                    // egui would shrink it to 64 points inside the page scroll area.
-                    .min_scrolled_height(196.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for ((id, name, brand), saved) in theme::VENDORS.into_iter().zip(overrides)
-                        {
-                            let name = if name.is_empty() {
-                                language.text(Text::VendorOther)
-                            } else {
-                                name
-                            };
-                            let brand = theme::hex(brand);
-                            let undo = saved.is_some().then_some(label);
-                            let color = saved.unwrap_or(brand);
-                            ui.push_id(id, |ui| {
-                                if let Some(color) = color_row(ui, name, color, brand, undo) {
-                                    *saved = (color != brand).then_some(color);
-                                }
-                            });
-                        }
-                    });
-            });
-        let header = group.header_response;
-        if shown.is_some() && (header.changed() || group.openness < 1.0) {
+        let title = language.text(Text::VendorColors);
+        let header = rows::fold_card(ui, title, "", shown, |ui| {
+            let label = language.text(Text::ResetBrand);
+            note(ui, language.text(Text::VendorColorsNote));
+            if overrides.iter().any(Option::is_some) && reset(ui, label) {
+                *overrides = [None; theme::VENDOR_COUNT];
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("vendor-color-list")
+                .max_height(196.0)
+                // egui would shrink it to 64 points inside the page scroll area.
+                .min_scrolled_height(196.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for ((id, name, brand), saved) in theme::VENDORS.into_iter().zip(overrides) {
+                        let name = if name.is_empty() {
+                            language.text(Text::VendorOther)
+                        } else {
+                            name
+                        };
+                        let brand = theme::hex(brand);
+                        let undo = saved.is_some().then_some(label);
+                        let color = saved.unwrap_or(brand);
+                        ui.push_id(id, |ui| {
+                            if let Some(color) = color_row(ui, name, color, brand, undo) {
+                                *saved = (color != brand).then_some(color);
+                            }
+                        });
+                    }
+                });
+        });
+        if shown.is_some() && header.openness < 1.0 {
             // The scroll waits until the open groups have their full height.
             self.show_colors = shown;
             ui.ctx().request_repaint();
         } else if shown == Some(true) {
-            header.scroll_to_me(Some(egui::Align::TOP));
+            header.response.scroll_to_me(Some(egui::Align::TOP));
         }
     }
 }
@@ -933,46 +943,8 @@ fn choice_label(choice: Choice) -> Text {
     }
 }
 
-fn card(ui: &mut Ui, palette: Palette, contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(palette.surface_fill(56))
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(12)
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            contents(ui);
-        });
-}
-
-fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).small().color(muted(ui)));
-}
-
-fn icon_button(
-    ui: &mut Ui,
-    label: &str,
-    paint: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
-) -> bool {
-    let button = egui::Button::new("").min_size(egui::vec2(24.0, 20.0));
-    let response = ui.add(button).on_hover_text(label);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let color = ui.style().interact(&response).text_color();
-    paint(ui.painter(), response.rect.center(), color);
-    response.clicked()
-}
-
 fn reset(ui: &mut Ui, label: &str) -> bool {
-    icon_button(ui, label, |painter, center, color| {
-        // The monospace font has this arrow. The proportional one does not.
-        let font = egui::FontId::monospace(14.0);
-        painter.text(center, egui::Align2::CENTER_CENTER, "↺", font, color);
-    })
-}
-
-fn paint_sheet(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let rect = egui::Rect::from_center_size(center, egui::vec2(7.0, 8.0));
-    painter.rect_stroke(rect, 1, (1.2, color), egui::StrokeKind::Middle);
+    rows::icon_button(ui, icons::UNDO, label).clicked()
 }
 
 fn reset_label(language: Language, setting: &str, changed: bool) -> Option<String> {
@@ -981,55 +953,6 @@ fn reset_label(language: Language, setting: &str, changed: bool) -> Option<Strin
             .text(Text::ResetSetting)
             .replace("{setting}", setting)
     })
-}
-
-fn title_width(ui: &Ui, title: &str) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(title.to_owned(), font, Color32::PLACEHOLDER);
-    galley.size().x
-}
-
-/// Collapsing headers never wrap, so a long title takes the small text size.
-fn group_title(ui: &Ui, title: &str) -> RichText {
-    let text = RichText::new(title);
-    if title_width(ui, title) + ui.spacing().indent + 8.0 > ui.available_width() {
-        text.small()
-    } else {
-        text
-    }
-}
-
-/// A setting with its control at the right, or underneath when both do not fit. Returns whether
-/// its reset was pressed. The control's contents run right to left.
-fn item(
-    ui: &mut Ui,
-    title: &str,
-    undo: Option<&str>,
-    width: f32,
-    control: impl FnOnce(&mut Ui),
-) -> bool {
-    // The control keeps its place and its id when the reset button appears during a drag.
-    let builder = egui::UiBuilder::new().scope_id(ui.scope_id().with(title));
-    let control = |ui: &mut Ui| {
-        ui.scope_builder(builder.layout(*ui.layout()), control);
-    };
-    let title_width = title_width(ui, title) + 24.0 + 2.0 * ui.spacing().item_spacing.x;
-    let heading = |ui: &mut Ui| {
-        ui.label(title);
-        undo.is_some_and(|label| reset(ui, label))
-    };
-    if title_width + width > ui.available_width() {
-        let pressed = ui.horizontal_wrapped(heading).inner;
-        ui.horizontal_wrapped(control);
-        return pressed;
-    }
-    ui.horizontal(|ui| {
-        let pressed = heading(ui);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
-        pressed
-    })
-    .inner
 }
 
 fn choice<T: Copy + Default + PartialEq, const N: usize>(
@@ -1044,12 +967,11 @@ fn choice<T: Copy + Default + PartialEq, const N: usize>(
         .iter()
         .find(|(choice, _)| choice == value)
         .map_or("", |(_, label)| label);
-    let width = 160.0;
-    if item(ui, title, undo.as_deref(), width, |ui| {
-        let response = egui::ComboBox::from_id_salt(title)
+    let width = rows::menu_width(ui, selected);
+    if row(ui, title, undo.as_deref(), width, |ui, _| {
+        let response = rows::combo(title, selected)
             .width(width)
             .truncate()
-            .selected_text(selected)
             .show_ui(ui, |ui| {
                 for (choice, label) in choices {
                     ui.selectable_value(value, choice, label);
@@ -1074,18 +996,7 @@ fn slider(
     let language = desktop_locale::language(ui);
     let title = language.text(title);
     let undo = (*value != default).then(|| language.text(undo));
-    let spacing = ui.spacing();
-    let width = spacing.slider_width + spacing.interact_size.x + 2.0 * spacing.item_spacing.x;
-    if item(ui, title, undo, width, |ui| {
-        let slider = egui::Slider::new(value, range)
-            .step_by(step)
-            .clamping(egui::SliderClamping::Edits)
-            .update_while_editing(false)
-            .suffix("%");
-        let response = ui.add(slider);
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_label(title));
-    }) {
+    if rows::slider(ui, title, undo, value, range, step).0 {
         *value = default;
     }
 }
@@ -1099,7 +1010,7 @@ fn color_row(
     undo: Option<&str>,
 ) -> Option<Color32> {
     let mut edited = None;
-    let pressed = item(ui, name, undo, 32.0, |ui| {
+    let pressed = row(ui, name, undo, 32.0, |ui, _| {
         edited = color_picker::swatch(ui, name, color);
     });
     if pressed { Some(base) } else { edited }
@@ -1510,7 +1421,7 @@ mod tests {
             ..Profile::default()
         }
         .apply(&ctx, Some(Theme::Dark));
-        let expected = egui::Style::default().text_styles[&egui::TextStyle::Body].size * 1.2;
+        let expected = 11.0 * 1.2;
         for theme in [Theme::Dark, Theme::Light, Theme::Dark] {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1532,8 +1443,8 @@ mod tests {
         }
         TextSize::Standard.apply(&ctx);
         assert_eq!(
-            ctx.global_style().text_styles,
-            egui::Style::default().text_styles
+            ctx.global_style().text_styles[&egui::TextStyle::Body].size,
+            11.0
         );
     }
 
@@ -1742,7 +1653,7 @@ mod tests {
                             let text = language.text(text);
                             labels
                                 .iter()
-                                .find(|label| label.0 == text)
+                                .find(|label| label.0 == text || label.0 == text.to_uppercase())
                                 .map(|label| label.1)
                         };
                         let pos = find(&labels, group).unwrap().center();
@@ -1850,10 +1761,11 @@ mod tests {
         output.shapes.iter().filter_map(text).collect()
     }
 
+    /// Card titles are drawn in capitals.
     fn find(labels: &[(String, egui::Rect)], text: &str) -> Option<egui::Rect> {
         labels
             .iter()
-            .find(|label| label.0 == text)
+            .find(|label| label.0 == text || label.0 == text.to_uppercase())
             .map(|label| label.1)
     }
 
@@ -1913,7 +1825,7 @@ mod tests {
         let ctx = Context::default();
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let mut settings = Settings::open(root.path(), &ctx);
-        settings.show_colors(false);
+        settings.show_colors(true);
         let mut frame = |system, events| {
             draw(&ctx, Some(system), events, |ui| {
                 settings.poll(ui.ctx());

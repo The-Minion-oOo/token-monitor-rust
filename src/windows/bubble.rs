@@ -4,11 +4,11 @@ use super::{
     Action, BenchmarkEvent, Period, UsageView,
     appearance::Palette,
     compact_tokens, currency, dispatch, emit_benchmark, profile_json,
-    settings_rows::{card, choices, hero, menu, surface},
     surface::{Rect, px},
     tray::DISPLAY_LABELS,
 };
 use crate::desktop_locale::{self, Text};
+use crate::desktop_look::rows::{card, choices, hero, menu, surface};
 use eframe::egui::{Button, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

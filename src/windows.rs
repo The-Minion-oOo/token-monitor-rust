@@ -50,7 +50,6 @@ mod search_field;
 mod secret_clipboard;
 mod sessions;
 mod settings;
-pub(crate) mod settings_rows;
 mod shortcuts;
 mod startup;
 mod subscriptions;
@@ -492,6 +491,18 @@ pub fn run() -> eframe::Result {
     )
 }
 
+/// The app icon at any size, like [`icon_pixels`].
+fn paint_app_icon(painter: &egui::Painter, rect: egui::Rect) {
+    let unit = rect.width() / 26.0;
+    let green = egui::Color32::from_rgb(132, 227, 175);
+    painter.rect_filled(rect, 5.0 * unit, egui::Color32::from_rgb(27, 35, 40));
+    for (left, top) in [(5.0, 14.0), (11.0, 10.0), (17.0, 5.0)] {
+        let min = rect.min + egui::vec2(left, top) * unit;
+        let size = egui::vec2(4.0, 21.0 - top) * unit;
+        painter.rect_filled(egui::Rect::from_min_size(min, size), unit, green);
+    }
+}
+
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
     if sender.send(action).is_ok() {
         ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
@@ -521,6 +532,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
                 "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
                 "settings-appearance" => Action::SettingsSection(settings::Section::Appearance),
+                "settings-main" => Action::SettingsSection(settings::Section::Main),
+                "settings-status" => Action::SettingsSection(settings::Section::Status),
+                "settings-import" => Action::SettingsSection(settings::Section::Import),
                 "settings-appearance-colors" => Action::SettingsColors(false),
                 "settings-appearance-vendors" => Action::SettingsColors(true),
                 "settings-collection" => Action::SettingsSection(settings::Section::Collection),

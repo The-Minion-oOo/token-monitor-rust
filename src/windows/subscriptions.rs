@@ -1,9 +1,9 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Entry, Kind, Origin},
-    collection_settings::note,
     currency, emit_benchmark, limit_settings, profile_json,
 };
+use crate::desktop_look::rows::{frame, menu_with, note, switch_row, text_edit};
 use crate::usage::Tool;
 use chrono::{Datelike, Local, Months, NaiveDate};
 use eframe::egui::{self, Ui};
@@ -305,32 +305,19 @@ impl Draft {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Provider");
-            egui::ComboBox::from_id_salt("subscription-provider")
-                .selected_text(self.tool.name())
-                .show_ui(ui, |ui| {
-                    for tool in [Tool::Codex, Tool::Claude] {
-                        ui.selectable_value(&mut self.tool, tool, tool.name());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+        menu_with(ui, "Provider", self.tool.name(), |ui| {
+            for tool in [Tool::Codex, Tool::Claude] {
+                ui.selectable_value(&mut self.tool, tool, tool.name());
+            }
         });
         text(ui, "Account", &mut self.account, 64);
         hinted(ui, "Plan name", &mut self.name, 64, "optional, e.g. Plus");
         hinted(ui, "Amount", &mut self.price, 32, "0.00");
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Currency");
-            egui::ComboBox::from_id_salt("subscription-currency")
-                .selected_text(self.currency.as_str())
-                .show_ui(ui, |ui| {
-                    for code in currency::codes() {
-                        ui.selectable_value(&mut self.currency, code.into(), code);
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+        let currency = self.currency.clone();
+        menu_with(ui, "Currency", &currency, |ui| {
+            for code in currency::codes() {
+                ui.selectable_value(&mut self.currency, code.into(), code);
+            }
         });
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Interval");
@@ -344,7 +331,7 @@ impl Draft {
             ui,
             "The date money first left your account. A free trial start does not count.",
         );
-        if ui.checkbox(&mut self.auto_renew, "Auto-renews").changed() {
+        if switch_row(ui, "Auto-renews", &mut self.auto_renew) {
             self.custom_date.clear();
         }
         let (label, help) = if self.auto_renew {
@@ -382,12 +369,8 @@ pub(super) fn text(ui: &mut Ui, name: &str, value: &mut String, length: usize) {
 
 fn hinted(ui: &mut Ui, name: &str, value: &mut String, length: usize, hint: &str) {
     let label = ui.label(name);
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .char_limit(length)
-            .hint_text(hint),
-    )
-    .labelled_by(label.id);
+    ui.add(text_edit(value).char_limit(length).hint_text(hint))
+        .labelled_by(label.id);
 }
 
 #[derive(Serialize)]
@@ -806,29 +789,30 @@ impl Subscriptions {
             let editing = matches!(self.editor, Some((Some(open), _)) if open == index);
             let armed = self.armed.is_some_and(|(row, _)| row == index);
             ui.push_id(index, |ui| {
-                let plan = &self.plans[index];
-                ui.label(plan.title(ui.ctx()));
-                note(ui, plan.details(ui.ctx(), today));
-                ui.add_enabled_ui(can_edit, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(if editing { "Cancel" } else { "Edit" }).clicked() {
-                            edit = Some(index);
-                        }
-                        let label = if armed {
-                            "Click again to delete"
-                        } else {
-                            "Delete"
-                        };
-                        if ui.button(label).clicked() {
-                            delete = Some(index);
-                        }
+                frame(ui, |ui| {
+                    let plan = &self.plans[index];
+                    ui.label(plan.title(ui.ctx()));
+                    note(ui, plan.details(ui.ctx(), today));
+                    ui.add_enabled_ui(can_edit, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(if editing { "Cancel" } else { "Edit" }).clicked() {
+                                edit = Some(index);
+                            }
+                            let label = if armed {
+                                "Click again to delete"
+                            } else {
+                                "Delete"
+                            };
+                            if ui.button(label).clicked() {
+                                delete = Some(index);
+                            }
+                        });
                     });
-                });
-                if editing {
-                    self.inline_editor(ui);
-                }
+                    if editing {
+                        self.inline_editor(ui);
+                    }
+                })
             });
-            ui.separator();
         }
         if let Some(index) = edit {
             if matches!(self.editor, Some((Some(open), _)) if open == index) {
@@ -892,19 +876,17 @@ impl Subscriptions {
         let Some((index, mut draft)) = self.editor.take() else {
             return;
         };
-        let (save, cancel) = ui
-            .group(|ui| {
-                draft.ui(ui);
-                if let Some(message) = self.message {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-                ui.horizontal(|ui| {
-                    let save = ui.button(save_label(index)).clicked();
-                    (save, index.is_some() && ui.button("Cancel").clicked())
-                })
-                .inner
+        let (save, cancel) = frame(ui, |ui| {
+            draft.ui(ui);
+            if let Some(message) = self.message {
+                ui.colored_label(ui.visuals().error_fg_color, message);
+            }
+            ui.horizontal(|ui| {
+                let save = ui.button(save_label(index)).clicked();
+                (save, index.is_some() && ui.button("Cancel").clicked())
             })
-            .inner;
+            .inner
+        });
         self.finish_edit(ui.ctx(), index, draft, save, cancel);
     }
 

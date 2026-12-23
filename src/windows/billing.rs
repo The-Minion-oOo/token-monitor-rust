@@ -1,12 +1,11 @@
 use super::{
     BenchmarkEvent,
     billing_calendar::{Calendar, Origin},
-    billing_history,
-    collection_settings::note,
-    currency, dashboard_window, emit_benchmark,
+    billing_history, currency, dashboard_window, emit_benchmark,
     subscriptions::Subscriptions,
     top_ups::{Expense, Ledger},
 };
+use crate::desktop_look::rows::note;
 use chrono::{Local, NaiveDate};
 use eframe::egui::{Context, Ui, ViewportId};
 use std::path::Path;
@@ -231,10 +230,11 @@ impl Billing {
         let open = self.top_ups.settings_rows(ui, &top_ups);
         self.plans.settings_add(ui);
         if !empty {
-            ui.strong(self.monthly_total(rates).map_or_else(
+            let total = self.monthly_total(rates).map_or_else(
                 || "Total unavailable".into(),
                 |total| format!("Total {total} / month"),
-            ));
+            );
+            ui.label(crate::desktop_look::bold(ui, total));
         }
         open
     }

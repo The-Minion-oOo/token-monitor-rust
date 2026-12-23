@@ -1,8 +1,8 @@
 //! Which AI tool limits are read, how often, and how they are shown.
 
 use super::codex_limits::burn_rate::BASE;
-use super::collection_settings::note;
 use super::profile_json::{self, Stored};
+use crate::desktop_look::rows::{card, choices, frame, menu_with, note, switch_row};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -94,59 +94,51 @@ impl Settings {
     pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
         let saved = self.saved.value;
         let mut next = saved;
-        for enabled in [true, false] {
-            let providers = [("Codex", saved.codex), ("Claude Code", saved.claude)];
-            let count = providers.iter().filter(|(_, on)| *on == enabled).count();
-            if count == 0 {
-                continue;
-            }
-            let group = if enabled { "Enabled" } else { "Disabled" };
-            note(ui, format!("{group} · {count}"));
-            for ((name, on), value) in providers
-                .into_iter()
-                .zip([&mut next.codex, &mut next.claude])
-            {
-                if on == enabled {
-                    ui.checkbox(value, name);
+        frame(ui, |ui| {
+            for enabled in [true, false] {
+                let providers = [("Codex", saved.codex), ("Claude Code", saved.claude)];
+                let count = providers.iter().filter(|(_, on)| *on == enabled).count();
+                if count == 0 {
+                    continue;
+                }
+                let group = if enabled { "Enabled" } else { "Disabled" };
+                note(ui, &format!("{group} · {count}"));
+                for ((name, on), value) in providers
+                    .into_iter()
+                    .zip([&mut next.codex, &mut next.claude])
+                {
+                    if on == enabled {
+                        switch_row(ui, name, value);
+                    }
                 }
             }
-        }
-        ui.separator();
-        ui.heading("Updates");
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Refresh");
-            egui::ComboBox::from_id_salt("limits_refresh")
-                .selected_text(next.refresh_label())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut next.adaptive, true, "Adaptive");
-                    for minutes in REFRESH_MINUTES {
-                        let selected = !next.adaptive && next.refresh_minutes == minutes;
-                        if ui
-                            .selectable_label(selected, format!("{minutes} min"))
-                            .clicked()
-                        {
-                            next.adaptive = false;
-                            next.refresh_minutes = minutes;
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label.id);
         });
-        if next.adaptive {
-            note(
-                ui,
-                "Adjusts the refresh rate to how fast a quota is being consumed: every 5 minutes normally, as often as every minute when needed.",
-            );
-        }
-        ui.separator();
-        ui.heading("Display");
-        ui.checkbox(&mut next.show_source, "Show Source");
-        ui.checkbox(&mut next.mask_emails, "Mask account emails");
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Bars show");
-            ui.radio_value(&mut next.show_used, false, "Remaining");
-            ui.radio_value(&mut next.show_used, true, "Used");
+        card(ui, "Updates", |ui| {
+            menu_with(ui, "Refresh", &next.refresh_label(), |ui| {
+                ui.selectable_value(&mut next.adaptive, true, "Adaptive");
+                for minutes in REFRESH_MINUTES {
+                    let selected = !next.adaptive && next.refresh_minutes == minutes;
+                    if ui
+                        .selectable_label(selected, format!("{minutes} min"))
+                        .clicked()
+                    {
+                        next.adaptive = false;
+                        next.refresh_minutes = minutes;
+                    }
+                }
+            });
+            if next.adaptive {
+                note(
+                    ui,
+                    "Adjusts the refresh rate to how fast a quota is being consumed: every 5 minutes normally, as often as every minute when needed.",
+                );
+            }
+        });
+        card(ui, "Display", |ui| {
+            switch_row(ui, "Show Source", &mut next.show_source);
+            switch_row(ui, "Mask account emails", &mut next.mask_emails);
+            let bars = [(false, "Remaining"), (true, "Used")];
+            choices(ui, "Bars show", &mut next.show_used, &bars);
         });
         let changed = self.saved.save(next, load);
         if let Some(message) = self.saved.message {
@@ -213,7 +205,7 @@ fn mask_email(word: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::collection_settings::tests::frame;
+    use super::super::collection_settings::tests::frame as click_frame;
     use super::*;
 
     pub(in crate::windows) fn mask(ctx: &Context) {
@@ -236,7 +228,7 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
         assert_eq!(settings.summary(), "2 enabled · 5 min");
-        assert!(!frame(None, |ui| settings.ui(ui)));
+        assert!(!click_frame(None, |ui| settings.ui(ui)));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         let defaults = settings.saved();
         assert!(defaults.codex && defaults.claude && !defaults.adaptive);
@@ -257,7 +249,10 @@ pub(super) mod tests {
         ];
         for (control, edit) in edits {
             let mut settings = Settings::open(root.path());
-            assert!(frame(Some(control), |ui| settings.ui(ui)), "{control}");
+            assert!(
+                click_frame(Some(control), |ui| settings.ui(ui)),
+                "{control}"
+            );
             edit(&mut expected);
             assert_eq!(saved(root.path()), expected, "{control}");
         }
@@ -283,7 +278,7 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("limits.json"), "{\"claude\":fal").unwrap();
         let mut settings = Settings::open(root.path());
-        assert!(frame(Some("Show Source"), |ui| settings.ui(ui)));
+        assert!(click_frame(Some("Show Source"), |ui| settings.ui(ui)));
         assert!(saved(root.path()).show_source);
         let kept = root.path().join("limits.unreadable-1.json");
         assert_eq!(std::fs::read(kept).unwrap(), b"{\"claude\":fal");
@@ -294,7 +289,7 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut settings = Settings::open(root.path());
         std::fs::create_dir(root.path().join("limits.json")).unwrap();
-        assert!(!frame(Some("Show Source"), |ui| settings.ui(ui)));
+        assert!(!click_frame(Some("Show Source"), |ui| settings.ui(ui)));
         assert!(!settings.saved().show_source);
         assert_eq!(settings.saved.message, Some("Could not save the settings."));
     }
