@@ -40,10 +40,8 @@ impl Chart {
         points.sort_by_key(|point| point.0);
         points.push(current);
         let cycle = window.reset.zip(window.length());
-        let (start, end) = cycle
-            .map_or((now - TimeDelta::days(DAYS as i64), now), |(at, length)| {
-                (at - length, at)
-            });
+        let cycle = cycle.and_then(|(at, length)| Some((at.checked_sub_signed(length)?, at)));
+        let (start, end) = cycle.unwrap_or((now - TimeDelta::days(DAYS as i64), now));
         let span = (end - start).num_seconds().max(1) as f32;
         let mut lines: Vec<Vec<[f32; 2]>> = Vec::new();
         let mut days = [None; DAYS];
@@ -125,6 +123,22 @@ pub(super) mod tests {
             .map(|(at, used, reset)| sample(at, 10_080, used, reset))
             .collect();
         quota
+    }
+
+    #[test]
+    fn a_reset_nobody_can_mean_is_left_out() {
+        let now = Utc::now();
+        let mut quota = weekly(now);
+        for reset in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+            let named = Window::named("Weekly".into(), None, Some(5.0), None, Some(reset));
+            let timed = Window::timed(300, 5.0, Some(reset));
+            assert!(named.reset.is_none() && timed.reset.is_none());
+            // Even such a value has a chart.
+            quota.windows[0].reset = Some(reset);
+            assert!(Chart::new(&quota, &quota.windows[0], now).is_some());
+        }
+        let soon = now + TimeDelta::days(400);
+        assert_eq!(Window::timed(300, 5.0, Some(soon)).reset, Some(soon));
     }
 
     #[test]

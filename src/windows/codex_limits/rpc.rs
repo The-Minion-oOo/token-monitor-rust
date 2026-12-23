@@ -1,5 +1,5 @@
 use super::history::Account;
-use crate::windows::{child_job::ChildJob, proxy};
+use crate::windows::{child_job::ChildJob, limit_readings::plausible, proxy};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -209,6 +209,7 @@ fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
             .as_i64()
             .and_then(|stamp| DateTime::from_timestamp(stamp, 0))
             .or_else(|| value.as_str()?.parse::<DateTime<Utc>>().ok())
+            .filter(plausible)
     });
     Some(Window {
         bucket,
@@ -614,6 +615,12 @@ mod tests {
         let error = b"{\"id\":1,\"result\":{}}\n{\"id\":3,\"result\":{\"account\":null}}\n{\"id\":2,\"error\":{}}\n";
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
         assert!(parse(&json!({"unrelated": true})).is_err());
+        // Milliseconds where the protocol has seconds.
+        let (windows, _) = parse(&json!({"rateLimits": {"primary": {
+            "usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_800_000_000_000_i64
+        }}}))
+        .unwrap();
+        assert_eq!((windows.len(), windows[0].reset), (1, None));
     }
 
     #[test]

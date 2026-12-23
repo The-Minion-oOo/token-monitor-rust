@@ -41,7 +41,9 @@ impl Reading {
             bucket: None,
             minutes,
             used: self.used_percentage,
-            reset: Some(DateTime::from_timestamp(self.resets_at, 0)?),
+            reset: Some(
+                DateTime::from_timestamp(self.resets_at, 0).filter(limit_readings::plausible)?,
+            ),
         })
     }
 }

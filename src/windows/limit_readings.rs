@@ -210,6 +210,12 @@ pub(super) struct Window {
     pub(super) reset: Option<DateTime<Utc>>,
 }
 
+/// Whether a provider can mean this reset. A wrong unit gives one that local time or a
+/// chart has no room for.
+pub(super) fn plausible(reset: &DateTime<Utc>) -> bool {
+    (2000..2100).contains(&reset.year())
+}
+
 impl Window {
     pub(super) fn timed(minutes: u32, used: f64, reset: Option<DateTime<Utc>>) -> Self {
         Self {
@@ -222,7 +228,7 @@ impl Window {
             extra: false,
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
-            reset,
+            reset: reset.filter(plausible),
         }
     }
 
@@ -255,7 +261,7 @@ impl Window {
             minutes: 0,
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
-            reset,
+            reset: reset.filter(plausible),
         }
     }
 

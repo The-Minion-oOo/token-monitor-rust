@@ -73,7 +73,8 @@ mod tests {
         let mut burn = BurnRate::default();
         for &(minute, used, reset) in readings {
             let at = DateTime::from_timestamp(1_800_000_000 + minute * 60, 0).unwrap();
-            let window = Window::timed(300, used, DateTime::from_timestamp(reset, 0));
+            let reset = DateTime::from_timestamp(1_800_000_000 + reset * 18_000, 0);
+            let window = Window::timed(300, used, reset);
             burn.record(at, &[window]);
         }
         burn.interval()
