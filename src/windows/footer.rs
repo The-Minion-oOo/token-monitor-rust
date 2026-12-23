@@ -120,7 +120,10 @@ impl Switcher {
         for ((part, corners), lit) in [left, right].into_iter().zip(sides).zip(lit) {
             let (fill, border, _) = colors(lit);
             let stroke = Stroke::new(1.0, border);
-            painter.rect(part, corners, fill, stroke, egui::StrokeKind::Inside);
+            // The arrow's border is the only line between the two.
+            let shape = part.with_max_x(part.right() + if part == left { 2.0 } else { 0.0 });
+            let painter = painter.with_clip_rect(part.intersect(painter.clip_rect()));
+            painter.rect(shape, corners, fill, stroke, egui::StrokeKind::Inside);
         }
         for (part, corners) in [&label, &arrow].into_iter().zip(sides) {
             if part.has_focus() {

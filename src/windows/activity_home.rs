@@ -242,7 +242,8 @@ fn draw_grid(
                     ui.scroll_with_delta(egui::vec2(delta, 0.0));
                 }
             }
-            let empty = Look::of(ui).overlay(0.03);
+            let look = Look::of(ui);
+            let (empty, month) = (look.overlay(0.03), look.line(0.5));
             let paint = ui.painter();
             let pointer = ui.input(|input| input.pointer.hover_pos());
             let clicked_at = layout
@@ -255,13 +256,13 @@ fn draw_grid(
                 if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
                     continue;
                 }
-                if day.date.day() == 1 {
+                if day.date.day() == 1 && left >= ui.clip_rect().left() {
                     paint.text(
                         egui::pos2(left, rect.top() + GRID_HEIGHT + 16.0),
                         egui::Align2::LEFT_BOTTOM,
                         language.short_month(day.date),
                         egui::FontId::proportional(9.0),
-                        palette.secondary,
+                        month,
                     );
                 }
                 let cell = Rect::from_min_size(
