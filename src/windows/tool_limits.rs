@@ -21,7 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider, Receiver as HubReceiver};
-use super::{BenchmarkEvent, emit_benchmark};
+use super::{BenchmarkEvent, appearance::Palette, emit_benchmark, usage_bar};
 use readings::{Amount, Reading, Snapshot};
 
 pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
@@ -78,6 +78,18 @@ struct Provider {
 impl Provider {
     const fn new(id: &'static str, label: &'static str, source: Source) -> Self {
         Self { id, label, source }
+    }
+
+    /// The Vendor Colors row for this provider.
+    fn vendor(&self) -> &'static str {
+        match self.source {
+            Source::Factory => "droid",
+            Source::ThirdParty(_) => "thirdparty",
+            _ => self
+                .id
+                .split_once('-')
+                .map_or(self.id, |(vendor, _)| vendor),
+        }
     }
 }
 
@@ -569,15 +581,21 @@ impl Limits {
     fn form(&mut self, ui: &mut Ui, checks_enabled: bool, hub: &mut HubReceiver, benchmark: bool) {
         let before = self.selected;
         ui.heading("Tool quotas");
-        egui::ComboBox::from_id_salt("tool-quota-provider")
-            .selected_text(PROVIDERS[self.selected].label)
-            .show_ui(ui, |ui| {
-                for (index, provider) in PROVIDERS.iter().enumerate() {
-                    ui.push_id(provider.id, |ui| {
-                        ui.selectable_value(&mut self.selected, index, provider.label);
-                    });
-                }
-            });
+        let color = Palette::workspace(ui).vendor(PROVIDERS[self.selected].vendor());
+        ui.horizontal(|ui| {
+            let size = egui::vec2(10.0, ui.spacing().interact_size.y);
+            let (mark, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.painter().circle_filled(mark.center(), 4.0, color);
+            egui::ComboBox::from_id_salt("tool-quota-provider")
+                .selected_text(PROVIDERS[self.selected].label)
+                .show_ui(ui, |ui| {
+                    for (index, provider) in PROVIDERS.iter().enumerate() {
+                        ui.push_id(provider.id, |ui| {
+                            ui.selectable_value(&mut self.selected, index, provider.label);
+                        });
+                    }
+                });
+        });
         if before != self.selected {
             self.close();
             self.third_party = third_party::Draft::default();
@@ -718,6 +736,7 @@ impl Limits {
                 display(
                     ui,
                     snapshot,
+                    color,
                     import_report,
                     hub,
                     benchmark.then_some(&mut cards),
@@ -1019,6 +1038,7 @@ fn ordered_rows(
 fn display(
     ui: &mut Ui,
     snapshot: &Snapshot,
+    color: egui::Color32,
     reset_in_utc: bool,
     hub: &mut HubReceiver,
     mut cards: Option<&mut Vec<String>>,
@@ -1065,9 +1085,9 @@ fn display(
         }
         match &row.amount {
             Amount::Used(used) => {
-                ui.add(
-                    egui::ProgressBar::new((*used / 100.0) as f32).text(format!("{used:.1}% used")),
-                );
+                // The text sits above the bar because a brand color can hide it.
+                ui.label(format!("{used:.1}% used"));
+                usage_bar(ui, *used, 100.0, color);
             }
             Amount::Unlimited => {
                 ui.label("Unlimited");

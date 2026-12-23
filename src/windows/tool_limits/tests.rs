@@ -474,3 +474,38 @@ fn replay_quota_fixture_batch() {
         start.elapsed().as_secs_f64() * 1000.0
     );
 }
+
+#[test]
+fn every_vendor_color_row_is_used() {
+    use crate::{usage::Tool, windows::theme};
+
+    let models = [
+        "baidu/ernie-5",
+        "grok-4",
+        "llama-4",
+        "command-r",
+        "mimo-v2",
+        "doubao-1.6",
+        "hunyuan-t1",
+        "nemotron-3",
+        "inkling-2",
+    ];
+    let mut used: Vec<_> = Tool::ALL.into_iter().map(Tool::id).collect();
+    used.extend(models.map(|model| theme::model_vendor(model).unwrap()));
+    for provider in PROVIDERS {
+        let vendor = provider.vendor();
+        assert_eq!(theme::VENDORS[theme::vendor_index(vendor)].0, vendor);
+        used.push(vendor);
+    }
+    let unused: Vec<_> = theme::VENDORS
+        .iter()
+        .map(|(id, ..)| *id)
+        .filter(|id| *id != "default" && !used.contains(id))
+        .collect();
+    assert_eq!(unused, Vec::<&str>::new());
+    let palette = Palette::for_dark(true);
+    assert_eq!(
+        palette.named_tool_color("new-tool"),
+        palette.vendor("default")
+    );
+}

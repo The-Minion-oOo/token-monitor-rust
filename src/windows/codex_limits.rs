@@ -426,7 +426,11 @@ impl Limits {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, benchmark: bool, hub: &mut super::hub_receiver::Receiver) {
-        let palette = Palette::workspace(ui);
+        let mut palette = Palette::workspace(ui);
+        palette.accent = palette.tool_color(match self.source {
+            Source::Codex => Tool::Codex,
+            Source::Claude => Tool::Claude,
+        });
         let now = Utc::now();
         let mut rows = Vec::new();
         let status = egui::ScrollArea::vertical().id_salt("quota-windows").show(ui, |ui| {

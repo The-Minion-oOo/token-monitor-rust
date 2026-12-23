@@ -2,7 +2,7 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE, UsageView,
     chrome::{Chrome, WindowMode},
     currency, dispatch, edge_dock, format_tokens, icon_pixels, profile_json,
-    settings_rows::{RELOADED, card, choices, hero, menu, note, surface, switch_row},
+    settings_rows::{card, choices, hero, menu, note, surface, switch_row},
     surface::Rect,
 };
 use crate::edge_geometry::Edge;
@@ -270,19 +270,21 @@ impl Settings {
             return true;
         }
         let unreadable = &mut self.presence_unreadable;
-        let saved = profile_json::replace(
+        let result = profile_json::save(
             &self.presence_path,
             &presence,
             unreadable,
             profile_json::read,
         );
-        let Ok(current) = saved else {
+        let Ok(saved) = result else {
             self.presence_message = Some("Could not save the tray icon settings.");
             return false;
         };
-        self.presence_message = current.is_some().then_some(RELOADED);
-        self.presence = current.map_or(presence, Presence::normalized);
-        current.is_none()
+        let (loaded, message) = saved.outcome();
+        let written = loaded.is_none();
+        self.presence_message = message;
+        self.presence = loaded.map_or(presence, Presence::normalized);
+        written
     }
 
     fn label(&self) -> &'static str {
@@ -339,14 +341,16 @@ impl Settings {
     }
 
     fn save(&mut self, layout: Layout) -> bool {
-        let saved = profile_json::replace(&self.path, &layout, &mut self.unreadable, read_layout);
-        let Ok(current) = saved else {
+        let result = profile_json::save(&self.path, &layout, &mut self.unreadable, read_layout);
+        let Ok(saved) = result else {
             self.message = Some("Could not save the tray layout.");
             return false;
         };
-        self.message = current.is_some().then_some(RELOADED);
-        self.saved = current.unwrap_or(layout);
-        current.is_none()
+        let (loaded, message) = saved.outcome();
+        let written = loaded.is_none();
+        self.message = message;
+        self.saved = loaded.unwrap_or(layout);
+        written
     }
 
     fn apply_display(&mut self, layout: Layout) -> bool {
@@ -1149,7 +1153,9 @@ mod tests {
         assert!(settings.message.is_some() && settings.presence_message.is_some());
         assert!(!settings.apply_display(Layout::default()));
         assert!(settings.save_presence(Presence::default()));
-        assert_eq!((settings.message, settings.presence_message), (None, None));
+        for message in [settings.message, settings.presence_message] {
+            assert!(message.unwrap().contains("was kept"));
+        }
         let reopened = Settings::open(root.path());
         assert_eq!((reopened.message, reopened.presence_message), (None, None));
         for name in ["tray-layout", "tray-presence"] {

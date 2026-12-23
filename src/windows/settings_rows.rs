@@ -30,9 +30,6 @@ fn frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Shown when an unreadable settings file turned out to be readable after all.
-pub(super) const RELOADED: &str = "Loaded the saved settings. Choose again.";
-
 /// The title card of an optional surface. The introduction moves to the help
 /// mark while the surface is on.
 pub(super) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {

@@ -1,20 +1,28 @@
 # Windows appearance and tool rows
 
-Open **Settings → Appearance** to choose Dark, Light, or Follow Windows. Dark is the default. Text size can be Standard, Larger, or Largest. The larger sizes scale the interface text and usage details.
+Open **Settings → Appearance** to choose Follow system, Light, Dark, or Classic. Follow system is the default for a new profile and for an existing profile with no saved theme, as in Javis. A saved theme stays as it was. Text size can be Standard, Larger, or Largest. The larger sizes scale the interface text and usage details. Zoom is saved separately.
+
+**Custom colors and theme code** changes the background, text, muted text, accent, and chart colors. Each swatch opens a picker with a HEX field. The arrow button beside a changed color restores the preset, and the one beside **Interface Theme** restores all five. Follow system keeps separate changes for Light and Dark. Copy a theme code to share the five colors, or paste a Javis code to apply it.
+
+**Vendor Colors** changes the color used for each tool, model vendor, and quota provider. Charts use one color for each vendor, as in Javis, so two models from the same vendor share a color. Tools that Rust doesn't recognize use **Other tools**. On the Limits pages, the bars and the mark beside the selected provider use the same colors. Javis also lists Moonshot. I left it out because Rust has no Moonshot limits, and Moonshot models already use the Kimi color.
+
+Changes save as soon as you make them. The window previews a slider or color while you drag and saves when you let go. Arrow keys work the same way. Zoom changes when you let go. A typed percentage applies when you press Enter or leave the field.
+
+If Rust can't read the saved settings, it leaves the file in place. The next change tries the file again. A damaged file is kept beside the new one as `appearance.unreadable-1.json`.
 
 On Windows 11, manual Light also sets a matching title bar. Earlier builds use the native window theme. [Windows title bar support](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
 
-Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Home and Dashboard usage summaries. Click **Save appearance** to apply and retain the choices. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
+Under **Tool rows**, use the checkboxes and Up or Down buttons to choose the order and visibility in Home and Dashboard usage summaries. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
 
 Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, Projects, and Sessions. Click any detail count or press Enter or Space to switch the detail counts back to exact numbers for the current run. [Comparison](WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
 
-![Current Appearance section with Light and Largest saved.](assets/windows-settings-appearance.jpg)
+![Earlier Appearance section with Light and Largest saved.](assets/windows-settings-appearance.jpg)
 
 [Original test capture](assets/windows-appearance.jpg)
 
 ## Compare with Javis
 
-I tested Light, Largest text, and saved tool order and visibility in Javis v0.108.0 and Rust. Javis also has custom theme and vendor colors. Rust uses its existing palette for Dark and an equivalent light palette with the same layout. Javis applies tool order and visibility to its Tools list. Rust applies the choices to the per-tool rows in its usage summaries. [Javis appearance and tool settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md#widget-gui)
+I tested Light, Largest text, and saved tool order and visibility in Javis v0.108.0 and Rust. Javis applies tool order and visibility to its Tools list. Rust applies the choices to the per-tool rows in its usage summaries. [Javis appearance and tool settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md#widget-gui)
 
 Both apps kept 400 tokens in the full Today total when I hid Codex from the tool rows. The Rust replay checked both rows hidden and confirmed that the export and Hub still included 140 Codex tokens and 260 Claude Code tokens. I saved Light, Largest, and Claude Code first through Windows Settings in the original capture, then checked the order in Home and Dashboard. [Focused replay data](../benchmarks/windows_appearance_results.json)
 
@@ -28,7 +36,7 @@ foreach ($engine in 'electron', 'rust') {
 
 ## Code cleanup
 
-I scanned the 27 Rust source files already in the build. Home layout and Appearance now share the controls for showing and moving rows. The window, charts, and calendar use the same two palettes. Appearance uses the existing local settings writer and leaves collection on its existing path.
+I scanned the 27 Rust source files already in the build. Home layout and Appearance now share the controls for showing and moving rows. The window, charts, calendar, Floating Bubble, and Edge Dock use the same palette. Appearance uses the existing local settings writer and leaves collection on its existing path.
 
 ## Large Windows replay
 

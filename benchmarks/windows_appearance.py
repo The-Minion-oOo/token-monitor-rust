@@ -37,7 +37,8 @@ def rust_render(process, events, tools, *, dark, size, zoom=None):
         _, event = item
         if event['event'] == 'appearance':
             last = event
-            if ((event['total'], event['tools'], event['dark'], event['text_size']) == (400, tools, dark, size)
+            if ((event['total'], event['tools'], event['text_size']) == (400, tools, size)
+                    and (dark is None or event['dark'] == dark)
                     and (zoom is None or event.get('zoom') == zoom)):
                 return event
     raise TimeoutError(f'Expected {tools} in the Windows usage summary. Last render: {last}')
@@ -72,7 +73,8 @@ def check_rust(root, env, command, port, secret, check_zoom=False):
             return result
         return run_app(root, env, command, collect, True)
 
-    standard = launch(['codex', 'claude'], dark=True, size='standard')
+    # The default follows Windows, so either theme is correct here.
+    standard = launch(['codex', 'claude'], dark=None, size='standard')
     preference = {'theme': 'light', 'textSize': 'largest',
                   'toolRows': {'order': ['claude', 'codex'], 'hidden': [False, False]}}
     zoom = 125 if check_zoom else 100
@@ -88,7 +90,7 @@ def check_rust(root, env, command, port, secret, check_zoom=False):
     profile.write_text(json.dumps(preference), encoding='utf-8')
     hidden_both = launch([], dark=False, size='largest', zoom=zoom)
     profile.write_text(json.dumps({'theme': 'dark', 'toolRows': {'order': ['claude', 'claude']}}), encoding='utf-8')
-    assert launch(['codex', 'claude'], dark=True, size='standard') == standard
+    assert launch(['codex', 'claude'], dark=None, size='standard') == standard
     return {'default': standard, 'reordered': reordered, 'sameAfterRestart': True,
             'hiddenCodex': hidden_codex, 'hiddenBoth': hidden_both, 'invalidOrderUsesDefaults': True}
 

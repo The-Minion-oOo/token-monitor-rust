@@ -1,8 +1,6 @@
 use super::{Content, Event, ICON_SIZE, Layout, Position, Readout, Trigger, dimensions, placement};
 use crate::windows::{
-    BenchmarkEvent,
-    appearance::Palette,
-    emit_benchmark,
+    BenchmarkEvent, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
         paint, popup_message, px, rect, select_display, text,
@@ -497,7 +495,7 @@ unsafe extern "system" fn window_proc(
 }
 
 fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &str, data: &Readout) {
-    let palette = Palette::for_dark(data.dark);
+    let palette = data.palette;
     let scale = |size| px(size, dpi);
     let bounds = Rect {
         x: 0,

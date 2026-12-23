@@ -69,6 +69,11 @@ impl Navigation {
         self.scroll_to = self.section;
     }
 
+    pub(super) fn open_appearance(&mut self) {
+        self.section = Some(Section::Appearance);
+        self.scroll_to = self.section;
+    }
+
     pub(super) fn open_window(&mut self, window: WindowSection) {
         self.window = window;
         self.section = Some(Section::Window);
@@ -103,6 +108,7 @@ impl TrayApp {
         let previous = self.settings.section;
         let scroll_to = self.settings.scroll_to.take();
         let count = format!("{} views shown", self.workspace_views.visible().count());
+        let theme = self.appearance.summary(language);
         let sections = [
             (
                 Section::General,
@@ -118,7 +124,7 @@ impl TrayApp {
             (
                 Section::Appearance,
                 language.text(Text::Appearance),
-                self.appearance.theme_name(language),
+                theme.as_str(),
             ),
             (
                 Section::Collection,
@@ -225,7 +231,7 @@ impl TrayApp {
                                             sw: bottom,
                                             se: bottom,
                                         },
-                                        palette.panel_fill(if expanded { 140 } else { 89 }),
+                                        palette.surface_fill(if expanded { 140 } else { 89 }),
                                     ),
                                 );
                             }

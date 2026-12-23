@@ -439,7 +439,7 @@ impl Layout {
 }
 
 struct Painted {
-    dark: bool,
+    palette: Palette,
     color: Coloring,
     picked: Option<usize>,
     mesh: Arc<egui::Mesh>,
@@ -539,15 +539,15 @@ impl View {
             .and_then(|pos| layout.hit(pos, scene, self.picked));
         self.picked = picked;
 
-        let dark = ui.visuals().dark_mode;
+        let dark = palette.dark;
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         paint_deck(&painter, &layout.projection, picked, palette, dark);
         if layout.painted.as_ref().is_none_or(|paint| {
-            paint.dark != dark || paint.color != self.coloring || paint.picked != picked
+            paint.palette != palette || paint.color != self.coloring || paint.picked != picked
         }) {
             let mesh = paint_towers(layout, scene, picked, self.coloring, palette, dark);
             layout.painted = Some(Painted {
-                dark,
+                palette,
                 color: self.coloring,
                 picked,
                 mesh: Arc::new(mesh),
@@ -1068,19 +1068,12 @@ fn paint_deck(
         ] {
             painter.add(egui::Shape::convex_polygon(
                 strip.to_vec(),
-                HEAT[2].gamma_multiply(0.12),
+                palette.heat[2].gamma_multiply(0.12),
                 Stroke::NONE,
             ));
         }
     }
 }
-
-const HEAT: [Color32; 4] = [
-    Color32::from_rgb(90, 170, 255),
-    Color32::from_rgb(120, 190, 255),
-    Color32::from_rgb(150, 210, 255),
-    Color32::from_rgb(180, 230, 255),
-];
 
 const CRYSTAL_OPACITY: [[f32; 6]; 4] = [
     [0.48, 0.30, 0.32, 0.14, 0.20, 0.08],
@@ -1141,7 +1134,7 @@ fn paint_towers(
         let day = &scene.towers[tower.index];
         let level = day.level.clamp(1, 4);
         let tool = (coloring == Coloring::Tool).then_some(day.tool).flatten();
-        let base = tool.map_or(HEAT[level - 1], |tool| {
+        let base = tool.map_or(palette.heat[level - 1], |tool| {
             palette
                 .tool_color(tool)
                 .lerp_to_gamma(Color32::WHITE, [0.0, 0.0, 0.06, 0.16][level - 1])

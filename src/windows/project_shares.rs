@@ -1,9 +1,8 @@
 use super::{appearance::Palette, model_settings};
-use crate::{desktop_locale, profile_json, projects::Project, usage::Tool};
+use crate::{desktop_locale, profile_json, projects::Project};
 use eframe::egui::{self, Color32, Ui};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -146,29 +145,11 @@ impl<'a> Share<'a> {
         aliases: &'a model_settings::Aliases,
         palette: Palette,
     ) -> Self {
-        let provider = model.to_ascii_lowercase();
-        let openai_reasoning = matches!(provider.split('-').next(), Some("o1" | "o3" | "o4"));
-        let color = if ["claude", "anthropic", "sonnet", "opus", "haiku"]
-            .iter()
-            .any(|name| provider.contains(name))
-        {
-            palette.tool_color(Tool::Claude)
-        } else if openai_reasoning
-            || ["gpt", "openai", "codex"]
-                .iter()
-                .any(|name| provider.contains(name))
-        {
-            palette.tool_color(Tool::Codex)
-        } else {
-            let mut hash = DefaultHasher::new();
-            model.hash(&mut hash);
-            palette.model_colors[(hash.finish() % palette.model_colors.len() as u64) as usize]
-        };
         Self {
             label: model_settings::label(aliases, model),
             source: Some(model),
             tokens,
-            color,
+            color: palette.model_color(model),
         }
     }
 }

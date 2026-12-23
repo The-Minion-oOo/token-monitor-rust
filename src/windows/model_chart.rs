@@ -44,8 +44,10 @@ fn counts<'a>(day: &ChartDay, models: Option<&'a DailyModels>) -> Counts<'a> {
     counts
 }
 
+/// Models with their own segment. The rest share Other.
+const NAMED_MODELS: usize = 4;
+
 pub(super) struct ModelChart<'a> {
-    report: Option<&'a ModelTrends>,
     pub(super) legend: Vec<(&'a str, Color32)>,
     parts: Vec<Vec<u128>>,
     daily: Vec<Counts<'a>>,
@@ -58,7 +60,7 @@ impl<'a> ModelChart<'a> {
             .iter()
             .map(|day| counts(day, report.days.get(&day.date)))
             .collect();
-        Self::from_daily(daily, Some(report), palette, Vec::new())
+        Self::from_daily(daily, palette, Vec::new())
     }
 
     pub(super) fn from_series(
@@ -66,7 +68,7 @@ impl<'a> ModelChart<'a> {
         palette: Palette,
         incomplete: Vec<bool>,
     ) -> Self {
-        Self::from_daily(daily, None, palette, incomplete)
+        Self::from_daily(daily, palette, incomplete)
     }
 
     pub(super) fn from_tool_series(
@@ -77,17 +79,7 @@ impl<'a> ModelChart<'a> {
         let labels: BTreeSet<_> = daily.iter().flat_map(|day| day.keys().copied()).collect();
         let legend: Vec<_> = labels
             .into_iter()
-            .enumerate()
-            .map(|(index, name)| {
-                let color = Tool::ALL
-                    .into_iter()
-                    .find(|tool| tool.name() == name)
-                    .map_or_else(
-                        || palette.model_colors[index % palette.model_colors.len()],
-                        |tool| palette.tool_color(tool),
-                    );
-                (name, color)
-            })
+            .map(|name| (name, palette.named_tool_color(name)))
             .collect();
         let parts = daily
             .iter()
@@ -99,7 +91,6 @@ impl<'a> ModelChart<'a> {
             })
             .collect();
         Self {
-            report: None,
             legend,
             parts,
             daily,
@@ -123,15 +114,10 @@ impl<'a> ModelChart<'a> {
             .iter()
             .map(|day| day.contains_key(UNAVAILABLE) && !models.contains(UNAVAILABLE))
             .collect();
-        Self::from_daily(daily, self.report, palette, incomplete)
+        Self::from_daily(daily, palette, incomplete)
     }
 
-    fn from_daily(
-        daily: Vec<Counts<'a>>,
-        report: Option<&'a ModelTrends>,
-        palette: Palette,
-        incomplete: Vec<bool>,
-    ) -> Self {
+    fn from_daily(daily: Vec<Counts<'a>>, palette: Palette, incomplete: Vec<bool>) -> Self {
         let mut totals = Counts::new();
         for day in &daily {
             for (&model, &tokens) in day {
@@ -147,32 +133,11 @@ impl<'a> ModelChart<'a> {
         let named: Vec<_> = ranked
             .into_iter()
             .map(|(_, name)| name)
-            .take(palette.model_colors.len())
+            .take(NAMED_MODELS)
             .collect();
-        let mut variants = BTreeMap::<Tool, i32>::new();
         let mut legend: Vec<_> = named
             .iter()
-            .copied()
-            .zip(palette.model_colors)
-            .map(|(name, fallback)| {
-                let source = report
-                    .into_iter()
-                    .flat_map(|report| report.days.values())
-                    .find_map(|day| {
-                        day.iter()
-                            .find(|(_, models)| models.contains_key(name))
-                            .map(|(tool, _)| *tool)
-                    });
-                let color = source.map_or(fallback, |tool| {
-                    let count = variants.entry(tool).or_default();
-                    let color = palette
-                        .tool_color(tool)
-                        .gamma_multiply(0.78_f32.powi(*count));
-                    *count += 1;
-                    color
-                });
-                (name, color)
-            })
+            .map(|&name| (name, palette.model_color(name)))
             .collect();
         if totals
             .keys()
@@ -202,7 +167,6 @@ impl<'a> ModelChart<'a> {
             })
             .collect();
         Self {
-            report,
             legend,
             parts,
             daily,
@@ -269,14 +233,14 @@ mod tests {
                 tokens: Some(crate::usage::core_counts(40, 0)),
             }],
             &report,
-            Palette::DARK,
+            Palette::for_dark(true),
         );
         assert!(!chart.incomplete_on_day(0));
-        let filtered = chart.filtered(&["gpt".to_owned()].into(), Palette::DARK);
+        let filtered = chart.filtered(&["gpt".to_owned()].into(), Palette::for_dark(true));
         assert!(filtered.incomplete_on_day(0));
         let both = chart.filtered(
             &["gpt".to_owned(), UNAVAILABLE.to_owned()].into(),
-            Palette::DARK,
+            Palette::for_dark(true),
         );
         assert!(!both.incomplete_on_day(0));
     }
@@ -308,7 +272,7 @@ mod tests {
                 tokens: Some(crate::usage::core_counts(216, 0)),
             }],
             &report,
-            Palette::DARK,
+            Palette::for_dark(true),
         );
         let stack: Vec<_> = chart
             .segments(0)

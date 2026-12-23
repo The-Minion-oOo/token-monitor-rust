@@ -60,7 +60,7 @@ impl TokenPart {
             Self::CacheRead => rgb(183, 234, 212),
             Self::CacheWrite => rgb(179, 148, 244),
             Self::Output if standalone => rgb(244, 160, 115),
-            Self::Output => palette.claude,
+            Self::Output => palette.warning,
             Self::Unclassified => palette.secondary.gamma_multiply(0.6),
         }
     }
@@ -148,7 +148,7 @@ impl Ribbon {
 
     pub(super) fn draw(&self, ui: &mut Ui, palette: Palette) {
         let language = desktop_locale::language(ui);
-        let dark = ui.visuals().dark_mode;
+        let dark = palette.dark;
         if !self.slices.is_empty() || (!self.standalone && self.parts.is_some()) {
             let height = if self.standalone { 6.5 } else { 6.0 };
             let (rect, _) = ui.allocate_exact_size(

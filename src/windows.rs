@@ -12,6 +12,7 @@ pub(crate) mod child_job;
 mod chrome;
 mod codex_limits;
 mod collection_settings;
+mod color_picker;
 mod currency;
 mod dashboard;
 mod dashboard_attribution;
@@ -52,6 +53,7 @@ mod startup;
 mod subscriptions;
 mod support_report;
 mod surface;
+mod theme;
 mod tool_limits;
 mod tools_usage;
 mod top_ups;
@@ -114,6 +116,7 @@ enum Action {
     SettingsGeneral,
     SettingsTray,
     SettingsWindow(settings::WindowSection),
+    SettingsAppearance(Option<bool>),
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
@@ -496,6 +499,9 @@ fn listen_for_benchmark(sender: Sender<Action>, ctx: Context) {
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
                 "settings-bubble" => Action::SettingsWindow(settings::WindowSection::Bubble),
+                "settings-appearance" => Action::SettingsAppearance(None),
+                "settings-appearance-colors" => Action::SettingsAppearance(Some(false)),
+                "settings-appearance-vendors" => Action::SettingsAppearance(Some(true)),
                 "support-report" => Action::SupportReport,
                 "sessions" => Action::Sessions,
                 "inspect-session-activity" => Action::InspectSessionActivity,
@@ -4080,6 +4086,7 @@ impl eframe::App for TrayApp {
     }
 
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.appearance.poll(ctx);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         if let Some(presentation) = self.chrome.sync(
@@ -4414,9 +4421,16 @@ impl eframe::App for TrayApp {
                 Action::Settings
                 | Action::SettingsGeneral
                 | Action::SettingsTray
+                | Action::SettingsAppearance(_)
                 | Action::SettingsWindow(_) => {
                     if let Action::SettingsWindow(section) = action {
                         self.settings.open_window(section);
+                    }
+                    if let Action::SettingsAppearance(colors) = action {
+                        self.settings.open_appearance();
+                        if let Some(vendors) = colors {
+                            self.appearance.show_colors(vendors);
+                        }
                     }
                     if matches!(action, Action::SettingsGeneral) {
                         self.settings.open_general();
@@ -5929,7 +5943,7 @@ fn daily_bars(ui: &mut Ui, days: &[ChartDay], peak: u128, mode: BarMode<'_>) {
                         top = bottom;
                     }
                 } else {
-                    painter.rect_filled(bar, 2.0, palette.accent);
+                    painter.rect_filled(bar, 2.0, palette.chart_bar);
                 }
             }
             None => {
@@ -6309,7 +6323,6 @@ mod tests {
                 let viewport =
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
                 let ctx = Context::default();
-                Palette::configure(&ctx);
                 ctx.set_theme(match theme {
                     egui::Theme::Light => egui::ThemePreference::Light,
                     egui::Theme::Dark => egui::ThemePreference::Dark,

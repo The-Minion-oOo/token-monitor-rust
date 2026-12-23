@@ -297,7 +297,7 @@ Language is under General on Windows. The compact replay checks the same seven c
 
 ### Saved Windows zoom
 
-Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays separate. **Reset zoom** returns the zoom draft to 100%. **Ctrl + +**, **Ctrl + -**, and **Ctrl + 0** change the saved zoom from the main window. Imported profiles keep the zoom they recorded.
+Open **Settings → Appearance** to set zoom from 70% to 160%. Text size stays separate. The reset button beside **Zoom** returns it to 100%. **Ctrl + +**, **Ctrl + -**, and **Ctrl + 0** change the saved zoom from the main window. Imported profiles keep the zoom they recorded.
 
 I replayed the Windows Appearance settings with generated Codex and Claude Code usage. Javis v0.109.0 and Rust both reopened at 125% zoom with Largest text and 400 Today tokens. The Javis renderer reported a device scale of 1.25 at 100% Windows scaling. The Rust layout test checked the date controls at the logical width of a 340-pixel window with Largest text and 160% zoom. The zoom shortcuts leave the recorded key combination available while the shortcut recorder is open. Native drag, mixed-DPI interaction, and updated captures remain open. [Appearance replay](../benchmarks/windows_appearance.py) · [Profile import replay](../benchmarks/desktop_import_replay.py)
 
@@ -467,7 +467,7 @@ Rust’s egui scroll-area test moved the viewport by one row when a prompt appea
 
 ## Compact detail token counts
 
-Open **Settings → Appearance**, turn on **Compact detail tokens**, and choose **Save appearance**. This changes token counts in Tools, Models, Projects, and Sessions. Click a count or press Enter or Space on it to switch the visible detail counts together. The app starts in compact mode next time if the setting is still on.
+Open **Settings → Appearance**, and turn on **Compact detail tokens**. This changes token counts in Tools, Models, Projects, and Sessions. Click a count or press Enter or Space on it to switch the visible detail counts together. The app starts in compact mode next time if the setting is still on.
 
 Javis v0.109.0 and Rust used the same K/M/B rounding on nine generated values. I also compared ten values using Simplified and Traditional Chinese, Japanese, Korean, and the K/M/B fallback in Spanish. The checks included 1,150 → 1.1K, 1,250 → 1.3K, and 999,950 → 1M. The Rust session tests checked both source and retained rows. Clicking the count switched the numbers while the title and lower row still opened the session.
 
@@ -1209,7 +1209,7 @@ For the fallback check, both apps started with the same saved PNG, 290 Today tok
 
 I compared Rust and Javis v0.109.0 in 760 × 760 windows at 100% scaling. Both used the same 290 Today tokens, synthetic background image, 28% image opacity, and 70% Transparent glass.
 
-The background now shows through the collapsed rows and the expanded Appearance section. Rust uses one tint behind each section, at 35% when collapsed and 55% when expanded. Tab focused Appearance and Space opened it while focus stayed on the heading.
+The background now shows through the collapsed rows and the expanded Appearance section. Rust uses the panel color behind each section, at 35% when collapsed and 55% when expanded. Tab focused Appearance and Space opened it while focus stayed on the heading.
 
 | Theme | Rust | Javis |
 | --- | --- | --- |
@@ -1420,3 +1420,21 @@ One test fills the app state with private-looking values and checks that none re
 ```powershell
 python benchmarks/windows_support_report.py --exe target/debug/token-monitor-rust.exe --scanner path/to/tokscale.exe
 ```
+
+## Windows Appearance presets and colors
+
+I compared the Appearance code in Javis v0.108.0 with Rust. Rust now uses the same four theme choices, preset values, vendor colors, and theme code format. Its wording for these controls comes from Javis in all seven display languages.
+
+| Preset | Accent | Chart | Background | Text | Muted text |
+| --- | --- | --- | --- | --- | --- |
+| Light | `#1F1E1C` | `#73BDF5` | `#FFFFFF` | `#1F1E1C` | `#54524E` |
+| Dark | `#ECEBE8` | `#73BDF5` | `#121212` | `#ECEBE8` | `#A3A19F` |
+| Classic | `#B7EAD4` | `#73BDF5` | `#303438` | `#EEF5FB` | `#A3ADBB` |
+
+Follow system uses Light or Dark with its own saved changes. If Windows reports no theme, Rust uses the manual palette, which starts as Classic. A saved color must be `#` and six HEX digits. Rust ignores invalid colors and unknown names. A manual palette that matches a preset selects that preset.
+
+`TM1` theme codes leave out the default chart color. `TM2` codes include a custom one. Both apps accept the same codes. Vendor colors stay in the profile. The list matches Javis except for Moonshot, which has no use in Rust yet.
+
+Rust keeps its **Tool rows** controls in this section. Interface and display fonts, the live token rate, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
+
+Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks and matched captures remain open. The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.

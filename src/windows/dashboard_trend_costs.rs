@@ -437,10 +437,7 @@ fn series_color(palette: Palette, name: &str, models: Option<&ModelChart<'_>>) -
             .find_map(|(model, color)| (*model == name).then_some(*color))
             .unwrap_or(palette.secondary);
     }
-    Tool::ALL
-        .into_iter()
-        .find(|tool| tool.name() == name)
-        .map_or(palette.secondary, |tool| palette.tool_color(tool))
+    palette.named_tool_color(name)
 }
 
 fn price_chart(
