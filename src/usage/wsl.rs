@@ -14,6 +14,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::w;
 
+use super::claude_activity::local_directory;
 use super::{CREATE_NO_WINDOW, Tool};
 use crate::history::Claim;
 use crate::transcripts::ordinary;
@@ -546,7 +547,7 @@ fn safe_ancestors(path: &Path) -> bool {
     true
 }
 
-fn distribution_name(path: &Path) -> Option<&str> {
+pub(super) fn distribution_name(path: &Path) -> Option<&str> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
@@ -575,6 +576,26 @@ impl RunningDistributions {
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(requested))
         })
+    }
+
+    /// Whether a folder is on this PC, so opening it can't wait for a network share.
+    pub(super) fn holds(&self, folder: &Path) -> bool {
+        if distribution_name(folder).is_some() {
+            self.reaches(folder)
+        } else {
+            local_directory(folder) == Some(true)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(names: &[&str]) -> Self {
+        Self(
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+                .into(),
+        )
     }
 }
 

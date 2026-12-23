@@ -179,6 +179,8 @@ pub struct TitleCache {
     codex: CodexTitles,
     home: HomeWalk,
     folders: BTreeMap<(Tool, String), (Transcript, Option<String>)>,
+    /// Sessions that had no transcript when their folder was looked for.
+    without_transcript: BTreeSet<(Tool, String)>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -659,15 +661,23 @@ impl TitleCache {
                 .sources
                 .insert(key.clone(), SessionSource::default());
         }
-        if !catalog.sources.is_empty() {
+        // Looking through every folder again is only worth it for a session not seen before.
+        let mut keys = catalog.sources.keys();
+        if keys.any(|key| !self.without_transcript.contains(key)) {
             let tools: BTreeSet<_> = catalog.sources.keys().map(|(tool, _)| *tool).collect();
             let roots = roots().filter(|(tool, _)| tools.contains(tool));
             self.scan_roots(roots, &mut catalog, Walk::Locate, cancelled);
             dsh::add_sources(config, &mut catalog.sources, cancelled);
+            if cancelled() {
+                return Vec::new();
+            }
         }
         for (key, source) in catalog.sources {
-            if let Some(transcript) = source.transcript
-                && !cancelled()
+            let Some(transcript) = source.transcript else {
+                self.without_transcript.insert(key);
+                continue;
+            };
+            if !cancelled()
                 && let Ok(folder) = working_folder(&transcript)
             {
                 self.folders.insert(key, (transcript, folder));

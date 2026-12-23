@@ -1,7 +1,8 @@
 //! Finds the project a folder belongs to, so every folder name a tool records for it is one project.
 
-use super::wsl::RunningDistributions;
+use super::wsl::{RunningDistributions, distribution_name};
 use super::{Config, Report, Tool, agent_sources::AgentRoots, session_source_roots};
+use crate::history::PROJECT_ROOTS_FILE;
 use crate::profile_json;
 use crate::transcripts::TitleCache;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +26,9 @@ pub(super) struct Project {
 pub(super) struct ProjectRoots {
     file: PathBuf,
     /// Oldest first.
-    remembered: Option<Vec<(String, String)>>,
+    links: Vec<(String, String)>,
+    /// Until the file has been read, its links could still be lost by writing.
+    loaded: bool,
     unsaved: bool,
     projects: BTreeMap<String, Arc<Project>>,
 }
@@ -33,38 +36,47 @@ pub(super) struct ProjectRoots {
 impl ProjectRoots {
     pub(super) fn new(config: &Config) -> Self {
         Self {
-            file: config.state_root().join("project-roots.json"),
+            file: config.state_root().join(PROJECT_ROOTS_FILE),
             ..Self::default()
         }
     }
 
-    fn remembered(&mut self) -> &mut Vec<(String, String)> {
-        self.remembered
-            .get_or_insert_with(|| profile_json::read(&self.file).unwrap_or_default())
+    /// A damaged file is kept beside its replacement. After any other error the file stays as it
+    /// is, and the next scan tries again.
+    fn load(&mut self) {
+        if !self.loaded
+            && let Ok(saved) = profile_json::recover(&self.file, profile_json::read)
+        {
+            self.loaded = true;
+            let found = std::mem::replace(&mut self.links, saved.unwrap_or_default());
+            for (key, root) in found {
+                self.remember(key, root);
+            }
+        }
     }
 
     fn remember(&mut self, key: String, root: String) {
         let link = (key, root);
-        let links = self.remembered();
-        if !links.contains(&link) {
-            links.retain(|(key, _)| *key != link.0);
-            links.push(link);
-            links.drain(..links.len().saturating_sub(MAX_REMEMBERED));
+        if !self.links.contains(&link) {
+            self.links.retain(|(key, _)| *key != link.0);
+            self.links.push(link);
+            let extra = self.links.len().saturating_sub(MAX_REMEMBERED);
+            self.links.drain(..extra);
             self.unsaved = true;
         }
-        // A failed write is tried again when a worktree is next resolved.
-        if self.unsaved {
-            self.unsaved = profile_json::write(&self.file, &self.remembered).is_err();
+    }
+
+    /// A failed write is tried again after the next scan.
+    fn save(&mut self) {
+        if self.unsaved && self.loaded {
+            self.unsaved = profile_json::write(&self.file, &self.links).is_err();
         }
     }
 
     fn project(&mut self, path: &str, running: &RunningDistributions) -> Option<Arc<Project>> {
         let (mut path, mut key) = spell(path)?;
         let folder = Path::new(&path);
-        let root = (folder.is_absolute() && running.reaches(folder))
-            .then(|| repository(folder))
-            .flatten();
-        let moved = match root {
+        let moved = match repository(folder, |dir| running.holds(dir)) {
             Some(root) if root == folder => None,
             Some(root) => {
                 let root = root.to_str()?.to_owned();
@@ -72,7 +84,7 @@ impl ProjectRoots {
                 Some(root)
             }
             None => self
-                .remembered()
+                .links
                 .iter()
                 .find_map(|(from, root)| (*from == key).then(|| root.clone())),
         };
@@ -91,7 +103,7 @@ impl ProjectRoots {
     }
 }
 
-/// The folder with one spelling, and the same folder as a key that ignores case on Windows.
+/// The folder with one spelling, and the same folder as a key. Case matters only in Linux folders.
 fn spell(path: &str) -> Option<(String, String)> {
     let path = path.trim().replace('\\', "/");
     let windows = matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
@@ -103,7 +115,10 @@ fn spell(path: &str) -> Option<(String, String)> {
         path.trim_end_matches('/')
     };
     (!path.is_empty() && !path.chars().any(char::is_control)).then(|| {
-        let key = if windows {
+        let key = if let Some(name) = distribution_name(Path::new(path)) {
+            let folder = path.splitn(5, '/').nth(4).unwrap_or_default();
+            format!("//wsl.localhost/{}/{folder}", name.to_lowercase())
+        } else if windows {
             path.to_lowercase()
         } else {
             path.to_owned()
@@ -113,7 +128,11 @@ fn spell(path: &str) -> Option<(String, String)> {
 }
 
 /// The repository a linked worktree came from, or the folder itself. None if the files cannot say.
-fn repository(folder: &Path) -> Option<PathBuf> {
+/// `holds` tells which folders can be opened, since a worktree can point anywhere.
+fn repository(folder: &Path, holds: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    if !holds(folder) {
+        return None;
+    }
     let git = folder.join(".git");
     if !fs::symlink_metadata(&git).ok()?.is_file() {
         return Some(folder.to_owned());
@@ -127,17 +146,24 @@ fn repository(folder: &Path) -> Option<PathBuf> {
     else {
         return Some(folder.to_owned());
     };
-    let git = folder.join(link);
+    let git = std::path::absolute(folder.join(link)).ok()?;
+    if !holds(&git) {
+        return None;
+    }
     // A submodule has no such file and stays its own project.
     let common = read_link(&git.join("commondir"))?;
     let common = std::path::absolute(git.join(common.trim())).ok()?;
-    if common.file_name().is_some_and(|name| name == ".git") {
+    // The project is the folder around `.git`, or around a bare repository such as `.bare`.
+    if common.file_name()?.to_str()?.starts_with('.') {
         return common.parent().map(Path::to_owned);
     }
     Some(common)
 }
 
 fn read_link(path: &Path) -> Option<String> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
     File::open(path)
         .ok()?
@@ -156,6 +182,20 @@ pub(super) struct Projects {
 
 impl Projects {
     pub(super) fn read(
+        report: &Report,
+        config: &Config,
+        agents: &AgentRoots,
+        titles: &mut TitleCache,
+        roots: &mut ProjectRoots,
+        cancelled: &impl Fn() -> bool,
+    ) -> Self {
+        roots.load();
+        let projects = Self::find(report, config, agents, titles, roots, cancelled);
+        roots.save();
+        projects
+    }
+
+    fn find(
         report: &Report,
         config: &Config,
         agents: &AgentRoots,
@@ -258,9 +298,10 @@ mod tests {
         }
 
         fn project(&mut self, path: &str) -> Arc<Project> {
-            self.roots
-                .project(path, &RunningDistributions::default())
-                .unwrap()
+            self.roots.load();
+            let project = self.roots.project(path, &RunningDistributions::default());
+            self.roots.save();
+            project.unwrap()
         }
 
         fn read(&mut self, report: &Report) -> Projects {
@@ -284,7 +325,13 @@ mod tests {
         }
     }
 
-    fn git(folder: &str, arguments: &[&str]) {
+    /// A commit in a repository without files of its own.
+    fn git_tree(folder: &str, message: &str) -> String {
+        let tree = git(folder, &["hash-object", "-t", "tree", "-w", "--stdin"]);
+        git(folder, &["commit-tree", &tree, "-m", message])
+    }
+
+    fn git(folder: &str, arguments: &[&str]) -> String {
         let output = Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
             .args(["-C", folder])
@@ -294,6 +341,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     fn row(client: &str, session: &str, workspace: Option<&str>, input: u64) -> Value {
@@ -325,7 +373,6 @@ mod tests {
         for (path, same, label) in [
             (r"Q:\Work\My-App\", "q:/work/my-app", "My-App"),
             ("q:/", r"Q:\", r"Q:\"),
-            (r"\\server\share\Tools", "//SERVER/share/tools/", "Tools"),
             ("/home/me/app/", "/home/me/app", "app"),
             ("/", " / ", "/"),
         ] {
@@ -335,6 +382,18 @@ mod tests {
         }
         let lower = fixture.project("/home/me/app");
         assert!(!Arc::ptr_eq(&lower, &fixture.project("/home/me/App")));
+        for (path, same) in [
+            (r"\\server\share\Tools", "//SERVER/share/tools/"),
+            (
+                r"\\wsl$\Ubuntu\home\me\App",
+                "//wsl.localhost/ubuntu/home/me/App",
+            ),
+        ] {
+            assert_eq!(spell(path).unwrap().1, spell(same).unwrap().1);
+        }
+        let linux = "//wsl.localhost/Ubuntu/home/me/";
+        let (app, other) = (format!("{linux}App"), format!("{linux}app"));
+        assert_ne!(spell(&app).unwrap().1, spell(&other).unwrap().1);
         for path in ["", "  ", "a\nb"] {
             assert!(
                 fixture
@@ -379,12 +438,82 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_pointer_inside_wsl_stays_on_that_distribution() {
-        let pointer = " /home/me/repo/.git";
-        assert_eq!(
-            Path::new("//wsl.localhost/Ubuntu/home/me/tree").join(pointer.trim()),
-            Path::new(r"\\wsl.localhost\Ubuntu\home\me\repo\.git")
+    fn a_worktree_is_followed_only_into_folders_that_can_be_opened() {
+        let running = RunningDistributions::fixture(&["Ubuntu"]);
+        assert!(running.holds(Path::new("//wsl.localhost/Ubuntu/home/me/repo/.git")));
+        for folder in [
+            "//wsl.localhost/Stopped/home/me/repo/.git",
+            "//server/share/repo/.git",
+            "/home/me/repo/.git",
+        ] {
+            assert!(!running.holds(Path::new(folder)), "{folder}");
+        }
+
+        let mut fixture = Fixture::new();
+        let git = PathBuf::from(fixture.folder("repo/.git/worktrees/tree"));
+        fs::write(git.join("commondir"), "../..\n").unwrap();
+        let tree = PathBuf::from(fixture.folder("tree"));
+        fs::write(tree.join(".git"), "gitdir: ../repo/.git/worktrees/tree\n").unwrap();
+        let repo = fixture.dir.path().join("repo");
+        assert_eq!(repository(&tree, |_| true), Some(repo));
+        assert_eq!(repository(&tree, |dir| dir != git), None);
+        assert_eq!(repository(&tree, |dir| dir != tree), None);
+        assert_eq!(fixture.project(tree.to_str().unwrap()).label, "repo");
+    }
+
+    #[test]
+    fn a_hidden_bare_repository_is_named_after_its_folder() {
+        let mut fixture = Fixture::new();
+        let bare = fixture.folder("shop/.bare");
+        git(&bare, &["init", "-q", "--bare"]);
+        let tree = git_tree(&bare, "start");
+        let main = fixture.dir.path().join("shop/main");
+        git(
+            &bare,
+            &["worktree", "add", "-q", main.to_str().unwrap(), &tree],
         );
+        let project = fixture.project(main.to_str().unwrap());
+        assert_eq!(project.label, "shop");
+        let folder = fixture.folder("shop");
+        assert_eq!(fixture.project(&folder), project);
+    }
+
+    #[test]
+    fn saved_links_survive_a_file_that_cannot_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let mut fixture = Fixture::new();
+        let file = fixture.roots.file.clone();
+        let gone = "q:/trees/old".to_owned();
+        profile_json::write(&file, &[(gone.clone(), "Q:/work/Shop".to_owned())]).unwrap();
+        let saved = fs::read(&file).unwrap();
+        fixture
+            .roots
+            .remember("q:/trees/new".into(), "Q:/work/App".into());
+        let lock = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert_eq!(fixture.project(&gone).label, "old");
+        drop(lock);
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(fixture.project(&gone).label, "Shop");
+        let links: Vec<(String, String)> = profile_json::read(&file).unwrap();
+        assert_eq!(links.len(), 2);
+
+        fs::write(&file, "{").unwrap();
+        fixture.roots = ProjectRoots::new(&fixture.config);
+        fixture
+            .roots
+            .remember("q:/trees/new".into(), "Q:/work/App".into());
+        assert_eq!(fixture.project("q:/trees/new").label, "App");
+        assert_eq!(
+            fs::read(file.with_extension("unreadable-1.json")).unwrap(),
+            b"{"
+        );
+        let links: Vec<(String, String)> = profile_json::read(&file).unwrap();
+        assert_eq!(links.len(), 1);
     }
 
     #[test]
@@ -477,5 +606,30 @@ mod tests {
         drop(file);
         fs::remove_file(&transcript).unwrap();
         assert_eq!(label(&mut fixture), "other");
+    }
+
+    #[test]
+    fn folders_are_searched_again_only_for_a_new_session() {
+        let mut fixture = Fixture::new();
+        let searches = std::cell::Cell::new(0);
+        let mut look = |ids: &[&str]| {
+            let sessions = ids.iter().map(|id| (Tool::Claude, (*id).to_owned()));
+            let roots = || {
+                searches.set(searches.get() + 1);
+                fixture.config.roots()
+            };
+            fixture.titles.working_folders(
+                &fixture.config,
+                sessions.collect(),
+                roots,
+                &RunningDistributions::default(),
+                &|| false,
+            );
+            searches.get()
+        };
+        assert_eq!(look(&["gone"]), 1);
+        assert_eq!(look(&["gone"]), 1);
+        assert_eq!(look(&["gone", "new"]), 2);
+        assert_eq!(look(&["gone", "new"]), 2);
     }
 }

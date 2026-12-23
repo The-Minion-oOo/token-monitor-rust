@@ -14,7 +14,7 @@ Open **Settings → Collection → Sources and export**. Every control saves as 
 
 **Preserve deleted session usage** is on by default. The active archive keeps up to 400 calendar days of observed usage. Turning the switch off skips that archive, so the activity calendar and date ranges use counts from the available logs. The existing archive stays on disk and is available again when the switch is turned back on. After the Sessions view has loaded, Collection also shows how many sessions exist only in the archive. Each set of source folders and time zone has its own archive. Switching folders leaves the previous set’s archive available if you switch back.
 
-**Clear retained data** asks for confirmation, stops collection, deletes the saved days for every set of folders and time zone, and starts collection again. Settings, source logs, renamed copies of damaged days, and any other files in those folders stay in place. If a file can’t be deleted, the app still deletes the rest and says that some data may already be gone. Usage still in the logs comes back with the next scan.
+**Clear retained data** asks for confirmation, stops collection, deletes the saved days for every set of folders and time zone and the saved links from worktrees to their projects, and starts collection again. Settings, source logs, renamed copies of damaged days, and any other files in those folders stay in place. If a file can’t be deleted, the app still deletes the rest and says that some data may already be gone. Usage still in the logs comes back with the next scan.
 
 **Scan tools inside WSL** reads the running WSL distributions and is off by default.
 
